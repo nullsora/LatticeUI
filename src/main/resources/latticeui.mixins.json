@@ -3,6 +3,7 @@
   "package": "com.nullsora.latticeui.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [],
+  "client": ["ConnectScreenTransferLayoutMixin"],
   "injectors": {
     "defaultRequire": 1
   },

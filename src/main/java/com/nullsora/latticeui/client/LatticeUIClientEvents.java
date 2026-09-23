@@ -5,11 +5,22 @@ import net.minecraft.client.Minecraft;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 
 @EventBusSubscriber(modid = LatticeUI.MODID, value = Dist.CLIENT)
 public final class LatticeUIClientEvents {
     private LatticeUIClientEvents() {
+    }
+
+    @SubscribeEvent
+    public static void loggedIn(ClientPlayerNetworkEvent.LoggingIn event) {
+        ClientTransferLayoutScope.loggedIn(event.getConnection());
+    }
+
+    @SubscribeEvent
+    public static void loggedOut(ClientPlayerNetworkEvent.LoggingOut event) {
+        ClientTransferLayoutScope.loggedOut(event.getConnection());
     }
 
     @SubscribeEvent

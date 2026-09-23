@@ -1,0 +1,364 @@
+package com.nullsora.latticeui.layout
+
+import com.google.gson.GsonBuilder
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.google.gson.JsonPrimitive
+import com.mojang.logging.LogUtils
+import net.minecraft.client.multiplayer.resolver.ServerAddress
+import java.io.IOException
+import java.io.ByteArrayOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.UUID
+
+enum class LayoutKind(val fileId: String) {
+    BACKPACK("backpack"),
+    SHARED_OVERLAY("shared_overlay"),
+}
+
+enum class LayoutWarning(val translationKey: String) {
+    CORRUPT_DEFAULTS("screen.latticeui.layout.corrupt_defaults"),
+    RECOVERED_BACKUP("screen.latticeui.layout.recovered_backup"),
+    READ_ONLY("screen.latticeui.layout.read_only"),
+    SAVE_FAILED("screen.latticeui.layout.save_failed"),
+    EXTERNAL_CHANGE("screen.latticeui.layout.external_change"),
+}
+
+/** An environment identity, never a player-controlled path component. Dimensions are intentionally absent. */
+class LayoutScope private constructor(val type: String, val identity: String) {
+    override fun equals(other: Any?): Boolean =
+        other is LayoutScope && type == other.type && identity == other.identity
+
+    override fun hashCode(): Int = 31 * type.hashCode() + identity.hashCode()
+
+    companion object {
+        fun singleplayer(worldRoot: Path): LayoutScope {
+            val canonical = try {
+                worldRoot.toRealPath().toString()
+            } catch (_: IOException) {
+                worldRoot.toAbsolutePath().normalize().toString()
+            }
+            return LayoutScope("singleplayer", canonical.replace('\\', '/').let {
+                if (System.getProperty("os.name").startsWith("Windows")) it.lowercase(Locale.ROOT) else it
+            })
+        }
+
+        fun multiplayer(address: String): LayoutScope {
+            require(ServerAddress.isValidAddress(address)) { "Invalid multiplayer address" }
+            val parsed = ServerAddress.parseString(address)
+            val host = parsed.host.lowercase(Locale.ROOT).trimEnd('.')
+            require(host.isNotEmpty()) { "Missing multiplayer host" }
+            // ServerData only provides an endpoint (including for Realms); a Realm ID is not
+            // available here. Different resolved Realm endpoints stay separate, but an endpoint
+            // reused by two Realms cannot be distinguished without a future Realm-ID integration.
+            return LayoutScope("multiplayer", "$host:${parsed.port}")
+        }
+    }
+}
+
+/** Only this record crosses the disk boundary. Raw JSON is kept solely for unavailable definitions. */
+internal data class SavedModule(
+    val typeId: String,
+    val instanceId: String,
+    val offset: GridOffset,
+    val anchor: LayoutAnchor,
+    val size: ModuleSize,
+    val hidden: Boolean,
+    val original: JsonObject? = null,
+)
+
+/** One client-side store, with one loaded session per opened layout. No reads or writes on render/resize. */
+class LayoutStore(private val directory: Path) {
+    private val gson = GsonBuilder().setPrettyPrinting().create()
+    private val logger = LogUtils.getLogger()
+    private val opened = mutableMapOf<LayoutSession, OpenedLayout>()
+
+    fun warning(session: LayoutSession): LayoutWarning? = opened[session]?.warning
+
+    fun path(scope: LayoutScope, kind: LayoutKind): Path {
+        val hash = MessageDigest.getInstance("SHA-256")
+            .digest("${scope.type}:${scope.identity}".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return directory.resolve("${scope.type}-$hash-${kind.fileId}.json")
+    }
+
+    fun open(
+        scope: LayoutScope,
+        kind: LayoutKind,
+        availableTypes: List<ModuleType> = ModuleType.entries,
+    ): LayoutSession {
+        val file = path(scope, kind)
+        val session = LayoutSession(kind, availableTypes)
+        var writable = true
+        var warning: LayoutWarning? = null
+        var archivePrimary = false
+        var source: ByteArray? = null
+        if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                source = readBounded(file)
+                val modules = decode(source, kind, availableTypes)
+                session.loadSaved(modules)
+            } catch (exception: UnsupportedLayoutException) {
+                writable = false
+                warning = LayoutWarning.READ_ONLY
+                logger.warn("LatticeUI layout {} is unsupported; original preserved read-only", file, exception)
+            } catch (exception: Exception) {
+                if (source == null) {
+                    // Unreadable, oversized, non-regular or symlink: don't attempt to archive or replace it.
+                    writable = false
+                    warning = LayoutWarning.READ_ONLY
+                } else {
+                    archivePrimary = true
+                    warning = LayoutWarning.CORRUPT_DEFAULTS
+                    val backup = file.resolveSibling("${file.fileName}.bak")
+                    if (Files.exists(backup, LinkOption.NOFOLLOW_LINKS)) {
+                        try {
+                            val recovered = decode(readBounded(backup), kind, availableTypes)
+                            session.loadSaved(recovered)
+                            warning = LayoutWarning.RECOVERED_BACKUP
+                        } catch (backupException: Exception) {
+                            logger.warn("LatticeUI backup {} is unavailable; editing defaults instead", backup, backupException)
+                        }
+                    }
+                }
+                logger.warn("LatticeUI layout {} cannot be loaded; original preserved", file, exception)
+            }
+        }
+        opened[session] = OpenedLayout(file, kind, availableTypes, session.savedModules(), source,
+            writable, archivePrimary, warning)
+        return session
+    }
+
+    /** Call after session.close() on screen removal; returns false for unchanged or protected layouts. */
+    fun saveIfChanged(session: LayoutSession): Boolean {
+        val openedLayout = opened[session] ?: return false
+        val modules = session.savedModules()
+        if (!openedLayout.writable || modules == openedLayout.baseline) return false
+        val file = openedLayout.file
+        var temporary: Path? = null
+        try {
+            Files.createDirectories(directory)
+            val bytes = gson.toJson(encode(modules, openedLayout.kind)).toByteArray(Charsets.UTF_8)
+            require(bytes.size <= MAX_FILE_BYTES) { "Layout output exceeds file limit" }
+            decode(bytes, openedLayout.kind, openedLayout.availableTypes) // A writer may not produce a file its reader rejects.
+
+            // A per-layout OS file lock serializes compare, backup and replacement across clients.
+            // Byte comparison alone has a race; it is only the conflict check *under* this lock.
+            val lockPath = file.resolveSibling("${file.fileName}.lock")
+            require(!Files.isSymbolicLink(lockPath)) { "Unsafe layout lock" }
+            FileChannel.open(lockPath, setOf(StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)).use { channel ->
+                channel.lock().use {
+                    val current = if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) readBounded(file) else null
+                    if (!byteArraysEqual(current, openedLayout.source)) {
+                        logger.warn("LatticeUI layout {} changed outside this session; saving disabled", file)
+                        openedLayout.writable = false
+                        openedLayout.warning = LayoutWarning.EXTERNAL_CHANGE
+                        return false
+                    }
+                    temporary = Files.createTempFile(directory, ".latticeui-", ".tmp")
+                    Files.write(temporary, bytes)
+                    if (current != null) {
+                        if (openedLayout.archivePrimary) {
+                            archiveCorrupt(file, current)
+                        } else {
+                            // Never replace a good .bak with the broken primary during recovery.
+                            val backup = file.resolveSibling("${file.fileName}.bak")
+                            require(!Files.isSymbolicLink(backup)) { "Unsafe layout backup" }
+                            var backupTemp: Path? = null
+                            try {
+                                backupTemp = Files.createTempFile(directory, ".latticeui-backup-", ".tmp")
+                                Files.write(backupTemp, current)
+                                replace(backupTemp, backup)
+                            } finally {
+                                backupTemp?.let { Files.deleteIfExists(it) }
+                            }
+                        }
+                    }
+                    replace(temporary!!, file)
+                    openedLayout.source = bytes
+                    openedLayout.baseline = modules
+                    openedLayout.archivePrimary = false
+                    openedLayout.warning = null
+                    return true
+                }
+            }
+        } catch (exception: Exception) {
+            openedLayout.warning = LayoutWarning.SAVE_FAILED
+            logger.warn("Could not save LatticeUI layout {}; previous layout preserved", file, exception)
+            return false
+        } finally {
+            temporary?.let { try { Files.deleteIfExists(it) } catch (_: IOException) { } }
+        }
+    }
+
+    private fun archiveCorrupt(file: Path, bytes: ByteArray) {
+        val first = file.resolveSibling("${file.fileName}.corrupt")
+        val destination = if (!Files.exists(first, LinkOption.NOFOLLOW_LINKS)) first else
+            file.resolveSibling("${file.fileName}.corrupt-${UUID.randomUUID()}")
+        var temp: Path? = null
+        try {
+            temp = Files.createTempFile(directory, ".latticeui-corrupt-", ".tmp")
+            Files.write(temp, bytes)
+            try {
+                Files.move(temp, destination, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temp, destination)
+            }
+        } finally {
+            temp?.let { Files.deleteIfExists(it) }
+        }
+    }
+
+    private fun readBounded(file: Path): ByteArray {
+        require(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) { "Unsafe layout file" }
+        Files.newByteChannel(file, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)).use { channel ->
+            require(channel.size() <= MAX_FILE_BYTES) { "Layout file is too large" }
+            val output = ByteArrayOutputStream()
+            val buffer = ByteBuffer.allocate(8192)
+            while (channel.read(buffer) != -1) {
+                buffer.flip()
+                require(output.size().toLong() + buffer.remaining() <= MAX_FILE_BYTES) { "Layout file grew too large" }
+                output.write(buffer.array(), 0, buffer.remaining())
+                buffer.clear()
+            }
+            return output.toByteArray()
+        }
+    }
+
+    private fun encode(modules: List<SavedModule>, kind: LayoutKind): JsonObject = JsonObject().apply {
+        addProperty("version", VERSION)
+        addProperty("kind", kind.fileId)
+        val array = JsonArray()
+        for (module in modules) {
+            array.add(module.original?.deepCopy() ?: JsonObject().apply {
+                addProperty("type", module.typeId)
+                addProperty("instanceId", module.instanceId)
+                addProperty("gridX", module.offset.x)
+                addProperty("gridY", module.offset.y)
+                addProperty("anchor", module.anchor.name)
+                addProperty("width", module.size.width)
+                addProperty("height", module.size.height)
+                addProperty("hidden", module.hidden)
+            })
+        }
+        add("modules", array)
+    }
+
+    private fun decode(bytes: ByteArray, kind: LayoutKind, availableTypes: List<ModuleType>): List<SavedModule> {
+        // Strict UTF-8 rather than silently replacing invalid bytes in a recoverable file.
+        require(bytes.size <= MAX_FILE_BYTES) { "Layout file is too large" }
+        val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+        require(nestingWithinLimit(text)) { "Layout nesting is too deep" }
+        val root = JsonParser.parseString(text).asJsonObject
+        if (root.int("version") != VERSION || root.string("kind") != kind.fileId) {
+            throw UnsupportedLayoutException()
+        }
+        val array = root.get("modules")?.asJsonArray ?: error("Missing modules")
+        require(array.size() <= MAX_MODULES) { "Too many modules" }
+        val ids = mutableSetOf<String>()
+        val singletonTypes = mutableSetOf<String>()
+        return array.map { element ->
+            val raw = element.asJsonObject
+            val typeId = raw.string("type")
+            val id = raw.string("instanceId")
+            require(typeId.matches(TYPE_ID) && id.matches(INSTANCE_ID) && ids.add(id)) { "Invalid or duplicate module ID" }
+            val size = ModuleSize(raw.int("width"), raw.int("height"))
+            require(size.width in 1..MAX_SIZE && size.height in 1..MAX_SIZE) { "Invalid module size" }
+            val offset = GridOffset(raw.int("gridX"), raw.int("gridY"))
+            require(offset.x in -MAX_OFFSET..MAX_OFFSET && offset.y in -MAX_OFFSET..MAX_OFFSET) { "Invalid grid offset" }
+            val anchor = LayoutAnchor.valueOf(raw.string("anchor"))
+            val hidden = raw.boolean("hidden")
+            val type = ModuleType.entries.firstOrNull { it.stableId == typeId }
+            if (type != null) {
+                require(type.supports(size)) { "Unsupported module size" }
+                require(!type.singleton || singletonTypes.add(typeId)) { "Duplicate singleton module" }
+            }
+            SavedModule(typeId, id, offset, anchor, size, hidden, if (type !in availableTypes) raw.deepCopy() else null)
+        }
+    }
+
+    /** Scan before Gson's recursive DOM parser or JsonObject.deepCopy sees untrusted nesting. */
+    private fun nestingWithinLimit(text: String): Boolean {
+        var depth = 0
+        var quoted = false
+        var escaped = false
+        for (char in text) {
+            if (quoted) {
+                when {
+                    escaped -> escaped = false
+                    char == '\\' -> escaped = true
+                    char == '"' -> quoted = false
+                }
+            } else when (char) {
+                '"' -> quoted = true
+                '{', '[' -> if (++depth > MAX_DEPTH) return false
+                '}', ']' -> if (--depth < 0) return false
+            }
+        }
+        return depth == 0 && !quoted
+    }
+
+    private fun JsonObject.string(field: String): String {
+        val value = get(field) as? JsonPrimitive ?: error("Missing $field")
+        require(value.isString) { "Invalid $field" }
+        return value.asString
+    }
+
+    private fun JsonObject.int(field: String): Int {
+        val value = get(field) as? JsonPrimitive ?: error("Missing $field")
+        require(value.isNumber && value.asString.matches(INTEGER)) { "Invalid $field" }
+        return value.asString.toIntOrNull() ?: error("Out of range $field")
+    }
+
+    private fun JsonObject.boolean(field: String): Boolean {
+        val value = get(field) as? JsonPrimitive ?: error("Missing $field")
+        require(value.isBoolean) { "Invalid $field" }
+        return value.asBoolean
+    }
+
+    private fun replace(source: Path, destination: Path) {
+        try {
+            Files.move(source, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(source, destination, StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+
+    private fun byteArraysEqual(a: ByteArray?, b: ByteArray?): Boolean =
+        if (a == null || b == null) a == null && b == null else a.contentEquals(b)
+
+    private data class OpenedLayout(
+        val file: Path,
+        val kind: LayoutKind,
+        val availableTypes: List<ModuleType>,
+        var baseline: List<SavedModule>,
+        var source: ByteArray?,
+        var writable: Boolean,
+        var archivePrimary: Boolean,
+        var warning: LayoutWarning?,
+    )
+
+    private class UnsupportedLayoutException : IllegalArgumentException("Unsupported version or layout kind")
+
+    private companion object {
+        const val VERSION = 1
+        const val MAX_MODULES = 1024
+        const val MAX_FILE_BYTES = 4L * 1024 * 1024
+        const val MAX_DEPTH = 64
+        const val MAX_SIZE = 4096
+        const val MAX_OFFSET = 1_000_000
+        val INTEGER = Regex("-?(0|[1-9][0-9]*)")
+        val TYPE_ID = Regex("[a-z0-9_.:-]{1,128}")
+        val INSTANCE_ID = Regex("[A-Za-z0-9_.:-]{1,128}")
+    }
+}

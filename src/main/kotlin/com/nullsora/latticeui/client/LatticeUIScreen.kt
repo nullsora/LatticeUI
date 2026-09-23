@@ -1,7 +1,9 @@
 package com.nullsora.latticeui.client
 
 import com.nullsora.latticeui.layout.LayoutMode
+import com.nullsora.latticeui.layout.LayoutKind
 import com.nullsora.latticeui.layout.LayoutSession
+import com.nullsora.latticeui.layout.LayoutStore
 import com.nullsora.latticeui.layout.UiRect
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.Button
@@ -11,18 +13,31 @@ import net.minecraft.network.chat.Component
 import org.lwjgl.glfw.GLFW
 
 class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title")) {
-    private val session = LayoutSession()
+    private lateinit var session: LayoutSession
+    private var layoutStore: LayoutStore? = null
+    private var missingScope = false
+    private var removalHandled = false
     private val toolbarWidgets = mutableListOf<Button>()
     private val toolbarBounds = mutableListOf<UiRect>()
     private val performanceMeasurement = UiPerformanceMeasurement()
     private var performanceToggleHeld = false
-    private val managementPanel = ManagementPanel(
+    private val managementPanel by lazy { ManagementPanel(
         session = session,
         requestRebuild = { rebuildLatticeWidgets() },
         clearNativeInput = { clearNativeWidgetInput() },
-    )
+    ) }
 
     override fun init() {
+        if (!this::session.isInitialized) {
+            val scope = clientLayoutScope(getMinecraft())
+            if (scope != null) {
+                layoutStore = LayoutStore(getMinecraft().gameDirectory.toPath().resolve("config/latticeui/layouts"))
+                session = layoutStore!!.open(scope, LayoutKind.BACKPACK)
+            } else {
+                missingScope = true
+                session = LayoutSession()
+            }
+        }
         managementPanel.cancelInput()
         session.resize(width, height)
         rebuildLatticeWidgets()
@@ -60,6 +75,7 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
             managementPanel.render(guiGraphics, font, mouseX, mouseY, partialTick)
             toolbarWidgets.forEach { widget -> widget.render(guiGraphics, mouseX, mouseY, partialTick) }
             renderPerformanceIndicator(guiGraphics)
+            renderLayoutWarning(guiGraphics)
         } finally {
             pose.popPose()
         }
@@ -85,6 +101,10 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
             return true
         }
         if (clickedManagementPanel) {
+            clearNativeWidgetInput()
+            return true
+        }
+        if (layoutWarningKey() != null && mouseY >= height - WARNING_HEIGHT) {
             clearNativeWidgetInput()
             return true
         }
@@ -180,8 +200,21 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
     }
 
     override fun removed() {
-        stopPerformanceMeasurement("screen removed", showNotice = false)
-        cancelScreenInput()
+        if (!removalHandled && this::session.isInitialized) {
+            removalHandled = true
+            stopPerformanceMeasurement("screen removed", showNotice = false)
+            cancelScreenInput()
+            session.close()
+            layoutStore?.saveIfChanged(session)
+            // The screen is about to vanish; keep failures visible on the game HUD as well.
+            layoutWarningKey()?.let { key ->
+                try {
+                    getMinecraft().gui.setOverlayMessage(Component.translatable(key), false)
+                } catch (_: Exception) {
+                    // A notice must never prevent the screen from closing.
+                }
+            }
+        }
         super.removed()
     }
 
@@ -326,8 +359,23 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
         guiGraphics.drawString(font, text, left, top, PERFORMANCE_INDICATOR_TEXT)
     }
 
+    private fun layoutWarningKey(): String? = when {
+        missingScope -> "screen.latticeui.layout.no_scope"
+        else -> layoutStore?.warning(session)?.translationKey
+    }
+
+    private fun renderLayoutWarning(guiGraphics: GuiGraphics) {
+        val key = layoutWarningKey() ?: return
+        if (width <= 0 || height <= 0) return
+        val top = (height - WARNING_HEIGHT).coerceAtLeast(0)
+        guiGraphics.fill(0, top, width, height, WARNING_BACKGROUND)
+        ClientText.draw(guiGraphics, font, Component.translatable(key), WARNING_MARGIN, top + 4,
+            (width - WARNING_MARGIN * 2).coerceAtLeast(0), WARNING_TEXT)
+    }
+
     private fun isPointerOverOverlay(mouseX: Double, mouseY: Double): Boolean =
-        managementPanel.blocksPointer(mouseX, mouseY) || toolbarBounds.any { bounds -> bounds.contains(mouseX, mouseY) }
+        managementPanel.blocksPointer(mouseX, mouseY) || toolbarBounds.any { bounds -> bounds.contains(mouseX, mouseY) } ||
+            (layoutWarningKey() != null && mouseY >= height - WARNING_HEIGHT)
 
     private fun cancelScreenInput() {
         managementPanel.cancelInput()
@@ -386,5 +434,9 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
         const val FONT_LINE_HEIGHT = 9
         val PERFORMANCE_INDICATOR_BACKGROUND = 0xD0802424.toInt()
         val PERFORMANCE_INDICATOR_TEXT = 0xFFFFFFFF.toInt()
+        const val WARNING_HEIGHT = 19
+        const val WARNING_MARGIN = 6
+        val WARNING_BACKGROUND = 0xE0982929.toInt()
+        val WARNING_TEXT = 0xFFFFFFFF.toInt()
     }
 }

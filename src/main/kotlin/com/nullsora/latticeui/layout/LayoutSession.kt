@@ -4,7 +4,10 @@ package com.nullsora.latticeui.layout
  * Owns module instances, editing operations, resolved display state, and input capture. Geometry
  * is calculated by [LayoutGeometry] so the session can retain one cached committed resolution.
  */
-class LayoutSession {
+class LayoutSession(
+    private val kind: LayoutKind = LayoutKind.BACKPACK,
+    private val availableTypes: List<ModuleType> = ModuleType.entries,
+) {
     private sealed class InputCapture(
         open val instance: ModuleInstance,
         open val button: Int,
@@ -26,6 +29,8 @@ class LayoutSession {
     }
 
     private val moduleInstances = mutableListOf<ModuleInstance>()
+    private val savedOrder = mutableListOf<String>()
+    private val dormantModules = mutableMapOf<String, SavedModule>()
     private var viewportWidth = 0
     private var viewportHeight = 0
     private var nextInstanceNumber = 1
@@ -45,7 +50,7 @@ class LayoutSession {
 
     /** All definitions available to the P1 example screen. */
     val moduleTypes: List<ModuleType>
-        get() = ModuleType.entries
+        get() = availableTypes
 
     /** All instances, including hidden and temporarily collapsed ones, for module management. */
     val moduleViews: List<ModuleView>
@@ -113,7 +118,7 @@ class LayoutSession {
 
     /** Adds a new instance at the first stable grid location, if the type permits it. */
     fun addModule(type: ModuleType): ModuleView? {
-        if (mode != LayoutMode.EDIT) {
+        if (mode != LayoutMode.EDIT || type !in availableTypes) {
             return null
         }
 
@@ -138,7 +143,7 @@ class LayoutSession {
     }
 
     fun canAdd(type: ModuleType): Boolean {
-        if (mode != LayoutMode.EDIT || (type.singleton && moduleInstances.any { it.type == type })) {
+        if (mode != LayoutMode.EDIT || type !in availableTypes || (type.singleton && moduleInstances.any { it.type == type })) {
             return false
         }
 
@@ -278,6 +283,7 @@ class LayoutSession {
         val hadDragPreview = clearInput()
         val instance = instanceById(instanceId) ?: return failedMutation(hadDragPreview)
         moduleInstances.remove(instance)
+        savedOrder.remove(instanceId)
         recalculateLayout()
         return true
     }
@@ -385,6 +391,47 @@ class LayoutSession {
 
     fun close() {
         cancelInput()
+    }
+
+    /** Only committed layout fields cross the persistence boundary. Dormant types keep their original record. */
+    internal fun savedModules(): List<SavedModule> {
+        val active = moduleInstances.associateBy { it.instanceId }
+        return savedOrder.mapNotNull { id ->
+            dormantModules[id] ?: active[id]?.let { instance ->
+                SavedModule(
+                    typeId = instance.type.stableId,
+                    instanceId = id,
+                    offset = instance.gridOffset,
+                    anchor = instance.anchor,
+                    size = instance.size,
+                    hidden = instance.hidden,
+                )
+            }
+        }
+    }
+
+    /** Called only after the complete file has been parsed and validated. Never merges partial input. */
+    internal fun loadSaved(modules: List<SavedModule>) {
+        clearInput()
+        moduleInstances.clear()
+        dormantModules.clear()
+        savedOrder.clear()
+        nextInstanceNumber = 1
+        modules.forEach { record ->
+            savedOrder += record.instanceId
+            val type = availableTypes.firstOrNull { it.stableId == record.typeId }
+            if (type == null || !type.supports(record.size)) {
+                dormantModules[record.instanceId] = record
+            } else {
+                val instance = createModuleInstance(type, record.instanceId, nextInstanceNumber++, record.offset)
+                instance.anchor = record.anchor
+                instance.size = record.size
+                instance.hidden = record.hidden
+                moduleInstances += instance
+            }
+        }
+        lastEditedInstanceId = null
+        recalculateLayout()
     }
 
     /** Lets a native host consume clicks over an expanded module without invoking local actions. */
@@ -524,13 +571,22 @@ class LayoutSession {
 
     private fun installDefaultModules() {
         moduleInstances.clear()
+        dormantModules.clear()
+        savedOrder.clear()
         nextInstanceNumber = 1
-        moduleInstances += createInstance(ModuleType.EXAMPLE_COUNTER, GridOffset(0, 0))
+        if (kind == LayoutKind.BACKPACK && ModuleType.EXAMPLE_COUNTER in availableTypes) {
+            moduleInstances += createInstance(ModuleType.EXAMPLE_COUNTER, GridOffset(0, 0))
+        }
     }
 
     private fun createInstance(type: ModuleType, gridOffset: GridOffset): ModuleInstance {
         val instanceNumber = nextInstanceNumber++
-        return createModuleInstance(type, "${type.stableId}-$instanceNumber", instanceNumber, gridOffset)
+        var id = "${type.stableId}-$instanceNumber"
+        while (id in savedOrder) {
+            id = "${type.stableId}-${java.util.UUID.randomUUID()}"
+        }
+        savedOrder += id
+        return createModuleInstance(type, id, instanceNumber, gridOffset)
     }
 
     private companion object {
