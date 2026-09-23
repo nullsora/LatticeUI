@@ -10,6 +10,75 @@ import kotlin.math.abs
 
 class LayoutSessionTest {
     @Test
+    fun `middle-row edit grid lines meet the counter's occupied top-left across all three anchors`() {
+        for (anchor in listOf(LayoutAnchor.CENTER_LEFT, LayoutAnchor.CENTER, LayoutAnchor.CENTER_RIGHT)) {
+            val session = resizedSession(800, 600)
+            session.setMode(LayoutMode.EDIT)
+            val initial = counter(session)
+            if (anchor != LayoutAnchor.CENTER) {
+                assertTrue(session.setAnchor(initial.instanceId, anchor))
+            }
+            val module = counter(session)
+            val bounds = requireNotNull(module.displayBounds)
+            val guide = session.editGridGuide(module.instanceId)
+
+            assertEquals(bounds.left, guide.originX + module.gridOffset.x * GRID_SIZE)
+            assertEquals(bounds.top, guide.originY + module.gridOffset.y * GRID_SIZE)
+            assertEquals(300.0, guide.anchorY)
+        }
+    }
+
+    @Test
+    fun `edit grid uses the selected module size and follows window and size changes without a layout recompute`() {
+        val session = resizedSession(800, 600)
+        session.setMode(LayoutMode.EDIT)
+        val counter = counter(session)
+        val card = requireNotNull(session.addModule(ModuleType.EXAMPLE_CARD))
+        val beforeRead = session.layoutMetrics.calculationCount
+
+        val counterGuide = session.editGridGuide(counter.instanceId)
+        val cardGuide = session.editGridGuide(card.instanceId)
+        assertEquals(250.0, counterGuide.originY)
+        assertEquals(272.0, cardGuide.originY)
+        assertEquals(card.displayBounds!!.top, cardGuide.originY + card.gridOffset.y * GRID_SIZE)
+        assertEquals(300.0, cardGuide.anchorY)
+        assertEquals(beforeRead, session.layoutMetrics.calculationCount)
+
+        assertTrue(session.hideModule(card.instanceId))
+        assertTrue(session.resizeModule(counter.instanceId, 180, 118))
+        session.resize(801, 601)
+        val resized = counter(session)
+        val guide = session.editGridGuide(resized.instanceId)
+        assertEquals(241.5, guide.originY)
+        assertEquals(resized.displayBounds!!.top, guide.originY + resized.gridOffset.y * GRID_SIZE)
+        assertEquals(300.5, guide.anchorY)
+    }
+
+    @Test
+    fun `dragged module grid takes priority over another selected module and empty layout keeps center markers`() {
+        val session = resizedSession(800, 600)
+        session.setMode(LayoutMode.EDIT)
+        val counter = counter(session)
+        val card = requireNotNull(session.addModule(ModuleType.EXAMPLE_CARD))
+        val cardBounds = requireNotNull(module(session, card.instanceId).displayBounds)
+
+        assertTrue(session.mouseClicked(cardBounds.left + 1.0, cardBounds.top + 1.0, 0))
+        assertTrue(session.mouseDragged(cardBounds.left + 1.0, cardBounds.top + 10.0, 0))
+        val dragging = module(session, card.instanceId)
+        assertTrue(dragging.isDragging)
+        assertNotEquals(dragging.gridOffset, dragging.dragPreviewOffset)
+        val guide = session.editGridGuide(counter.instanceId)
+        assertEquals(dragging.displayBounds!!.top, guide.originY + dragging.dragPreviewOffset!!.y * GRID_SIZE)
+
+        assertTrue(session.mouseReleased(cardBounds.left + 1.0, cardBounds.top + 1.0, 0))
+        assertEquals(272.0, session.editGridGuide().originY)
+
+        assertTrue(session.hideModule(card.instanceId))
+        assertTrue(session.hideModule(counter.instanceId))
+        assertEquals(EditGridGuide(400.0, 300.0, 400.0, 300.0), session.editGridGuide(card.instanceId))
+    }
+
+    @Test
     fun `dragging one half-slot snaps to a nine logical pixel grid and keeps hit bounds aligned`() {
         val session = resizedSession(800, 600)
         session.setMode(LayoutMode.EDIT)

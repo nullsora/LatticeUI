@@ -45,6 +45,7 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
             viewportWidth = width,
             viewportHeight = height,
             mode = session.mode,
+            editGridGuide = if (session.mode == LayoutMode.EDIT) session.editGridGuide(managementPanel.gridReferenceInstanceId) else null,
             modules = modules,
             mouseX = moduleMouseX,
             mouseY = moduleMouseY,

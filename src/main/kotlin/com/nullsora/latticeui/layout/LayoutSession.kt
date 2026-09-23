@@ -31,6 +31,7 @@ class LayoutSession {
     private var nextInstanceNumber = 1
     private var inputCapture: InputCapture? = null
     private var consumedEditButton: Int? = null
+    private var lastEditedInstanceId: String? = null
     private val layoutCache = LayoutResolutionCache()
     private var placementEvaluationCount = 0L
     private var placementEvaluationNanos = 0L
@@ -53,6 +54,18 @@ class LayoutSession {
     /** Expanded instances in their stable rendering order. */
     val visibleModuleViews: List<ModuleView>
         get() = layoutCache.visibleModuleViews()
+
+    /** Describes the edit grid for the dragged, selected, last edited, or first expanded module. */
+    fun editGridGuide(preferredInstanceId: String? = null): EditGridGuide {
+        val reference = layoutCache.editGridReference(preferredInstanceId, lastEditedInstanceId)
+        val anchor = reference?.anchor ?: LayoutAnchor.CENTER
+        val anchorX = viewportWidth * anchor.horizontalFactor
+        val anchorY = viewportHeight * anchor.verticalFactor
+        val origin = reference?.let {
+            LayoutGeometry.bounds(viewportWidth, viewportHeight, GridOffset(0, 0), it.size, anchor)
+        }
+        return EditGridGuide(origin?.left ?: anchorX, origin?.top ?: anchorY, anchorX, anchorY)
+    }
 
     val hasInputCapture: Boolean
         get() = inputCapture != null
@@ -112,6 +125,7 @@ class LayoutSession {
         }
         val instance = createInstance(type, placement)
         moduleInstances += instance
+        lastEditedInstanceId = instance.instanceId
         recalculateLayout()
         return layoutCache.viewFor(instance)
     }
@@ -141,6 +155,7 @@ class LayoutSession {
         }
 
         instance.size = size
+        lastEditedInstanceId = instanceId
         recalculateLayout()
         return true
     }
@@ -181,6 +196,7 @@ class LayoutSession {
 
         instance.gridOffset = proposed.gridOffset
         instance.anchor = anchor
+        lastEditedInstanceId = instanceId
         recalculateLayout()
         return true
     }
@@ -219,6 +235,7 @@ class LayoutSession {
             ?: return failedMutation(hadDragPreview)
         instance.gridOffset = placement
         instance.hidden = false
+        lastEditedInstanceId = instanceId
         recalculateLayout()
         return true
     }
@@ -237,6 +254,7 @@ class LayoutSession {
         val changed = instance.gridOffset != placement || instance.hidden
         instance.gridOffset = placement
         instance.hidden = false
+        lastEditedInstanceId = instanceId
         if (changed) {
             recalculateLayout()
         } else {
@@ -265,6 +283,7 @@ class LayoutSession {
 
         clearInput()
         installDefaultModules()
+        lastEditedInstanceId = null
         recalculateLayout()
         return true
     }
@@ -290,6 +309,7 @@ class LayoutSession {
                 lastValidOffset = target.instance.gridOffset,
                 isPreviewValid = true,
             )
+            lastEditedInstanceId = target.instance.instanceId
             recalculateLayout()
             return true
         }

@@ -1,7 +1,7 @@
 package com.nullsora.latticeui.client
 
 import com.nullsora.latticeui.layout.GRID_SIZE
-import com.nullsora.latticeui.layout.LayoutAnchor
+import com.nullsora.latticeui.layout.EditGridGuide
 import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.ModuleType
 import com.nullsora.latticeui.layout.ModuleView
@@ -18,19 +18,15 @@ internal object LatticeModuleRenderer {
         viewportWidth: Int,
         viewportHeight: Int,
         mode: LayoutMode,
+        editGridGuide: EditGridGuide?,
         modules: List<ModuleView>,
         mouseX: Double,
         mouseY: Double,
         isPointerOverOverlay: (Double, Double) -> Boolean,
     ) {
         withViewportScissor(guiGraphics, viewportWidth, viewportHeight) {
-            if (mode == LayoutMode.EDIT) {
-                renderGrid(
-                    guiGraphics,
-                    viewportWidth,
-                    viewportHeight,
-                    modules.firstOrNull { it.isDragging }?.anchor ?: LayoutAnchor.CENTER,
-                )
+            if (mode == LayoutMode.EDIT && editGridGuide != null) {
+                renderGrid(guiGraphics, viewportWidth, viewportHeight, editGridGuide)
             }
             modules.forEach { module ->
                 if (!module.isDragging) {
@@ -45,28 +41,26 @@ internal object LatticeModuleRenderer {
         }
     }
 
-    private fun renderGrid(guiGraphics: GuiGraphics, viewportWidth: Int, viewportHeight: Int, anchor: LayoutAnchor) {
-        val anchorX = viewportWidth * anchor.horizontalFactor
-        val anchorY = viewportHeight * anchor.verticalFactor
-        val firstColumn = ceil(-anchorX / GRID_SIZE).toInt()
-        val lastColumn = ceil((viewportWidth - anchorX) / GRID_SIZE).toInt()
-        val firstRow = ceil(-anchorY / GRID_SIZE).toInt()
-        val lastRow = ceil((viewportHeight - anchorY) / GRID_SIZE).toInt()
+    private fun renderGrid(guiGraphics: GuiGraphics, viewportWidth: Int, viewportHeight: Int, guide: EditGridGuide) {
+        val firstColumn = ceil(-guide.originX / GRID_SIZE).toInt()
+        val lastColumn = ceil((viewportWidth - guide.originX) / GRID_SIZE).toInt()
+        val firstRow = ceil(-guide.originY / GRID_SIZE).toInt()
+        val lastRow = ceil((viewportHeight - guide.originY) / GRID_SIZE).toInt()
 
         for (column in firstColumn..lastColumn) {
-            val lineX = anchorX + column * GRID_SIZE
+            val lineX = guide.originX + column * GRID_SIZE
             if (lineX >= 0.0 && lineX <= viewportWidth) {
                 renderTranslatedFill(guiGraphics, lineX, 0.0, 0, 0, 1, viewportHeight, GRID_LINE_COLOR)
             }
         }
         for (row in firstRow..lastRow) {
-            val lineY = anchorY + row * GRID_SIZE
+            val lineY = guide.originY + row * GRID_SIZE
             if (lineY >= 0.0 && lineY <= viewportHeight) {
                 renderTranslatedFill(guiGraphics, 0.0, lineY, 0, 0, viewportWidth, 1, GRID_LINE_COLOR)
             }
         }
-        renderTranslatedFill(guiGraphics, anchorX, 0.0, -1, 0, 1, viewportHeight, GRID_ANCHOR_COLOR)
-        renderTranslatedFill(guiGraphics, 0.0, anchorY, 0, -1, viewportWidth, 1, GRID_ANCHOR_COLOR)
+        renderTranslatedFill(guiGraphics, guide.anchorX, 0.0, -1, 0, 1, viewportHeight, GRID_ANCHOR_COLOR)
+        renderTranslatedFill(guiGraphics, 0.0, guide.anchorY, 0, -1, viewportWidth, 1, GRID_ANCHOR_COLOR)
     }
 
     private fun renderModule(

@@ -34,3 +34,10 @@ Phase: P1
 - 用户明确把吸附单位从 4.5 改为 9 GUI 逻辑像素（半槽位）。共享网格常量与会话行为测试已更新；奇数视口仍可能产生半像素原点，需要按验收文档检查绘制／命中。
 - 修正后 Windows `build test --rerun --no-daemon --console=plain` 通过；40 项会话测试失败／错误／跳过均为 0。绘制层级暂无可运行的无客户端自动化像素测试，以真实客户端复验为准。
 - 本任务继续保持 `ready-for-human`、不写 `Completion: completed`；Issue 04 实际只依赖已结案的 Issue 02，本轮不启动。详见 [验收记录](../../../docs/verification/issue-03-sizing-anchors-window-adaptation.md)。
+
+### 2026-09-23：中间一行锚点的编辑网格偏差，待复验
+
+- 用户复验截图中的面板遮挡已正常，报告左中／中央／右中锚点的编辑网格线相对实际模块占位在 Y 轴约差半格，其他方面无新问题。
+- 会话回归确认默认 100 像素高计数器顶部为 `Y=250`，原网格却以屏幕中心 `Y=300` 起算；已改为按当前操作模块的零偏移左上角渲染网格线，屏幕锚点粗线保持原位。拖动、设置选中、上次编辑、首个展开依次决定网格参照；模块不同尺寸时使用各自网格相位。
+- Windows `build test --rerun --no-daemon --console=plain` 通过；43 项会话测试失败／错误／跳过均为 0。回归覆盖三种中间锚点、卡片与计数器不同尺寸、窗口尺寸变化、拖动预览及无展开实例。画面结果仍待用户复验。
+- Issue 03 仍为 `ready-for-human`；当前网格修复需用户再次在客户端验证。自动化记录和操作步骤见[验收文档](../../../docs/verification/issue-03-sizing-anchors-window-adaptation.md)。

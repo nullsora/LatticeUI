@@ -26,6 +26,7 @@ internal class ManagementPanel(
 
     val isOpen: Boolean get() = open
     val hasPointerCapture: Boolean get() = capturedButton != null
+    val gridReferenceInstanceId: String? get() = if (open) settings?.selectedModule?.instanceId else null
 
     fun toggleOpen() {
         cancelInput() // Toolbar explicitly cancels input before changing surfaces.

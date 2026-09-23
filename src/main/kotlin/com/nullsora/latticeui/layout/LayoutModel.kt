@@ -54,6 +54,14 @@ data class GridOffset(
     val y: Int,
 )
 
+/** Grid-line origin and the separate screen-anchor marker used while editing. */
+data class EditGridGuide(
+    val originX: Double,
+    val originY: Double,
+    val anchorX: Double,
+    val anchorY: Double,
+)
+
 data class ModuleSize(
     val width: Int,
     val height: Int,
