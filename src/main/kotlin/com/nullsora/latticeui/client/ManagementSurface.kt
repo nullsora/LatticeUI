@@ -1,0 +1,100 @@
+package com.nullsora.latticeui.client
+
+import com.nullsora.latticeui.layout.ModuleView
+import com.nullsora.latticeui.layout.UiRect
+import kotlin.math.roundToInt
+import net.minecraft.client.gui.Font
+import net.minecraft.client.gui.GuiGraphics
+import net.minecraft.client.gui.components.Button
+import net.minecraft.client.gui.components.Tooltip
+import net.minecraft.network.chat.Component
+
+internal const val PANEL_GAP = 3
+internal const val PANEL_CONTROL_HEIGHT = 20
+internal const val PANEL_NOTICE_HEIGHT = 20
+
+/** Only the two panel views use this surface: clipped content, scrolling and native widget registration. */
+internal class ManagementSurface {
+    private var viewport = UiRect(0.0, 0.0, 0.0, 0.0)
+    private var contentHeight = 0
+    private var scroll = 0
+    private var addWidget: ((Button) -> Button)? = null
+    private val widgets = mutableListOf<Button>()
+
+    val left: Int get() = viewport.left.toInt()
+    val right: Int get() = viewport.right.toInt()
+    val width: Int get() = (right - left).coerceAtLeast(0)
+    val maxScroll: Int get() = (contentHeight - viewport.height.roundToInt()).coerceAtLeast(0)
+
+    fun clearWidgets() {
+        widgets.clear()
+        addWidget = null
+    }
+
+    fun prepare(bounds: UiRect) { viewport = bounds }
+
+    fun bind(height: Int, register: (Button) -> Button) {
+        contentHeight = height
+        scroll = scroll.coerceIn(0, maxScroll)
+        clearWidgets()
+        addWidget = register
+    }
+
+    fun resetScroll() { scroll = 0 }
+
+    fun y(relative: Int): Int = viewport.top.toInt() + relative - scroll
+
+    fun contains(x: Double, y: Double): Boolean = viewport.contains(x, y)
+
+    fun scrollBy(delta: Double): Boolean {
+        val step = if (delta > 0) -23 else 23
+        val next = (scroll + step).coerceIn(0, maxScroll)
+        if (next == scroll) return false
+        scroll = next
+        return true
+    }
+
+    fun button(
+        left: Int,
+        relativeTop: Int,
+        width: Int,
+        message: Component,
+        tooltip: Tooltip? = null,
+        onPress: () -> Unit,
+    ): Button {
+        val top = y(relativeTop)
+        val builder = Button.builder(message) { onPress() }.bounds(left, top, width.coerceAtLeast(1), PANEL_CONTROL_HEIGHT)
+        builder.tooltip(tooltip)
+        val register = checkNotNull(addWidget) { "ManagementSurface must be bound before adding widgets" }
+        val widget = register(builder.build())
+        // AbstractWidget checks visible in click, hover, and focus navigation. Scissor alone
+        // only affects rendering; a partially clipped button must not still activate by keyboard.
+        widget.visible = viewport.width > 0 && viewport.height > 0 &&
+            left >= viewport.left && top >= viewport.top &&
+            left + widget.width <= viewport.right && top + PANEL_CONTROL_HEIGHT <= viewport.bottom
+        widgets += widget
+        return widget
+    }
+
+    fun renderClipped(gui: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float, drawContent: () -> Unit) {
+        val region = viewport
+        if (region.width <= 0 || region.height <= 0) return
+        gui.enableScissor(region.left.toInt(), region.top.toInt(), region.right.toInt(), region.bottom.toInt())
+        try {
+            drawContent()
+            widgets.forEach { it.render(gui, mouseX, mouseY, partialTick) }
+        } finally {
+            gui.disableScissor()
+        }
+    }
+}
+
+internal interface ManagementContent {
+    val header: Component
+    val height: Int
+    val noticeTop: Int
+    val selectedModule: ModuleView? get() = null
+    fun prepare()
+    fun build()
+    fun render(gui: GuiGraphics, font: Font)
+}

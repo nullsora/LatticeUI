@@ -1,0 +1,163 @@
+package com.nullsora.latticeui.client
+
+import com.nullsora.latticeui.layout.LayoutMode
+import com.nullsora.latticeui.layout.LayoutSession
+import com.nullsora.latticeui.layout.ModuleView
+import net.minecraft.client.gui.Font
+import net.minecraft.client.gui.GuiGraphics
+import net.minecraft.client.gui.components.Tooltip
+import net.minecraft.network.chat.Component
+
+/** Module inventory, pagination, and edit-only hide/recover/remove actions. */
+internal class ManagementListContent(
+    private val session: LayoutSession,
+    private val surface: ManagementSurface,
+    private val showNotice: (Component?) -> Unit,
+    private val openSettings: (String) -> Unit,
+    private val requestRebuild: () -> Unit,
+) : ManagementContent {
+    private var page = 0
+    private var entries: List<ModuleView> = emptyList()
+    private var pageCount = 1
+    private lateinit var layout: Layout
+
+    override val header: Component get() = Component.translatable("screen.latticeui.manage.title")
+    override val height: Int get() = layout.height
+    override val noticeTop: Int get() = layout.noticeTop
+
+    fun resetPage() { page = 0 }
+
+    override fun prepare() {
+        val all = session.moduleViews
+        pageCount = ((all.size + PAGE_SIZE - 1) / PAGE_SIZE).coerceAtLeast(1)
+        page = page.coerceIn(0, pageCount - 1)
+        entries = all.drop(page * PAGE_SIZE).take(PAGE_SIZE)
+
+        val rows = if (session.moduleTypes.isNotEmpty() && surface.width < NARROW_ADD_WIDTH) session.moduleTypes.size else 1
+        val addHeight = if (session.moduleTypes.isEmpty()) 0 else rows * PANEL_CONTROL_HEIGHT + (rows - 1) * PANEL_GAP
+        val entryTop = addHeight + PANEL_GAP
+        val compact = surface.width < COMPACT_ACTION_WIDTH
+        val entryHeight = if (compact) COMPACT_ENTRY_HEIGHT else ENTRY_HEIGHT
+        val noticeTop = entryTop + entries.size * entryHeight + PANEL_GAP
+        val pageTop = noticeTop + PANEL_NOTICE_HEIGHT + PANEL_GAP
+        layout = Layout(rows, entryTop, entryHeight, compact, noticeTop, pageTop, pageTop + PANEL_CONTROL_HEIGHT)
+    }
+
+    override fun build() {
+        val types = session.moduleTypes
+        val columns = if (layout.addRows == 1) types.size.coerceAtLeast(1) else 1
+        val addWidth = ((surface.width - PANEL_GAP * (columns - 1)).coerceAtLeast(0) / columns).coerceAtLeast(1)
+        types.forEachIndexed { index, type ->
+            val col = index % columns
+            val left = if (col == columns - 1) surface.right - addWidth else surface.left + col * (addWidth + PANEL_GAP)
+            val button = surface.button(left, index / columns * (PANEL_CONTROL_HEIGHT + PANEL_GAP), addWidth,
+                Component.translatable(type.addTranslationKey)) {
+                val added = session.addModule(type) != null
+                showNotice(if (added) null else Component.translatable("screen.latticeui.manage.no_room_add"))
+                requestRebuild()
+            }
+            button.active = session.canAdd(type)
+        }
+        entries.forEachIndexed { index, module ->
+            addEntry(module, layout.entryTop + index * layout.entryHeight)
+        }
+        val pageWidth = minOf(PAGE_BUTTON_WIDTH, ((surface.width - PANEL_GAP).coerceAtLeast(1) / 2).coerceAtLeast(1))
+        surface.button(surface.left, layout.pageTop, pageWidth,
+            Component.translatable("screen.latticeui.manage.previous")) {
+            page = (page - 1).coerceAtLeast(0)
+            showNotice(null)
+            surface.resetScroll()
+            requestRebuild()
+        }.active = page > 0
+        surface.button(surface.right - pageWidth, layout.pageTop, pageWidth,
+            Component.translatable("screen.latticeui.manage.next")) {
+            page = (page + 1).coerceAtMost(pageCount - 1)
+            showNotice(null)
+            surface.resetScroll()
+            requestRebuild()
+        }.active = page + 1 < pageCount
+    }
+
+    private fun addEntry(module: ModuleView, relativeTop: Int) {
+        val editable = session.mode == LayoutMode.EDIT
+        val actionTop = relativeTop + LABEL_HEIGHT
+        val actionWidth = if (layout.compact) {
+            ((surface.width - PANEL_GAP).coerceAtLeast(0) / 2).coerceAtLeast(1)
+        } else {
+            ((surface.width - PANEL_GAP * 3).coerceAtLeast(0) / 4).coerceAtLeast(1)
+        }
+        surface.button(surface.left, actionTop, actionWidth,
+            Component.translatable(if (module.isVisible) "screen.latticeui.manage.hide" else "screen.latticeui.manage.restore")) {
+            val changed = if (module.isVisible) session.hideModule(module.instanceId) else session.restoreModule(module.instanceId)
+            showNotice(if (changed) null else Component.translatable("screen.latticeui.manage.no_room_recover"))
+            requestRebuild()
+        }.active = editable
+
+        val secondLeft = if (layout.compact) surface.right - actionWidth else surface.left + actionWidth + PANEL_GAP
+        surface.button(secondLeft, actionTop, actionWidth, Component.translatable("screen.latticeui.manage.recover"),
+            Tooltip.create(Component.translatable("screen.latticeui.manage.recover.tooltip"))) {
+            val changed = session.recoverModule(module.instanceId)
+            showNotice(if (changed) null else Component.translatable("screen.latticeui.manage.no_room_recover"))
+            requestRebuild()
+        }.active = editable
+
+        val settingsLeft = if (layout.compact) surface.left else secondLeft + actionWidth + PANEL_GAP
+        val settingsTop = if (layout.compact) actionTop + PANEL_CONTROL_HEIGHT + PANEL_GAP else actionTop
+        surface.button(settingsLeft, settingsTop, actionWidth, Component.translatable("screen.latticeui.manage.settings")) {
+            openSettings(module.instanceId)
+        }
+        val removeLeft = if (layout.compact) surface.right - actionWidth else settingsLeft + actionWidth + PANEL_GAP
+        surface.button(removeLeft, settingsTop, actionWidth, Component.translatable("screen.latticeui.manage.remove")) {
+            val changed = session.removeModule(module.instanceId)
+            showNotice(if (changed) null else Component.translatable("screen.latticeui.manage.change_rejected"))
+            requestRebuild()
+        }.active = editable
+    }
+
+    override fun render(gui: GuiGraphics, font: Font) {
+        entries.forEachIndexed { index, module ->
+            val rowTop = surface.y(layout.entryTop + index * layout.entryHeight)
+            val name = Component.translatable("screen.latticeui.manage.entry",
+                Component.translatable(module.type.titleTranslationKey), module.instanceNumber)
+            val status = ClientText.clipped(font, status(module), (surface.width * STATUS_WIDTH_PERCENT / 100).coerceAtLeast(0))
+            val statusWidth = font.width(status)
+            ClientText.draw(gui, font, name, surface.left, rowTop + 2,
+                surface.width - statusWidth - PANEL_GAP, TEXT_COLOR)
+            if (statusWidth > 0) gui.drawString(font, status, surface.right - statusWidth, rowTop + 2, STATUS_COLOR)
+        }
+        ClientText.centered(gui, font, Component.literal("${page + 1}/$pageCount"),
+            (surface.left + surface.right) / 2, surface.y(layout.pageTop) + 6,
+            surface.width - PAGE_BUTTON_WIDTH * 2 - PANEL_GAP * 2, STATUS_COLOR)
+    }
+
+    private fun status(module: ModuleView): Component = Component.translatable(when {
+        !module.isVisible -> "screen.latticeui.manage.status.hidden"
+        module.isTemporarilyCollapsed && module.isOffscreen -> "screen.latticeui.manage.status.collapsed_out_of_bounds"
+        module.isTemporarilyCollapsed -> "screen.latticeui.manage.status.collapsed_conflict"
+        module.isOffscreen -> "screen.latticeui.manage.status.out_of_bounds"
+        else -> "screen.latticeui.manage.status.visible"
+    })
+
+    private data class Layout(
+        val addRows: Int,
+        val entryTop: Int,
+        val entryHeight: Int,
+        val compact: Boolean,
+        val noticeTop: Int,
+        val pageTop: Int,
+        val height: Int,
+    )
+
+    private companion object {
+        const val PAGE_SIZE = 3
+        const val NARROW_ADD_WIDTH = 150
+        const val COMPACT_ACTION_WIDTH = 200
+        const val COMPACT_ENTRY_HEIGHT = 56
+        const val ENTRY_HEIGHT = 34
+        const val LABEL_HEIGHT = 13
+        const val PAGE_BUTTON_WIDTH = 46
+        const val STATUS_WIDTH_PERCENT = 45
+        val TEXT_COLOR = 0xFFFFFFFF.toInt()
+        val STATUS_COLOR = 0xFFB9C8DD.toInt()
+    }
+}

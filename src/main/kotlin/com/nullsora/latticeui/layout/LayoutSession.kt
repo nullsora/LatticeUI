@@ -1,204 +1,10 @@
 package com.nullsora.latticeui.layout
 
-import kotlin.math.ceil
-import kotlin.math.roundToInt
-
-/** One layout-grid unit, expressed in GUI logical pixels. */
-const val GRID_SIZE = 4.5
-
-enum class LayoutMode {
-    USE,
-    EDIT,
-}
-
-/** A GUI-space rectangle whose right and bottom edges are exclusive. */
-data class UiRect(
-    val left: Double,
-    val top: Double,
-    val width: Double,
-    val height: Double,
-) {
-    val right: Double
-        get() = left + width
-
-    val bottom: Double
-        get() = top + height
-
-    fun contains(x: Double, y: Double): Boolean = x >= left && x < right && y >= top && y < bottom
-
-    fun intersects(other: UiRect): Boolean =
-        left < other.right && right > other.left && top < other.bottom && bottom > other.top
-
-    fun translated(x: Double, y: Double): UiRect = copy(left = left + x, top = top + y)
-}
-
-/** A saved displacement from the screen-centre layout anchor, measured in layout-grid units. */
-data class GridOffset(
-    val x: Int,
-    val y: Int,
-)
-
 /**
- * Module definitions are deliberately separate from layout instances. A singleton definition may
- * have at most one instance, while ordinary definitions may be added more than once.
- */
-enum class ModuleType(
-    val stableId: String,
-    val titleTranslationKey: String,
-    val addTranslationKey: String,
-    val singleton: Boolean,
-    internal val width: Double,
-    internal val height: Double,
-) {
-    EXAMPLE_COUNTER(
-        stableId = "example_counter",
-        titleTranslationKey = "screen.latticeui.module.example_counter",
-        addTranslationKey = "screen.latticeui.manage.add_counter",
-        singleton = true,
-        width = 180.0,
-        height = 100.0,
-    ),
-    EXAMPLE_CARD(
-        stableId = "example_card",
-        titleTranslationKey = "screen.latticeui.module.example_card",
-        addTranslationKey = "screen.latticeui.manage.add_card",
-        singleton = false,
-        width = 108.0,
-        height = 56.0,
-    ),
-}
-
-/**
- * The layout-session view of an instance. Display bounds are generated once by the session and
- * are the rectangles consumers use for rendering, highlighting, and hit testing.
- */
-data class ModuleView(
-    val instanceId: String,
-    val instanceNumber: Int,
-    val type: ModuleType,
-    val gridOffset: GridOffset,
-    val isVisible: Boolean,
-    val isOffscreen: Boolean,
-    val displayBounds: UiRect?,
-    val isDragging: Boolean,
-    val isDragPreviewValid: Boolean,
-    val dragPreviewOffset: GridOffset?,
-    val actionBounds: UiRect?,
-    val counterCount: Int?,
-    val isActionPressed: Boolean,
-)
-
-/**
- * The P1 counter's local behavior. It has no knowledge of its layout instance or screen-space
- * coordinates.
- */
-private class ExampleCounterModule {
-    val actionBounds: UiRect = UiRect(left = 12.0, top = 64.0, width = 156.0, height = 20.0)
-
-    var count: Int = 0
-        private set
-
-    private var actionPressed = false
-
-    val isActionPressed: Boolean
-        get() = actionPressed
-
-    fun mouseClicked(localX: Double, localY: Double, button: Int): Boolean {
-        if (button != PRIMARY_BUTTON || !actionBounds.contains(localX, localY)) {
-            return false
-        }
-
-        actionPressed = true
-        return true
-    }
-
-    fun mouseReleased(localX: Double, localY: Double, button: Int): Boolean {
-        if (button != PRIMARY_BUTTON || !actionPressed) {
-            return false
-        }
-
-        actionPressed = false
-        if (!actionBounds.contains(localX, localY)) {
-            return false
-        }
-
-        count += 1
-        return true
-    }
-
-    fun cancelInput() {
-        actionPressed = false
-    }
-
-    private companion object {
-        const val PRIMARY_BUTTON = 0
-    }
-}
-
-/**
- * Owns layout-module instances, resolves their display rectangles, and routes input. Positions
- * are retained as integer grid offsets from the centre anchor; this slice intentionally rejects
- * drag destinations that would put a complete ordinary module outside the viewport.
+ * Owns module instances, editing operations, resolved display state, and input capture. Geometry
+ * is calculated by [LayoutGeometry] so the session can retain one cached committed resolution.
  */
 class LayoutSession {
-    private sealed class ModuleInstance(
-        val instanceId: String,
-        val instanceNumber: Int,
-        val type: ModuleType,
-        var gridOffset: GridOffset,
-        var hidden: Boolean = false,
-    ) {
-        open fun mouseClicked(localX: Double, localY: Double, button: Int): Boolean = false
-
-        open fun mouseReleased(localX: Double, localY: Double, button: Int): Boolean = false
-
-        open fun cancelInput() = Unit
-
-        open fun actionBounds(): UiRect? = null
-
-        open fun counterCount(): Int? = null
-
-        open fun isActionPressed(): Boolean = false
-    }
-
-    private class CounterInstance(
-        instanceId: String,
-        instanceNumber: Int,
-        gridOffset: GridOffset,
-    ) : ModuleInstance(instanceId, instanceNumber, ModuleType.EXAMPLE_COUNTER, gridOffset) {
-        val counter = ExampleCounterModule()
-
-        override fun mouseClicked(localX: Double, localY: Double, button: Int): Boolean =
-            counter.mouseClicked(localX, localY, button)
-
-        override fun mouseReleased(localX: Double, localY: Double, button: Int): Boolean =
-            counter.mouseReleased(localX, localY, button)
-
-        override fun cancelInput() {
-            counter.cancelInput()
-        }
-
-        override fun actionBounds(): UiRect = counter.actionBounds
-
-        override fun counterCount(): Int = counter.count
-
-        override fun isActionPressed(): Boolean = counter.isActionPressed
-    }
-
-    private class CardInstance(
-        instanceId: String,
-        instanceNumber: Int,
-        gridOffset: GridOffset,
-    ) : ModuleInstance(instanceId, instanceNumber, ModuleType.EXAMPLE_CARD, gridOffset)
-
-    private data class ResolvedModule(
-        val instance: ModuleInstance,
-        val bounds: UiRect,
-        val isDragging: Boolean,
-        val isDragPreviewValid: Boolean,
-        val dragPreviewOffset: GridOffset?,
-    )
-
     private sealed class InputCapture(
         open val instance: ModuleInstance,
         open val button: Int,
@@ -225,7 +31,9 @@ class LayoutSession {
     private var nextInstanceNumber = 1
     private var inputCapture: InputCapture? = null
     private var consumedEditButton: Int? = null
-    private var resolvedModules: List<ResolvedModule> = emptyList()
+    private val layoutCache = LayoutResolutionCache()
+    private var placementEvaluationCount = 0L
+    private var placementEvaluationNanos = 0L
 
     var mode: LayoutMode = LayoutMode.USE
         private set
@@ -238,13 +46,13 @@ class LayoutSession {
     val moduleTypes: List<ModuleType>
         get() = ModuleType.entries
 
-    /** All instances, including hidden and offscreen ones, for module management. */
+    /** All instances, including hidden and temporarily collapsed ones, for module management. */
     val moduleViews: List<ModuleView>
-        get() = moduleInstances.map(::toView)
+        get() = layoutCache.moduleViews(moduleInstances)
 
-    /** Visible instances in their rendering order. */
+    /** Expanded instances in their stable rendering order. */
     val visibleModuleViews: List<ModuleView>
-        get() = resolvedModules.map { resolved -> toView(resolved.instance) }
+        get() = layoutCache.visibleModuleViews()
 
     val hasInputCapture: Boolean
         get() = inputCapture != null
@@ -253,53 +61,128 @@ class LayoutSession {
     val hasInputConsumption: Boolean
         get() = inputCapture != null || consumedEditButton != null
 
+    val layoutMetrics: LayoutMetrics
+        get() = layoutCache.metrics.copy(
+            placementEvaluationCount = placementEvaluationCount,
+            placementEvaluationNanos = placementEvaluationNanos,
+        )
+
     fun resize(width: Int, height: Int) {
         require(width >= 0) { "width must not be negative" }
         require(height >= 0) { "height must not be negative" }
 
-        cancelInput()
+        val hadDragPreview = clearInput()
+        if (viewportWidth == width && viewportHeight == height && !hadDragPreview) {
+            return
+        }
+
         viewportWidth = width
         viewportHeight = height
         recalculateLayout()
     }
 
     fun setMode(mode: LayoutMode) {
-        cancelInput()
+        val hadDragPreview = clearInput()
         this.mode = mode
+        recalculateWhenPreviewCleared(hadDragPreview)
     }
 
     fun toggleMode() {
         setMode(if (mode == LayoutMode.USE) LayoutMode.EDIT else LayoutMode.USE)
     }
 
-    /** Adds a new visible instance at the first valid grid location, if the type permits it. */
+    /** Adds a new instance at the first stable grid location, if the type permits it. */
     fun addModule(type: ModuleType): ModuleView? {
         if (mode != LayoutMode.EDIT) {
             return null
         }
 
-        cancelInput()
+        val hadDragPreview = clearInput()
         if (type.singleton && moduleInstances.any { it.type == type }) {
+            recalculateWhenPreviewCleared(hadDragPreview)
             return null
         }
 
-        val placement = findAvailablePlacement(createPreviewInstance(type)) ?: return null
+        val preview = createModulePreview(type)
+        val placement = evaluatePlacement {
+            findAvailablePlacement(preview, preview.toLayoutParticipant(), isNew = true)
+        } ?: run {
+            recalculateWhenPreviewCleared(hadDragPreview)
+            return null
+        }
         val instance = createInstance(type, placement)
         moduleInstances += instance
         recalculateLayout()
-        return toView(instance)
+        return layoutCache.viewFor(instance)
     }
 
     fun canAdd(type: ModuleType): Boolean {
+        if (mode != LayoutMode.EDIT || (type.singleton && moduleInstances.any { it.type == type })) {
+            return false
+        }
+
+        val preview = createModulePreview(type)
+        return evaluatePlacement { findAvailablePlacement(preview, preview.toLayoutParticipant(), isNew = true) } != null
+    }
+
+    fun resizeModule(instanceId: String, width: Int, height: Int): Boolean {
         if (mode != LayoutMode.EDIT) {
             return false
         }
 
-        if (type.singleton && moduleInstances.any { it.type == type }) {
+        val hadDragPreview = clearInput()
+        val instance = instanceById(instanceId) ?: return failedMutation(hadDragPreview)
+        val size = ModuleSize(width, height)
+        val proposed = instance.toLayoutParticipant().copy(size = size)
+        if (instance.size == size || !instance.type.supports(size) ||
+            (!instance.hidden && !evaluatePlacement { canResize(instance, proposed) })
+        ) {
+            return failedMutation(hadDragPreview)
+        }
+
+        instance.size = size
+        recalculateLayout()
+        return true
+    }
+
+    fun setAnchor(instanceId: String, anchor: LayoutAnchor): Boolean {
+        if (mode != LayoutMode.EDIT) {
             return false
         }
 
-        return findAvailablePlacement(createPreviewInstance(type)) != null
+        val hadDragPreview = clearInput()
+        val instance = instanceById(instanceId) ?: return failedMutation(hadDragPreview)
+        if (instance.anchor == anchor) {
+            return failedMutation(hadDragPreview)
+        }
+
+        val previousBounds = layoutCache.boundsFor(instance, instance.gridOffset)
+        val proposed = instance.toLayoutParticipant().copy(
+            gridOffset = LayoutGeometry.gridOffsetForTopLeft(
+                viewportWidth,
+                viewportHeight,
+                previousBounds.left,
+                previousBounds.top,
+                instance.size,
+                anchor,
+            ),
+            anchor = anchor,
+        )
+        if (!instance.hidden) {
+            val accepted = evaluatePlacement {
+                val resolution = LayoutGeometry.resolve(viewportWidth, viewportHeight, participantsWith(instance, proposed))
+                LayoutGeometry.preservesAccepted(layoutCache.committedResolution, resolution, instance.instanceId) &&
+                    (!layoutCache.committedResolution.isAccepted(instance.instanceId) || resolution.isAccepted(instance.instanceId))
+            }
+            if (!accepted) {
+                return failedMutation(hadDragPreview)
+            }
+        }
+
+        instance.gridOffset = proposed.gridOffset
+        instance.anchor = anchor
+        recalculateLayout()
+        return true
     }
 
     /** Hiding changes presentation only; the instance and its module-local state remain intact. */
@@ -308,10 +191,10 @@ class LayoutSession {
             return false
         }
 
-        cancelInput()
-        val instance = moduleInstances.firstOrNull { it.instanceId == instanceId } ?: return false
+        val hadDragPreview = clearInput()
+        val instance = instanceById(instanceId) ?: return failedMutation(hadDragPreview)
         if (instance.hidden) {
-            return false
+            return failedMutation(hadDragPreview)
         }
 
         instance.hidden = true
@@ -319,41 +202,46 @@ class LayoutSession {
         return true
     }
 
-    /**
-     * Restores a hidden instance instead of creating another one. If a resize made its saved
-     * position unavailable, the explicit restore action finds a valid on-screen grid location.
-     */
+    /** Restores a hidden instance at its saved location or the first stable replacement location. */
     fun restoreModule(instanceId: String): Boolean {
         if (mode != LayoutMode.EDIT) {
             return false
         }
 
-        cancelInput()
-        val instance = moduleInstances.firstOrNull { it.instanceId == instanceId } ?: return false
+        val hadDragPreview = clearInput()
+        val instance = instanceById(instanceId) ?: return failedMutation(hadDragPreview)
         if (!instance.hidden) {
-            return false
+            return failedMutation(hadDragPreview)
         }
 
-        val placement = validOrAvailablePlacement(instance) ?: return false
+        val restoredState = instance.toLayoutParticipant().copy(hidden = false)
+        val placement = evaluatePlacement { validOrAvailablePlacement(instance, restoredState) }
+            ?: return failedMutation(hadDragPreview)
         instance.gridOffset = placement
         instance.hidden = false
         recalculateLayout()
         return true
     }
 
-    /** Brings a visible offscreen instance, or a hidden instance, back to a valid grid location. */
+    /** Brings a hidden or temporarily collapsed instance to a stable on-screen grid location. */
     fun recoverModule(instanceId: String): Boolean {
         if (mode != LayoutMode.EDIT) {
             return false
         }
 
-        cancelInput()
-        val instance = moduleInstances.firstOrNull { it.instanceId == instanceId } ?: return false
-
-        val placement = validOrAvailablePlacement(instance) ?: return false
+        val hadDragPreview = clearInput()
+        val instance = instanceById(instanceId) ?: return failedMutation(hadDragPreview)
+        val recoveredState = instance.toLayoutParticipant().copy(hidden = false)
+        val placement = evaluatePlacement { validOrAvailablePlacement(instance, recoveredState) }
+            ?: return failedMutation(hadDragPreview)
+        val changed = instance.gridOffset != placement || instance.hidden
         instance.gridOffset = placement
         instance.hidden = false
-        recalculateLayout()
+        if (changed) {
+            recalculateLayout()
+        } else {
+            recalculateWhenPreviewCleared(hadDragPreview)
+        }
         return true
     }
 
@@ -362,9 +250,8 @@ class LayoutSession {
             return false
         }
 
-        cancelInput()
-        val instance = moduleInstances.firstOrNull { it.instanceId == instanceId } ?: return false
-
+        val hadDragPreview = clearInput()
+        val instance = instanceById(instanceId) ?: return failedMutation(hadDragPreview)
         moduleInstances.remove(instance)
         recalculateLayout()
         return true
@@ -376,7 +263,7 @@ class LayoutSession {
             return false
         }
 
-        cancelInput()
+        clearInput()
         installDefaultModules()
         recalculateLayout()
         return true
@@ -412,7 +299,6 @@ class LayoutSession {
         }
 
         inputCapture = InputCapture.Use(target.instance, button)
-        recalculateLayout()
         return true
     }
 
@@ -422,8 +308,10 @@ class LayoutSession {
         }
 
         val capture = inputCapture ?: return false
-        if (capture is InputCapture.Edit && capture.button == button && button == PRIMARY_BUTTON) {
+        if (capture is InputCapture.Edit && capture.button == button && button == PRIMARY_BUTTON &&
             updateDragPreview(capture, screenX, screenY)
+        ) {
+            recalculateLayout()
         }
         return true
     }
@@ -444,8 +332,8 @@ class LayoutSession {
         when (capture) {
             is InputCapture.Use -> {
                 inputCapture = null
-                val bounds = resolvedModules.firstOrNull { it.instance === capture.instance }?.bounds
-                    ?: boundsFor(capture.instance, capture.instance.gridOffset)
+                val bounds = layoutCache.resolvedBoundsFor(capture.instance)
+                    ?: layoutCache.boundsFor(capture.instance, capture.instance.gridOffset)
                 capture.instance.mouseReleased(screenX - bounds.left, screenY - bounds.top, button)
             }
 
@@ -455,149 +343,157 @@ class LayoutSession {
                     capture.instance.gridOffset = capture.lastValidOffset
                 }
                 inputCapture = null
+                recalculateLayout()
             }
         }
-
-        recalculateLayout()
         return true
     }
 
     /** Cancels module-local presses and any session-wide capture without changing saved layout. */
     fun cancelInput() {
-        inputCapture = null
-        consumedEditButton = null
-        moduleInstances.forEach(ModuleInstance::cancelInput)
-        recalculateLayout()
+        if (clearInput()) {
+            recalculateLayout()
+        }
     }
 
     fun close() {
         cancelInput()
     }
 
-    /** Lets a native host consume clicks over a module even when no module-local action handled it. */
+    /** Lets a native host consume clicks over an expanded module without invoking local actions. */
     fun hasVisibleModuleAt(screenX: Double, screenY: Double): Boolean = hitModule(screenX, screenY) != null
 
-    private fun updateDragPreview(capture: InputCapture.Edit, screenX: Double, screenY: Double) {
-        val targetOffset = gridOffsetForPointer(capture, screenX, screenY)
+    private fun clearInput(): Boolean {
+        val hadDragPreview = inputCapture is InputCapture.Edit
+        inputCapture = null
+        consumedEditButton = null
+        moduleInstances.forEach(ModuleInstance::cancelInput)
+        return hadDragPreview
+    }
+
+    private fun failedMutation(hadDragPreview: Boolean): Boolean {
+        recalculateWhenPreviewCleared(hadDragPreview)
+        return false
+    }
+
+    private fun recalculateWhenPreviewCleared(hadDragPreview: Boolean) {
+        if (hadDragPreview) {
+            recalculateLayout()
+        }
+    }
+
+    private fun updateDragPreview(capture: InputCapture.Edit, screenX: Double, screenY: Double): Boolean {
+        val targetOffset = LayoutGeometry.gridOffsetForTopLeft(
+            viewportWidth,
+            viewportHeight,
+            screenX - capture.grabOffsetX,
+            screenY - capture.grabOffsetY,
+            capture.instance.size,
+            capture.instance.anchor,
+        )
+        if (targetOffset == capture.previewOffset) {
+            return false
+        }
+        val isPreviewValid = evaluatePlacement {
+            isStablePlacement(capture.instance, capture.instance.toLayoutParticipant().copy(gridOffset = targetOffset))
+        }
+
         capture.previewOffset = targetOffset
-        capture.isPreviewValid = isValidPlacement(capture.instance, targetOffset)
-        if (capture.isPreviewValid) {
+        capture.isPreviewValid = isPreviewValid
+        if (isPreviewValid) {
             capture.lastValidOffset = targetOffset
         }
-        recalculateLayout()
+        return true
     }
 
-    private fun gridOffsetForPointer(capture: InputCapture.Edit, screenX: Double, screenY: Double): GridOffset {
-        val moduleCenterX = screenX - capture.grabOffsetX + capture.instance.type.width / 2.0
-        val moduleCenterY = screenY - capture.grabOffsetY + capture.instance.type.height / 2.0
-        return GridOffset(
-            x = ((moduleCenterX - viewportWidth / 2.0) / GRID_SIZE).roundToInt(),
-            y = ((moduleCenterY - viewportHeight / 2.0) / GRID_SIZE).roundToInt(),
-        )
+    private fun validOrAvailablePlacement(
+        instance: ModuleInstance,
+        target: LayoutParticipant,
+    ): GridOffset? =
+        target.gridOffset.takeIf { isStablePlacement(instance, target) }
+            ?: findAvailablePlacement(instance, target)
+
+    private fun canResize(instance: ModuleInstance, proposed: LayoutParticipant): Boolean = when {
+        layoutCache.committedResolution.isAccepted(instance.instanceId) -> isStablePlacement(instance, proposed)
+        else -> {
+            // A collapsed module may still be outside the viewport after this step. Only
+            // already expanded modules need protection until it can fit again.
+            val resolution = LayoutGeometry.resolve(viewportWidth, viewportHeight, participantsWith(instance, proposed))
+            LayoutGeometry.preservesAccepted(layoutCache.committedResolution, resolution)
+        }
     }
 
-    private fun validOrAvailablePlacement(instance: ModuleInstance): GridOffset? =
-        instance.gridOffset.takeIf { isValidPlacement(instance, it) } ?: findAvailablePlacement(instance)
+    private inline fun <T> evaluatePlacement(block: () -> T): T {
+        val startedAt = System.nanoTime()
+        try {
+            return block()
+        } finally {
+            placementEvaluationNanos += System.nanoTime() - startedAt
+            placementEvaluationCount += 1
+        }
+    }
 
-    private fun findAvailablePlacement(instance: ModuleInstance): GridOffset? {
-        val maximumRadius = maxOf(
-            ceil(viewportWidth / GRID_SIZE).toInt(),
-            ceil(viewportHeight / GRID_SIZE).toInt(),
-        ) + 2
-
-        for (radius in 0..maximumRadius) {
-            for (candidate in candidatesAtRadius(radius)) {
-                if (isValidPlacement(instance, candidate)) {
-                    return candidate
-                }
+    private fun findAvailablePlacement(
+        instance: ModuleInstance,
+        target: LayoutParticipant,
+        isNew: Boolean = false,
+    ): GridOffset? {
+        for (candidate in LayoutGeometry.candidateOffsets(viewportWidth, viewportHeight)) {
+            val candidateState = target.copy(gridOffset = candidate)
+            if (isStablePlacement(instance, candidateState, isNew)) {
+                return candidate
             }
         }
         return null
     }
 
-    private fun candidatesAtRadius(radius: Int): List<GridOffset> {
-        if (radius == 0) {
-            return listOf(GridOffset(0, 0))
+    /**
+     * Validates a direct candidate against current expanded blockers, then confirms the complete
+     * stable resolution would retain every currently expanded module and accept the target.
+     */
+    private fun isStablePlacement(
+        instance: ModuleInstance,
+        target: LayoutParticipant,
+        isNew: Boolean = false,
+    ): Boolean {
+        val blockers = layoutCache.committedResolution.accepted.filter { it.instanceId != instance.instanceId }
+        val participants = if (isNew) {
+            participantsWithAdded(target)
+        } else {
+            participantsWith(instance, target)
         }
-
-        val candidates = linkedSetOf(
-            GridOffset(0, -radius),
-            GridOffset(radius, 0),
-            GridOffset(0, radius),
-            GridOffset(-radius, 0),
+        return LayoutGeometry.isStablePlacement(
+            viewportWidth,
+            viewportHeight,
+            target,
+            blockers,
+            layoutCache.committedResolution,
+            participants,
+            requireCandidateAccepted = !target.hidden,
         )
-        for (coordinate in -radius..radius) {
-            candidates += GridOffset(coordinate, -radius)
-            candidates += GridOffset(coordinate, radius)
-            candidates += GridOffset(-radius, coordinate)
-            candidates += GridOffset(radius, coordinate)
-        }
-        return candidates.toList()
-    }
-
-    private fun isValidPlacement(instance: ModuleInstance, gridOffset: GridOffset): Boolean {
-        val candidateBounds = boundsFor(instance, gridOffset)
-        if (!isFullyInViewport(candidateBounds)) {
-            return false
-        }
-
-        return moduleInstances.none { other ->
-            other !== instance && !other.hidden && candidateBounds.intersects(boundsFor(other, other.gridOffset))
-        }
     }
 
     private fun hitModule(screenX: Double, screenY: Double): ResolvedModule? =
-        resolvedModules.asReversed().firstOrNull { it.bounds.contains(screenX, screenY) }
+        layoutCache.hit(screenX, screenY)
 
     private fun recalculateLayout() {
-        val dragging = inputCapture as? InputCapture.Edit
-        resolvedModules = moduleInstances.asSequence()
-            .filterNot { it.hidden }
-            .map { instance ->
-                val preview = dragging?.takeIf { it.instance === instance }
-                val gridOffset = preview?.previewOffset ?: instance.gridOffset
-                ResolvedModule(
-                    instance = instance,
-                    bounds = boundsFor(instance, gridOffset),
-                    isDragging = preview != null,
-                    isDragPreviewValid = preview?.isPreviewValid ?: true,
-                    dragPreviewOffset = preview?.previewOffset,
-                )
-            }
-            .toList()
+        layoutCache.recalculate(viewportWidth, viewportHeight, moduleInstances, currentDragPreview())
     }
 
-    private fun toView(instance: ModuleInstance): ModuleView {
-        val resolved = resolvedModules.firstOrNull { it.instance === instance }
-        val bounds = resolved?.bounds
-        return ModuleView(
-            instanceId = instance.instanceId,
-            instanceNumber = instance.instanceNumber,
-            type = instance.type,
-            gridOffset = instance.gridOffset,
-            isVisible = !instance.hidden,
-            isOffscreen = !isFullyInViewport(bounds ?: boundsFor(instance, instance.gridOffset)),
-            displayBounds = bounds,
-            isDragging = resolved?.isDragging ?: false,
-            isDragPreviewValid = resolved?.isDragPreviewValid ?: true,
-            dragPreviewOffset = resolved?.dragPreviewOffset,
-            actionBounds = instance.actionBounds()?.let { localBounds ->
-                bounds?.let { displayBounds -> localBounds.translated(displayBounds.left, displayBounds.top) }
-            },
-            counterCount = instance.counterCount(),
-            isActionPressed = instance.isActionPressed(),
-        )
+    private fun currentDragPreview(): DragPreview? = (inputCapture as? InputCapture.Edit)?.let { capture ->
+        DragPreview(capture.instance, capture.previewOffset, capture.isPreviewValid)
     }
 
-    private fun boundsFor(instance: ModuleInstance, gridOffset: GridOffset): UiRect = UiRect(
-        left = viewportWidth / 2.0 + gridOffset.x * GRID_SIZE - instance.type.width / 2.0,
-        top = viewportHeight / 2.0 + gridOffset.y * GRID_SIZE - instance.type.height / 2.0,
-        width = instance.type.width,
-        height = instance.type.height,
-    )
+    private fun participants(): List<LayoutParticipant> = moduleInstances.map { it.toLayoutParticipant() }
 
-    private fun isFullyInViewport(bounds: UiRect): Boolean =
-        bounds.left >= 0.0 && bounds.top >= 0.0 && bounds.right <= viewportWidth && bounds.bottom <= viewportHeight
+    private fun participantsWith(instance: ModuleInstance, state: LayoutParticipant): List<LayoutParticipant> =
+        moduleInstances.map { current -> if (current === instance) state else current.toLayoutParticipant() }
+
+    private fun participantsWithAdded(state: LayoutParticipant): List<LayoutParticipant> =
+        participants() + state
+
+    private fun instanceById(instanceId: String): ModuleInstance? =
+        moduleInstances.firstOrNull { it.instanceId == instanceId }
 
     private fun installDefaultModules() {
         moduleInstances.clear()
@@ -607,16 +503,7 @@ class LayoutSession {
 
     private fun createInstance(type: ModuleType, gridOffset: GridOffset): ModuleInstance {
         val instanceNumber = nextInstanceNumber++
-        val instanceId = "${type.stableId}-$instanceNumber"
-        return when (type) {
-            ModuleType.EXAMPLE_COUNTER -> CounterInstance(instanceId, instanceNumber, gridOffset)
-            ModuleType.EXAMPLE_CARD -> CardInstance(instanceId, instanceNumber, gridOffset)
-        }
-    }
-
-    private fun createPreviewInstance(type: ModuleType): ModuleInstance = when (type) {
-        ModuleType.EXAMPLE_COUNTER -> CounterInstance("preview", 0, GridOffset(0, 0))
-        ModuleType.EXAMPLE_CARD -> CardInstance("preview", 0, GridOffset(0, 0))
+        return createModuleInstance(type, "${type.stableId}-$instanceNumber", instanceNumber, gridOffset)
     }
 
     private companion object {
