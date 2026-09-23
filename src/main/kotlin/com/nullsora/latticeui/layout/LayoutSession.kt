@@ -58,13 +58,20 @@ class LayoutSession {
     /** Describes the edit grid for the dragged, selected, last edited, or first expanded module. */
     fun editGridGuide(preferredInstanceId: String? = null): EditGridGuide {
         val reference = layoutCache.editGridReference(preferredInstanceId, lastEditedInstanceId)
-        val anchor = reference?.anchor ?: LayoutAnchor.CENTER
+        val anchor = reference?.instance?.anchor ?: LayoutAnchor.CENTER
         val anchorX = viewportWidth * anchor.horizontalFactor
         val anchorY = viewportHeight * anchor.verticalFactor
-        val origin = reference?.let {
-            LayoutGeometry.bounds(viewportWidth, viewportHeight, GridOffset(0, 0), it.size, anchor)
+        if (reference == null) {
+            return EditGridGuide(anchorX, anchorY, anchorX, anchorY)
         }
-        return EditGridGuide(origin?.left ?: anchorX, origin?.top ?: anchorY, anchorX, anchorY)
+        // Reuse the resolved (or drag-preview) bounds; subtract the matching integer grid offset.
+        val offset = reference.dragPreviewOffset ?: reference.instance.gridOffset
+        return EditGridGuide(
+            reference.bounds.left - offset.x * GRID_SIZE,
+            reference.bounds.top - offset.y * GRID_SIZE,
+            anchorX,
+            anchorY,
+        )
     }
 
     val hasInputCapture: Boolean

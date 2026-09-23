@@ -25,6 +25,15 @@ class LayoutSessionTest {
             assertEquals(bounds.left, guide.originX + module.gridOffset.x * GRID_SIZE)
             assertEquals(bounds.top, guide.originY + module.gridOffset.y * GRID_SIZE)
             assertEquals(300.0, guide.anchorY)
+
+            assertTrue(session.mouseClicked(bounds.left + 1.0, bounds.top + 1.0, 0))
+            assertTrue(session.mouseReleased(bounds.left + 1.0, bounds.top + 10.0, 0))
+            val placed = counter(session)
+            assertEquals(module.gridOffset.y + 1, placed.gridOffset.y)
+            assertEquals(
+                placed.displayBounds!!.top,
+                session.editGridGuide().originY + placed.gridOffset.y * GRID_SIZE,
+            )
         }
     }
 

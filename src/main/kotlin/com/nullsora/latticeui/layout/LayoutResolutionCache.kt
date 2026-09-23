@@ -66,11 +66,11 @@ internal class LayoutResolutionCache {
 
     fun visibleModuleViews(): List<ModuleView> = resolvedModules.map { toView(it.instance) }
 
-    fun editGridReference(preferredInstanceId: String?, lastEditedInstanceId: String?): ModuleInstance? =
-        resolvedModules.firstOrNull { it.isDragging }?.instance
-            ?: resolvedModules.firstOrNull { it.instance.instanceId == preferredInstanceId }?.instance
-            ?: resolvedModules.firstOrNull { it.instance.instanceId == lastEditedInstanceId }?.instance
-            ?: resolvedModules.firstOrNull()?.instance
+    fun editGridReference(preferredInstanceId: String?, lastEditedInstanceId: String?): ResolvedModule? =
+        resolvedModules.firstOrNull { it.isDragging }
+            ?: resolvedModules.firstOrNull { it.instance.instanceId == preferredInstanceId }
+            ?: resolvedModules.firstOrNull { it.instance.instanceId == lastEditedInstanceId }
+            ?: resolvedModules.firstOrNull()
 
     fun hit(screenX: Double, screenY: Double): ResolvedModule? =
         resolvedModules.asReversed().firstOrNull { it.bounds.contains(screenX, screenY) }
