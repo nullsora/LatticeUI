@@ -1,7 +1,7 @@
 package com.nullsora.latticeui.layout
 
 /** One layout-grid unit, expressed in GUI logical pixels. */
-const val GRID_SIZE = 4.5
+const val GRID_SIZE = 9.0
 
 enum class LayoutMode {
     USE,

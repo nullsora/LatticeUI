@@ -169,7 +169,7 @@ internal class ManagementPanel(
         const val HEADER_HEIGHT = 20
         const val BOTTOM_INSET = 3
         const val HINT_WIDTH = 36
-        val BACKGROUND = 0xF0141B2A.toInt()
+        val BACKGROUND = 0xFF141B2A.toInt()
         val OUTLINE = 0xFFB4C7E8.toInt()
         val TEXT_COLOR = 0xFFFFFFFF.toInt()
         val STATUS_COLOR = 0xFFB9C8DD.toInt()

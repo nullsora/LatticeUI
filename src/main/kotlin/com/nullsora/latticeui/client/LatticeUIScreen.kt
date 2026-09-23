@@ -50,9 +50,18 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
             mouseY = moduleMouseY,
             isPointerOverOverlay = ::isPointerOverOverlay,
         )
-        managementPanel.render(guiGraphics, font, mouseX, mouseY, partialTick)
-        toolbarWidgets.forEach { widget -> widget.render(guiGraphics, mouseX, mouseY, partialTick) }
-        renderPerformanceIndicator(guiGraphics)
+        val pose = guiGraphics.pose()
+        pose.pushPose()
+        try {
+            // Font glyphs sit slightly above their module's fills in the depth buffer. Draw the
+            // whole overlay on a higher plane so its panel covers those glyphs as well.
+            pose.translate(0.0f, 0.0f, OVERLAY_DEPTH)
+            managementPanel.render(guiGraphics, font, mouseX, mouseY, partialTick)
+            toolbarWidgets.forEach { widget -> widget.render(guiGraphics, mouseX, mouseY, partialTick) }
+            renderPerformanceIndicator(guiGraphics)
+        } finally {
+            pose.popPose()
+        }
 
         if (drawStartedAt != 0L) {
             performanceMeasurement.recordFrame(
@@ -372,6 +381,7 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
         val PREFERRED_CONTROL_WIDTHS = intArrayOf(96, 76, 58, 54)
         const val INDICATOR_MARGIN = 4
         const val PERFORMANCE_INDICATOR_WIDTH = 18
+        const val OVERLAY_DEPTH = 100.0f
         const val FONT_LINE_HEIGHT = 9
         val PERFORMANCE_INDICATOR_BACKGROUND = 0xD0802424.toInt()
         val PERFORMANCE_INDICATOR_TEXT = 0xFFFFFFFF.toInt()

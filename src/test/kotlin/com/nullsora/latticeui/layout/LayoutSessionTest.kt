@@ -10,6 +10,30 @@ import kotlin.math.abs
 
 class LayoutSessionTest {
     @Test
+    fun `dragging one half-slot snaps to a nine logical pixel grid and keeps hit bounds aligned`() {
+        val session = resizedSession(800, 600)
+        session.setMode(LayoutMode.EDIT)
+        val initial = counter(session)
+        val left = requireNotNull(initial.displayBounds).left
+        val top = initial.displayBounds.top
+
+        assertTrue(session.mouseClicked(left + 10.0, top + 10.0, 0))
+        assertTrue(session.mouseReleased(left + 15.0, top + 10.0, 0))
+
+        val moved = counter(session)
+        assertEquals(GridOffset(1, 0), moved.gridOffset)
+        assertEquals(UiRect(left + 9.0, top, 180.0, 100.0), moved.displayBounds)
+        assertEquals(UiRect(left + 21.0, top + 64.0, 156.0, 20.0), moved.actionBounds)
+
+        session.setMode(LayoutMode.USE)
+        val action = requireNotNull(counter(session).actionBounds)
+        assertFalse(session.mouseClicked(action.left - 0.25, action.top + 0.25, 0))
+        assertTrue(session.mouseClicked(action.left + 0.25, action.top + 0.25, 0))
+        assertTrue(session.mouseReleased(action.left + 0.25, action.top + 0.25, 0))
+        assertEquals(1, counter(session).counterCount)
+    }
+
+    @Test
     fun `window and GUI viewport changes move fractional action hits without changing saved layout`() {
         val session = resizedSession(801, 601)
         val saved = layoutState(session)
@@ -228,8 +252,8 @@ class LayoutSessionTest {
         assertTrue(rebasedSession.setAnchor(counter(rebasedSession).instanceId, LayoutAnchor.TOP_LEFT))
         val rebased = counter(rebasedSession)
         assertEquals(LayoutAnchor.TOP_LEFT, rebased.anchor)
-        assertEquals(GridOffset(69, 56), rebased.gridOffset)
-        assertEquals(UiRect(310.5, 252.0, 180.0, 100.0), rebased.displayBounds)
+        assertEquals(GridOffset(34, 28), rebased.gridOffset)
+        assertEquals(UiRect(306.0, 252.0, 180.0, 100.0), rebased.displayBounds)
         assertTrue(abs(beforeAnchorChange.left - rebased.displayBounds!!.left) <= GRID_SIZE / 2.0)
         assertTrue(abs(beforeAnchorChange.top - rebased.displayBounds.top) <= GRID_SIZE / 2.0)
 
@@ -261,7 +285,7 @@ class LayoutSessionTest {
 
     @Test
     fun `expanded anchor change rejects fractional snap beyond viewport and keeps saved settings`() {
-        val odd = resizedSession(401, 301)
+        val odd = resizedSession(407, 301)
         odd.setMode(LayoutMode.EDIT)
         val oddCounter = counter(odd)
         assertTrue(odd.setAnchor(oddCounter.instanceId, LayoutAnchor.TOP_LEFT))
@@ -273,13 +297,13 @@ class LayoutSessionTest {
         assertEquals(oddAtEdge.anchor, counter(odd).anchor)
         assertFalse(counter(odd).isTemporarilyCollapsed)
 
-        val wide = resizedSession(800, 600)
+        val wide = resizedSession(802, 600)
         wide.setMode(LayoutMode.EDIT)
         val wideCounter = counter(wide)
         assertTrue(wide.setAnchor(wideCounter.instanceId, LayoutAnchor.TOP_RIGHT))
-        dragModuleTopLeft(wide, counter(wide), 620.0, 252.0)
+        dragModuleTopLeft(wide, counter(wide), 622.0, 252.0)
         val rightEdge = counter(wide)
-        assertEquals(UiRect(620.0, 252.0, 180.0, 100.0), rightEdge.displayBounds)
+        assertEquals(UiRect(622.0, 252.0, 180.0, 100.0), rightEdge.displayBounds)
         assertFalse(wide.setAnchor(rightEdge.instanceId, LayoutAnchor.CENTER))
         assertEquals(rightEdge.anchor, counter(wide).anchor)
         assertEquals(rightEdge.gridOffset, counter(wide).gridOffset)
@@ -298,7 +322,7 @@ class LayoutSessionTest {
         assertEquals(400.0, cardBefore.displayBounds!!.right)
         assertEquals(400.0, before.displayBounds!!.left)
 
-        assertFalse(session.setAnchor(before.instanceId, LayoutAnchor.TOP_RIGHT))
+        assertFalse(session.setAnchor(before.instanceId, LayoutAnchor.TOP_LEFT))
 
         assertEquals(before.anchor, counter(session).anchor)
         assertEquals(before.gridOffset, counter(session).gridOffset)
@@ -588,7 +612,7 @@ class LayoutSessionTest {
         assertFalse(session.hasInputCapture)
         assertFalse(anchored.isDragging)
         assertEquals(LayoutAnchor.TOP_LEFT, anchored.anchor)
-        assertEquals(GridOffset(67, 54), anchored.gridOffset)
+        assertEquals(GridOffset(33, 27), anchored.gridOffset)
         assertFalse(session.resizeModule(original.instanceId, 216, 119))
         assertFalse(session.resizeModule("missing", 216, 118))
         assertEquals(ModuleSize(198, 118), counter(session).size)
@@ -644,15 +668,15 @@ class LayoutSessionTest {
         assertTrue(session.mouseReleased(108.0, 101.3, 0))
 
         val moved = counter(session)
-        assertEquals(GridOffset(-3, -2), moved.gridOffset)
-        assertEquals(UiRect(97.0, 91.5, 180.0, 100.0), moved.displayBounds)
-        assertEquals(UiRect(109.0, 155.5, 156.0, 20.0), moved.actionBounds)
+        assertEquals(GridOffset(-1, -1), moved.gridOffset)
+        assertEquals(UiRect(101.5, 91.5, 180.0, 100.0), moved.displayBounds)
+        assertEquals(UiRect(113.5, 155.5, 156.0, 20.0), moved.actionBounds)
 
         session.setMode(LayoutMode.USE)
-        assertTrue(session.mouseClicked(109.0, 155.5, 0))
-        assertTrue(session.mouseReleased(109.0, 155.5, 0))
-        assertFalse(session.mouseClicked(265.0, 155.5, 0))
-        assertFalse(session.mouseClicked(109.0, 175.5, 0))
+        assertTrue(session.mouseClicked(113.5, 155.5, 0))
+        assertTrue(session.mouseReleased(113.5, 155.5, 0))
+        assertFalse(session.mouseClicked(269.5, 155.5, 0))
+        assertFalse(session.mouseClicked(113.5, 175.5, 0))
         assertEquals(1, counter(session).counterCount)
     }
 
@@ -796,7 +820,7 @@ class LayoutSessionTest {
         assertTrue(session.mouseReleased(410.0, 305.0, 0))
 
         val moved = counter(session)
-        assertEquals(GridOffset(20, 10), moved.gridOffset)
+        assertEquals(GridOffset(10, 5), moved.gridOffset)
         assertEquals(UiRect(400.0, 295.0, 180.0, 100.0), moved.displayBounds)
     }
 
@@ -808,7 +832,7 @@ class LayoutSessionTest {
         assertTrue(session.mouseClicked(320.0, 260.0, 0))
         assertTrue(session.mouseReleased(410.0, 310.0, 0))
 
-        assertEquals(GridOffset(20, 11), counter(session).gridOffset)
+        assertEquals(GridOffset(10, 6), counter(session).gridOffset)
         assertFalse(session.hasInputCapture)
     }
 
@@ -849,7 +873,7 @@ class LayoutSessionTest {
         assertTrue(invalidPreview.displayBounds!!.intersects(cardBounds))
 
         assertTrue(session.mouseReleased(cardCenter.first, cardCenter.second, 0))
-        assertEquals(GridOffset(24, 0), counter(session).gridOffset)
+        assertEquals(GridOffset(12, 0), counter(session).gridOffset)
         assertFalse(counter(session).displayBounds!!.intersects(cardBounds))
     }
 
@@ -880,7 +904,7 @@ class LayoutSessionTest {
         assertTrue(session.mouseReleased(410.0, 305.0, 0))
 
         assertFalse(session.hasInputCapture)
-        assertEquals(GridOffset(20, 10), counter(session).gridOffset)
+        assertEquals(GridOffset(10, 5), counter(session).gridOffset)
     }
 
     @Test

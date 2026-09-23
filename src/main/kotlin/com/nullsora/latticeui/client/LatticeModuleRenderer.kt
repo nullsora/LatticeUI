@@ -110,7 +110,7 @@ internal object LatticeModuleRenderer {
 
         pose.pushPose()
         try {
-            // Keep the resolved half-pixel origin in the pose. Local module dimensions are integral.
+            // Keep the resolved fractional origin in the pose. Local module dimensions are integral.
             pose.translate(bounds.left.toFloat(), bounds.top.toFloat(), 0.0f)
             val moduleWidth = bounds.width.roundToInt()
             val moduleHeight = bounds.height.roundToInt()
@@ -184,7 +184,7 @@ internal object LatticeModuleRenderer {
 
         pose.pushPose()
         try {
-            // Do not round the screen-space origin: layout owns the half-pixel pose.
+            // Do not round the screen-space origin: odd viewport sizes can still produce half pixels.
             pose.translate(bounds.left.toFloat(), bounds.top.toFloat(), 0.0f)
             val moduleWidth = bounds.width.roundToInt()
             val moduleHeight = bounds.height.roundToInt()
