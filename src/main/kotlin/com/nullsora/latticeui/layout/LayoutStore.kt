@@ -7,16 +7,16 @@ import com.google.gson.JsonParser
 import com.google.gson.JsonPrimitive
 import com.mojang.logging.LogUtils
 import net.minecraft.client.multiplayer.resolver.ServerAddress
-import java.io.IOException
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
-import java.nio.ByteBuffer
-import java.nio.channels.FileChannel
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
@@ -30,6 +30,7 @@ enum class LayoutWarning(val translationKey: String) {
     CORRUPT_DEFAULTS("screen.latticeui.layout.corrupt_defaults"),
     RECOVERED_BACKUP("screen.latticeui.layout.recovered_backup"),
     READ_ONLY("screen.latticeui.layout.read_only"),
+    READ_ONLY_BACKUP("screen.latticeui.layout.read_only_backup"),
     SAVE_FAILED("screen.latticeui.layout.save_failed"),
     EXTERNAL_CHANGE("screen.latticeui.layout.external_change"),
 }
@@ -106,8 +107,8 @@ class LayoutStore(private val directory: Path) {
         if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
             try {
                 source = readBounded(file)
-                val modules = decode(source, kind, availableTypes)
-                session.loadSaved(modules)
+                val layout = decode(source, kind, availableTypes)
+                session.loadSaved(layout.modules, layout.nextInstanceNumber)
             } catch (exception: UnsupportedLayoutException) {
                 writable = false
                 warning = LayoutWarning.READ_ONLY
@@ -120,21 +121,21 @@ class LayoutStore(private val directory: Path) {
                 } else {
                     archivePrimary = true
                     warning = LayoutWarning.CORRUPT_DEFAULTS
-                    val backup = file.resolveSibling("${file.fileName}.bak")
-                    if (Files.exists(backup, LinkOption.NOFOLLOW_LINKS)) {
-                        try {
-                            val recovered = decode(readBounded(backup), kind, availableTypes)
-                            session.loadSaved(recovered)
-                            warning = LayoutWarning.RECOVERED_BACKUP
-                        } catch (backupException: Exception) {
-                            logger.warn("LatticeUI backup {} is unavailable; editing defaults instead", backup, backupException)
-                        }
+                }
+                val backup = file.resolveSibling("${file.fileName}.bak")
+                if (Files.exists(backup, LinkOption.NOFOLLOW_LINKS)) {
+                    try {
+                        val recovered = decode(readBounded(backup), kind, availableTypes)
+                        session.loadSaved(recovered.modules, recovered.nextInstanceNumber)
+                        warning = if (writable) LayoutWarning.RECOVERED_BACKUP else LayoutWarning.READ_ONLY_BACKUP
+                    } catch (backupException: Exception) {
+                        logger.warn("LatticeUI backup {} is unavailable; editing defaults instead", backup, backupException)
                     }
                 }
                 logger.warn("LatticeUI layout {} cannot be loaded; original preserved", file, exception)
             }
         }
-        opened[session] = OpenedLayout(file, kind, availableTypes, session.savedModules(), source,
+        opened[session] = OpenedLayout(file, kind, availableTypes, session.savedModules(), session.nextSavedInstanceNumber, source,
             writable, archivePrimary, warning)
         return session
     }
@@ -143,12 +144,13 @@ class LayoutStore(private val directory: Path) {
     fun saveIfChanged(session: LayoutSession): Boolean {
         val openedLayout = opened[session] ?: return false
         val modules = session.savedModules()
-        if (!openedLayout.writable || modules == openedLayout.baseline) return false
+        if (!openedLayout.writable ||
+            (modules == openedLayout.baseline && session.nextSavedInstanceNumber == openedLayout.baselineNextNumber)) return false
         val file = openedLayout.file
         var temporary: Path? = null
         try {
             Files.createDirectories(directory)
-            val bytes = gson.toJson(encode(modules, openedLayout.kind)).toByteArray(Charsets.UTF_8)
+            val bytes = gson.toJson(encode(modules, openedLayout.kind, session.nextSavedInstanceNumber)).toByteArray(Charsets.UTF_8)
             require(bytes.size <= MAX_FILE_BYTES) { "Layout output exceeds file limit" }
             decode(bytes, openedLayout.kind, openedLayout.availableTypes) // A writer may not produce a file its reader rejects.
 
@@ -187,6 +189,7 @@ class LayoutStore(private val directory: Path) {
                     replace(temporary!!, file)
                     openedLayout.source = bytes
                     openedLayout.baseline = modules
+                    openedLayout.baselineNextNumber = session.nextSavedInstanceNumber
                     openedLayout.archivePrimary = false
                     openedLayout.warning = null
                     return true
@@ -235,9 +238,10 @@ class LayoutStore(private val directory: Path) {
         }
     }
 
-    private fun encode(modules: List<SavedModule>, kind: LayoutKind): JsonObject = JsonObject().apply {
+    private fun encode(modules: List<SavedModule>, kind: LayoutKind, nextInstanceNumber: Int): JsonObject = JsonObject().apply {
         addProperty("version", VERSION)
         addProperty("kind", kind.fileId)
+        addProperty("nextInstanceNumber", nextInstanceNumber)
         val array = JsonArray()
         for (module in modules) {
             array.add(module.original?.deepCopy() ?: JsonObject().apply {
@@ -254,7 +258,7 @@ class LayoutStore(private val directory: Path) {
         add("modules", array)
     }
 
-    private fun decode(bytes: ByteArray, kind: LayoutKind, availableTypes: List<ModuleType>): List<SavedModule> {
+    private fun decode(bytes: ByteArray, kind: LayoutKind, availableTypes: List<ModuleType>): LoadedLayout {
         // Strict UTF-8 rather than silently replacing invalid bytes in a recoverable file.
         require(bytes.size <= MAX_FILE_BYTES) { "Layout file is too large" }
         val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
@@ -267,7 +271,7 @@ class LayoutStore(private val directory: Path) {
         require(array.size() <= MAX_MODULES) { "Too many modules" }
         val ids = mutableSetOf<String>()
         val singletonTypes = mutableSetOf<String>()
-        return array.map { element ->
+        val modules = array.map { element ->
             val raw = element.asJsonObject
             val typeId = raw.string("type")
             val id = raw.string("instanceId")
@@ -285,6 +289,12 @@ class LayoutStore(private val directory: Path) {
             }
             SavedModule(typeId, id, offset, anchor, size, hidden, if (type !in availableTypes) raw.deepCopy() else null)
         }
+        val minimum = modules.mapNotNull { it.instanceId.substringAfterLast('-').toIntOrNull()?.takeIf { number -> number > 0 } }
+            .maxOrNull()?.let { if (it == Int.MAX_VALUE) Int.MAX_VALUE else it + 1 } ?: 1
+        val nextNumber = root.get("nextInstanceNumber")?.let {
+            root.int("nextInstanceNumber").also { number -> require(number >= minimum) { "Invalid instance allocator" } }
+        }
+        return LoadedLayout(modules, nextNumber)
     }
 
     /** Scan before Gson's recursive DOM parser or JsonObject.deepCopy sees untrusted nesting. */
@@ -342,11 +352,14 @@ class LayoutStore(private val directory: Path) {
         val kind: LayoutKind,
         val availableTypes: List<ModuleType>,
         var baseline: List<SavedModule>,
+        var baselineNextNumber: Int,
         var source: ByteArray?,
         var writable: Boolean,
         var archivePrimary: Boolean,
         var warning: LayoutWarning?,
     )
+
+    private data class LoadedLayout(val modules: List<SavedModule>, val nextInstanceNumber: Int?)
 
     private class UnsupportedLayoutException : IllegalArgumentException("Unsupported version or layout kind")
 

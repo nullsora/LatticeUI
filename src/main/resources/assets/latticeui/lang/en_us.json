@@ -60,6 +60,7 @@
   "screen.latticeui.layout.corrupt_defaults": "Damaged layout: using defaults. Edits archive the original before saving.",
   "screen.latticeui.layout.recovered_backup": "Damaged layout: using backup. Edits archive the original before saving.",
   "screen.latticeui.layout.read_only": "Layout cannot be read or uses an unsupported version. Edits will not be saved; original preserved.",
+  "screen.latticeui.layout.read_only_backup": "Using layout backup; original cannot be safely replaced. Edits will not be saved.",
   "screen.latticeui.layout.save_failed": "Layout was not saved. Check the layout files and log.",
   "screen.latticeui.layout.external_change": "Layout changed in another client. Edits were not saved.",
   "screen.latticeui.anchor.top_left": "Top left",

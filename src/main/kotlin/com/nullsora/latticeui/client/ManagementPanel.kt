@@ -71,7 +71,7 @@ internal class ManagementPanel(
         return true
     }
 
-    fun rebuild(screenWidth: Int, screenHeight: Int, addWidget: (Button) -> Button) {
+    fun rebuild(screenWidth: Int, screenHeight: Int, warningInset: Int = 0, addWidget: (Button) -> Button) {
         // Keep the original press even if its button disappears during navigation/mutation.
         // Only a matching release, explicit cancellation, or Screen.init resize clears it.
         bounds = null
@@ -79,7 +79,7 @@ internal class ManagementPanel(
         surface.clearWidgets()
         if (!open) return
 
-        val panel = panelBounds(screenWidth, screenHeight)
+        val panel = panelBounds(screenWidth, screenHeight, warningInset)
         bounds = panel
         surface.prepare(contentBoundsFor(panel))
         if (settings != null && settings?.exists() != true) {
@@ -144,10 +144,10 @@ internal class ManagementPanel(
         else -> null
     }
 
-    private fun panelBounds(screenWidth: Int, screenHeight: Int): UiRect {
+    private fun panelBounds(screenWidth: Int, screenHeight: Int, warningInset: Int): UiRect {
         val panelWidth = (screenWidth - PANEL_MARGIN * 2).coerceAtMost(PANEL_WIDTH).coerceAtLeast(0)
         val right = (screenWidth - PANEL_MARGIN).coerceAtLeast(0)
-        val bottom = (screenHeight - PANEL_MARGIN).coerceAtLeast(0)
+        val bottom = (screenHeight - PANEL_MARGIN - warningInset).coerceAtLeast(0)
         val top = PANEL_TOP.coerceAtMost(bottom).coerceAtLeast((TOOLBAR_BOTTOM + PANEL_GAP).coerceAtMost(bottom))
         return UiRect((right - panelWidth).coerceAtLeast(0).toDouble(), top.toDouble(),
             panelWidth.toDouble(), (bottom - top).coerceAtLeast(0).toDouble())

@@ -1,5 +1,6 @@
 package com.nullsora.latticeui.layout
 
+import com.google.gson.JsonParser
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -277,6 +278,121 @@ class LayoutPersistenceTest {
     }
 
     @Test
+    fun `oversized primary recovers valid backup in memory but remains read only`() {
+        val store = LayoutStore(directory)
+        val scope = LayoutScope.singleplayer(directory.resolve("oversized-with-backup"))
+        val initial = store.open(scope, LayoutKind.BACKPACK)
+        initial.setMode(LayoutMode.EDIT)
+        assertTrue(initial.hideModule(initial.moduleViews.single().instanceId))
+        assertTrue(store.saveIfChanged(initial))
+        val file = store.path(scope, LayoutKind.BACKPACK)
+        val backup = file.resolveSibling("${file.fileName}.bak")
+        Files.copy(file, backup)
+        val backupBytes = Files.readAllBytes(backup)
+        val oversized = "x".repeat(4 * 1024 * 1024 + 1)
+        Files.writeString(file, oversized)
+
+        val recovered = store.open(scope, LayoutKind.BACKPACK)
+        assertEquals(LayoutWarning.READ_ONLY_BACKUP, store.warning(recovered))
+        assertFalse(recovered.moduleViews.single().isVisible)
+        recovered.setMode(LayoutMode.EDIT)
+        assertTrue(recovered.removeModule(recovered.moduleViews.single().instanceId))
+        assertFalse(store.saveIfChanged(recovered))
+        assertEquals(LayoutWarning.READ_ONLY_BACKUP, store.warning(recovered))
+        assertEquals(oversized, Files.readString(file))
+        assertTrue(backupBytes.contentEquals(Files.readAllBytes(backup)))
+        assertFalse(Files.exists(file.resolveSibling("${file.fileName}.corrupt")))
+    }
+
+    @Test
+    fun `display numbers and allocation survive removals reopening and dormant IDs`() {
+        val store = LayoutStore(directory)
+        val scope = LayoutScope.multiplayer("numbers.example")
+        val first = store.open(scope, LayoutKind.BACKPACK)
+        first.resize(800, 600)
+        first.setMode(LayoutMode.EDIT)
+        val earlier = requireNotNull(first.addModule(ModuleType.EXAMPLE_CARD))
+        val survivor = requireNotNull(first.addModule(ModuleType.EXAMPLE_CARD))
+        assertEquals(3, survivor.instanceNumber)
+        assertTrue(first.removeModule(earlier.instanceId))
+        assertTrue(store.saveIfChanged(first))
+
+        val reopened = store.open(scope, LayoutKind.BACKPACK)
+        reopened.resize(800, 600)
+        assertEquals(3, reopened.moduleViews.single { it.instanceId == survivor.instanceId }.instanceNumber)
+        reopened.setMode(LayoutMode.EDIT)
+        val fourth = requireNotNull(reopened.addModule(ModuleType.EXAMPLE_CARD))
+        assertEquals(4, fourth.instanceNumber)
+        assertEquals("example_card-4", fourth.instanceId)
+        assertTrue(reopened.removeModule(fourth.instanceId))
+        assertTrue(store.saveIfChanged(reopened))
+
+        val again = store.open(scope, LayoutKind.BACKPACK)
+        again.resize(800, 600)
+        again.setMode(LayoutMode.EDIT)
+        val fifth = requireNotNull(again.addModule(ModuleType.EXAMPLE_CARD))
+        assertEquals(5, fifth.instanceNumber)
+        assertNotEquals(fourth.instanceId, fifth.instanceId)
+        assertTrue(store.saveIfChanged(again))
+
+        val file = store.path(scope, LayoutKind.BACKPACK)
+        val raw = JsonParser.parseString(Files.readString(file)).asJsonObject
+        val dormant = """{"type":"future_card","instanceId":"example_card-99","gridX":0,"gridY":0,"anchor":"CENTER","width":10,"height":10,"hidden":true}"""
+        raw.getAsJsonArray("modules").add(JsonParser.parseString(dormant))
+        raw.addProperty("nextInstanceNumber", 100)
+        Files.writeString(file, raw.toString())
+        val withDormant = store.open(scope, LayoutKind.BACKPACK)
+        withDormant.resize(800, 600)
+        withDormant.setMode(LayoutMode.EDIT)
+        val next = requireNotNull(withDormant.addModule(ModuleType.EXAMPLE_CARD))
+        assertEquals(100, next.instanceNumber)
+        assertEquals("example_card-100", next.instanceId)
+    }
+
+    @Test
+    fun `loaded custom IDs cannot give the next added module an existing display number`() {
+        val store = LayoutStore(directory)
+        val scope = LayoutScope.multiplayer("custom-ids.example")
+        val file = store.path(scope, LayoutKind.BACKPACK)
+        Files.createDirectories(file.parent)
+        Files.writeString(file, """{"version":1,"kind":"backpack","modules":[
+            {"type":"example_counter","instanceId":"example_counter-1","gridX":0,"gridY":0,"anchor":"CENTER","width":180,"height":100,"hidden":false},
+            {"type":"example_card","instanceId":"custom-card","gridX":0,"gridY":0,"anchor":"CENTER","width":108,"height":56,"hidden":true}
+        ]}""")
+
+        val session = store.open(scope, LayoutKind.BACKPACK)
+        session.resize(800, 600)
+        assertEquals(2, session.moduleViews.single { it.instanceId == "custom-card" }.instanceNumber)
+        session.setMode(LayoutMode.EDIT)
+        val added = requireNotNull(session.addModule(ModuleType.EXAMPLE_CARD))
+        assertEquals(3, added.instanceNumber)
+        assertTrue(store.saveIfChanged(session))
+        assertEquals(3, store.open(scope, LayoutKind.BACKPACK).moduleViews.single { it.instanceId == added.instanceId }.instanceNumber)
+    }
+
+    @Test
+    fun `committed revision ignores drag previews resize and use actions`() {
+        val session = LayoutSession()
+        val revision = session.layoutRevision
+        session.resize(800, 600)
+        val view = session.moduleViews.single()
+        val action = view.actionBounds!!
+        assertTrue(session.mouseClicked(action.left + 1, action.top + 1, 0))
+        assertTrue(session.mouseReleased(action.left + 1, action.top + 1, 0))
+        assertEquals(revision, session.layoutRevision)
+        session.setMode(LayoutMode.EDIT)
+        val bounds = session.moduleViews.single().displayBounds!!
+        assertTrue(session.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
+        assertTrue(session.mouseDragged(bounds.left + 19, bounds.top + 1, 0))
+        assertEquals(revision, session.layoutRevision)
+        session.close()
+        assertEquals(revision, session.layoutRevision)
+        assertTrue(session.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
+        assertTrue(session.mouseReleased(bounds.left + 19, bounds.top + 1, 0))
+        assertEquals(revision + 1, session.layoutRevision)
+    }
+
+    @Test
     fun `invalid local storage directory fails safely with visible save warning`() {
         val invalidRoot = directory.resolve("not-a-directory")
         Files.writeString(invalidRoot, "leave this file alone")
@@ -287,6 +403,25 @@ class LayoutPersistenceTest {
         assertFalse(store.saveIfChanged(session))
         assertEquals(LayoutWarning.SAVE_FAILED, store.warning(session))
         assertEquals("leave this file alone", Files.readString(invalidRoot))
+    }
+
+    @Test
+    fun `a transient save failure can be retried after storage becomes writable`() {
+        val root = directory.resolve("temporarily-unavailable")
+        Files.writeString(root, "unavailable")
+        val store = LayoutStore(root)
+        val scope = LayoutScope.singleplayer(directory.resolve("world"))
+        val session = store.open(scope, LayoutKind.BACKPACK)
+        session.setMode(LayoutMode.EDIT)
+        assertTrue(session.hideModule(session.moduleViews.single().instanceId))
+        assertFalse(store.saveIfChanged(session))
+        assertEquals(LayoutWarning.SAVE_FAILED, store.warning(session))
+
+        Files.delete(root)
+        Files.createDirectories(root)
+        assertTrue(store.saveIfChanged(session))
+        assertNull(store.warning(session))
+        assertFalse(store.open(scope, LayoutKind.BACKPACK).moduleViews.single().isVisible)
     }
 
     @Test

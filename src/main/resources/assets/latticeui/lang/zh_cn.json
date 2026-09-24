@@ -60,6 +60,7 @@
   "screen.latticeui.layout.corrupt_defaults": "布局文件已损坏：使用默认布局。修改保存前会备份原文件。",
   "screen.latticeui.layout.recovered_backup": "布局文件已损坏：已从备份恢复。修改保存前会备份原文件。",
   "screen.latticeui.layout.read_only": "布局文件无法读取或版本不受支持。修改不会保存，原文件保留。",
+  "screen.latticeui.layout.read_only_backup": "已从备份读取布局；原文件无法安全替换，修改不会保存。",
   "screen.latticeui.layout.save_failed": "布局未保存。请检查布局文件及日志。",
   "screen.latticeui.layout.external_change": "布局已被其他客户端修改，本次修改未保存。",
   "screen.latticeui.anchor.top_left": "左上",

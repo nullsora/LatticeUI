@@ -34,6 +34,11 @@ class LayoutSession(
     private var viewportWidth = 0
     private var viewportHeight = 0
     private var nextInstanceNumber = 1
+    internal var layoutRevision = 0L
+        private set
+
+    internal val nextSavedInstanceNumber: Int
+        get() = nextInstanceNumber
     private var inputCapture: InputCapture? = null
     private var consumedEditButton: Int? = null
     private var lastEditedInstanceId: String? = null
@@ -137,6 +142,7 @@ class LayoutSession(
         }
         val instance = createInstance(type, placement)
         moduleInstances += instance
+        layoutRevision++
         lastEditedInstanceId = instance.instanceId
         recalculateLayout()
         return layoutCache.viewFor(instance)
@@ -167,6 +173,7 @@ class LayoutSession(
         }
 
         instance.size = size
+        layoutRevision++
         lastEditedInstanceId = instanceId
         recalculateLayout()
         return true
@@ -208,6 +215,7 @@ class LayoutSession(
 
         instance.gridOffset = proposed.gridOffset
         instance.anchor = anchor
+        layoutRevision++
         lastEditedInstanceId = instanceId
         recalculateLayout()
         return true
@@ -226,6 +234,7 @@ class LayoutSession(
         }
 
         instance.hidden = true
+        layoutRevision++
         recalculateLayout()
         return true
     }
@@ -247,6 +256,7 @@ class LayoutSession(
             ?: return failedMutation(hadDragPreview)
         instance.gridOffset = placement
         instance.hidden = false
+        layoutRevision++
         lastEditedInstanceId = instanceId
         recalculateLayout()
         return true
@@ -268,6 +278,7 @@ class LayoutSession(
         instance.hidden = false
         lastEditedInstanceId = instanceId
         if (changed) {
+            layoutRevision++
             recalculateLayout()
         } else {
             recalculateWhenPreviewCleared(hadDragPreview)
@@ -284,6 +295,7 @@ class LayoutSession(
         val instance = instanceById(instanceId) ?: return failedMutation(hadDragPreview)
         moduleInstances.remove(instance)
         savedOrder.remove(instanceId)
+        layoutRevision++
         recalculateLayout()
         return true
     }
@@ -296,6 +308,7 @@ class LayoutSession(
 
         clearInput()
         installDefaultModules()
+        layoutRevision++
         lastEditedInstanceId = null
         recalculateLayout()
         return true
@@ -373,6 +386,7 @@ class LayoutSession(
             is InputCapture.Edit -> {
                 if (button == PRIMARY_BUTTON) {
                     updateDragPreview(capture, screenX, screenY)
+                    if (capture.instance.gridOffset != capture.lastValidOffset) layoutRevision++
                     capture.instance.gridOffset = capture.lastValidOffset
                 }
                 inputCapture = null
@@ -411,26 +425,46 @@ class LayoutSession(
     }
 
     /** Called only after the complete file has been parsed and validated. Never merges partial input. */
-    internal fun loadSaved(modules: List<SavedModule>) {
+    internal fun loadSaved(modules: List<SavedModule>, savedNextNumber: Int? = null) {
         clearInput()
         moduleInstances.clear()
         dormantModules.clear()
         savedOrder.clear()
-        nextInstanceNumber = 1
+        val reserved = modules.mapNotNull { record ->
+            record.instanceId.substringAfterLast('-').toIntOrNull()?.takeIf { it > 0 }
+        }.toSet()
+        val usedNumbers = mutableSetOf<Int>()
+        var fallback = 1
+        nextInstanceNumber = maxOf(savedNextNumber ?: 1, (reserved.maxOrNull() ?: 0).let {
+            if (it == Int.MAX_VALUE) Int.MAX_VALUE else it + 1
+        })
         modules.forEach { record ->
             savedOrder += record.instanceId
             val type = availableTypes.firstOrNull { it.stableId == record.typeId }
             if (type == null || !type.supports(record.size)) {
                 dormantModules[record.instanceId] = record
             } else {
-                val instance = createModuleInstance(type, record.instanceId, nextInstanceNumber++, record.offset)
+                val suffix = record.instanceId.substringAfterLast('-').toIntOrNull()?.takeIf { it > 0 }
+                val number = if (suffix != null && suffix !in usedNumbers) suffix else {
+                    while (fallback in reserved || fallback in usedNumbers) fallback++
+                    fallback++
+                    fallback - 1
+                }
+                usedNumbers += number
+                val instance = createModuleInstance(type, record.instanceId, number, record.offset)
                 instance.anchor = record.anchor
                 instance.size = record.size
                 instance.hidden = record.hidden
                 moduleInstances += instance
             }
         }
+        // A custom ID may need a fallback display number above every generated ID suffix.
+        // Reserve that number too, so the next added module cannot share its label.
+        nextInstanceNumber = maxOf(nextInstanceNumber, (usedNumbers.maxOrNull() ?: 0).let {
+            if (it == Int.MAX_VALUE) Int.MAX_VALUE else it + 1
+        })
         lastEditedInstanceId = null
+        layoutRevision = 0
         recalculateLayout()
     }
 
@@ -573,14 +607,15 @@ class LayoutSession(
         moduleInstances.clear()
         dormantModules.clear()
         savedOrder.clear()
-        nextInstanceNumber = 1
+        // A reset replaces modules, not the allocation history (including removed instance IDs).
         if (kind == LayoutKind.BACKPACK && ModuleType.EXAMPLE_COUNTER in availableTypes) {
             moduleInstances += createInstance(ModuleType.EXAMPLE_COUNTER, GridOffset(0, 0))
         }
     }
 
     private fun createInstance(type: ModuleType, gridOffset: GridOffset): ModuleInstance {
-        val instanceNumber = nextInstanceNumber++
+        val instanceNumber = nextInstanceNumber
+        if (nextInstanceNumber < Int.MAX_VALUE) nextInstanceNumber++
         var id = "${type.stableId}-$instanceNumber"
         while (id in savedOrder) {
             id = "${type.stableId}-${java.util.UUID.randomUUID()}"

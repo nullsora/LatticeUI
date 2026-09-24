@@ -1,7 +1,7 @@
 package com.nullsora.latticeui.client
 
-import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.LayoutKind
+import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.LayoutStore
 import com.nullsora.latticeui.layout.UiRect
@@ -17,6 +17,7 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
     private var layoutStore: LayoutStore? = null
     private var missingScope = false
     private var removalHandled = false
+    private var lastAttemptedRevision = 0L
     private val toolbarWidgets = mutableListOf<Button>()
     private val toolbarBounds = mutableListOf<UiRect>()
     private val performanceMeasurement = UiPerformanceMeasurement()
@@ -41,6 +42,13 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
         managementPanel.cancelInput()
         session.resize(width, height)
         rebuildLatticeWidgets()
+    }
+
+    override fun tick() {
+        super.tick()
+        if (!session.hasInputConsumption && !managementPanel.hasPointerCapture) {
+            persistCommittedLayout()
+        }
     }
 
     override fun render(guiGraphics: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
@@ -95,16 +103,16 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
             return true
         }
 
+        if (isPointerOverWarning(mouseX, mouseY)) {
+            clearNativeWidgetInput()
+            return true
+        }
         val clickedManagementPanel = managementPanel.capturePointerIfInside(mouseX, mouseY, button)
         if (super.mouseClicked(mouseX, mouseY, button)) {
             clearNativeWidgetInput()
             return true
         }
         if (clickedManagementPanel) {
-            clearNativeWidgetInput()
-            return true
-        }
-        if (layoutWarningKey() != null && mouseY >= height - WARNING_HEIGHT) {
             clearNativeWidgetInput()
             return true
         }
@@ -135,6 +143,10 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
             clearNativeWidgetInput()
             return true
         }
+        if (isPointerOverWarning(mouseX, mouseY)) {
+            clearNativeWidgetInput()
+            return true
+        }
         if (super.mouseReleased(mouseX, mouseY, button)) {
             clearNativeWidgetInput()
             return true
@@ -155,6 +167,7 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
         if (managementPanel.hasPointerCapture) {
             return true
         }
+        if (isPointerOverWarning(mouseX, mouseY)) return true
         if (super.mouseDragged(mouseX, mouseY, button, dragX, dragY)) {
             return true
         }
@@ -166,6 +179,7 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
         if (session.hasInputConsumption || managementPanel.hasPointerCapture) {
             return true
         }
+        if (isPointerOverWarning(mouseX, mouseY)) return true
         if (managementPanel.mouseScrolled(mouseX, mouseY, scrollY)) {
             return true
         }
@@ -205,6 +219,8 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
             stopPerformanceMeasurement("screen removed", showNotice = false)
             cancelScreenInput()
             session.close()
+            // A prior tick may have failed for a transient I/O reason. Retry once on removal;
+            // the store skips unchanged successful saves without touching the file.
             layoutStore?.saveIfChanged(session)
             // The screen is about to vanish; keep failures visible on the game HUD as well.
             layoutWarningKey()?.let { key ->
@@ -226,7 +242,19 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
         toolbarWidgets.clear()
         toolbarBounds.clear()
         addToolbarWidgets()
-        managementPanel.rebuild(width, height) { button -> addRenderableWidget(button) }
+        managementPanel.rebuild(width, height, if (layoutWarningKey() != null) WARNING_HEIGHT else 0) {
+            button -> addRenderableWidget(button)
+        }
+    }
+
+    private fun persistCommittedLayout() {
+        val store = layoutStore ?: return
+        val revision = session.layoutRevision
+        if (revision == lastAttemptedRevision) return
+        lastAttemptedRevision = revision // Same failing revision never retries/logs on each tick or removal.
+        val before = layoutWarningKey()
+        store.saveIfChanged(session)
+        if (!removalHandled && layoutWarningKey() != before) rebuildLatticeWidgets()
     }
 
     private fun addToolbarWidgets() {
@@ -375,7 +403,10 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
 
     private fun isPointerOverOverlay(mouseX: Double, mouseY: Double): Boolean =
         managementPanel.blocksPointer(mouseX, mouseY) || toolbarBounds.any { bounds -> bounds.contains(mouseX, mouseY) } ||
-            (layoutWarningKey() != null && mouseY >= height - WARNING_HEIGHT)
+            isPointerOverWarning(mouseX, mouseY)
+
+    private fun isPointerOverWarning(mouseX: Double, mouseY: Double): Boolean =
+        layoutWarningKey() != null && mouseX >= 0 && mouseX < width && mouseY >= (height - WARNING_HEIGHT).coerceAtLeast(0) && mouseY < height
 
     private fun cancelScreenInput() {
         managementPanel.cancelInput()
