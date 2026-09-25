@@ -4,6 +4,8 @@ import com.nullsora.latticeui.layout.LayoutKind
 import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.LayoutStore
+import com.nullsora.latticeui.layout.LayoutTransferFailure
+import com.nullsora.latticeui.layout.LayoutTransferResult
 import com.nullsora.latticeui.layout.UiRect
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.Button
@@ -26,6 +28,9 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
         session = session,
         requestRebuild = { rebuildLatticeWidgets() },
         clearNativeInput = { clearNativeWidgetInput() },
+        transferPath = { layoutStore?.transferPath(LayoutKind.BACKPACK) },
+        exportLayout = { layoutStore?.exportLayout(session) ?: LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION) },
+        importLayout = { layoutStore?.importLayout(session) ?: LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION) },
     ) }
 
     override fun init() {

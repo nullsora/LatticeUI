@@ -14,6 +14,7 @@ internal class ManagementListContent(
     private val surface: ManagementSurface,
     private val showNotice: (Component?) -> Unit,
     private val openSettings: (String) -> Unit,
+    private val openTransfer: () -> Unit,
     private val requestRebuild: () -> Unit,
 ) : ManagementContent {
     private var page = 0
@@ -40,7 +41,8 @@ internal class ManagementListContent(
         val entryHeight = if (compact) COMPACT_ENTRY_HEIGHT else ENTRY_HEIGHT
         val noticeTop = entryTop + entries.size * entryHeight + PANEL_GAP
         val pageTop = noticeTop + PANEL_NOTICE_HEIGHT + PANEL_GAP
-        layout = Layout(rows, entryTop, entryHeight, compact, noticeTop, pageTop, pageTop + PANEL_CONTROL_HEIGHT)
+        layout = Layout(rows, entryTop, entryHeight, compact, noticeTop, pageTop,
+            pageTop + PANEL_CONTROL_HEIGHT + PANEL_GAP + PANEL_CONTROL_HEIGHT)
     }
 
     override fun build() {
@@ -76,6 +78,10 @@ internal class ManagementListContent(
             surface.resetScroll()
             requestRebuild()
         }.active = page + 1 < pageCount
+        surface.button(surface.left, layout.pageTop + PANEL_CONTROL_HEIGHT + PANEL_GAP, surface.width,
+            Component.translatable("screen.latticeui.transfer.open")) {
+            openTransfer()
+        }
     }
 
     private fun addEntry(module: ModuleView, relativeTop: Int) {

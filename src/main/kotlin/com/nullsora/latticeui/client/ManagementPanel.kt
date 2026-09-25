@@ -2,22 +2,31 @@ package com.nullsora.latticeui.client
 
 import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.LayoutSession
+import com.nullsora.latticeui.layout.LayoutTransferFailure
+import com.nullsora.latticeui.layout.LayoutTransferResult
 import com.nullsora.latticeui.layout.ModuleView
 import com.nullsora.latticeui.layout.UiRect
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.Button
 import net.minecraft.network.chat.Component
+import java.nio.file.Path
 
 /** Frames one management content at a time; input capture belongs to the panel, not its widgets. */
 internal class ManagementPanel(
     private val session: LayoutSession,
     private val requestRebuild: () -> Unit,
     private val clearNativeInput: () -> Unit,
+    private val transferPath: () -> Path? = { null },
+    private val exportLayout: () -> LayoutTransferResult = { LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION) },
+    private val importLayout: () -> LayoutTransferResult = { LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION) },
 ) {
     private val surface = ManagementSurface()
-    private val list = ManagementListContent(session, surface, ::showNotice, ::openSettings, requestRebuild)
+    private val list = ManagementListContent(session, surface, ::showNotice, ::openSettings, ::openTransfer, requestRebuild)
+    private val transfer = ManagementTransferContent(session, surface, ::showNotice, ::backToList,
+        transferPath, exportLayout, importLayout, requestRebuild)
     private var settings: ModuleSettingsContent? = null
+    private var showingTransfer = false
     private var content: ManagementContent? = null
     private var open = false
     private var bounds: UiRect? = null
@@ -34,6 +43,7 @@ internal class ManagementPanel(
         notice = null
         if (!open) {
             settings = null
+            showingTransfer = false
             surface.resetScroll()
         }
     }
@@ -41,6 +51,7 @@ internal class ManagementPanel(
     fun resetAfterLayoutReset() {
         list.resetPage()
         settings = null
+        showingTransfer = false
         surface.resetScroll()
         notice = Component.translatable("screen.latticeui.manage.reset_complete")
     }
@@ -86,7 +97,7 @@ internal class ManagementPanel(
             settings = null
             surface.resetScroll()
         }
-        val selected = settings ?: list
+        val selected = if (showingTransfer) transfer else settings ?: list
         selected.prepare()
         surface.bind(selected.height, addWidget)
         content = selected
@@ -111,7 +122,7 @@ internal class ManagementPanel(
         }
         surface.renderClipped(gui, mouseX, mouseY, partialTick) {
             selected.render(gui, font)
-            ClientText.wrapped(gui, font, panelNotice(selected.selectedModule),
+            ClientText.wrapped(gui, font, panelNotice(selected),
                 surface.left, surface.y(selected.noticeTop) + 1, surface.width, STATUS_COLOR)
         }
     }
@@ -125,18 +136,36 @@ internal class ManagementPanel(
         requestRebuild()
     }
 
+    private fun openTransfer() {
+        clearNativeInput()
+        settings = null
+        showingTransfer = true
+        notice = null
+        transfer.reset()
+        surface.resetScroll()
+        requestRebuild()
+    }
+
     private fun backToList() {
         clearNativeInput()
         settings = null
+        showingTransfer = false
         notice = null
         surface.resetScroll()
         requestRebuild()
     }
 
-    private fun panelNotice(module: ModuleView?): Component? = when {
+    private fun panelNotice(selected: ManagementContent): Component? = when {
+        selected === transfer -> notice ?: if (session.mode == LayoutMode.USE) {
+            Component.translatable("screen.latticeui.manage.edit_required")
+        } else null
         session.mode == LayoutMode.USE -> Component.translatable("screen.latticeui.manage.edit_required")
         notice != null -> notice
-        module == null -> null
+        selected.selectedModule == null -> null
+        else -> moduleNotice(selected.selectedModule!!)
+    }
+
+    private fun moduleNotice(module: ModuleView): Component? = when {
         !module.isVisible -> Component.translatable("screen.latticeui.manage.state.hidden")
         module.isTemporarilyCollapsed && module.isOffscreen -> Component.translatable("screen.latticeui.manage.state.collapsed_out_of_bounds")
         module.isTemporarilyCollapsed -> Component.translatable("screen.latticeui.manage.state.collapsed_conflict")

@@ -11,6 +11,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.nio.charset.CharacterCodingException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -33,6 +34,16 @@ enum class LayoutWarning(val translationKey: String) {
     READ_ONLY_BACKUP("screen.latticeui.layout.read_only_backup"),
     SAVE_FAILED("screen.latticeui.layout.save_failed"),
     EXTERNAL_CHANGE("screen.latticeui.layout.external_change"),
+}
+
+sealed interface LayoutTransferResult {
+    data class Exported(val path: Path, val moduleCount: Int) : LayoutTransferResult
+    data class Imported(val importedCount: Int, val ignoredCount: Int, val ignoredTypeIds: List<String>) : LayoutTransferResult
+    data class Failed(val reason: LayoutTransferFailure) : LayoutTransferResult
+}
+
+enum class LayoutTransferFailure {
+    NO_SESSION, EDIT_REQUIRED, READ_ONLY, FILE_MISSING, INVALID_DATA, UNSUPPORTED_FORMAT, IO_ERROR, SAVE_FAILED,
 }
 
 /** An environment identity, never a player-controlled path component. Dimensions are intentionally absent. */
@@ -85,6 +96,79 @@ class LayoutStore(private val directory: Path) {
     private val opened = mutableMapOf<LayoutSession, OpenedLayout>()
 
     fun warning(session: LayoutSession): LayoutWarning? = opened[session]?.warning
+
+    /** A fixed sharing location, independent of server/world identity and JSON-supplied IDs. */
+    fun transferPath(kind: LayoutKind): Path = directory.resolveSibling("exports").resolve("${kind.fileId}.json")
+
+    fun exportLayout(session: LayoutSession): LayoutTransferResult {
+        val layout = opened[session] ?: return LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION)
+        val file = transferPath(layout.kind)
+        var temporary: Path? = null
+        try {
+            val modules = session.savedModules().filter { record ->
+                layout.availableTypes.any { it.stableId == record.typeId }
+            }
+            // Re-encode from the whitelisted fields, not any raw record from local loading.
+            val clean = modules.map { it.copy(original = null) }
+            val bytes = gson.toJson(encode(clean, layout.kind, session.nextSavedInstanceNumber)).toByteArray(Charsets.UTF_8)
+            require(bytes.size <= MAX_FILE_BYTES) { "Transfer output exceeds file limit" }
+            decodeTransfer(bytes, layout.kind, layout.availableTypes)
+            val parent = file.parent
+            require(safeTransferPath(file)) { "Unsafe transfer path" }
+            Files.createDirectories(parent)
+            require(safeTransferPath(file)) { "Unsafe transfer path" }
+            temporary = Files.createTempFile(parent, ".latticeui-export-", ".tmp")
+            Files.write(temporary, bytes)
+            replace(temporary!!, file)
+            return LayoutTransferResult.Exported(file, clean.size)
+        } catch (exception: Exception) {
+            logger.warn("Could not export LatticeUI layout {}", file, exception)
+            return LayoutTransferResult.Failed(LayoutTransferFailure.IO_ERROR)
+        } finally {
+            temporary?.let { try { Files.deleteIfExists(it) } catch (_: IOException) { } }
+        }
+    }
+
+    fun importLayout(session: LayoutSession): LayoutTransferResult {
+        val layout = opened[session] ?: return LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION)
+        if (session.mode != LayoutMode.EDIT) return LayoutTransferResult.Failed(LayoutTransferFailure.EDIT_REQUIRED)
+        if (!layout.writable) return LayoutTransferResult.Failed(LayoutTransferFailure.READ_ONLY)
+        val file = transferPath(layout.kind)
+        if (!safeTransferPath(file)) return LayoutTransferResult.Failed(LayoutTransferFailure.INVALID_DATA)
+        if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return LayoutTransferResult.Failed(LayoutTransferFailure.FILE_MISSING)
+        val imported = try {
+            decodeTransfer(readBounded(file), layout.kind, layout.availableTypes)
+        } catch (exception: UnsupportedLayoutException) {
+            return LayoutTransferResult.Failed(LayoutTransferFailure.UNSUPPORTED_FORMAT)
+        } catch (exception: CharacterCodingException) {
+            logger.warn("Invalid UTF-8 in LatticeUI transfer {}", file, exception)
+            return LayoutTransferResult.Failed(LayoutTransferFailure.INVALID_DATA)
+        } catch (exception: IOException) {
+            logger.warn("Could not read LatticeUI transfer {}", file, exception)
+            return LayoutTransferResult.Failed(LayoutTransferFailure.IO_ERROR)
+        } catch (exception: Exception) {
+            logger.warn("Invalid LatticeUI transfer {}", file, exception)
+            return LayoutTransferResult.Failed(LayoutTransferFailure.INVALID_DATA)
+        }
+        val selected = imported.modules.filter { record -> layout.availableTypes.any { it.stableId == record.typeId } }
+        val ignored = imported.modules.filterNot { it in selected }.map { it.typeId }.distinct()
+        val checkpoint = session.checkpoint()
+        try {
+            session.loadSaved(selected, imported.nextInstanceNumber)
+            session.markTransferred(checkpoint.revision)
+            // An explicit import must verify the destination under the store's lock even if the
+            // imported layout equals our baseline: another client could have changed the file.
+            if (!save(session, force = true)) {
+                session.restore(checkpoint)
+                return LayoutTransferResult.Failed(LayoutTransferFailure.SAVE_FAILED)
+            }
+            return LayoutTransferResult.Imported(selected.size, imported.modules.size - selected.size, ignored)
+        } catch (exception: Exception) {
+            session.restore(checkpoint)
+            logger.warn("Could not apply LatticeUI transfer {}", file, exception)
+            return LayoutTransferResult.Failed(LayoutTransferFailure.SAVE_FAILED)
+        }
+    }
 
     fun path(scope: LayoutScope, kind: LayoutKind): Path {
         val hash = MessageDigest.getInstance("SHA-256")
@@ -141,11 +225,13 @@ class LayoutStore(private val directory: Path) {
     }
 
     /** Call after session.close() on screen removal; returns false for unchanged or protected layouts. */
-    fun saveIfChanged(session: LayoutSession): Boolean {
+    fun saveIfChanged(session: LayoutSession): Boolean = save(session, force = false)
+
+    private fun save(session: LayoutSession, force: Boolean): Boolean {
         val openedLayout = opened[session] ?: return false
         val modules = session.savedModules()
         if (!openedLayout.writable ||
-            (modules == openedLayout.baseline && session.nextSavedInstanceNumber == openedLayout.baselineNextNumber)) return false
+            (!force && modules == openedLayout.baseline && session.nextSavedInstanceNumber == openedLayout.baselineNextNumber)) return false
         val file = openedLayout.file
         var temporary: Path? = null
         try {
@@ -297,6 +383,32 @@ class LayoutStore(private val directory: Path) {
         return LoadedLayout(modules, nextNumber)
     }
 
+    /** Transfer files have no extension fields; local save files retain their older dormant raw records. */
+    private fun decodeTransfer(bytes: ByteArray, kind: LayoutKind, availableTypes: List<ModuleType>): LoadedLayout {
+        val decoded = decode(bytes, kind, availableTypes)
+        val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+        val root = JsonParser.parseString(text).asJsonObject
+        require(root.keySet().all { it in TRANSFER_ROOT_FIELDS }) { "Unexpected transfer field" }
+        root.getAsJsonArray("modules").forEach { element ->
+            val module = element.asJsonObject
+            // A missing definition may have its own settings in a shared file. It is skipped,
+            // never instantiated or retained; only installed definitions need settings validation.
+            if (availableTypes.any { it.stableId == module.string("type") }) {
+                require(module.keySet().all { it in TRANSFER_MODULE_FIELDS }) { "Unexpected module field" }
+            }
+        }
+        return decoded
+    }
+
+    private fun safeTransferPath(file: Path): Boolean {
+        var current: Path? = file.toAbsolutePath()
+        while (current != null) {
+            if (Files.isSymbolicLink(current)) return false
+            current = current.parent
+        }
+        return true
+    }
+
     /** Scan before Gson's recursive DOM parser or JsonObject.deepCopy sees untrusted nesting. */
     private fun nestingWithinLimit(text: String): Boolean {
         var depth = 0
@@ -373,5 +485,7 @@ class LayoutStore(private val directory: Path) {
         val INTEGER = Regex("-?(0|[1-9][0-9]*)")
         val TYPE_ID = Regex("[a-z0-9_.:-]{1,128}")
         val INSTANCE_ID = Regex("[A-Za-z0-9_.:-]{1,128}")
+        val TRANSFER_ROOT_FIELDS = setOf("version", "kind", "nextInstanceNumber", "modules")
+        val TRANSFER_MODULE_FIELDS = setOf("type", "instanceId", "gridX", "gridY", "anchor", "width", "height", "hidden")
     }
 }

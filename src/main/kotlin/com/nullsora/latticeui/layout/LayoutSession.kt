@@ -424,6 +424,39 @@ class LayoutSession(
         }
     }
 
+    /** A transfer can stage new instances for save, then restore these exact instances on failure. */
+    internal fun checkpoint(): TransferCheckpoint = TransferCheckpoint(
+        moduleInstances.toList(), savedOrder.toList(), dormantModules.toMap(),
+        nextInstanceNumber, layoutRevision, lastEditedInstanceId,
+    )
+
+    internal class TransferCheckpoint internal constructor(
+        internal val instances: List<ModuleInstance>,
+        internal val order: List<String>,
+        internal val dormant: Map<String, SavedModule>,
+        internal val nextNumber: Int,
+        internal val revision: Long,
+        internal val lastEdited: String?,
+    )
+
+    internal fun restore(checkpoint: TransferCheckpoint) {
+        clearInput()
+        moduleInstances.clear()
+        moduleInstances.addAll(checkpoint.instances)
+        savedOrder.clear()
+        savedOrder.addAll(checkpoint.order)
+        dormantModules.clear()
+        dormantModules.putAll(checkpoint.dormant)
+        nextInstanceNumber = checkpoint.nextNumber
+        layoutRevision = checkpoint.revision
+        lastEditedInstanceId = checkpoint.lastEdited
+        recalculateLayout()
+    }
+
+    internal fun markTransferred(previousRevision: Long) {
+        layoutRevision = if (previousRevision == Long.MAX_VALUE) previousRevision else previousRevision + 1
+    }
+
     /** Called only after the complete file has been parsed and validated. Never merges partial input. */
     internal fun loadSaved(modules: List<SavedModule>, savedNextNumber: Int? = null) {
         clearInput()
