@@ -162,7 +162,7 @@ class LayoutSessionTest {
     }
 
     @Test
-    fun `use mode rejects every layout mutation while counter use cannot move layout`() {
+    fun `use mode rejects ordinary layout mutations while counter use cannot move layout`() {
         val session = resizedSession(800, 600)
         session.setMode(LayoutMode.EDIT)
         val card = requireNotNull(session.addModule(ModuleType.EXAMPLE_CARD))
@@ -177,7 +177,6 @@ class LayoutSessionTest {
         assertFalse(session.restoreModule(card.instanceId))
         assertFalse(session.recoverModule(counter.instanceId))
         assertFalse(session.removeModule(card.instanceId))
-        assertFalse(session.resetToDefaultLayout())
         assertFalse(session.resizeModule(counter.instanceId, 198, 118))
         assertFalse(session.setAnchor(counter.instanceId, LayoutAnchor.TOP_LEFT))
         assertEquals(layoutBeforeUse, layoutState(session))
@@ -813,6 +812,34 @@ class LayoutSessionTest {
     }
 
     @Test
+    fun `display numbers follow current modules including hidden ones without reusing instance IDs`() {
+        val session = resizedSession(800, 600)
+        session.setMode(LayoutMode.EDIT)
+        val counterId = counter(session).instanceId
+        val first = requireNotNull(session.addModule(ModuleType.EXAMPLE_CARD))
+        val second = requireNotNull(session.addModule(ModuleType.EXAMPLE_CARD))
+        assertEquals(listOf(1, 2, 3), session.moduleViews.map { it.instanceNumber })
+
+        assertTrue(session.hideModule(first.instanceId))
+        assertEquals(listOf(1, 2, 3), session.moduleViews.map { it.instanceNumber })
+        assertTrue(session.removeModule(first.instanceId))
+        assertEquals(listOf(counterId, second.instanceId), session.moduleViews.map { it.instanceId })
+        assertEquals(listOf(1, 2), session.moduleViews.map { it.instanceNumber })
+
+        val added = requireNotNull(session.addModule(ModuleType.EXAMPLE_CARD))
+        assertEquals(listOf(1, 2, 3), session.moduleViews.map { it.instanceNumber })
+        assertEquals("example_card-4", added.instanceId)
+        assertEquals(second.instanceId, session.moduleViews[1].instanceId)
+
+        assertTrue(session.resetToDefaultLayout())
+        assertEquals(1, counter(session).instanceNumber)
+        assertEquals("example_counter-5", counter(session).instanceId)
+        val afterReset = requireNotNull(session.addModule(ModuleType.EXAMPLE_CARD))
+        assertEquals(2, afterReset.instanceNumber)
+        assertEquals("example_card-6", afterReset.instanceId)
+    }
+
+    @Test
     fun `a hidden singleton counter restores its original instance and state`() {
         val session = resizedSession()
         val original = counter(session)
@@ -1061,12 +1088,44 @@ class LayoutSessionTest {
 
         assertTrue(session.resetToDefaultLayout())
 
+        assertEquals(LayoutMode.EDIT, session.mode)
         assertEquals(1, session.moduleViews.size)
         val resetCounter = counter(session)
+        assertEquals(1, resetCounter.instanceNumber)
         assertEquals(ModuleType.EXAMPLE_COUNTER, resetCounter.type)
         assertTrue(resetCounter.isVisible)
         assertEquals(GridOffset(0, 0), resetCounter.gridOffset)
         assertEquals(0, resetCounter.counterCount)
+    }
+
+    @Test
+    fun `reset from use stays in use and cancels held counter input`() {
+        val session = resizedSession(800, 600)
+        val oldCounter = counter(session)
+        clickCounterAction(session, oldCounter)
+        session.setMode(LayoutMode.EDIT)
+        val card = requireNotNull(session.addModule(ModuleType.EXAMPLE_CARD))
+        session.setMode(LayoutMode.USE)
+        val action = requireNotNull(counter(session).actionBounds)
+        assertTrue(session.mouseClicked(action.left + 1.0, action.top + 1.0, 0))
+        assertTrue(session.hasInputCapture)
+
+        assertTrue(session.resetToDefaultLayout())
+
+        assertEquals(LayoutMode.USE, session.mode)
+        assertFalse(session.hasInputConsumption)
+        assertFalse(session.mouseReleased(action.left + 1.0, action.top + 1.0, 0))
+        val resetCounter = counter(session)
+        assertEquals(1, session.moduleViews.size)
+        assertEquals(0, resetCounter.counterCount)
+        assertEquals(1, resetCounter.instanceNumber)
+        assertEquals("example_counter-3", resetCounter.instanceId)
+        assertFalse(session.canAdd(ModuleType.EXAMPLE_COUNTER))
+        assertNull(card.counterCount)
+        val resetAction = requireNotNull(resetCounter.actionBounds)
+        assertTrue(session.mouseClicked(resetAction.left + 1.0, resetAction.top + 1.0, 0))
+        assertTrue(session.mouseReleased(resetAction.left + 1.0, resetAction.top + 1.0, 0))
+        assertEquals(1, counter(session).counterCount)
     }
 
     private fun resizedSession(width: Int = 400, height: Int = 300): LayoutSession = LayoutSession().also {

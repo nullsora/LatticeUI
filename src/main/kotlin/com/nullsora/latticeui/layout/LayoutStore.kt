@@ -13,6 +13,7 @@ import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.charset.CharacterCodingException
 import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.DirectoryIteratorException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
@@ -97,8 +98,35 @@ class LayoutStore(private val directory: Path) {
 
     fun warning(session: LayoutSession): LayoutWarning? = opened[session]?.warning
 
-    /** A fixed sharing location, independent of server/world identity and JSON-supplied IDs. */
-    fun transferPath(kind: LayoutKind): Path = directory.resolveSibling("exports").resolve("${kind.fileId}.json")
+    /** Sharing is restricted to direct children of this fixed directory. */
+    val exportDirectory: Path get() = directory.resolveSibling("exports")
+
+    fun exportPath(session: LayoutSession): Path? = opened[session]?.file?.fileName?.let { exportDirectory.resolve(it) }
+
+    /** List every selectable file; a silent scan cap would make some exports impossible to import. */
+    fun listTransferFiles(): List<String> = try {
+        if (!safeTransferPath(exportDirectory) || !Files.isDirectory(exportDirectory, LinkOption.NOFOLLOW_LINKS)) {
+            emptyList()
+        } else {
+            val names = mutableListOf<String>()
+            Files.newDirectoryStream(exportDirectory).use { entries ->
+                for (file in entries) {
+                    val name = file.fileName.toString()
+                    if (validTransferName(name) && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) names.add(name)
+                }
+            }
+            names.sorted()
+        }
+    } catch (exception: DirectoryIteratorException) {
+        logger.warn("Could not iterate LatticeUI exports", exception)
+        emptyList()
+    } catch (exception: IOException) {
+        logger.warn("Could not list LatticeUI exports", exception)
+        emptyList()
+    } catch (exception: SecurityException) {
+        logger.warn("Could not access LatticeUI exports", exception)
+        emptyList()
+    }
 
     fun exportLayout(session: LayoutSession): LayoutTransferResult {
         val layout = opened[session] ?: return LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION)
@@ -107,7 +135,7 @@ class LayoutStore(private val directory: Path) {
             // a good share with them; an actually loaded backup may still be exported.
             return LayoutTransferResult.Failed(LayoutTransferFailure.SOURCE_UNAVAILABLE)
         }
-        val file = transferPath(layout.kind)
+        val file = exportDirectory.resolve(layout.file.fileName)
         var temporary: Path? = null
         try {
             val modules = session.savedModules().filter { record ->
@@ -134,11 +162,12 @@ class LayoutStore(private val directory: Path) {
         }
     }
 
-    fun importLayout(session: LayoutSession): LayoutTransferResult {
+    fun importLayout(session: LayoutSession, fileName: String): LayoutTransferResult {
         val layout = opened[session] ?: return LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION)
         if (session.mode != LayoutMode.EDIT) return LayoutTransferResult.Failed(LayoutTransferFailure.EDIT_REQUIRED)
         if (!layout.writable) return LayoutTransferResult.Failed(LayoutTransferFailure.READ_ONLY)
-        val file = transferPath(layout.kind)
+        if (!validTransferName(fileName)) return LayoutTransferResult.Failed(LayoutTransferFailure.INVALID_DATA)
+        val file = exportDirectory.resolve(fileName)
         if (!safeTransferPath(file)) return LayoutTransferResult.Failed(LayoutTransferFailure.INVALID_DATA)
         if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return LayoutTransferResult.Failed(LayoutTransferFailure.FILE_MISSING)
         val imported = try {
@@ -430,6 +459,10 @@ class LayoutStore(private val directory: Path) {
         return true
     }
 
+    private fun validTransferName(name: String): Boolean = name.isNotEmpty() && name.length <= MAX_FILENAME_LENGTH &&
+        name != "." && name != ".." && !name.any { it == '/' || it == '\\' || it.isISOControl() } &&
+        runCatching { exportDirectory.resolve(name).normalize().parent == exportDirectory.normalize() }.getOrDefault(false)
+
     /** Scan before Gson's recursive DOM parser or JsonObject.deepCopy sees untrusted nesting. */
     private fun nestingWithinLimit(text: String): Boolean {
         var depth = 0
@@ -501,6 +534,7 @@ class LayoutStore(private val directory: Path) {
         const val MAX_MODULES = 1024
         const val MAX_FILE_BYTES = 4L * 1024 * 1024
         const val MAX_DEPTH = 64
+        const val MAX_FILENAME_LENGTH = 255
         const val MAX_SIZE = 4096
         const val MAX_OFFSET = 1_000_000
         val INTEGER = Regex("-?(0|[1-9][0-9]*)")

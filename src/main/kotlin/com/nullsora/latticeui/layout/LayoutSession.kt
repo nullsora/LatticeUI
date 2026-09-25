@@ -300,12 +300,8 @@ class LayoutSession(
         return true
     }
 
-    /** Replaces the current collection with the one-counter default layout in edit mode. */
+    /** Replaces the current collection with the one-counter default layout without changing mode. */
     fun resetToDefaultLayout(): Boolean {
-        if (mode != LayoutMode.EDIT) {
-            return false
-        }
-
         clearInput()
         installDefaultModules()
         layoutRevision++

@@ -22,6 +22,59 @@ class LayoutTransferTest {
         assertEquals(LayoutTransferResult.Failed(reason), result)
 
     @Test
+    fun `exports from different worlds never overwrite each other or expose world paths`() {
+        val store = store()
+        val first = open(store, "private-world-A")
+        first.setMode(LayoutMode.EDIT)
+        requireNotNull(first.addModule(ModuleType.EXAMPLE_CARD))
+        val a = store.exportLayout(first) as LayoutTransferResult.Exported
+        val aBytes = Files.readAllBytes(a.path)
+        val b = store.exportLayout(open(store, "private-world-B")) as LayoutTransferResult.Exported
+        assertNotEquals(a.path, b.path)
+        assertEquals(a.path.parent, b.path.parent)
+        assertTrue(a.path.fileName.toString().matches(Regex("singleplayer-[0-9a-f]{64}-backpack\\.json")))
+        assertFalse(a.path.fileName.toString().contains("private-world-A"))
+        assertTrue(aBytes.contentEquals(Files.readAllBytes(a.path)))
+        assertEquals(setOf(a.path.fileName.toString(), b.path.fileName.toString()), store.listTransferFiles().toSet())
+    }
+
+    @Test
+    fun `player selects a different named export from the fixed directory for import`() {
+        val store = store()
+        val source = open(store, "source")
+        source.setMode(LayoutMode.EDIT)
+        requireNotNull(source.addModule(ModuleType.EXAMPLE_CARD))
+        val exported = store.exportLayout(source) as LayoutTransferResult.Exported
+        val chosen = exported.path.resolveSibling("a friend layout.JSON")
+        Files.copy(exported.path, chosen)
+        val otherExport = store.exportLayout(open(store, "other-source")) as LayoutTransferResult.Exported
+        assertEquals(1, otherExport.moduleCount)
+        val target = open(store, "target")
+        target.setMode(LayoutMode.EDIT)
+        assertTrue(store.listTransferFiles().contains(chosen.fileName.toString()))
+        assertEquals(LayoutTransferResult.Imported(2, 0, emptyList<String>()), store.importLayout(target, chosen.fileName.toString()))
+        assertEquals(2, open(store, "target").moduleViews.size)
+        failure(store.importLayout(target, "../layouts/other.json"), LayoutTransferFailure.INVALID_DATA)
+        failure(store.importLayout(target, exported.path.toString()), LayoutTransferFailure.INVALID_DATA)
+        assertEquals(2, target.moduleViews.size)
+    }
+
+    @Test
+    fun `file picker reaches every direct regular file regardless of directory size`() {
+        val store = store()
+        val exports = store.exportDirectory
+        Files.createDirectories(exports.resolve("nested"))
+        Files.writeString(exports.resolve("nested/hidden.json"), "{}")
+        repeat(530) { Files.writeString(exports.resolve("file-$it"), "{}") }
+        val names = store.listTransferFiles()
+        assertEquals(530, names.size)
+        assertTrue(names.contains("file-529"))
+        assertTrue(names.all { !it.contains('/') && !it.contains('\\') })
+        assertFalse(names.contains("hidden.json"))
+        assertFalse(names.contains("nested"))
+    }
+
+    @Test
     fun `round trip transfers only committed presentation and preserves integer positions`() {
         val store = store()
         val source = open(store, "first")
@@ -40,7 +93,7 @@ class LayoutTransferTest {
         assertTrue(source.mouseReleased(bounds.left + 28, bounds.top + 19, 0))
         val expected = source.moduleViews.map { listOf(it.instanceId, it.type, it.gridOffset, it.anchor, it.size, it.isVisible) }
         val exported = store.exportLayout(source) as LayoutTransferResult.Exported
-        assertEquals(store.transferPath(LayoutKind.BACKPACK), exported.path)
+        assertEquals(store.exportPath(source), exported.path)
         assertEquals(2, exported.moduleCount)
         val json = Files.readString(exported.path)
         for (forbidden in listOf("counterCount", "sourceItem", "itemStack", "cursor", "session", "futureSetting")) {
@@ -57,13 +110,16 @@ class LayoutTransferTest {
         assertTrue(target.mouseDragged(drag.left + 20, drag.top + 1, 0))
         assertTrue(target.hasInputCapture)
         val revision = target.layoutRevision
-        assertEquals(LayoutTransferResult.Imported(2, 0, emptyList<String>()), store.importLayout(target))
+        assertEquals(LayoutTransferResult.Imported(2, 0, emptyList<String>()), store.importLayout(target, exported.path.fileName.toString()))
         assertFalse(target.hasInputCapture)
         assertTrue(target.layoutRevision > revision)
         assertEquals(0, target.moduleViews.single { it.type == ModuleType.EXAMPLE_COUNTER }.counterCount)
         assertEquals(expected, target.moduleViews.map { listOf(it.instanceId, it.type, it.gridOffset, it.anchor, it.size, it.isVisible) })
         assertEquals(expected, open(store, "second").moduleViews.map { listOf(it.instanceId, it.type, it.gridOffset, it.anchor, it.size, it.isVisible) })
-        assertEquals(exported, store.exportLayout(target))
+        val targetExport = store.exportLayout(target) as LayoutTransferResult.Exported
+        assertNotEquals(exported.path, targetExport.path)
+        assertEquals(exported.moduleCount, targetExport.moduleCount)
+        assertEquals(Files.readString(exported.path), Files.readString(targetExport.path))
     }
 
     @Test
@@ -72,14 +128,15 @@ class LayoutTransferTest {
         val source = open(store, "source")
         source.setMode(LayoutMode.EDIT)
         requireNotNull(source.addModule(ModuleType.EXAMPLE_CARD))
-        assertEquals(2, (store.exportLayout(source) as LayoutTransferResult.Exported).moduleCount)
+        val exported = store.exportLayout(source) as LayoutTransferResult.Exported
+        assertEquals(2, exported.moduleCount)
         val restricted = open(store, "restricted", listOf(ModuleType.EXAMPLE_COUNTER))
         restricted.setMode(LayoutMode.EDIT)
-        assertEquals(LayoutTransferResult.Imported(1, 1, listOf("example_card")), store.importLayout(restricted))
+        assertEquals(LayoutTransferResult.Imported(1, 1, listOf("example_card")), store.importLayout(restricted, exported.path.fileName.toString()))
         assertEquals(listOf(ModuleType.EXAMPLE_COUNTER), restricted.moduleViews.map { it.type })
         assertEquals(1, open(store, "restricted").moduleViews.size)
 
-        val file = store.transferPath(LayoutKind.BACKPACK)
+        val file = exported.path
         val withFuture = Files.readString(file).replace(
             "\"modules\": [",
             "\"modules\": [{\"type\":\"future_card\",\"instanceId\":\"future-custom\",\"gridX\":3,\"gridY\":-2,\"anchor\":\"BOTTOM_RIGHT\",\"width\":72,\"height\":54,\"hidden\":true,\"settings\":{\"text\":\"ignored\"}},",
@@ -87,7 +144,7 @@ class LayoutTransferTest {
         Files.writeString(file, withFuture)
         val mixed = open(store, "mixed")
         mixed.setMode(LayoutMode.EDIT)
-        assertEquals(LayoutTransferResult.Imported(2, 1, listOf("future_card")), store.importLayout(mixed))
+        assertEquals(LayoutTransferResult.Imported(2, 1, listOf("future_card")), store.importLayout(mixed, file.fileName.toString()))
         assertEquals(2, open(store, "mixed").moduleViews.size)
 
         val localFile = store.path(LayoutScope.singleplayer(directory.resolve("dormant")), LayoutKind.BACKPACK)
@@ -95,8 +152,9 @@ class LayoutTransferTest {
         Files.writeString(localFile, """{"version":1,"kind":"backpack","modules":[{"type":"future_card","instanceId":"future-12","gridX":0,"gridY":0,"anchor":"CENTER","width":12,"height":12,"hidden":false,"futureSetting":{"value":42}}]}""")
         val dormant = open(store, "dormant", listOf(ModuleType.EXAMPLE_COUNTER))
         assertTrue(dormant.moduleViews.isEmpty())
-        assertEquals(0, (store.exportLayout(dormant) as LayoutTransferResult.Exported).moduleCount)
-        assertFalse(Files.readString(store.transferPath(LayoutKind.BACKPACK)).contains("futureSetting"))
+        val dormantExport = store.exportLayout(dormant) as LayoutTransferResult.Exported
+        assertEquals(0, dormantExport.moduleCount)
+        assertFalse(Files.readString(dormantExport.path).contains("futureSetting"))
         assertTrue(Files.readString(localFile).contains("futureSetting"))
     }
 
@@ -106,13 +164,12 @@ class LayoutTransferTest {
         val source = open(store, "source")
         source.setMode(LayoutMode.EDIT)
         requireNotNull(source.addModule(ModuleType.EXAMPLE_CARD))
-        store.exportLayout(source)
-        val file = store.transferPath(LayoutKind.BACKPACK)
+        val file = (store.exportLayout(source) as LayoutTransferResult.Exported).path
         Files.writeString(file, Files.readString(file).replace("\"width\": 108", "\"width\": 109"))
 
         val target = open(store, "target", listOf(ModuleType.EXAMPLE_COUNTER))
         target.setMode(LayoutMode.EDIT)
-        assertEquals(LayoutTransferResult.Imported(1, 1, listOf("example_card")), store.importLayout(target))
+        assertEquals(LayoutTransferResult.Imported(1, 1, listOf("example_card")), store.importLayout(target, file.fileName.toString()))
         assertEquals(listOf(ModuleType.EXAMPLE_COUNTER), open(store, "target", listOf(ModuleType.EXAMPLE_COUNTER)).moduleViews.map { it.type })
     }
 
@@ -140,40 +197,40 @@ class LayoutTransferTest {
             good.replace("\"gridX\":0", "\"gridX\":NaN") to LayoutTransferFailure.INVALID_DATA,
             "[".repeat(100) + "0" + "]".repeat(100) to LayoutTransferFailure.INVALID_DATA,
         )
-        val transfer = store.transferPath(LayoutKind.BACKPACK)
+        val transfer = store.exportDirectory.resolve("invalid-fixture.json")
         Files.createDirectories(transfer.parent)
         for ((text, expected) in cases) {
             Files.writeString(transfer, text)
-            failure(store.importLayout(session), expected)
+            failure(store.importLayout(session, transfer.fileName.toString()), expected)
             assertEquals(original, session.moduleViews.map { listOf(it.instanceId, it.gridOffset, it.size, it.isVisible) })
             assertEquals(saved, Files.readString(store.path(LayoutScope.singleplayer(directory.resolve("target")), LayoutKind.BACKPACK)))
         }
         Files.write(transfer, byteArrayOf(0xc3.toByte(), 0x28))
-        failure(store.importLayout(session), LayoutTransferFailure.INVALID_DATA)
+        failure(store.importLayout(session, transfer.fileName.toString()), LayoutTransferFailure.INVALID_DATA)
         Files.writeString(transfer, "x".repeat(4 * 1024 * 1024 + 1))
-        failure(store.importLayout(session), LayoutTransferFailure.INVALID_DATA)
+        failure(store.importLayout(session, transfer.fileName.toString()), LayoutTransferFailure.INVALID_DATA)
     }
 
     @Test
     fun `mode session protections missing file and symlinks do not mutate`() {
         val store = store()
         val source = open(store, "source")
-        failure(store.importLayout(source), LayoutTransferFailure.EDIT_REQUIRED)
+        failure(store.importLayout(source, "missing.json"), LayoutTransferFailure.EDIT_REQUIRED)
         source.setMode(LayoutMode.EDIT)
-        failure(store.importLayout(source), LayoutTransferFailure.FILE_MISSING)
-        failure(store.importLayout(LayoutSession()), LayoutTransferFailure.NO_SESSION)
+        failure(store.importLayout(source, "missing.json"), LayoutTransferFailure.FILE_MISSING)
+        failure(store.importLayout(LayoutSession(), "missing.json"), LayoutTransferFailure.NO_SESSION)
         failure(store.exportLayout(LayoutSession()), LayoutTransferFailure.NO_SESSION)
         assertTrue(store.exportLayout(source) is LayoutTransferResult.Exported)
         val target = directory.resolve("outside")
         Files.writeString(target, "external")
-        val transfer = store.transferPath(LayoutKind.BACKPACK)
+        val transfer = store.exportPath(source)!!
         Files.delete(transfer)
         try {
             Files.createSymbolicLink(transfer, target)
         } catch (_: java.nio.file.FileSystemException) {
             assumeTrue(false, "Windows symlink privilege unavailable")
         }
-        failure(store.importLayout(source), LayoutTransferFailure.INVALID_DATA)
+        failure(store.importLayout(source, transfer.fileName.toString()), LayoutTransferFailure.INVALID_DATA)
         failure(store.exportLayout(source), LayoutTransferFailure.IO_ERROR)
         assertEquals("external", Files.readString(target))
     }
@@ -188,13 +245,13 @@ class LayoutTransferTest {
         Files.writeString(file, newer)
         val session = store.open(scope, LayoutKind.BACKPACK)
         session.setMode(LayoutMode.EDIT)
-        failure(store.importLayout(session), LayoutTransferFailure.READ_ONLY)
+        failure(store.importLayout(session, "missing.json"), LayoutTransferFailure.READ_ONLY)
         assertEquals(newer, Files.readString(file))
         assertEquals(LayoutWarning.READ_ONLY, store.warning(session))
     }
 
     @Test
-    fun `fallback defaults cannot overwrite a valid shared export`() {
+    fun `fallback defaults cannot overwrite a valid export`() {
         val store = store()
         val source = open(store, "source")
         source.setMode(LayoutMode.EDIT)
@@ -213,7 +270,7 @@ class LayoutTransferTest {
     }
 
     @Test
-    fun `overlay has its own fixed transfer path and cannot replace backpack`() {
+    fun `overlay has its own export filename and cannot be imported as backpack`() {
         val store = store()
         val scope = LayoutScope.singleplayer(directory.resolve("source"))
         val overlay = store.open(scope, LayoutKind.SHARED_OVERLAY)
@@ -221,15 +278,16 @@ class LayoutTransferTest {
         overlay.setMode(LayoutMode.EDIT)
         val card = requireNotNull(overlay.addModule(ModuleType.EXAMPLE_CARD))
         val result = store.exportLayout(overlay) as LayoutTransferResult.Exported
-        assertEquals(store.transferPath(LayoutKind.SHARED_OVERLAY), result.path)
-        assertNotEquals(store.transferPath(LayoutKind.BACKPACK), result.path)
+        assertEquals(store.exportPath(overlay), result.path)
+        assertNotEquals(store.path(scope, LayoutKind.BACKPACK).fileName, result.path.fileName)
         val backpack = open(store, "backpack")
         backpack.setMode(LayoutMode.EDIT)
-        failure(store.importLayout(backpack), LayoutTransferFailure.FILE_MISSING)
+        failure(store.importLayout(backpack, "missing.json"), LayoutTransferFailure.FILE_MISSING)
+        failure(store.importLayout(backpack, result.path.fileName.toString()), LayoutTransferFailure.UNSUPPORTED_FORMAT)
         val other = store.open(LayoutScope.singleplayer(directory.resolve("other")), LayoutKind.SHARED_OVERLAY)
         other.resize(800, 600)
         other.setMode(LayoutMode.EDIT)
-        assertEquals(LayoutTransferResult.Imported(1, 0, emptyList<String>()), store.importLayout(other))
+        assertEquals(LayoutTransferResult.Imported(1, 0, emptyList<String>()), store.importLayout(other, result.path.fileName.toString()))
         assertEquals(card.instanceId, other.moduleViews.single().instanceId)
     }
 
@@ -237,11 +295,11 @@ class LayoutTransferTest {
     fun `importing unchanged defaults still writes a recoverable destination file`() {
         val store = store()
         val source = open(store, "source")
-        assertTrue(store.exportLayout(source) is LayoutTransferResult.Exported)
+        val exported = store.exportLayout(source) as LayoutTransferResult.Exported
         val scope = LayoutScope.singleplayer(directory.resolve("destination"))
         val target = store.open(scope, LayoutKind.BACKPACK)
         target.setMode(LayoutMode.EDIT)
-        assertEquals(LayoutTransferResult.Imported(1, 0, emptyList<String>()), store.importLayout(target))
+        assertEquals(LayoutTransferResult.Imported(1, 0, emptyList<String>()), store.importLayout(target, exported.path.fileName.toString()))
         assertTrue(Files.isRegularFile(store.path(scope, LayoutKind.BACKPACK)))
     }
 
@@ -253,13 +311,13 @@ class LayoutTransferTest {
         original.setMode(LayoutMode.EDIT)
         assertTrue(original.hideModule(original.moduleViews.single().instanceId))
         assertTrue(store.saveIfChanged(original))
-        assertTrue(store.exportLayout(original) is LayoutTransferResult.Exported)
+        val exported = store.exportLayout(original) as LayoutTransferResult.Exported
 
         val target = store.open(scope, LayoutKind.BACKPACK)
         target.setMode(LayoutMode.EDIT)
         val file = store.path(scope, LayoutKind.BACKPACK)
         Files.writeString(file, "changed outside this client")
-        failure(store.importLayout(target), LayoutTransferFailure.SAVE_FAILED)
+        failure(store.importLayout(target, exported.path.fileName.toString()), LayoutTransferFailure.SAVE_FAILED)
         assertEquals(LayoutWarning.EXTERNAL_CHANGE, store.warning(target))
         assertFalse(target.moduleViews.single().isVisible)
         assertEquals("changed outside this client", Files.readString(file))
@@ -271,7 +329,7 @@ class LayoutTransferTest {
         val source = open(store, "source")
         source.setMode(LayoutMode.EDIT)
         requireNotNull(source.addModule(ModuleType.EXAMPLE_CARD))
-        store.exportLayout(source)
+        val exported = store.exportLayout(source) as LayoutTransferResult.Exported
         val target = open(store, "target")
         val action = target.moduleViews.single().actionBounds!!
         assertTrue(target.mouseClicked(action.left + 1, action.top + 1, 0))
@@ -282,7 +340,7 @@ class LayoutTransferTest {
         val file = store.path(LayoutScope.singleplayer(directory.resolve("target")), LayoutKind.BACKPACK)
         Files.createDirectories(file.parent)
         Files.writeString(file, "external")
-        failure(store.importLayout(target), LayoutTransferFailure.SAVE_FAILED)
+        failure(store.importLayout(target, exported.path.fileName.toString()), LayoutTransferFailure.SAVE_FAILED)
         assertEquals(LayoutWarning.EXTERNAL_CHANGE, store.warning(target))
         assertEquals(original, target.moduleViews.map { it.instanceId })
         assertEquals(revision, target.layoutRevision)
@@ -292,13 +350,13 @@ class LayoutTransferTest {
         val root = directory.resolve("blocked")
         Files.writeString(root, "not a directory")
         val broken = LayoutStore(root)
-        val importPath = broken.transferPath(LayoutKind.BACKPACK)
+        val importPath = broken.exportDirectory.resolve(exported.path.fileName)
         // Import file lives next to layouts, so a blocked layouts directory leaves exports usable.
         Files.createDirectories(importPath.parent)
-        Files.copy(store.transferPath(LayoutKind.BACKPACK), importPath)
+        Files.copy(exported.path, importPath)
         val session = broken.open(LayoutScope.multiplayer("other.example"), LayoutKind.BACKPACK)
         session.setMode(LayoutMode.EDIT)
-        failure(broken.importLayout(session), LayoutTransferFailure.SAVE_FAILED)
+        failure(broken.importLayout(session, importPath.fileName.toString()), LayoutTransferFailure.SAVE_FAILED)
         assertEquals(LayoutWarning.SAVE_FAILED, broken.warning(session))
         assertEquals(1, session.moduleViews.size)
     }

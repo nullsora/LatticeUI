@@ -19,6 +19,7 @@ internal class LayoutResolutionCache {
     private var viewportWidth = 0
     private var viewportHeight = 0
     private var resolvedModules: List<ResolvedModule> = emptyList()
+    private var displayNumbers: Map<String, Int> = emptyMap()
     private var calculationCount = 0L
     private var totalNanos = 0L
     private var lastNanos = 0L
@@ -38,6 +39,9 @@ internal class LayoutResolutionCache {
         val startedAt = System.nanoTime()
         this.viewportWidth = viewportWidth
         this.viewportHeight = viewportHeight
+        // Display numbers describe the current management list (hidden instances included),
+        // not the immutable IDs or the persisted allocation history.
+        displayNumbers = instances.mapIndexed { index, instance -> instance.instanceId to index + 1 }.toMap()
         committedResolution = LayoutGeometry.resolve(
             viewportWidth,
             viewportHeight,
@@ -60,11 +64,12 @@ internal class LayoutResolutionCache {
         calculationCount += 1
     }
 
-    fun moduleViews(instances: List<ModuleInstance>): List<ModuleView> = instances.map(::toView)
+    fun moduleViews(instances: List<ModuleInstance>): List<ModuleView> =
+        instances.mapIndexed { index, instance -> toView(instance, index + 1) }
 
-    fun viewFor(instance: ModuleInstance): ModuleView = toView(instance)
+    fun viewFor(instance: ModuleInstance): ModuleView = toView(instance, displayNumbers.getValue(instance.instanceId))
 
-    fun visibleModuleViews(): List<ModuleView> = resolvedModules.map { toView(it.instance) }
+    fun visibleModuleViews(): List<ModuleView> = resolvedModules.map { toView(it.instance, displayNumbers.getValue(it.instance.instanceId)) }
 
     fun editGridReference(preferredInstanceId: String?, lastEditedInstanceId: String?): ResolvedModule? =
         resolvedModules.firstOrNull { it.isDragging }
@@ -86,13 +91,13 @@ internal class LayoutResolutionCache {
         instance.anchor,
     )
 
-    private fun toView(instance: ModuleInstance): ModuleView {
+    private fun toView(instance: ModuleInstance, displayNumber: Int): ModuleView {
         val resolved = resolvedModules.firstOrNull { it.instance === instance }
         val bounds = resolved?.bounds
         val savedBounds = boundsFor(instance, instance.gridOffset)
         return ModuleView(
             instanceId = instance.instanceId,
-            instanceNumber = instance.instanceNumber,
+            instanceNumber = displayNumber,
             type = instance.type,
             gridOffset = instance.gridOffset,
             size = instance.size,

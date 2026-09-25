@@ -17,14 +17,16 @@ internal class ManagementPanel(
     private val session: LayoutSession,
     private val requestRebuild: () -> Unit,
     private val clearNativeInput: () -> Unit,
-    private val transferPath: () -> Path? = { null },
+    private val exportFileName: () -> String? = { null },
+    private val listTransferFiles: () -> List<String> = { emptyList() },
     private val exportLayout: () -> LayoutTransferResult = { LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION) },
-    private val importLayout: () -> LayoutTransferResult = { LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION) },
+    private val importLayout: (String) -> LayoutTransferResult = { LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION) },
+    private val openExportDirectory: (Path) -> Boolean = { false },
 ) {
     private val surface = ManagementSurface()
     private val list = ManagementListContent(session, surface, ::showNotice, ::openSettings, ::openTransfer, requestRebuild)
     private val transfer = ManagementTransferContent(session, surface, ::showNotice, ::backToList,
-        transferPath, exportLayout, importLayout, requestRebuild)
+        exportFileName, listTransferFiles, exportLayout, importLayout, openExportDirectory, requestRebuild)
     private var settings: ModuleSettingsContent? = null
     private var showingTransfer = false
     private var content: ManagementContent? = null
@@ -159,8 +161,8 @@ internal class ManagementPanel(
         selected === transfer -> notice ?: if (session.mode == LayoutMode.USE) {
             Component.translatable("screen.latticeui.manage.edit_required")
         } else null
-        session.mode == LayoutMode.USE -> Component.translatable("screen.latticeui.manage.edit_required")
         notice != null -> notice
+        session.mode == LayoutMode.USE -> Component.translatable("screen.latticeui.manage.edit_required")
         selected.selectedModule == null -> null
         else -> moduleNotice(selected.selectedModule!!)
     }

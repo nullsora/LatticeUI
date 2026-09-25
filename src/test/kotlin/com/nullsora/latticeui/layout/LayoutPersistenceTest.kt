@@ -305,7 +305,7 @@ class LayoutPersistenceTest {
     }
 
     @Test
-    fun `display numbers and allocation survive removals reopening and dormant IDs`() {
+    fun `display numbers compact while instance IDs and allocation survive reopening and dormant IDs`() {
         val store = LayoutStore(directory)
         val scope = LayoutScope.multiplayer("numbers.example")
         val first = store.open(scope, LayoutKind.BACKPACK)
@@ -315,14 +315,15 @@ class LayoutPersistenceTest {
         val survivor = requireNotNull(first.addModule(ModuleType.EXAMPLE_CARD))
         assertEquals(3, survivor.instanceNumber)
         assertTrue(first.removeModule(earlier.instanceId))
+        assertEquals(2, first.moduleViews.single { it.instanceId == survivor.instanceId }.instanceNumber)
         assertTrue(store.saveIfChanged(first))
 
         val reopened = store.open(scope, LayoutKind.BACKPACK)
         reopened.resize(800, 600)
-        assertEquals(3, reopened.moduleViews.single { it.instanceId == survivor.instanceId }.instanceNumber)
+        assertEquals(2, reopened.moduleViews.single { it.instanceId == survivor.instanceId }.instanceNumber)
         reopened.setMode(LayoutMode.EDIT)
         val fourth = requireNotNull(reopened.addModule(ModuleType.EXAMPLE_CARD))
-        assertEquals(4, fourth.instanceNumber)
+        assertEquals(3, fourth.instanceNumber)
         assertEquals("example_card-4", fourth.instanceId)
         assertTrue(reopened.removeModule(fourth.instanceId))
         assertTrue(store.saveIfChanged(reopened))
@@ -331,7 +332,7 @@ class LayoutPersistenceTest {
         again.resize(800, 600)
         again.setMode(LayoutMode.EDIT)
         val fifth = requireNotNull(again.addModule(ModuleType.EXAMPLE_CARD))
-        assertEquals(5, fifth.instanceNumber)
+        assertEquals(3, fifth.instanceNumber)
         assertNotEquals(fourth.instanceId, fifth.instanceId)
         assertTrue(store.saveIfChanged(again))
 
@@ -345,7 +346,7 @@ class LayoutPersistenceTest {
         withDormant.resize(800, 600)
         withDormant.setMode(LayoutMode.EDIT)
         val next = requireNotNull(withDormant.addModule(ModuleType.EXAMPLE_CARD))
-        assertEquals(100, next.instanceNumber)
+        assertEquals(4, next.instanceNumber)
         assertEquals("example_card-100", next.instanceId)
     }
 

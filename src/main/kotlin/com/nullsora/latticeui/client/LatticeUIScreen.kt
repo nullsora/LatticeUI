@@ -7,6 +7,9 @@ import com.nullsora.latticeui.layout.LayoutStore
 import com.nullsora.latticeui.layout.LayoutTransferFailure
 import com.nullsora.latticeui.layout.LayoutTransferResult
 import com.nullsora.latticeui.layout.UiRect
+import com.mojang.logging.LogUtils
+import java.awt.Desktop
+import java.nio.file.Path
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.Button
 import net.minecraft.client.gui.components.Tooltip
@@ -28,10 +31,20 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
         session = session,
         requestRebuild = { rebuildLatticeWidgets() },
         clearNativeInput = { clearNativeWidgetInput() },
-        transferPath = { layoutStore?.transferPath(LayoutKind.BACKPACK) },
+        exportFileName = { layoutStore?.exportPath(session)?.fileName?.toString() },
+        listTransferFiles = { layoutStore?.listTransferFiles() ?: emptyList() },
         exportLayout = { layoutStore?.exportLayout(session) ?: LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION) },
-        importLayout = { layoutStore?.importLayout(session) ?: LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION) },
+        importLayout = { fileName -> layoutStore?.importLayout(session, fileName) ?: LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION) },
+        openExportDirectory = ::openExportDirectory,
     ) }
+
+    private fun openExportDirectory(directory: Path): Boolean = try {
+        if (!Desktop.isDesktopSupported() || !Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) false
+        else { Desktop.getDesktop().open(directory.toFile()); true }
+    } catch (exception: Exception) {
+        LogUtils.getLogger().warn("Could not open LatticeUI exports directory", exception)
+        false
+    }
 
     override fun init() {
         if (!this::session.isInitialized) {
@@ -295,7 +308,6 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
             Component.translatable("screen.latticeui.reset"),
         ) {
             cancelScreenInput()
-            session.setMode(LayoutMode.EDIT)
             session.resetToDefaultLayout()
             managementPanel.resetAfterLayoutReset()
             rebuildLatticeWidgets()
