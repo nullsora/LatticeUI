@@ -10,7 +10,7 @@ import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.Tooltip
 import net.minecraft.network.chat.Component
 
-/** Presents only bounded filenames from the fixed exports directory, never absolute paths. */
+/** Presents filenames from the fixed exports directory, never absolute paths. */
 internal class ManagementTransferContent(
     private val session: LayoutSession,
     private val surface: ManagementSurface,
@@ -27,24 +27,35 @@ internal class ManagementTransferContent(
     private var confirmImport = false
     private var ignoredTypes: List<String> = emptyList()
     private var files: List<String> = emptyList()
+    private var filesLoaded = false
     private var page = 0
     private val pageCount: Int get() = ((files.size + PAGE_SIZE - 1) / PAGE_SIZE).coerceAtLeast(1)
+    private val pageFiles: List<String> get() = files.drop(page * PAGE_SIZE).take(PAGE_SIZE)
+    private val pagingTop: Int get() = FILE_TOP + pageFiles.size * FILE_STEP + PANEL_GAP
 
     override val header: Component get() = Component.translatable("screen.latticeui.transfer.title")
     override val height: Int get() = noticeTop + PANEL_NOTICE_HEIGHT + 10
-    override val noticeTop: Int get() = FILE_TOP + files.drop(page * PAGE_SIZE).take(PAGE_SIZE).size * FILE_STEP + 94
+    override val noticeTop: Int get() = pagingTop + 2 * FILE_STEP + 68
 
     fun reset() {
         selectedFile = null
         confirmImport = false
         ignoredTypes = emptyList()
+        files = emptyList()
+        filesLoaded = false
         page = 0
     }
 
     override fun prepare() {
-        files = if (exportFileName() != null) listFiles() else emptyList()
+        if (exportFileName() == null) {
+            files = emptyList()
+            filesLoaded = false
+        } else if (!filesLoaded) {
+            files = listFiles()
+            filesLoaded = true
+        }
         page = page.coerceIn(0, pageCount - 1)
-        if (selectedFile !in files || session.mode != LayoutMode.EDIT) {
+        if (selectedFile !in pageFiles || session.mode != LayoutMode.EDIT) {
             selectedFile = null
             confirmImport = false
         }
@@ -58,16 +69,18 @@ internal class ManagementTransferContent(
         val name = exportFileName()
         surface.button(surface.left, EXPORT_TOP, surface.width, Component.translatable("screen.latticeui.transfer.export"),
             name?.let { Tooltip.create(Component.literal(it)) }) {
+            selectedFile = null
             confirmImport = false
             ignoredTypes = emptyList()
             val result = exportLayout()
+            filesLoaded = false
             showNotice(if (result is LayoutTransferResult.Exported && !openExportDirectory(result.path.parent)) {
                 Component.translatable("screen.latticeui.transfer.exported_open_failed", result.moduleCount)
             } else message(result))
             requestRebuild()
         }.active = name != null
 
-        files.drop(page * PAGE_SIZE).take(PAGE_SIZE).forEachIndexed { index, file ->
+        pageFiles.forEachIndexed { index, file ->
             val label = Component.literal(if (file == selectedFile) "● $file" else file)
             surface.button(surface.left, FILE_TOP + index * FILE_STEP, surface.width, label,
                 Tooltip.create(Component.literal(file))) {
@@ -77,7 +90,6 @@ internal class ManagementTransferContent(
                 requestRebuild()
             }.active = session.mode == LayoutMode.EDIT
         }
-        val pagingTop = FILE_TOP + files.drop(page * PAGE_SIZE).take(PAGE_SIZE).size * FILE_STEP + PANEL_GAP
         val half = ((surface.width - PANEL_GAP) / 2).coerceAtLeast(1)
         surface.button(surface.left, pagingTop, half, Component.translatable("screen.latticeui.manage.previous")) {
             page--
@@ -93,13 +105,22 @@ internal class ManagementTransferContent(
             showNotice(null)
             requestRebuild()
         }.active = page + 1 < pageCount
-        surface.button(surface.left, pagingTop + PANEL_CONTROL_HEIGHT + PANEL_GAP, surface.width,
-            Component.translatable(if (confirmImport) "screen.latticeui.transfer.confirm" else "screen.latticeui.transfer.import")) {
+        surface.button(surface.left, pagingTop + FILE_STEP, surface.width,
+            Component.translatable("screen.latticeui.transfer.refresh")) {
+            selectedFile = null
+            confirmImport = false
+            showNotice(null)
+            filesLoaded = false
+            requestRebuild()
+        }.active = name != null
+        surface.button(surface.left, pagingTop + 2 * FILE_STEP, surface.width,
+            Component.translatable(if (confirmImport) "screen.latticeui.transfer.confirm" else "screen.latticeui.transfer.import"),
+            selectedFile?.let { Tooltip.create(Component.literal(it)) }) {
             val chosen = selectedFile ?: return@button
             if (!confirmImport) {
                 confirmImport = true
                 ignoredTypes = emptyList()
-                showNotice(Component.translatable("screen.latticeui.transfer.confirm_notice"))
+                showNotice(Component.translatable("screen.latticeui.transfer.confirm_notice", chosen))
             } else {
                 confirmImport = false
                 showNotice(message(importLayout(chosen)))
