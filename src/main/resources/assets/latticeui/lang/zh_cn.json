@@ -65,6 +65,7 @@
   "screen.latticeui.transfer.ignored_types": "不可用类型：%s",
   "screen.latticeui.transfer.no_session": "当前没有可保存的布局会话。",
   "screen.latticeui.transfer.read_only": "此布局为只读，导入未更改布局。",
+  "screen.latticeui.transfer.source_unavailable": "未加载到有效源布局；未导出回退的默认布局。",
   "screen.latticeui.transfer.file_missing": "尚无共享文件。请先导出，或将 JSON 文件复制到上方路径。",
   "screen.latticeui.transfer.invalid_data": "布局文件无效；当前布局未更改。",
   "screen.latticeui.transfer.unsupported_format": "格式版本或布局类型不兼容；当前布局未更改。",

@@ -101,6 +101,22 @@ class LayoutTransferTest {
     }
 
     @Test
+    fun `unavailable module is ignored even if its size violates the installed definition`() {
+        val store = store()
+        val source = open(store, "source")
+        source.setMode(LayoutMode.EDIT)
+        requireNotNull(source.addModule(ModuleType.EXAMPLE_CARD))
+        store.exportLayout(source)
+        val file = store.transferPath(LayoutKind.BACKPACK)
+        Files.writeString(file, Files.readString(file).replace("\"width\": 108", "\"width\": 109"))
+
+        val target = open(store, "target", listOf(ModuleType.EXAMPLE_COUNTER))
+        target.setMode(LayoutMode.EDIT)
+        assertEquals(LayoutTransferResult.Imported(1, 1, listOf("example_card")), store.importLayout(target))
+        assertEquals(listOf(ModuleType.EXAMPLE_COUNTER), open(store, "target", listOf(ModuleType.EXAMPLE_COUNTER)).moduleViews.map { it.type })
+    }
+
+    @Test
     fun `invalid imports never change live or saved layout`() {
         val store = store()
         val session = open(store, "target")
@@ -175,6 +191,25 @@ class LayoutTransferTest {
         failure(store.importLayout(session), LayoutTransferFailure.READ_ONLY)
         assertEquals(newer, Files.readString(file))
         assertEquals(LayoutWarning.READ_ONLY, store.warning(session))
+    }
+
+    @Test
+    fun `fallback defaults cannot overwrite a valid shared export`() {
+        val store = store()
+        val source = open(store, "source")
+        source.setMode(LayoutMode.EDIT)
+        requireNotNull(source.addModule(ModuleType.EXAMPLE_CARD))
+        val shared = (store.exportLayout(source) as LayoutTransferResult.Exported).path
+        val validExport = Files.readAllBytes(shared)
+        listOf("not json", """{"version":2,"kind":"backpack","modules":[]}""").forEachIndexed { index, bad ->
+            val scope = LayoutScope.singleplayer(directory.resolve("damaged-$index"))
+            val file = store.path(scope, LayoutKind.BACKPACK)
+            Files.createDirectories(file.parent)
+            Files.writeString(file, bad)
+            val fallback = store.open(scope, LayoutKind.BACKPACK)
+            failure(store.exportLayout(fallback), LayoutTransferFailure.SOURCE_UNAVAILABLE)
+            assertTrue(validExport.contentEquals(Files.readAllBytes(shared)))
+        }
     }
 
     @Test

@@ -43,7 +43,7 @@ sealed interface LayoutTransferResult {
 }
 
 enum class LayoutTransferFailure {
-    NO_SESSION, EDIT_REQUIRED, READ_ONLY, FILE_MISSING, INVALID_DATA, UNSUPPORTED_FORMAT, IO_ERROR, SAVE_FAILED,
+    NO_SESSION, EDIT_REQUIRED, READ_ONLY, SOURCE_UNAVAILABLE, FILE_MISSING, INVALID_DATA, UNSUPPORTED_FORMAT, IO_ERROR, SAVE_FAILED,
 }
 
 /** An environment identity, never a player-controlled path component. Dimensions are intentionally absent. */
@@ -102,6 +102,11 @@ class LayoutStore(private val directory: Path) {
 
     fun exportLayout(session: LayoutSession): LayoutTransferResult {
         val layout = opened[session] ?: return LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION)
+        if (layout.warning == LayoutWarning.CORRUPT_DEFAULTS || layout.warning == LayoutWarning.READ_ONLY) {
+            // The in-memory defaults are not the player's saved layout. Never silently replace
+            // a good share with them; an actually loaded backup may still be exported.
+            return LayoutTransferResult.Failed(LayoutTransferFailure.SOURCE_UNAVAILABLE)
+        }
         val file = transferPath(layout.kind)
         var temporary: Path? = null
         try {
@@ -234,6 +239,7 @@ class LayoutStore(private val directory: Path) {
             (!force && modules == openedLayout.baseline && session.nextSavedInstanceNumber == openedLayout.baselineNextNumber)) return false
         val file = openedLayout.file
         var temporary: Path? = null
+        var committed = false
         try {
             Files.createDirectories(directory)
             val bytes = gson.toJson(encode(modules, openedLayout.kind, session.nextSavedInstanceNumber)).toByteArray(Charsets.UTF_8)
@@ -273,6 +279,7 @@ class LayoutStore(private val directory: Path) {
                         }
                     }
                     replace(temporary!!, file)
+                    committed = true
                     openedLayout.source = bytes
                     openedLayout.baseline = modules
                     openedLayout.baselineNextNumber = session.nextSavedInstanceNumber
@@ -282,6 +289,12 @@ class LayoutStore(private val directory: Path) {
                 }
             }
         } catch (exception: Exception) {
+            if (committed) {
+                // A lock/channel close can fail after the atomic replacement. The new layout is
+                // already on disk and the baseline has advanced; do not roll back the live import.
+                logger.warn("LatticeUI layout {} was saved, but closing its file resources failed", file, exception)
+                return true
+            }
             openedLayout.warning = LayoutWarning.SAVE_FAILED
             logger.warn("Could not save LatticeUI layout {}; previous layout preserved", file, exception)
             return false
@@ -344,7 +357,12 @@ class LayoutStore(private val directory: Path) {
         add("modules", array)
     }
 
-    private fun decode(bytes: ByteArray, kind: LayoutKind, availableTypes: List<ModuleType>): LoadedLayout {
+    private fun decode(
+        bytes: ByteArray,
+        kind: LayoutKind,
+        availableTypes: List<ModuleType>,
+        validateUnavailableTypes: Boolean = true,
+    ): LoadedLayout {
         // Strict UTF-8 rather than silently replacing invalid bytes in a recoverable file.
         require(bytes.size <= MAX_FILE_BYTES) { "Layout file is too large" }
         val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
@@ -369,7 +387,10 @@ class LayoutStore(private val directory: Path) {
             val anchor = LayoutAnchor.valueOf(raw.string("anchor"))
             val hidden = raw.boolean("hidden")
             val type = ModuleType.entries.firstOrNull { it.stableId == typeId }
-            if (type != null) {
+            // Local loading preserves unavailable records and validates known definitions. A
+            // transfer instead discards missing definitions, so their type-specific constraints
+            // cannot block valid modules from a different modpack.
+            if (type != null && (validateUnavailableTypes || type in availableTypes)) {
                 require(type.supports(size)) { "Unsupported module size" }
                 require(!type.singleton || singletonTypes.add(typeId)) { "Duplicate singleton module" }
             }
@@ -385,7 +406,7 @@ class LayoutStore(private val directory: Path) {
 
     /** Transfer files have no extension fields; local save files retain their older dormant raw records. */
     private fun decodeTransfer(bytes: ByteArray, kind: LayoutKind, availableTypes: List<ModuleType>): LoadedLayout {
-        val decoded = decode(bytes, kind, availableTypes)
+        val decoded = decode(bytes, kind, availableTypes, validateUnavailableTypes = false)
         val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
         val root = JsonParser.parseString(text).asJsonObject
         require(root.keySet().all { it in TRANSFER_ROOT_FIELDS }) { "Unexpected transfer field" }

@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-候选实现，以下客户端操作**尚未由玩家执行**。单文件行为测试已通过；完整构建及独立复审结果待补记。本任务不包含实际库存或公共叠加层 GUI 接入；现有示例 Screen 用 `K` 打开。客户端最终验收由玩家自主完成。
+**候选实现已通过自动化与定向复核，等待玩家客户端验收；Issue 05 未结案。** 以下客户端操作**尚未由玩家执行**。本任务不包含实际库存或公共叠加层 GUI 接入；现有示例 Screen 用 `K` 打开。客户端最终验收由玩家自主完成。
 
 ## 使用方式与边界
 
@@ -23,6 +23,21 @@
 
 ## 自动化证据与复审发现清单
 
-通过 `winpwsh -NoProfile -Command './gradlew.bat test --tests com.nullsora.latticeui.layout.LayoutTransferTest --offline --no-daemon --console=plain; exit $LASTEXITCODE'` 执行 Windows 单文件测试：9 项，失败 0、错误 0、跳过 1（Windows 当前账户无符号链接创建权限）。涵盖往返、不同环境与布局类型、缺失模块、无效数据及设置、只读保护、目标文件被外部修改、无法写入时回滚。补充无效 UTF-8 错误分类、无变化导入的并发检查及缺失模块扩展字段的红灯测试，修复后均转绿。
+通过 `winpwsh -NoProfile -Command './gradlew.bat test --tests com.nullsora.latticeui.layout.LayoutTransferTest --offline --no-daemon --console=plain; exit $LASTEXITCODE'` 执行 Windows 单文件测试：复审修复后 **11 项，失败 0、错误 0、跳过 1**（Windows 当前账户无符号链接创建权限）。涵盖往返、不同环境与布局类型、缺失模块、无效数据及设置、只读保护、目标文件被外部修改、无法写入时回滚。无效 UTF-8 错误分类、无变化导入的并发检查、缺失模块扩展字段及复审指出的缺失模块尺寸与回退默认导出，均先以失败测试复现，再修复转绿。文件资源在写入后关闭失败的分支经代码路径核对，未用独立注入模拟。
 
-完整构建与完整测试、复审发现清单待补记。复审按 `AGENTS.md` 一次广度审查、保留发现清单及至多两轮同审查代理的定向核验；`BLOCKER` 修复后仍保留历史条目。自动化测试不证明实际客户端画面或跨服务器转服已验收。
+2026-09-25 在项目目录执行 `winpwsh -NoProfile -Command './gradlew.bat build test --rerun --offline --no-daemon --console=plain; exit $LASTEXITCODE'`：**BUILD SUCCESSFUL in 10s**，`:test` 实际执行。JUnit XML（`build/test-results/test/`）记录 **81 项，失败 0、错误 0、跳过 2**；跳过的分别为 `LayoutPersistenceTest` 和 `LayoutTransferTest` 中的符号链接创建场景，受当前 Windows 权限限制。其余包含 43 项 `LayoutSessionTest`、21 项 `LayoutPersistenceTest`、5 项 `TransferLayoutEndpointsTest`、1 项 `ManagementPanelWarningTest` 和 11 项 `LayoutTransferTest`。完整构建不证明实际客户端画面或跨服务器转服已验收。
+
+## 复审发现清单
+
+以 `e5edfcb` 为固定基线，对候选提交 `7410378` 安排一次独立广度复审；主代理负责裁定，下面保留历史发现而不清空重审。定向复核仅核对已接受阻塞及修复回归。
+
+| 编号 | 分类 | 发现与裁定／进度 |
+|---|---|---|
+| R01 | BLOCKER | 缺失但仍在本机枚举中的模块先按本机尺寸定义校验，可能拒绝整份导入。现仅对目标可用模块做类型专属尺寸／单实例校验，仍对所有记录检查通用数值与身份；先红后绿，同一 Standards 审查代理定向复核确认已解决。 |
+| R02 | BLOCKER | 源布局文件损坏／版本不兼容而回退到默认时，点击导出会覆盖原有共享文件。现拒绝导出未加载到有效布局的回退默认；从有效备份读取仍可导出；先红后绿，同一 Spec 审查代理定向复核确认已解决。 |
+| R03 | BLOCKER | 导入保存已替换主文件后，文件锁或通道关闭异常会被报告成失败并恢复旧内存，与新磁盘不一致。现区分替换完成状态，此后资源关闭异常记录日志但保留已提交的内存及成功结果；同一 Spec 审查代理定向复核确认已解决。 |
+| F01 | FOLLOW_UP | 三个传输回调沿 Screen／管理面板／管理内容逐层传递，有封装为单一能力的设计机会；当前绑定同一背包布局种类，非本任务正确性阻塞，待公共层界面接入时再评估。 |
+| F02 | FOLLOW_UP | 同机恶意进程在导出目录检查与写入之间交换父目录符号链接理论上有竞态；当前信任边界为玩家拥有的本地配置目录，远端 JSON 无法进行此操作，既有检查拒绝静态符号链接。若未来引入不受信任进程共享路径，再设计支持相应平台的无竞态目录句柄方案。 |
+| F03 | FOLLOW_UP | 真实客户端从世界 A 导出到 B、按钮确认／显示与小窗口滚动未执行；这属于人工验收条件，**未视作完成**。不以单测或手动复制布局配置冒充客户端导入验收。 |
+
+按 `AGENTS.md` 执行了**一次广度复审、一次同审查代理定向核验**，未超出预算；`BLOCKER` 修复后仍保留历史条目。当前无未解决代码阻塞；F03 为必须由玩家执行的真实客户端验收，故任务保持待人工状态。

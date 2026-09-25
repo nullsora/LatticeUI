@@ -96,6 +96,7 @@ internal class ManagementTransferContent(
             LayoutTransferFailure.NO_SESSION -> "screen.latticeui.transfer.no_session"
             LayoutTransferFailure.EDIT_REQUIRED -> "screen.latticeui.manage.edit_required"
             LayoutTransferFailure.READ_ONLY -> "screen.latticeui.transfer.read_only"
+            LayoutTransferFailure.SOURCE_UNAVAILABLE -> "screen.latticeui.transfer.source_unavailable"
             LayoutTransferFailure.FILE_MISSING -> "screen.latticeui.transfer.file_missing"
             LayoutTransferFailure.INVALID_DATA -> "screen.latticeui.transfer.invalid_data"
             LayoutTransferFailure.UNSUPPORTED_FORMAT -> "screen.latticeui.transfer.unsupported_format"
