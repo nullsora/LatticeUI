@@ -59,7 +59,7 @@
   "screen.latticeui.transfer.import": "从文件导入",
   "screen.latticeui.transfer.confirm": "确认导入（替换布局）",
   "screen.latticeui.transfer.confirm_notice": "将替换布局，请再次点击确认。文件：%s",
-  "screen.latticeui.transfer.path_hint": "导出目录：config/latticeui/exports/；预计／最近文件名：",
+  "screen.latticeui.transfer.path_hint": "导出目录：config/latticeui/exports/",
   "screen.latticeui.transfer.files": "可导入文件：%s 个（第 %s/%s 页），请选择：",
   "screen.latticeui.transfer.refresh": "刷新文件列表",
   "screen.latticeui.transfer.selected": "已选：%s；确认后将替换当前布局。",

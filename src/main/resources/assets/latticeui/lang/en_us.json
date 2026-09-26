@@ -59,7 +59,7 @@
   "screen.latticeui.transfer.import": "Import from file",
   "screen.latticeui.transfer.confirm": "Confirm import (replace layout)",
   "screen.latticeui.transfer.confirm_notice": "Replace layout? Click confirm again. File: %s",
-  "screen.latticeui.transfer.path_hint": "Exports folder: config/latticeui/exports/; next/recent filename:",
+  "screen.latticeui.transfer.path_hint": "Exports folder: config/latticeui/exports/",
   "screen.latticeui.transfer.files": "Files to import: %s (page %s/%s). Select a file:",
   "screen.latticeui.transfer.refresh": "Refresh file list",
   "screen.latticeui.transfer.selected": "Selected: %s. Confirm to replace your layout.",

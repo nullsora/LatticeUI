@@ -71,7 +71,7 @@ internal class ManagementTransferContent(
         }
         val name = exportFileName()
         surface.button(surface.left, EXPORT_TOP, surface.width, Component.translatable("screen.latticeui.transfer.export"),
-            (lastExportFileName ?: name)?.let { Tooltip.create(Component.literal(it)) }) {
+            lastExportFileName?.let { Tooltip.create(Component.literal(it)) }) {
             selectedFile = null
             confirmImport = false
             ignoredTypes = emptyList()
@@ -136,8 +136,9 @@ internal class ManagementTransferContent(
     override fun render(gui: GuiGraphics, font: Font) {
         ClientText.wrapped(gui, font, Component.translatable("screen.latticeui.transfer.path_hint"),
             surface.left, surface.y(HINT_TOP), surface.width, STATUS_COLOR)
-        ClientText.draw(gui, font, Component.literal(lastExportFileName ?: exportFileName() ?: Component.translatable("screen.latticeui.layout.no_scope").string),
-            surface.left, surface.y(EXPORT_NAME_TOP), surface.width, PATH_COLOR)
+        lastExportFileName?.let { fileName ->
+            ClientText.draw(gui, font, Component.literal(fileName), surface.left, surface.y(EXPORT_NAME_TOP), surface.width, PATH_COLOR)
+        }
         ClientText.draw(gui, font, Component.translatable("screen.latticeui.transfer.files", files.size, page + 1, pageCount),
             surface.left, surface.y(FILE_LABEL_TOP), surface.width, STATUS_COLOR)
         if (ignoredTypes.isNotEmpty()) {
