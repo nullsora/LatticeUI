@@ -53,7 +53,7 @@ class LayoutSession(
         installDefaultModules()
     }
 
-    /** All definitions available to the P1 example screen. */
+    /** Definitions available in this layout context. */
     val moduleTypes: List<ModuleType>
         get() = availableTypes
 
@@ -300,7 +300,7 @@ class LayoutSession(
         return true
     }
 
-    /** Replaces the current collection with the one-counter default layout without changing mode. */
+    /** Replaces the current collection with context-appropriate defaults without changing mode. */
     fun resetToDefaultLayout(): Boolean {
         clearInput()
         installDefaultModules()
@@ -637,8 +637,21 @@ class LayoutSession(
         dormantModules.clear()
         savedOrder.clear()
         // A reset replaces modules, not the allocation history (including removed instance IDs).
-        if (kind == LayoutKind.BACKPACK && ModuleType.EXAMPLE_COUNTER in availableTypes) {
+        if (kind != LayoutKind.BACKPACK) return
+        if (ModuleType.EXAMPLE_COUNTER in availableTypes) {
+            // Existing P1 sessions (including the no-argument session) retain the demo default.
             moduleInstances += createInstance(ModuleType.EXAMPLE_COUNTER, GridOffset(0, 0))
+        } else {
+            installInventoryDefaults()
+        }
+    }
+
+    private fun installInventoryDefaults() {
+        if (ModuleType.INVENTORY_MAIN in availableTypes) {
+            moduleInstances += createInstance(ModuleType.INVENTORY_MAIN, GridOffset(0, 0))
+        }
+        if (ModuleType.INVENTORY_HOTBAR in availableTypes) {
+            moduleInstances += createInstance(ModuleType.INVENTORY_HOTBAR, GridOffset(0, 7))
         }
     }
 

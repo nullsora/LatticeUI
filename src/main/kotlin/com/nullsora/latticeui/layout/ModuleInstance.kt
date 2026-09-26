@@ -30,6 +30,8 @@ internal fun createModuleInstance(
 ): ModuleInstance = when (type) {
     ModuleType.EXAMPLE_COUNTER -> CounterInstance(instanceId, instanceNumber, gridOffset)
     ModuleType.EXAMPLE_CARD -> CardInstance(instanceId, instanceNumber, gridOffset)
+    ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR ->
+        InventoryInstance(instanceId, instanceNumber, type, gridOffset)
 }
 
 internal fun createModulePreview(type: ModuleType): ModuleInstance =
@@ -64,6 +66,14 @@ private class CardInstance(
     instanceNumber: Int,
     gridOffset: GridOffset,
 ) : ModuleInstance(instanceId, instanceNumber, ModuleType.EXAMPLE_CARD, gridOffset)
+
+/** Inventory input/rendering belongs to the native container host, not the demo counter. */
+private class InventoryInstance(
+    instanceId: String,
+    instanceNumber: Int,
+    type: ModuleType,
+    gridOffset: GridOffset,
+) : ModuleInstance(instanceId, instanceNumber, type, gridOffset)
 
 /** The P1 counter's local behavior. It has no knowledge of layout or screen-space coordinates. */
 private class ExampleCounterModule {

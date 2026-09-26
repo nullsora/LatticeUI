@@ -34,6 +34,26 @@ enum class ModuleType(
         sizeStep = ModuleSize(18, 18),
         defaultSize = ModuleSize(108, 56),
     ),
+    INVENTORY_MAIN(
+        stableId = "inventory_main",
+        titleTranslationKey = "screen.latticeui.module.inventory_main",
+        addTranslationKey = "screen.latticeui.manage.add_inventory_main",
+        singleton = true,
+        minSize = ModuleSize(180, 76),
+        maxSize = ModuleSize(180, 76),
+        sizeStep = ModuleSize(9, 9),
+        defaultSize = ModuleSize(180, 76),
+    ),
+    INVENTORY_HOTBAR(
+        stableId = "inventory_hotbar",
+        titleTranslationKey = "screen.latticeui.module.inventory_hotbar",
+        addTranslationKey = "screen.latticeui.manage.add_inventory_hotbar",
+        singleton = true,
+        minSize = ModuleSize(180, 40),
+        maxSize = ModuleSize(180, 40),
+        sizeStep = ModuleSize(9, 9),
+        defaultSize = ModuleSize(180, 40),
+    ),
 }
 
 internal fun ModuleType.supports(size: ModuleSize): Boolean =

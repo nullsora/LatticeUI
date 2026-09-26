@@ -6,6 +6,7 @@ import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.LayoutStore
 import com.nullsora.latticeui.layout.LayoutTransferFailure
 import com.nullsora.latticeui.layout.LayoutTransferResult
+import com.nullsora.latticeui.layout.ModuleType
 import com.nullsora.latticeui.layout.UiRect
 import com.mojang.logging.LogUtils
 import java.nio.file.Path
@@ -52,10 +53,10 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
             val scope = clientLayoutScope(getMinecraft())
             if (scope != null) {
                 layoutStore = LayoutStore(getMinecraft().gameDirectory.toPath().resolve("config/latticeui/layouts"))
-                session = layoutStore!!.open(scope, LayoutKind.BACKPACK)
+                session = layoutStore!!.open(scope, LayoutKind.BACKPACK, EXAMPLE_TYPES)
             } else {
                 missingScope = true
-                session = LayoutSession()
+                session = LayoutSession(availableTypes = EXAMPLE_TYPES)
             }
         }
         managementPanel.cancelInput()
@@ -471,6 +472,7 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
     )
 
     private companion object {
+        val EXAMPLE_TYPES = listOf(ModuleType.EXAMPLE_COUNTER, ModuleType.EXAMPLE_CARD)
         const val TOOLBAR_TOP = 10
         const val TOOLBAR_MARGIN = 4
         const val CONTROL_HEIGHT = 20

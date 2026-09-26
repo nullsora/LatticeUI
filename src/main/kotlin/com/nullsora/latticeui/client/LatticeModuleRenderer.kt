@@ -83,6 +83,34 @@ internal object LatticeModuleRenderer {
                 isPointerOverOverlay,
             )
             ModuleType.EXAMPLE_CARD -> renderCardModule(guiGraphics, font, module)
+            ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR -> renderInventoryModule(guiGraphics, font, module)
+        }
+    }
+
+    private fun renderInventoryModule(guiGraphics: GuiGraphics, font: Font, module: ModuleView) {
+        val bounds = module.displayBounds ?: return
+        val pose = guiGraphics.pose()
+        pose.pushPose()
+        try {
+            pose.translate(bounds.left.toFloat(), bounds.top.toFloat(), 0.0f)
+            val width = bounds.width.roundToInt()
+            val height = bounds.height.roundToInt()
+            guiGraphics.fill(0, 0, width, height, MODULE_BACKGROUND)
+            guiGraphics.renderOutline(0, 0, width, height, moduleOutlineColor(module))
+            ClientText.draw(
+                guiGraphics, font, Component.translatable(module.type.titleTranslationKey),
+                8, 5, width - 16, TEXT_COLOR,
+            )
+            val rows = if (module.type == ModuleType.INVENTORY_MAIN) 3 else 1
+            for (row in 0 until rows) {
+                for (column in 0 until 9) {
+                    val x = 8 + column * 18
+                    val y = 18 + row * 18
+                    guiGraphics.fill(x, y, x + 18, y + 18, INVENTORY_SLOT_BACKGROUND)
+                }
+            }
+        } finally {
+            pose.popPose()
         }
     }
 
@@ -253,6 +281,7 @@ internal object LatticeModuleRenderer {
 
     private val MODULE_BACKGROUND = 0xE61A2233.toInt()
     private val CARD_BACKGROUND = 0xE6253447.toInt()
+    private val INVENTORY_SLOT_BACKGROUND = 0xFF303A4C.toInt()
     private val MODULE_OUTLINE = 0xFF8AA4C8.toInt()
     private val DRAG_VALID_OUTLINE = 0xFF75D88A.toInt()
     private val DRAG_INVALID_OUTLINE = 0xFFFF6B6B.toInt()

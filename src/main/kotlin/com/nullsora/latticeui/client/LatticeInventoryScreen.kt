@@ -1,0 +1,413 @@
+package com.nullsora.latticeui.client
+
+import com.mojang.blaze3d.platform.InputConstants
+import com.mojang.logging.LogUtils
+import com.nullsora.latticeui.layout.LayoutKind
+import com.nullsora.latticeui.layout.LayoutMode
+import com.nullsora.latticeui.layout.LayoutSession
+import com.nullsora.latticeui.layout.LayoutStore
+import com.nullsora.latticeui.layout.LayoutTransferFailure
+import com.nullsora.latticeui.layout.LayoutTransferResult
+import com.nullsora.latticeui.layout.ModuleType
+import com.nullsora.latticeui.layout.UiRect
+import java.nio.file.Path
+import net.minecraft.Util
+import net.minecraft.client.gui.GuiGraphics
+import net.minecraft.client.gui.components.Button
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen
+import net.minecraft.network.chat.Component
+import net.minecraft.world.entity.player.Player
+import net.minecraft.world.inventory.InventoryMenu
+import net.minecraft.world.inventory.Slot
+import org.lwjgl.glfw.GLFW
+
+/** Survival inventory host with the original InventoryMenu and native menu close path. */
+class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<InventoryMenu>(
+    player.inventoryMenu, player.inventory, Component.translatable("container.crafting"),
+) {
+    private lateinit var session: LayoutSession
+    private var store: LayoutStore? = null
+    private var missingScope = false
+    private var lastAttemptedRevision = 0L
+    private var removedOnce = false
+    private var inventoryDragButton: Int? = null
+    private var overlayCapturedButton: Int? = null
+    private var renderingSlots = false
+    private var editWarningUntil = 0L
+    private val performance = UiPerformanceMeasurement()
+    private var performanceToggleHeld = false
+    private var pointerX = 0.0
+    private var pointerY = 0.0
+    private var display = InventorySlotDisplay(emptyList())
+    private val toolbar = mutableListOf<Button>()
+    private val panelButtons = mutableListOf<Button>()
+    private val toolbarBounds = mutableListOf<UiRect>()
+    private val panel by lazy { ManagementPanel(
+        session, ::rebuildInventoryWidgets, ::clearNativeWidgetInput,
+        exportFileName = { store?.exportPath(session)?.fileName?.toString() },
+        listTransferFiles = { store?.listTransferFiles() ?: emptyList() },
+        exportLayout = { store?.exportLayout(session) ?: LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION) },
+        importLayout = { name -> store?.importLayout(session, name) ?: LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION) },
+        openExportDirectory = ::openExportDirectory,
+    ) }
+
+    private fun openExportDirectory(path: Path): Boolean = try {
+        Util.getPlatform().openPath(path)
+        true
+    } catch (exception: Exception) {
+        LogUtils.getLogger().warn("Could not open LatticeUI exports directory", exception)
+        false
+    }
+
+    override fun init() {
+        super.init()
+        if (!this::session.isInitialized) {
+            val scope = clientLayoutScope(minecraft!!)
+            if (scope != null) {
+                store = LayoutStore(minecraft!!.gameDirectory.toPath().resolve("config/latticeui/layouts"))
+                session = store!!.open(scope, LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR))
+            } else {
+                missingScope = true
+                session = LayoutSession(LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR))
+            }
+        }
+        inventoryDragButton = null
+        overlayCapturedButton = null
+        panel.cancelInput()
+        session.resize(width, height)
+        refreshDisplay()
+        rebuildInventoryWidgets()
+    }
+
+    private fun refreshDisplay() {
+        display = InventorySlotDisplay(session.visibleModuleViews)
+    }
+
+    override fun containerTick() {
+        super.containerTick()
+        if (!session.hasInputConsumption && !panel.hasPointerCapture) persistLayout()
+    }
+
+    override fun render(gui: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
+        val drawStartedAt = if (performance.isRecording) System.nanoTime() else 0L
+        val window = minecraft!!.window
+        pointerX = minecraft!!.mouseHandler.xpos() * window.guiScaledWidth.toDouble() / window.screenWidth.coerceAtLeast(1)
+        pointerY = minecraft!!.mouseHandler.ypos() * window.guiScaledHeight.toDouble() / window.screenHeight.coerceAtLeast(1)
+        refreshDisplay()
+        renderingSlots = true
+        try {
+            super.render(gui, mouseX, mouseY, partialTick)
+        } finally {
+            renderingSlots = false
+        }
+        val pose = gui.pose()
+        pose.pushPose()
+        try {
+            pose.translate(0f, 0f, 350f)
+            panel.render(gui, font, mouseX, mouseY, partialTick)
+            toolbar.forEach { it.render(gui, mouseX, mouseY, partialTick) }
+            if (performance.isRecording) {
+                gui.fill(4, height - 17, 22, height - 3, 0xD0802424.toInt())
+                gui.drawString(font, "REC", 5, height - 15, -1)
+            }
+            if (Util.getMillis() < editWarningUntil) {
+                val message = Component.translatable("screen.latticeui.inventory.edit_requires_empty_cursor")
+                gui.fill(2, 55, width.coerceAtMost(260), 69, 0xE0982929.toInt())
+                ClientText.draw(gui, font, message, 6, 58, (width - 12).coerceAtLeast(0), -1)
+            }
+            warningKey()?.let { key ->
+                val top = (height - 19).coerceAtLeast(0)
+                gui.fill(0, top, width, height, 0xE0982929.toInt())
+                ClientText.draw(gui, font, Component.translatable(key), 6, top + 4, (width - 12).coerceAtLeast(0), -1)
+            }
+        } finally {
+            pose.popPose()
+        }
+        renderTooltip(gui, mouseX, mouseY)
+        if (drawStartedAt != 0L) performance.recordFrame(System.nanoTime() - drawStartedAt,
+            measurementDimensions(), session.visibleModuleViews.size, session.mode)
+    }
+
+    override fun renderBg(gui: GuiGraphics, partialTick: Float, mouseX: Int, mouseY: Int) {
+        // The original 176x166 crafting texture does not describe this modular layout.
+        LatticeModuleRenderer.render(gui, font, width, height, session.mode,
+            if (session.mode == LayoutMode.EDIT) session.editGridGuide(panel.gridReferenceInstanceId) else null,
+            session.visibleModuleViews, pointerX, pointerY, ::isOverlayAt)
+    }
+
+    override fun renderLabels(gui: GuiGraphics, mouseX: Int, mouseY: Int) {
+        // The vanilla title is anchored to the suppressed crafting/player-model area.
+    }
+
+    override fun renderSlot(gui: GuiGraphics, slot: Slot) {
+        val rect = display.rect(slot.index) ?: return
+        val pose = gui.pose()
+        pose.pushPose()
+        try {
+            pose.translate((rect.left - leftPos - slot.x).toFloat(), (rect.top - topPos - slot.y).toFloat(), 0f)
+            super.renderSlot(gui, slot) // Includes vanilla item, count, quick-craft preview and decoration.
+        } finally {
+            pose.popPose()
+        }
+    }
+
+    override fun renderSlotHighlight(gui: GuiGraphics, slot: Slot, mouseX: Int, mouseY: Int, partialTick: Float) {
+        val rect = display.rect(slot.index) ?: return
+        val pose = gui.pose()
+        pose.pushPose()
+        try {
+            pose.translate((rect.left - leftPos - slot.x).toFloat(), (rect.top - topPos - slot.y).toFloat(), 0f)
+            super.renderSlotHighlight(gui, slot, mouseX, mouseY, partialTick)
+        } finally {
+            pose.popPose()
+        }
+    }
+
+    /** Called only by the scoped slot-hover mixin for this particular screen. */
+    fun latticeuiSlotHit(slot: Slot, mouseX: Double, mouseY: Double): Boolean {
+        if (!this::session.isInitialized || session.mode != LayoutMode.USE || isOverlayAt(mouseX, mouseY)) return false
+        val actualX = if (renderingSlots) pointerX else mouseX
+        val actualY = if (renderingSlots) pointerY else mouseY
+        return display.hits(slot.index, actualX, actualY)
+    }
+
+    /** Vanilla snapback uses slot-local integer endpoints; this is its target in GUI-local space. */
+    fun latticeuiSnapbackCoordinate(slot: Slot, x: Boolean): Int = display.rect(slot.index)?.let { rect ->
+        kotlin.math.round(if (x) rect.left - leftPos else rect.top - topPos).toInt()
+    } ?: if (x) slot.x else slot.y
+
+    fun latticeuiSnapbackFraction(slot: Slot?, x: Boolean): Float {
+        val rect = slot?.let { display.rect(it.index) } ?: return 0f
+        val coordinate = if (x) rect.left - leftPos else rect.top - topPos
+        return (coordinate - kotlin.math.round(coordinate)).toFloat()
+    }
+
+    override fun hasClickedOutside(mouseX: Double, mouseY: Double, guiLeft: Int, guiTop: Int, mouseButton: Int): Boolean =
+        !session.hasVisibleModuleAt(mouseX, mouseY) && !isOverlayAt(mouseX, mouseY)
+
+    private fun isWarningAt(x: Double, y: Double): Boolean =
+        (Util.getMillis() < editWarningUntil && x >= 2 && x < width.coerceAtMost(260) && y >= 55 && y < 69) ||
+        (warningKey() != null && y >= (height - 19).coerceAtLeast(0) && y < height && x >= 0 && x < width)
+
+    private fun isOverlayAt(x: Double, y: Double): Boolean = isWarningAt(x, y) ||
+        panel.blocksPointer(x, y) || toolbarBounds.any { it.contains(x, y) }
+
+    override fun mouseClicked(mouseX: Double, mouseY: Double, button: Int): Boolean {
+        if (session.hasInputConsumption || panel.hasPointerCapture || overlayCapturedButton != null) return true
+        if (isWarningAt(mouseX, mouseY)) {
+            overlayCapturedButton = button
+            hoveredSlot = null
+            return true
+        }
+        if (isOverlayAt(mouseX, mouseY)) {
+            if (panel.capturePointerIfInside(mouseX, mouseY, button)) {
+                // Calling AbstractContainerScreen.mouseClicked for an empty panel area would invoke
+                // AbstractContainerScreen's outside-click path. Dispatch only actual widgets.
+                panelButtons.firstOrNull { it.isMouseOver(mouseX, mouseY) }?.mouseClicked(mouseX, mouseY, button)
+            } else if (toolbarBounds.any { it.contains(mouseX, mouseY) }) {
+                overlayCapturedButton = button
+                toolbar.firstOrNull { it.isMouseOver(mouseX, mouseY) }?.mouseClicked(mouseX, mouseY, button)
+            }
+            hoveredSlot = null
+            return true
+        }
+        if (session.mode == LayoutMode.EDIT) {
+            session.mouseClicked(mouseX, mouseY, button)
+            clearNativeWidgetInput()
+            return true
+        }
+        if (button == 0 || button == 1) {
+            inventoryDragButton = button
+        }
+        return super.mouseClicked(mouseX, mouseY, button)
+    }
+
+    override fun mouseDragged(mouseX: Double, mouseY: Double, button: Int, dragX: Double, dragY: Double): Boolean {
+        if (session.mode == LayoutMode.EDIT || session.hasInputConsumption) {
+            session.mouseDragged(mouseX, mouseY, button)
+            refreshDisplay()
+            return true
+        }
+        if (overlayCapturedButton != null || panel.hasPointerCapture || isOverlayAt(mouseX, mouseY)) return true
+        return super.mouseDragged(mouseX, mouseY, button, dragX, dragY)
+    }
+
+    override fun mouseMoved(mouseX: Double, mouseY: Double) {
+        hoveredSlot = null // Never retain a slot keyboard target after the pointer enters a widget.
+        super.mouseMoved(mouseX, mouseY)
+    }
+
+    override fun mouseReleased(mouseX: Double, mouseY: Double, button: Int): Boolean {
+        if (overlayCapturedButton == button) {
+            overlayCapturedButton = null
+            if (inventoryDragButton == button) {
+                super.mouseReleased(mouseX, mouseY, button)
+                inventoryDragButton = null
+            }
+            clearNativeWidgetInput()
+            return true
+        }
+        if (session.mode == LayoutMode.EDIT || session.hasInputConsumption) {
+            val captured = session.hasInputCapture
+            session.mouseReleased(mouseX, mouseY, button)
+            refreshDisplay()
+            if (captured && !session.hasInputCapture && panel.isOpen) rebuildInventoryWidgets()
+            return true
+        }
+        val panelConsumed = panel.releasePointerCapture(button)
+        if (inventoryDragButton == button && (panelConsumed || isOverlayAt(mouseX, mouseY))) {
+            // Finish vanilla QUICK_CRAFT rather than stranding its private drag state. The
+            // overlay is an inside, slotless target, not an outside drop.
+            val result = super.mouseReleased(mouseX, mouseY, button)
+            inventoryDragButton = null
+            return result
+        }
+        if (panelConsumed) {
+            clearNativeWidgetInput()
+            return true
+        }
+        if (isOverlayAt(mouseX, mouseY)) {
+            clearNativeWidgetInput()
+            return true
+        }
+        val result = super.mouseReleased(mouseX, mouseY, button)
+        if (inventoryDragButton == button) inventoryDragButton = null
+        return result
+    }
+
+    override fun mouseScrolled(mouseX: Double, mouseY: Double, scrollX: Double, scrollY: Double): Boolean {
+        if (session.mode == LayoutMode.EDIT && !panel.blocksPointer(mouseX, mouseY)) return true
+        if (panel.mouseScrolled(mouseX, mouseY, scrollY)) return true
+        return if (isOverlayAt(mouseX, mouseY)) true else super.mouseScrolled(mouseX, mouseY, scrollX, scrollY)
+    }
+
+    override fun keyPressed(keyCode: Int, scanCode: Int, modifiers: Int): Boolean {
+        if (keyCode == GLFW.GLFW_KEY_F8) {
+            if (!performanceToggleHeld) {
+                performanceToggleHeld = true
+                if (performance.isRecording) stopPerformance("F8")
+                else {
+                    performance.start(measurementDimensions(), session.layoutMetrics, session.visibleModuleViews.size, session.mode)
+                    panel.showNotice(Component.translatable("screen.latticeui.performance.started"))
+                }
+            }
+            return true
+        }
+        if (keyCode == GLFW.GLFW_KEY_ESCAPE || minecraft!!.options.keyInventory.isActiveAndMatches(InputConstants.getKey(keyCode, scanCode))) {
+            onClose()
+            return true
+        }
+        if (session.mode == LayoutMode.EDIT) return true
+        return super.keyPressed(keyCode, scanCode, modifiers)
+    }
+
+    override fun charTyped(codePoint: Char, modifiers: Int): Boolean =
+        if (session.mode == LayoutMode.EDIT) true else super.charTyped(codePoint, modifiers)
+
+    override fun keyReleased(keyCode: Int, scanCode: Int, modifiers: Int): Boolean {
+        if (keyCode == GLFW.GLFW_KEY_F8) {
+            performanceToggleHeld = false
+            return true
+        }
+        return super.keyReleased(keyCode, scanCode, modifiers)
+    }
+
+    private fun measurementDimensions(): UiMeasurementDimensions {
+        val window = minecraft!!.window
+        return UiMeasurementDimensions(width, height, window.screenWidth, window.screenHeight, window.guiScale)
+    }
+
+    private fun stopPerformance(reason: String) {
+        if (performance.stop(reason, measurementDimensions(), session.layoutMetrics, session.visibleModuleViews.size, session.mode)) {
+            panel.showNotice(Component.translatable("screen.latticeui.performance.stopped"))
+        }
+    }
+
+    override fun removed() {
+        if (!removedOnce && this::session.isInitialized) {
+            removedOnce = true
+            stopPerformance("inventory screen removed")
+            session.close()
+            store?.saveIfChanged(session)
+            warningKey()?.let { minecraft?.gui?.setOverlayMessage(Component.translatable(it), false) }
+        }
+        super.removed() // Vanilla container removal handles the carried stack and menu lifecycle.
+    }
+
+    private fun persistLayout() {
+        if (session.layoutRevision == lastAttemptedRevision) return
+        lastAttemptedRevision = session.layoutRevision
+        val previous = warningKey()
+        store?.saveIfChanged(session)
+        if (previous != warningKey()) rebuildInventoryWidgets()
+    }
+
+    private fun warningKey(): String? = when {
+        missingScope -> "screen.latticeui.layout.no_scope"
+        else -> store?.warning(session)?.translationKey
+    }
+
+    private fun rebuildInventoryWidgets() {
+        // Rebuild only LatticeUI widgets; the real menu and slots remain untouched.
+        refreshDisplay()
+        toolbar.forEach(::removeWidget)
+        panelButtons.forEach(::removeWidget)
+        toolbar.clear()
+        panelButtons.clear()
+        toolbarBounds.clear()
+        val available = (width - 8).coerceAtLeast(0)
+        val preferred = intArrayOf(96, 76, 58, 54)
+        val gap = if (preferred.sum() + 12 <= available) 4 else if (available >= 6) 2 else 0
+        val controls = (available - gap * 3).coerceAtLeast(0)
+        val widths = if (gap == 4) preferred else intArrayOf(
+            controls * 36 / 100, controls * 27 / 100, controls * 20 / 100,
+            controls - controls * 36 / 100 - controls * 27 / 100 - controls * 20 / 100,
+        )
+        val left = ((width - widths.sum() - gap * 3) / 2).coerceAtLeast(0)
+        var x = left
+        fun add(w: Int, title: Component, active: Boolean = true, action: () -> Unit) {
+            val available = (width - x).coerceAtLeast(0)
+            val buttonWidth = minOf(w, available)
+            if (buttonWidth > 0) {
+                val button = addRenderableWidget(Button.builder(title) { action() }.bounds(x, 10, buttonWidth, 20).build())
+                button.active = active
+                toolbar += button
+                toolbarBounds += UiRect(x.toDouble(), 10.0, buttonWidth.toDouble(), 20.0)
+            }
+            x += w + gap
+        }
+        add(widths[0], Component.translatable(if (session.mode == LayoutMode.USE) "screen.latticeui.mode.switch_to_edit" else "screen.latticeui.mode.switch_to_use")) {
+            if (session.mode == LayoutMode.USE && (!menu.carried.isEmpty || isQuickCrafting || inventoryDragButton != null)) {
+                panel.showNotice(Component.translatable("screen.latticeui.inventory.edit_requires_empty_cursor"))
+                editWarningUntil = Util.getMillis() + 3000L
+            } else {
+                session.toggleMode()
+                panel.clearNotice()
+                editWarningUntil = 0L
+            }
+            clearNativeWidgetInput()
+            rebuildInventoryWidgets()
+        }
+        add(widths[1], Component.translatable(if (panel.isOpen) "screen.latticeui.manage.close" else "screen.latticeui.manage.open")) {
+            panel.toggleOpen()
+            clearNativeWidgetInput()
+            rebuildInventoryWidgets()
+        }
+        add(widths[2], Component.translatable("screen.latticeui.reset"), active = session.mode == LayoutMode.EDIT) {
+            session.resetToDefaultLayout()
+            refreshDisplay()
+            panel.resetAfterLayoutReset()
+            clearNativeWidgetInput()
+            rebuildInventoryWidgets()
+        }
+        add(widths[3], Component.translatable("screen.latticeui.close")) { onClose() }
+        panel.rebuild(width, height, if (warningKey() != null) 19 else 0) { button ->
+            addRenderableWidget(button).also(panelButtons::add)
+        }
+    }
+
+    private fun clearNativeWidgetInput() {
+        clearFocus()
+        setDragging(false)
+    }
+}
