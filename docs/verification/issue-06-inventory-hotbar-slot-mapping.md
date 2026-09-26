@@ -46,7 +46,7 @@ Windows 映射定向测试：`winpwsh -NoProfile -Command './gradlew.bat test --
 
 Windows 完整构建（第二轮修复后）：`winpwsh -NoProfile -Command './gradlew.bat build test --rerun --offline --no-daemon --console=plain; exit $LASTEXITCODE'`，`BUILD SUCCESSFUL in 17s`。`build/test-results/test/` 中 56 项，失败 0、错误 0、跳过 2；两项跳过均为 Windows 当前账户的符号链接权限场景，不能记为通过。比候选版的 97 项少 41 项：计数器／卡片及其多实例／动态尺寸专用测试已移除，其他原先依赖这些示例类型的布局、保存及导入导出测试择要改用真实库存模块；**不宣称旧测试逐项等价覆盖**。此结果不包含客户端实操或性能对照。
 
-客户端注入对 `AbstractContainerScreen` 的 `isHovering` 和回弹字段／方法做了仅限 `LatticeInventoryScreen` 的条件化衔接（`InventorySlotDisplayMixin.java`）；编译、打包与服务端 GameTest 已通过，但 GameTest 不会加载客户端 Mixin，实际客户端限定范围仍待玩家核查。独立广度复审和第一轮定向核验已经执行；第二轮仅针对新增回程与浮层发现定向核验。未经运行的项目保持未验证。不因修复重新进行广度复审或清空历史发现。
+客户端注入对 `AbstractContainerScreen` 的 `isHovering` 和回弹字段／方法做了仅限 `LatticeInventoryScreen` 的条件化衔接（`InventorySlotDisplayMixin.java`）；编译、打包与服务端 GameTest 已通过，但 GameTest 不会加载客户端 Mixin，实际客户端限定范围仍待玩家核查。原两位审查代理已完成一次独立广度复审及两轮**定向静态复核**，所记录代码阻塞已修复；未在真实客户端执行的项目保持未验证。没有重新进行广度复审或清空历史发现。
 
 ### 独立广度复审发现清单（基线 `5bb93fd`，候选 `c5cef45`）
 
@@ -55,8 +55,8 @@ Windows 完整构建（第二轮修复后）：`winpwsh -NoProfile -Command './g
 | 编号／轴 | 裁定 | 发现与处理 |
 | --- | --- | --- |
 | R01／两轴 | BLOCKER → 已修复（静态复核） | K 示例和 E 实际背包共用 `BACKPACK` 保存文件，K 重置会破坏当前版真实布局。按用户决定彻底移除 K 示例入口和示例模块；原两位审查代理确认只剩真实背包类型及 E 入口。旧开发文件不迁移。 |
-| R02／两轴 | BLOCKER | 生存背包界面打开期间切换至创造模式时未跳转到创造目录。首轮定向核验确认去程已恢复，但发现创造目录直接切回生存时仍为原版背包：`Opening` 时客户端 `containerMenu` 尚是创造菜单。现限定仅从原版创造目录返回、恢复玩家当前 `InventoryMenu`，等待第二轮定向核验。 |
+| R02／两轴 | BLOCKER → 已修复（静态复核） | 生存背包界面打开期间切换至创造模式时未跳转到创造目录。首轮定向核验确认去程已恢复，但发现创造目录直接切回生存时仍为原版背包：`Opening` 时客户端 `containerMenu` 尚是创造菜单。现限定仅从原版创造目录返回、恢复玩家当前 `InventoryMenu`；原 Spec 审查代理第二轮定向确认代码路径，实际往返仍待玩家。 |
 | R03／Spec | BLOCKER → 已修复（静态复核） | 原版槽位分配拖拽中调整窗口会清掉宿主按钮记录，但原版 `isQuickCrafting` 尚未结束。现跨 resize 保留按钮捕获，并在浮层处转交原版释放；原 Spec 审查代理定向复核确认代码路径收敛，实际键鼠仍需玩家验收。 |
-| R04／Standards | BLOCKER | 原浮层画在 `super.render` 之后，可能盖住鼠标持有物。首轮定向核验指出仅降低 z 会让槽位图标与数量透过面板：它们的绘制层分别约为 250/300。现改用原生 `renderLabels` 槽位之后、浮动物品之前的绘制阶段，在两侧显式提交批次；浮层用更高深度遮住槽位内容但先于浮动物品提交，等待第二轮定向核验和玩家验证。 |
+| R04／Standards | BLOCKER → 已修复（静态复核） | 原浮层画在 `super.render` 之后，可能盖住鼠标持有物。首轮定向核验指出仅降低 z 会让槽位图标与数量透过面板：它们的绘制层分别约为 250/300。现改用原生 `renderLabels` 槽位之后、浮动物品之前的绘制阶段，在两侧显式提交批次；浮层用更高深度遮住槽位内容但先于浮动物品提交。原 Standards 审查代理第二轮定向复核确认顺序；真实视觉结果待玩家。 |
 | R05／Standards | BLOCKER → 已修复（静态复核） | 静止帧重新创建 36 个槽位矩形，还在原版绘制和浮层中重复画同一控件。按布局几何修订号缓存映射，并只在浮层渲染一次控件；原 Standards 审查代理定向确认。 |
 | F01／Standards | FOLLOW_UP → 随删除消除 | 原新容器宿主与示例 Screen 工具栏等编排重复；用户已决定删除示例 Screen，原 Standards 审查代理确认重复来源随删除消失。 |
