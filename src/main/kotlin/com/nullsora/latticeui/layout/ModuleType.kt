@@ -14,26 +14,6 @@ enum class ModuleType(
     val sizeStep: ModuleSize,
     val defaultSize: ModuleSize,
 ) {
-    EXAMPLE_COUNTER(
-        stableId = "example_counter",
-        titleTranslationKey = "screen.latticeui.module.example_counter",
-        addTranslationKey = "screen.latticeui.manage.add_counter",
-        singleton = true,
-        minSize = ModuleSize(180, 100),
-        maxSize = ModuleSize(288, 172),
-        sizeStep = ModuleSize(18, 18),
-        defaultSize = ModuleSize(180, 100),
-    ),
-    EXAMPLE_CARD(
-        stableId = "example_card",
-        titleTranslationKey = "screen.latticeui.module.example_card",
-        addTranslationKey = "screen.latticeui.manage.add_card",
-        singleton = false,
-        minSize = ModuleSize(108, 56),
-        maxSize = ModuleSize(108, 56),
-        sizeStep = ModuleSize(18, 18),
-        defaultSize = ModuleSize(108, 56),
-    ),
     INVENTORY_MAIN(
         stableId = "inventory_main",
         titleTranslationKey = "screen.latticeui.module.inventory_main",

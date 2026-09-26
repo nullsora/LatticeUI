@@ -95,7 +95,4 @@ data class ModuleView(
     val isDragging: Boolean,
     val isDragPreviewValid: Boolean,
     val dragPreviewOffset: GridOffset?,
-    val actionBounds: UiRect?,
-    val counterCount: Int?,
-    val isActionPressed: Boolean,
 )

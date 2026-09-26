@@ -2,7 +2,6 @@ package com.nullsora.latticeui.client
 
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.LayoutMode
-import com.nullsora.latticeui.layout.ModuleType
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -13,7 +12,6 @@ class ManagementPanelWarningTest {
         val session = LayoutSession()
         session.resize(800, 600)
         session.setMode(LayoutMode.EDIT)
-        repeat(2) { requireNotNull(session.addModule(ModuleType.EXAMPLE_CARD)) }
         val panel = ManagementPanel(session, {}, {})
         panel.toggleOpen()
         panel.rebuild(400, 300, warningInset = 19) { it }

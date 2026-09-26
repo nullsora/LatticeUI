@@ -20,9 +20,6 @@ internal object LatticeModuleRenderer {
         mode: LayoutMode,
         editGridGuide: EditGridGuide?,
         modules: List<ModuleView>,
-        mouseX: Double,
-        mouseY: Double,
-        isPointerOverOverlay: (Double, Double) -> Boolean,
     ) {
         withViewportScissor(guiGraphics, viewportWidth, viewportHeight) {
             if (mode == LayoutMode.EDIT && editGridGuide != null) {
@@ -30,12 +27,12 @@ internal object LatticeModuleRenderer {
             }
             modules.forEach { module ->
                 if (!module.isDragging) {
-                    renderModule(guiGraphics, font, mode, module, mouseX, mouseY, isPointerOverOverlay)
+                    renderInventoryModule(guiGraphics, font, module)
                 }
             }
             modules.forEach { module ->
                 if (module.isDragging) {
-                    renderModule(guiGraphics, font, mode, module, mouseX, mouseY, isPointerOverOverlay)
+                    renderInventoryModule(guiGraphics, font, module)
                 }
             }
         }
@@ -63,30 +60,6 @@ internal object LatticeModuleRenderer {
         renderTranslatedFill(guiGraphics, 0.0, guide.anchorY, 0, -1, viewportWidth, 1, GRID_ANCHOR_COLOR)
     }
 
-    private fun renderModule(
-        guiGraphics: GuiGraphics,
-        font: Font,
-        mode: LayoutMode,
-        module: ModuleView,
-        mouseX: Double,
-        mouseY: Double,
-        isPointerOverOverlay: (Double, Double) -> Boolean,
-    ) {
-        when (module.type) {
-            ModuleType.EXAMPLE_COUNTER -> renderCounterModule(
-                guiGraphics,
-                font,
-                mode,
-                module,
-                mouseX,
-                mouseY,
-                isPointerOverOverlay,
-            )
-            ModuleType.EXAMPLE_CARD -> renderCardModule(guiGraphics, font, module)
-            ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR -> renderInventoryModule(guiGraphics, font, module)
-        }
-    }
-
     private fun renderInventoryModule(guiGraphics: GuiGraphics, font: Font, module: ModuleView) {
         val bounds = module.displayBounds ?: return
         val pose = guiGraphics.pose()
@@ -109,127 +82,6 @@ internal object LatticeModuleRenderer {
                     guiGraphics.fill(x, y, x + 18, y + 18, INVENTORY_SLOT_BACKGROUND)
                 }
             }
-        } finally {
-            pose.popPose()
-        }
-    }
-
-    private fun renderCounterModule(
-        guiGraphics: GuiGraphics,
-        font: Font,
-        mode: LayoutMode,
-        module: ModuleView,
-        mouseX: Double,
-        mouseY: Double,
-        isPointerOverOverlay: (Double, Double) -> Boolean,
-    ) {
-        val bounds = module.displayBounds ?: return
-        val actionBounds = module.actionBounds ?: return
-        val actionHovered = mode == LayoutMode.USE &&
-            actionBounds.contains(mouseX, mouseY) &&
-            !isPointerOverOverlay(mouseX, mouseY)
-        val pose = guiGraphics.pose()
-
-        pose.pushPose()
-        try {
-            // Keep the resolved fractional origin in the pose. Local module dimensions are integral.
-            pose.translate(bounds.left.toFloat(), bounds.top.toFloat(), 0.0f)
-            val moduleWidth = bounds.width.roundToInt()
-            val moduleHeight = bounds.height.roundToInt()
-            val actionLeft = (actionBounds.left - bounds.left).roundToInt()
-            val actionTop = (actionBounds.top - bounds.top).roundToInt()
-            val actionRight = (actionBounds.right - bounds.left).roundToInt()
-            val actionBottom = (actionBounds.bottom - bounds.top).roundToInt()
-            val actionColor = when {
-                mode == LayoutMode.EDIT -> ACTION_DISABLED
-                module.isActionPressed -> ACTION_PRESSED
-                actionHovered -> ACTION_HOVERED
-                else -> ACTION_BACKGROUND
-            }
-
-            guiGraphics.fill(0, 0, moduleWidth, moduleHeight, MODULE_BACKGROUND)
-            guiGraphics.renderOutline(0, 0, moduleWidth, moduleHeight, moduleOutlineColor(module))
-            ClientText.draw(
-                guiGraphics,
-                font,
-                Component.translatable("screen.latticeui.example.title"),
-                12,
-                12,
-                moduleWidth - 24,
-                TEXT_COLOR,
-            )
-            ClientText.draw(
-                guiGraphics,
-                font,
-                Component.translatable("screen.latticeui.example.count", module.counterCount ?: 0),
-                12,
-                34,
-                moduleWidth - 24,
-                TEXT_COLOR,
-            )
-            guiGraphics.fill(actionLeft, actionTop, actionRight, actionBottom, actionColor)
-            guiGraphics.renderOutline(
-                actionLeft,
-                actionTop,
-                actionRight - actionLeft,
-                actionBottom - actionTop,
-                if (mode == LayoutMode.EDIT) ACTION_DISABLED_OUTLINE else moduleOutlineColor(module),
-            )
-            ClientText.centered(
-                guiGraphics,
-                font,
-                Component.translatable("screen.latticeui.example.increment"),
-                (actionLeft + actionRight) / 2,
-                actionTop + 6,
-                actionRight - actionLeft - 4,
-                if (mode == LayoutMode.EDIT) DISABLED_TEXT_COLOR else TEXT_COLOR,
-            )
-            if (mode == LayoutMode.EDIT) {
-                ClientText.draw(
-                    guiGraphics,
-                    font,
-                    Component.translatable("screen.latticeui.mode.editing"),
-                    12,
-                    48,
-                    moduleWidth - 24,
-                    EDITING_COLOR,
-                )
-            }
-        } finally {
-            pose.popPose()
-        }
-    }
-
-    private fun renderCardModule(guiGraphics: GuiGraphics, font: Font, module: ModuleView) {
-        val bounds = module.displayBounds ?: return
-        val pose = guiGraphics.pose()
-
-        pose.pushPose()
-        try {
-            // Do not round the screen-space origin: odd viewport sizes can still produce half pixels.
-            pose.translate(bounds.left.toFloat(), bounds.top.toFloat(), 0.0f)
-            val moduleWidth = bounds.width.roundToInt()
-            val moduleHeight = bounds.height.roundToInt()
-            guiGraphics.fill(0, 0, moduleWidth, moduleHeight, CARD_BACKGROUND)
-            guiGraphics.renderOutline(0, 0, moduleWidth, moduleHeight, moduleOutlineColor(module))
-            ClientText.draw(
-                guiGraphics,
-                font,
-                Component.translatable(module.type.titleTranslationKey),
-                8,
-                8,
-                moduleWidth - 16,
-                TEXT_COLOR,
-            )
-            ClientText.draw(
-                guiGraphics,
-                font,
-                Component.translatable("screen.latticeui.example.card.instance", module.instanceNumber),
-                8,
-                28,
-                moduleWidth - 16,
-                CARD_TEXT_COLOR,
-            )
         } finally {
             pose.popPose()
         }
@@ -280,20 +132,11 @@ internal object LatticeModuleRenderer {
     }
 
     private val MODULE_BACKGROUND = 0xE61A2233.toInt()
-    private val CARD_BACKGROUND = 0xE6253447.toInt()
     private val INVENTORY_SLOT_BACKGROUND = 0xFF303A4C.toInt()
     private val MODULE_OUTLINE = 0xFF8AA4C8.toInt()
     private val DRAG_VALID_OUTLINE = 0xFF75D88A.toInt()
     private val DRAG_INVALID_OUTLINE = 0xFFFF6B6B.toInt()
-    private val ACTION_BACKGROUND = 0xFF476A9F.toInt()
-    private val ACTION_HOVERED = 0xFF5D85C2.toInt()
-    private val ACTION_PRESSED = 0xFF314A70.toInt()
-    private val ACTION_DISABLED = 0xFF4A4F59.toInt()
-    private val ACTION_DISABLED_OUTLINE = 0xFF747B88.toInt()
     private val GRID_LINE_COLOR = 0x2C8AA4C8
     private val GRID_ANCHOR_COLOR = 0x708AA4C8
     private val TEXT_COLOR = 0xFFFFFFFF.toInt()
-    private val CARD_TEXT_COLOR = 0xFFCDD7E8.toInt()
-    private val DISABLED_TEXT_COLOR = 0xFFB2B8C2.toInt()
-    private val EDITING_COLOR = 0xFFFFD37A.toInt()
 }

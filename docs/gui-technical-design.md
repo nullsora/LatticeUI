@@ -1,6 +1,6 @@
 # 顶层 GUI 与基础槽位衔接：技术设计
 
-状态：Issue 01、Issue 02、Issue 03 均已由用户确认客户端验收并结案。Issue 03 验收期间修复了管理面板遮挡和中间一行锚点的网格偏差，网格改为 9 逻辑像素；用户反馈性能影响极小且可接受，未提供分场景 F8 测量数值。P1 其余项与 P2 仍待实现／验证。
+状态：Issue 01～05 的示例 GUI／布局阶段曾由用户验收。**2026-09-26 Issue 06 开发时用户决定移除 K 示例界面与示例模块**；下方第 9～11 节描述历史实现，当前产品入口为原版物品栏键对应的生存 `InventoryMenu` 宿主，客户端验收仍待玩家执行。Issue 03 曾将网格改为 9 逻辑像素；旧示例 GUI 的定性性能反馈不等于真实背包测量，见 [Issue 06 验证记录](verification/issue-06-inventory-hotbar-slot-mapping.md)。
 
 范围：P1 顶层 GUI，以及 P2 基础背包的槽位衔接。P3 多容器会话／同步及 P4 原 GUI 共存协议仍需各阶段验证。
 
@@ -157,12 +157,12 @@ Minecraft 将逻辑 tick 与渲染帧分开。活动 GUI 通常每个渲染帧�
 
 ### 入口与后续接入边界
 
-- 默认 `K` 只是 Issue 01 的 P1 开发入口，不是背包产品入口。[Issue 06](../.scratch/latticeui-core/issues/06-inventory-hotbar-slot-mapping.md)将通过原版 inventory key（默认 `E`，包括玩家改绑）替换生存 `InventoryScreen`；创造目录保留原界面。
+- 默认 `K` 曾是 Issue 01 的 P1 开发入口，而非背包产品入口；Issue 06 按用户决定删除了该入口和示例模块。真实生存背包现通过原版 inventory key（默认 `E`，包括玩家改绑）替换 `InventoryScreen`；创造目录仍保留原界面。
 - 方块实体 GUI 不由该 Screen 直接取代：[Issue 14](../.scratch/latticeui-core/issues/14-original-gui-coexistence-prototype.md)先以“保留原界面 + 叠加层”验证共存，[Issue 15](../.scratch/latticeui-core/issues/15-shared-overlay-layout.md)再将其接入标准容器的公共叠加层。
 
 ## 10. Issue 02 网格编辑与模块管理实现
 
-实现入口仍为 `LayoutSession` 与 `LatticeUIScreen`；本节记录 Issue 02 交付时的具体行为（包括当时的 4.5 像素网格），验收证据见 [Issue 02 验收清单](verification/issue-02-grid-editor-module-management.md)。当前网格已按用户在 Issue 03 验收期间的要求改为 9 像素；尺寸、锚点、窗口适配及文件职责的后续演进见第 11 节。
+当时的实现入口为 `LayoutSession` 与已删除的 `LatticeUIScreen`；本节记录 Issue 02 交付时的具体行为（包括当时的 4.5 像素网格），验收证据见 [Issue 02 验收清单](verification/issue-02-grid-editor-module-management.md)。当前网格已按用户在 Issue 03 验收期间的要求改为 9 像素；尺寸、锚点、窗口适配及文件职责的后续演进见第 11 节。
 
 ### 类型、实例与管理
 
@@ -198,10 +198,10 @@ Minecraft 将逻辑 tick 与渲染帧分开。活动 GUI 通常每个渲染帧�
 |---|---|
 | `layout/LayoutSession.kt` | 模块管理意图、使用／编辑隔离、拖动捕获和原子提交；保留原有行为测试入口 |
 | `layout/LayoutModel.kt`、`layout/ModuleType.kt` | 视图、坐标、锚点、采样值与模块尺寸约束 |
-| `layout/ModuleInstance.kt` | 实例身份、保存字段与示例模块局部行为 |
+| `layout/ModuleInstance.kt` | 实例身份、保存字段与当时的示例模块局部行为（后者已移除） |
 | `layout/LayoutGeometry.kt` | 双向锚点转换、确定性候选位置、稳定冲突解析与候选验证 |
 | `layout/LayoutResolutionCache.kt` | 已解析几何、临时预览、命中与视图投影；布局计算计时 |
-| `client/LatticeUIScreen.kt` | 原生生命周期、工具栏、输入优先级与上述能力组合 |
+| `client/LatticeUIScreen.kt` | 当时的示例 Screen（Issue 06 按用户要求已删除；现由 `LatticeInventoryScreen.kt` 承载真实库存） |
 | `client/ManagementPanel.kt`、`client/ManagementSurface.kt` | 管理浮层状态、捕获、滚动与绘制／命中的共同可见区域 |
 | `client/ManagementListContent.kt`、`client/ModuleSettingsContent.kt` | 模块列表操作和单模块尺寸／九宫格设置 |
 | `client/LatticeModuleRenderer.kt`、`client/ClientText.kt` | 浮点模块绘制、当前锚点网格及复用的限宽文字绘制 |

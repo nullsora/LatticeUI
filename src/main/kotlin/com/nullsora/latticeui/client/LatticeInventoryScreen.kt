@@ -15,6 +15,7 @@ import net.minecraft.Util
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.Button
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen
+import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen
 import net.minecraft.network.chat.Component
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.inventory.InventoryMenu
@@ -39,6 +40,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private var pointerX = 0.0
     private var pointerY = 0.0
     private var display = InventorySlotDisplay(emptyList())
+    private var displayRevision = -1L
+    private var displayMode: LayoutMode? = null
     private val toolbar = mutableListOf<Button>()
     private val panelButtons = mutableListOf<Button>()
     private val toolbarBounds = mutableListOf<UiRect>()
@@ -71,8 +74,6 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                 session = LayoutSession(LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR))
             }
         }
-        inventoryDragButton = null
-        overlayCapturedButton = null
         panel.cancelInput()
         session.resize(width, height)
         refreshDisplay()
@@ -80,10 +81,22 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     }
 
     private fun refreshDisplay() {
+        val revision = session.layoutMetrics.calculationCount
+        if (displayRevision == revision && displayMode == session.mode) return
         display = InventorySlotDisplay(session.visibleModuleViews)
+        displayRevision = revision
+        displayMode = session.mode
+        hoveredSlot = null // A moved/hidden slot must not remain the keyboard target.
     }
 
     override fun containerTick() {
+        if (minecraft?.gameMode?.hasInfiniteItems() == true) {
+            val player = minecraft!!.player ?: return
+            minecraft!!.setScreen(CreativeModeInventoryScreen(
+                player, player.connection.enabledFeatures(), minecraft!!.options.operatorItemsTab().get(),
+            ))
+            return
+        }
         super.containerTick()
         if (!session.hasInputConsumption && !panel.hasPointerCapture) persistLayout()
     }
@@ -103,7 +116,9 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         val pose = gui.pose()
         pose.pushPose()
         try {
-            pose.translate(0f, 0f, 350f)
+            // Slot items/decorations reach z=150/200. Stay above those but below the
+            // vanilla floating item's base z=232 (whose item renderer adds another 150).
+            pose.translate(0f, 0f, 220f)
             panel.render(gui, font, mouseX, mouseY, partialTick)
             toolbar.forEach { it.render(gui, mouseX, mouseY, partialTick) }
             if (performance.isRecording) {
@@ -132,7 +147,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         // The original 176x166 crafting texture does not describe this modular layout.
         LatticeModuleRenderer.render(gui, font, width, height, session.mode,
             if (session.mode == LayoutMode.EDIT) session.editGridGuide(panel.gridReferenceInstanceId) else null,
-            session.visibleModuleViews, pointerX, pointerY, ::isOverlayAt)
+            session.visibleModuleViews)
     }
 
     override fun renderLabels(gui: GuiGraphics, mouseX: Int, mouseY: Int) {
@@ -201,6 +216,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         }
         if (isOverlayAt(mouseX, mouseY)) {
             if (panel.capturePointerIfInside(mouseX, mouseY, button)) {
+                overlayCapturedButton = button
                 // Calling AbstractContainerScreen.mouseClicked for an empty panel area would invoke
                 // AbstractContainerScreen's outside-click path. Dispatch only actual widgets.
                 panelButtons.firstOrNull { it.isMouseOver(mouseX, mouseY) }?.mouseClicked(mouseX, mouseY, button)
@@ -240,7 +256,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     override fun mouseReleased(mouseX: Double, mouseY: Double, button: Int): Boolean {
         if (overlayCapturedButton == button) {
             overlayCapturedButton = null
-            if (inventoryDragButton == button) {
+            panel.releasePointerCapture(button)
+            if (inventoryDragButton == button || isQuickCrafting) {
                 super.mouseReleased(mouseX, mouseY, button)
                 inventoryDragButton = null
             }
@@ -255,7 +272,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             return true
         }
         val panelConsumed = panel.releasePointerCapture(button)
-        if (inventoryDragButton == button && (panelConsumed || isOverlayAt(mouseX, mouseY))) {
+        if ((inventoryDragButton == button || isQuickCrafting) && (panelConsumed || isOverlayAt(mouseX, mouseY))) {
             // Finish vanilla QUICK_CRAFT rather than stranding its private drag state. The
             // overlay is an inside, slotless target, not an outside drop.
             val result = super.mouseReleased(mouseX, mouseY, button)
@@ -369,7 +386,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             val available = (width - x).coerceAtLeast(0)
             val buttonWidth = minOf(w, available)
             if (buttonWidth > 0) {
-                val button = addRenderableWidget(Button.builder(title) { action() }.bounds(x, 10, buttonWidth, 20).build())
+                // Render once on the elevated overlay plane; register only for narration and focus.
+                val button = addWidget(Button.builder(title) { action() }.bounds(x, 10, buttonWidth, 20).build())
                 button.active = active
                 toolbar += button
                 toolbarBounds += UiRect(x.toDouble(), 10.0, buttonWidth.toDouble(), 20.0)
@@ -402,7 +420,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         }
         add(widths[3], Component.translatable("screen.latticeui.close")) { onClose() }
         panel.rebuild(width, height, if (warningKey() != null) 19 else 0) { button ->
-            addRenderableWidget(button).also(panelButtons::add)
+            addWidget(button).also(panelButtons::add)
         }
     }
 

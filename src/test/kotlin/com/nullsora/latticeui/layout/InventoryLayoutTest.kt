@@ -15,7 +15,7 @@ class InventoryLayoutTest {
     private val inventoryTypes = listOf(ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR)
 
     @Test
-    fun `inventory definitions are fixed-size singletons and P1 examples keep their own default`() {
+    fun `inventory definitions are fixed-size singletons and overlay has no default modules`() {
         assertEquals(listOf("inventory_main", "inventory_hotbar"), inventoryTypes.map { it.stableId })
         inventoryTypes.zip(listOf(ModuleSize(180, 76), ModuleSize(180, 40))).forEach { (type, size) ->
             assertTrue(type.singleton)
@@ -23,9 +23,9 @@ class InventoryLayoutTest {
             assertEquals(size, type.minSize)
             assertEquals(size, type.maxSize)
         }
-        assertEquals(listOf(ModuleType.EXAMPLE_COUNTER), LayoutSession().moduleViews.map { it.type })
-        assertEquals(listOf(ModuleType.EXAMPLE_COUNTER), LayoutSession(availableTypes = ModuleType.entries).moduleViews.map { it.type })
-        assertEquals(emptyList<ModuleView>(), LayoutSession(availableTypes = listOf(ModuleType.EXAMPLE_CARD)).moduleViews)
+        assertEquals(inventoryTypes, LayoutSession().moduleViews.map { it.type })
+        assertEquals(inventoryTypes, LayoutSession(availableTypes = ModuleType.entries).moduleViews.map { it.type })
+        assertEquals(emptyList<ModuleView>(), LayoutSession(availableTypes = emptyList()).moduleViews)
         assertEquals(listOf(ModuleType.INVENTORY_MAIN), LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_MAIN)).moduleViews.map { it.type })
         assertTrue(LayoutSession(LayoutKind.SHARED_OVERLAY, inventoryTypes).moduleViews.isEmpty())
     }
@@ -44,9 +44,6 @@ class InventoryLayoutTest {
         assertEquals(7 * GRID_SIZE, hotbar.displayBounds!!.top - (600 - 40) / 2.0)
         assertEquals(2, session.visibleModuleViews.size)
         for (view in session.moduleViews) {
-            assertNull(view.actionBounds)
-            assertNull(view.counterCount)
-            assertFalse(view.isActionPressed)
             assertFalse(session.mouseClicked(view.displayBounds!!.left + 1, view.displayBounds.top + 1, 0))
         }
     }
@@ -86,7 +83,6 @@ class InventoryLayoutTest {
         assertEquals(hotbarBounds, session.moduleViews.last().displayBounds)
         session.setMode(LayoutMode.USE)
         assertFalse(session.mouseClicked(moved.displayBounds!!.left + 1, moved.displayBounds.top + 1, 0))
-        assertEquals(listOf(null, null), session.moduleViews.map { it.counterCount })
     }
 
     @Test

@@ -12,11 +12,6 @@ class LayoutSession(
         open val instance: ModuleInstance,
         open val button: Int,
     ) {
-        data class Use(
-            override val instance: ModuleInstance,
-            override val button: Int,
-        ) : InputCapture(instance, button)
-
         data class Edit(
             override val instance: ModuleInstance,
             override val button: Int,
@@ -315,32 +310,24 @@ class LayoutSession(
             return true
         }
 
+        if (mode != LayoutMode.EDIT) return false
         val target = hitModule(screenX, screenY) ?: return false
-        if (mode == LayoutMode.EDIT) {
-            if (button != PRIMARY_BUTTON) {
-                consumedEditButton = button
-                return true
-            }
-
-            inputCapture = InputCapture.Edit(
-                instance = target.instance,
-                button = button,
-                grabOffsetX = screenX - target.bounds.left,
-                grabOffsetY = screenY - target.bounds.top,
-                previewOffset = target.instance.gridOffset,
-                lastValidOffset = target.instance.gridOffset,
-                isPreviewValid = true,
-            )
-            lastEditedInstanceId = target.instance.instanceId
-            recalculateLayout()
+        if (button != PRIMARY_BUTTON) {
+            consumedEditButton = button
             return true
         }
 
-        if (!target.instance.mouseClicked(screenX - target.bounds.left, screenY - target.bounds.top, button)) {
-            return false
-        }
-
-        inputCapture = InputCapture.Use(target.instance, button)
+        inputCapture = InputCapture.Edit(
+            instance = target.instance,
+            button = button,
+            grabOffsetX = screenX - target.bounds.left,
+            grabOffsetY = screenY - target.bounds.top,
+            previewOffset = target.instance.gridOffset,
+            lastValidOffset = target.instance.gridOffset,
+            isPreviewValid = true,
+        )
+        lastEditedInstanceId = target.instance.instanceId
+        recalculateLayout()
         return true
     }
 
@@ -372,13 +359,6 @@ class LayoutSession(
         }
 
         when (capture) {
-            is InputCapture.Use -> {
-                inputCapture = null
-                val bounds = layoutCache.resolvedBoundsFor(capture.instance)
-                    ?: layoutCache.boundsFor(capture.instance, capture.instance.gridOffset)
-                capture.instance.mouseReleased(screenX - bounds.left, screenY - bounds.top, button)
-            }
-
             is InputCapture.Edit -> {
                 if (button == PRIMARY_BUTTON) {
                     updateDragPreview(capture, screenX, screenY)
@@ -504,7 +484,6 @@ class LayoutSession(
         val hadDragPreview = inputCapture is InputCapture.Edit
         inputCapture = null
         consumedEditButton = null
-        moduleInstances.forEach(ModuleInstance::cancelInput)
         return hadDragPreview
     }
 
@@ -638,12 +617,7 @@ class LayoutSession(
         savedOrder.clear()
         // A reset replaces modules, not the allocation history (including removed instance IDs).
         if (kind != LayoutKind.BACKPACK) return
-        if (ModuleType.EXAMPLE_COUNTER in availableTypes) {
-            // Existing P1 sessions (including the no-argument session) retain the demo default.
-            moduleInstances += createInstance(ModuleType.EXAMPLE_COUNTER, GridOffset(0, 0))
-        } else {
-            installInventoryDefaults()
-        }
+        installInventoryDefaults()
     }
 
     private fun installInventoryDefaults() {

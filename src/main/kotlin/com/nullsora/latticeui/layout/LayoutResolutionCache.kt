@@ -109,11 +109,6 @@ internal class LayoutResolutionCache {
             isDragging = resolved?.isDragging ?: false,
             isDragPreviewValid = resolved?.isDragPreviewValid ?: true,
             dragPreviewOffset = resolved?.dragPreviewOffset,
-            actionBounds = instance.actionBounds()?.let { localBounds ->
-                bounds?.let { displayBounds -> localBounds.translated(displayBounds.left, displayBounds.top) }
-            },
-            counterCount = instance.counterCount(),
-            isActionPressed = instance.isActionPressed(),
         )
     }
 }
