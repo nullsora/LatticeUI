@@ -14,12 +14,15 @@ import java.nio.channels.FileChannel
 import java.nio.charset.CharacterCodingException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.DirectoryIteratorException
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
+import java.time.Clock
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 
@@ -91,7 +94,7 @@ internal data class SavedModule(
 )
 
 /** One client-side store, with one loaded session per opened layout. No reads or writes on render/resize. */
-class LayoutStore(private val directory: Path) {
+class LayoutStore(private val directory: Path, private val clock: Clock = Clock.systemDefaultZone()) {
     private val gson = GsonBuilder().setPrettyPrinting().create()
     private val logger = LogUtils.getLogger()
     private val opened = mutableMapOf<LayoutSession, OpenedLayout>()
@@ -101,7 +104,8 @@ class LayoutStore(private val directory: Path) {
     /** Sharing is restricted to direct children of this fixed directory. */
     val exportDirectory: Path get() = directory.resolveSibling("exports")
 
-    fun exportPath(session: LayoutSession): Path? = opened[session]?.file?.fileName?.let { exportDirectory.resolve(it) }
+    /** A filename preview; the actual export path is returned by exportLayout (and may gain a collision suffix). */
+    fun exportPath(session: LayoutSession): Path? = opened[session]?.let { exportDirectory.resolve(exportFileName()) }
 
     /** List every selectable file; a silent scan cap would make some exports impossible to import. */
     fun listTransferFiles(): List<String> = try {
@@ -135,8 +139,7 @@ class LayoutStore(private val directory: Path) {
             // a good share with them; an actually loaded backup may still be exported.
             return LayoutTransferResult.Failed(LayoutTransferFailure.SOURCE_UNAVAILABLE)
         }
-        val file = exportDirectory.resolve(layout.file.fileName)
-        var temporary: Path? = null
+        val baseName = exportFileName().removeSuffix(".json")
         try {
             val modules = session.savedModules().filter { record ->
                 layout.availableTypes.any { it.stableId == record.typeId }
@@ -146,21 +149,37 @@ class LayoutStore(private val directory: Path) {
             val bytes = gson.toJson(encode(clean, layout.kind, session.nextSavedInstanceNumber)).toByteArray(Charsets.UTF_8)
             require(bytes.size <= MAX_FILE_BYTES) { "Transfer output exceeds file limit" }
             decodeTransfer(bytes, layout.kind, layout.availableTypes)
-            val parent = file.parent
-            require(safeTransferPath(file)) { "Unsafe transfer path" }
-            Files.createDirectories(parent)
-            require(safeTransferPath(file)) { "Unsafe transfer path" }
-            temporary = Files.createTempFile(parent, ".latticeui-export-", ".tmp")
-            Files.write(temporary, bytes)
-            replace(temporary!!, file)
-            return LayoutTransferResult.Exported(file, clean.size)
+            require(safeTransferPath(exportDirectory)) { "Unsafe transfer path" }
+            Files.createDirectories(exportDirectory)
+            require(safeTransferPath(exportDirectory)) { "Unsafe transfer path" }
+            for (suffix in 0..MAX_EXPORT_COLLISIONS) {
+                val name = if (suffix == 0) "$baseName.json" else "$baseName-$suffix.json"
+                val file = exportDirectory.resolve(name)
+                var created = false
+                try {
+                    // CREATE_NEW claims the name across clients before writing; move() without
+                    // REPLACE_EXISTING can still replace another client's file on Unix.
+                    FileChannel.open(file, setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)).use { channel ->
+                        created = true
+                        val content = ByteBuffer.wrap(bytes)
+                        while (content.hasRemaining()) channel.write(content)
+                    }
+                    return LayoutTransferResult.Exported(file, clean.size)
+                } catch (_: FileAlreadyExistsException) {
+                    // Includes a pre-existing symlink: never follow or replace it.
+                } catch (exception: Exception) {
+                    if (created) try { Files.deleteIfExists(file) } catch (cleanup: IOException) { exception.addSuppressed(cleanup) }
+                    throw exception
+                }
+            }
+            throw IOException("No unused LatticeUI export filename available")
         } catch (exception: Exception) {
-            logger.warn("Could not export LatticeUI layout {}", file, exception)
+            logger.warn("Could not export LatticeUI layout in {}", exportDirectory, exception)
             return LayoutTransferResult.Failed(LayoutTransferFailure.IO_ERROR)
-        } finally {
-            temporary?.let { try { Files.deleteIfExists(it) } catch (_: IOException) { } }
         }
     }
+
+    private fun exportFileName(): String = "export-${EXPORT_TIMESTAMP.format(clock.instant().atZone(clock.zone))}.json"
 
     fun importLayout(session: LayoutSession, fileName: String): LayoutTransferResult {
         val layout = opened[session] ?: return LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION)
@@ -535,6 +554,7 @@ class LayoutStore(private val directory: Path) {
         const val MAX_FILE_BYTES = 4L * 1024 * 1024
         const val MAX_DEPTH = 64
         const val MAX_FILENAME_LENGTH = 255
+        const val MAX_EXPORT_COLLISIONS = 10_000
         const val MAX_SIZE = 4096
         const val MAX_OFFSET = 1_000_000
         val INTEGER = Regex("-?(0|[1-9][0-9]*)")
@@ -542,5 +562,6 @@ class LayoutStore(private val directory: Path) {
         val INSTANCE_ID = Regex("[A-Za-z0-9_.:-]{1,128}")
         val TRANSFER_ROOT_FIELDS = setOf("version", "kind", "nextInstanceNumber", "modules")
         val TRANSFER_MODULE_FIELDS = setOf("type", "instanceId", "gridX", "gridY", "anchor", "width", "height", "hidden")
+        val EXPORT_TIMESTAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd_HH-mm-ss-SSS")
     }
 }

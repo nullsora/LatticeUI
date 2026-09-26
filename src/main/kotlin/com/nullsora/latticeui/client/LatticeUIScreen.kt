@@ -8,8 +8,8 @@ import com.nullsora.latticeui.layout.LayoutTransferFailure
 import com.nullsora.latticeui.layout.LayoutTransferResult
 import com.nullsora.latticeui.layout.UiRect
 import com.mojang.logging.LogUtils
-import java.awt.Desktop
 import java.nio.file.Path
+import net.minecraft.Util
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.Button
 import net.minecraft.client.gui.components.Tooltip
@@ -39,8 +39,9 @@ class LatticeUIScreen : Screen(Component.translatable("screen.latticeui.title"))
     ) }
 
     private fun openExportDirectory(directory: Path): Boolean = try {
-        if (!Desktop.isDesktopSupported() || !Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) false
-        else { Desktop.getDesktop().open(directory.toFile()); true }
+        // Match vanilla's resource-pack folder button; AWT Desktop is not supported in every game runtime.
+        Util.getPlatform().openPath(directory)
+        true
     } catch (exception: Exception) {
         LogUtils.getLogger().warn("Could not open LatticeUI exports directory", exception)
         false

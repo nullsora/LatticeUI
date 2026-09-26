@@ -10,6 +10,12 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class LayoutTransferTest {
     @TempDir lateinit var directory: Path
@@ -22,6 +28,61 @@ class LayoutTransferTest {
         assertEquals(LayoutTransferResult.Failed(reason), result)
 
     @Test
+    fun `repeated exports from one world create distinct timestamped files without overwriting`() {
+        val store = LayoutStore(directory.resolve("config/latticeui/layouts"),
+            Clock.fixed(Instant.parse("2026-09-26T12:34:56.789Z"), ZoneOffset.UTC))
+        val session = open(store, "same-world")
+        val first = store.exportLayout(session) as LayoutTransferResult.Exported
+        val firstBytes = Files.readAllBytes(first.path)
+        session.setMode(LayoutMode.EDIT)
+        requireNotNull(session.addModule(ModuleType.EXAMPLE_CARD))
+        val second = store.exportLayout(session) as LayoutTransferResult.Exported
+
+        assertNotEquals(first.path, second.path)
+        assertEquals("export-2026-09-26_12-34-56-789.json", first.path.fileName.toString())
+        assertEquals("export-2026-09-26_12-34-56-789-1.json", second.path.fileName.toString())
+        assertTrue(firstBytes.contentEquals(Files.readAllBytes(first.path)))
+        assertEquals(2, store.listTransferFiles().size)
+    }
+
+    @Test
+    fun `preexisting timestamped file is retained when exporting`() {
+        val store = LayoutStore(directory.resolve("config/latticeui/layouts"),
+            Clock.fixed(Instant.parse("2026-09-26T12:34:56.789Z"), ZoneOffset.UTC))
+        val source = open(store, "source")
+        val occupied = store.exportPath(source)!!
+        Files.createDirectories(occupied.parent)
+        Files.writeString(occupied, "another export")
+
+        val exported = store.exportLayout(source) as LayoutTransferResult.Exported
+        assertEquals("export-2026-09-26_12-34-56-789-1.json", exported.path.fileName.toString())
+        assertEquals("another export", Files.readString(occupied))
+        assertEquals(1, exported.moduleCount)
+    }
+
+    @Test
+    fun `simultaneous exports claim distinct filenames without replacing another client`() {
+        val clock = Clock.fixed(Instant.parse("2026-09-26T12:34:56.789Z"), ZoneOffset.UTC)
+        val sources = (1..8).map { number ->
+            val store = LayoutStore(directory.resolve("config/latticeui/layouts"), clock)
+            store to open(store, "world-$number")
+        }
+        val start = CountDownLatch(1)
+        val workers = Executors.newFixedThreadPool(sources.size)
+        try {
+            val results = sources.map { (store, session) ->
+                workers.submit<LayoutTransferResult> { start.await(); store.exportLayout(session) }
+            }
+            start.countDown()
+            val paths = results.map { (it.get(30, TimeUnit.SECONDS) as LayoutTransferResult.Exported).path }
+            assertEquals(sources.size, paths.toSet().size)
+            assertTrue(paths.all { Files.isRegularFile(it) })
+        } finally {
+            workers.shutdownNow()
+        }
+    }
+
+    @Test
     fun `exports from different worlds never overwrite each other or expose world paths`() {
         val store = store()
         val first = open(store, "private-world-A")
@@ -32,7 +93,7 @@ class LayoutTransferTest {
         val b = store.exportLayout(open(store, "private-world-B")) as LayoutTransferResult.Exported
         assertNotEquals(a.path, b.path)
         assertEquals(a.path.parent, b.path.parent)
-        assertTrue(a.path.fileName.toString().matches(Regex("singleplayer-[0-9a-f]{64}-backpack\\.json")))
+        assertTrue(a.path.fileName.toString().matches(Regex("export-\\d{4}-\\d{2}-\\d{2}_\\d{2}-\\d{2}-\\d{2}-\\d{3}(?:-\\d+)?\\.json")))
         assertFalse(a.path.fileName.toString().contains("private-world-A"))
         assertTrue(aBytes.contentEquals(Files.readAllBytes(a.path)))
         assertEquals(setOf(a.path.fileName.toString(), b.path.fileName.toString()), store.listTransferFiles().toSet())
@@ -93,7 +154,7 @@ class LayoutTransferTest {
         assertTrue(source.mouseReleased(bounds.left + 28, bounds.top + 19, 0))
         val expected = source.moduleViews.map { listOf(it.instanceId, it.type, it.gridOffset, it.anchor, it.size, it.isVisible) }
         val exported = store.exportLayout(source) as LayoutTransferResult.Exported
-        assertEquals(store.exportPath(source), exported.path)
+        assertEquals(store.exportDirectory, exported.path.parent)
         assertEquals(2, exported.moduleCount)
         val json = Files.readString(exported.path)
         for (forbidden in listOf("counterCount", "sourceItem", "itemStack", "cursor", "session", "futureSetting")) {
@@ -213,17 +274,19 @@ class LayoutTransferTest {
 
     @Test
     fun `mode session protections missing file and symlinks do not mutate`() {
-        val store = store()
+        val store = LayoutStore(directory.resolve("config/latticeui/layouts"),
+            Clock.fixed(Instant.parse("2026-09-26T12:34:56.789Z"), ZoneOffset.UTC))
         val source = open(store, "source")
         failure(store.importLayout(source, "missing.json"), LayoutTransferFailure.EDIT_REQUIRED)
         source.setMode(LayoutMode.EDIT)
         failure(store.importLayout(source, "missing.json"), LayoutTransferFailure.FILE_MISSING)
         failure(store.importLayout(LayoutSession(), "missing.json"), LayoutTransferFailure.NO_SESSION)
         failure(store.exportLayout(LayoutSession()), LayoutTransferFailure.NO_SESSION)
-        assertTrue(store.exportLayout(source) is LayoutTransferResult.Exported)
+        val first = store.exportLayout(source) as LayoutTransferResult.Exported
+        val firstBytes = Files.readAllBytes(first.path)
         val target = directory.resolve("outside")
         Files.writeString(target, "external")
-        val transfer = store.exportPath(source)!!
+        val transfer = (store.exportLayout(source) as LayoutTransferResult.Exported).path
         Files.delete(transfer)
         try {
             Files.createSymbolicLink(transfer, target)
@@ -231,7 +294,9 @@ class LayoutTransferTest {
             assumeTrue(false, "Windows symlink privilege unavailable")
         }
         failure(store.importLayout(source, transfer.fileName.toString()), LayoutTransferFailure.INVALID_DATA)
-        failure(store.exportLayout(source), LayoutTransferFailure.IO_ERROR)
+        val next = store.exportLayout(source) as LayoutTransferResult.Exported
+        assertEquals("export-2026-09-26_12-34-56-789-2.json", next.path.fileName.toString())
+        assertTrue(firstBytes.contentEquals(Files.readAllBytes(first.path)))
         assertEquals("external", Files.readString(target))
     }
 
@@ -270,7 +335,7 @@ class LayoutTransferTest {
     }
 
     @Test
-    fun `overlay has its own export filename and cannot be imported as backpack`() {
+    fun `overlay export cannot be imported as backpack even though filename has no kind`() {
         val store = store()
         val scope = LayoutScope.singleplayer(directory.resolve("source"))
         val overlay = store.open(scope, LayoutKind.SHARED_OVERLAY)
@@ -278,7 +343,7 @@ class LayoutTransferTest {
         overlay.setMode(LayoutMode.EDIT)
         val card = requireNotNull(overlay.addModule(ModuleType.EXAMPLE_CARD))
         val result = store.exportLayout(overlay) as LayoutTransferResult.Exported
-        assertEquals(store.exportPath(overlay), result.path)
+        assertEquals(store.exportDirectory, result.path.parent)
         assertNotEquals(store.path(scope, LayoutKind.BACKPACK).fileName, result.path.fileName)
         val backpack = open(store, "backpack")
         backpack.setMode(LayoutMode.EDIT)

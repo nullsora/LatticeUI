@@ -26,6 +26,7 @@ internal class ManagementTransferContent(
     private var selectedFile: String? = null
     private var confirmImport = false
     private var ignoredTypes: List<String> = emptyList()
+    private var lastExportFileName: String? = null
     private var files: List<String> = emptyList()
     private var filesLoaded = false
     private var page = 0
@@ -41,6 +42,7 @@ internal class ManagementTransferContent(
         selectedFile = null
         confirmImport = false
         ignoredTypes = emptyList()
+        lastExportFileName = null
         files = emptyList()
         filesLoaded = false
         page = 0
@@ -48,6 +50,7 @@ internal class ManagementTransferContent(
 
     override fun prepare() {
         if (exportFileName() == null) {
+            lastExportFileName = null
             files = emptyList()
             filesLoaded = false
         } else if (!filesLoaded) {
@@ -68,14 +71,15 @@ internal class ManagementTransferContent(
         }
         val name = exportFileName()
         surface.button(surface.left, EXPORT_TOP, surface.width, Component.translatable("screen.latticeui.transfer.export"),
-            name?.let { Tooltip.create(Component.literal(it)) }) {
+            (lastExportFileName ?: name)?.let { Tooltip.create(Component.literal(it)) }) {
             selectedFile = null
             confirmImport = false
             ignoredTypes = emptyList()
             val result = exportLayout()
             filesLoaded = false
+            if (result is LayoutTransferResult.Exported) lastExportFileName = result.path.fileName.toString()
             showNotice(if (result is LayoutTransferResult.Exported && !openExportDirectory(result.path.parent)) {
-                Component.translatable("screen.latticeui.transfer.exported_open_failed", result.moduleCount)
+                Component.translatable("screen.latticeui.transfer.exported_open_failed", result.moduleCount, result.path.fileName.toString())
             } else message(result))
             requestRebuild()
         }.active = name != null
@@ -132,7 +136,7 @@ internal class ManagementTransferContent(
     override fun render(gui: GuiGraphics, font: Font) {
         ClientText.wrapped(gui, font, Component.translatable("screen.latticeui.transfer.path_hint"),
             surface.left, surface.y(HINT_TOP), surface.width, STATUS_COLOR)
-        ClientText.draw(gui, font, Component.literal(exportFileName() ?: Component.translatable("screen.latticeui.layout.no_scope").string),
+        ClientText.draw(gui, font, Component.literal(lastExportFileName ?: exportFileName() ?: Component.translatable("screen.latticeui.layout.no_scope").string),
             surface.left, surface.y(EXPORT_NAME_TOP), surface.width, PATH_COLOR)
         ClientText.draw(gui, font, Component.translatable("screen.latticeui.transfer.files", files.size, page + 1, pageCount),
             surface.left, surface.y(FILE_LABEL_TOP), surface.width, STATUS_COLOR)
@@ -144,7 +148,7 @@ internal class ManagementTransferContent(
     }
 
     private fun message(result: LayoutTransferResult): Component = when (result) {
-        is LayoutTransferResult.Exported -> Component.translatable("screen.latticeui.transfer.exported", result.moduleCount)
+        is LayoutTransferResult.Exported -> Component.translatable("screen.latticeui.transfer.exported", result.moduleCount, result.path.fileName.toString())
         is LayoutTransferResult.Imported -> {
             ignoredTypes = result.ignoredTypeIds
             Component.translatable("screen.latticeui.transfer.imported", result.importedCount, result.ignoredCount)
