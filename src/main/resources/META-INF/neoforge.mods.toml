@@ -16,7 +16,7 @@ displayName="${mod_name}" #mandatory
 authors="nullsora"
 
 description='''
-Example mod description.
+Modular survival inventory with movable and hideable main-inventory and hotbar panels.
 '''
 
 [[mixins]]

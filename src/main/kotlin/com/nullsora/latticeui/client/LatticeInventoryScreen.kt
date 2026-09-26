@@ -34,6 +34,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private var inventoryDragButton: Int? = null
     private var overlayCapturedButton: Int? = null
     private var renderingSlots = false
+    private var renderPartialTick = 0f
     private var editWarningUntil = 0L
     private val performance = UiPerformanceMeasurement()
     private var performanceToggleHeld = false
@@ -64,6 +65,14 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
 
     override fun init() {
         super.init()
+        // Creative's picker replaces the client's active menu. Returning to survival must
+        // restore the inventory menu before any clicks are dispatched by MultiPlayerGameMode.
+        val player = minecraft!!.player
+        if (minecraft!!.gameMode?.hasInfiniteItems() == false &&
+            player?.containerMenu is CreativeModeInventoryScreen.ItemPickerMenu
+        ) {
+            player.containerMenu = player.inventoryMenu
+        }
         if (!this::session.isInitialized) {
             val scope = clientLayoutScope(minecraft!!)
             if (scope != null) {
@@ -103,6 +112,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
 
     override fun render(gui: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
         val drawStartedAt = if (performance.isRecording) System.nanoTime() else 0L
+        renderPartialTick = partialTick
         val window = minecraft!!.window
         pointerX = minecraft!!.mouseHandler.xpos() * window.guiScaledWidth.toDouble() / window.screenWidth.coerceAtLeast(1)
         pointerY = minecraft!!.mouseHandler.ypos() * window.guiScaledHeight.toDouble() / window.screenHeight.coerceAtLeast(1)
@@ -113,14 +123,29 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         } finally {
             renderingSlots = false
         }
+        renderTooltip(gui, mouseX, mouseY)
+        if (drawStartedAt != 0L) performance.recordFrame(System.nanoTime() - drawStartedAt,
+            measurementDimensions(), session.visibleModuleViews.size, session.mode)
+    }
+
+    override fun renderBg(gui: GuiGraphics, partialTick: Float, mouseX: Int, mouseY: Int) {
+        // The original 176x166 crafting texture does not describe this modular layout.
+        LatticeModuleRenderer.render(gui, font, width, height, session.mode,
+            if (session.mode == LayoutMode.EDIT) session.editGridGuide(panel.gridReferenceInstanceId) else null,
+            session.visibleModuleViews)
+    }
+
+    override fun renderLabels(gui: GuiGraphics, mouseX: Int, mouseY: Int) {
+        // Vanilla calls this after all slots, but before rendering the cursor-held item.
+        // Draw controls here rather than after super.render, so the cursor stays on top
+        // even when GUI batching or disabled depth testing changes the effective z order.
+        gui.flush() // Submit pending slot decorations before the opaque panel and its buttons.
         val pose = gui.pose()
         pose.pushPose()
         try {
-            // Slot items/decorations reach z=150/200. Stay above those but below the
-            // vanilla floating item's base z=232 (whose item renderer adds another 150).
-            pose.translate(0f, 0f, 220f)
-            panel.render(gui, font, mouseX, mouseY, partialTick)
-            toolbar.forEach { it.render(gui, mouseX, mouseY, partialTick) }
+            pose.translate(-leftPos.toFloat(), -topPos.toFloat(), 350f)
+            panel.render(gui, font, mouseX, mouseY, renderPartialTick)
+            toolbar.forEach { it.render(gui, mouseX, mouseY, renderPartialTick) }
             if (performance.isRecording) {
                 gui.fill(4, height - 17, 22, height - 3, 0xD0802424.toInt())
                 gui.drawString(font, "REC", 5, height - 15, -1)
@@ -138,20 +163,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         } finally {
             pose.popPose()
         }
-        renderTooltip(gui, mouseX, mouseY)
-        if (drawStartedAt != 0L) performance.recordFrame(System.nanoTime() - drawStartedAt,
-            measurementDimensions(), session.visibleModuleViews.size, session.mode)
-    }
-
-    override fun renderBg(gui: GuiGraphics, partialTick: Float, mouseX: Int, mouseY: Int) {
-        // The original 176x166 crafting texture does not describe this modular layout.
-        LatticeModuleRenderer.render(gui, font, width, height, session.mode,
-            if (session.mode == LayoutMode.EDIT) session.editGridGuide(panel.gridReferenceInstanceId) else null,
-            session.visibleModuleViews)
-    }
-
-    override fun renderLabels(gui: GuiGraphics, mouseX: Int, mouseY: Int) {
-        // The vanilla title is anchored to the suppressed crafting/player-model area.
+        gui.flush() // Submit controls before vanilla draws the floating cursor item.
     }
 
     override fun renderSlot(gui: GuiGraphics, slot: Slot) {

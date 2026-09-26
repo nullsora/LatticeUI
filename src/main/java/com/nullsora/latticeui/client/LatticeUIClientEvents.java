@@ -2,6 +2,7 @@ package com.nullsora.latticeui.client;
 
 import com.nullsora.latticeui.LatticeUI;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -30,7 +31,9 @@ public final class LatticeUIClientEvents {
         if (event.getNewScreen() != null && event.getNewScreen().getClass() == InventoryScreen.class
             && minecraft.player != null && minecraft.gameMode != null
             && !minecraft.gameMode.hasInfiniteItems()
-            && minecraft.player.containerMenu == minecraft.player.inventoryMenu
+            && (minecraft.player.containerMenu == minecraft.player.inventoryMenu
+                || (event.getCurrentScreen() instanceof CreativeModeInventoryScreen
+                    && minecraft.player.containerMenu instanceof CreativeModeInventoryScreen.ItemPickerMenu))
             && !(event.getCurrentScreen() instanceof LatticeInventoryScreen)) {
             event.setNewScreen(new LatticeInventoryScreen(minecraft.player));
         }

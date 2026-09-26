@@ -8,7 +8,7 @@
 
 ## 实现范围
 
-- `ScreenEvent.Opening` 仅将普通生存 `InventoryScreen` 换成使用**同一个**玩家 `InventoryMenu` 的容器宿主；直接使用原版物品栏按键，包括改绑。创造目录、坐骑专用入口和其他方块容器界面不由这个监听器接管。按玩家本轮决定，K 示例界面及示例模块全部移除，只有真实背包入口。
+- `ScreenEvent.Opening` 仅将普通生存 `InventoryScreen` 换成使用**同一个**玩家 `InventoryMenu` 的容器宿主；直接使用原版物品栏按键，包括改绑。打开中的生存界面切至创造模式时交还原版目录；从创造目录直接切回生存时恢复客户端当前菜单为玩家 `InventoryMenu`，再使用模块宿主。坐骑专用入口和其他方块容器界面不由这个监听器接管。按玩家本轮决定，K 示例界面及示例模块全部移除，只有真实背包入口。
 - 默认背包布局显示两个单实例、固定尺寸模块。当前界面的 `InventorySlotDisplay` 将原菜单索引 `9–35` 与 `36–44` 关联到浮点显示矩形；真实 `Slot`、编号、`x/y` 与菜单顺序不变。特殊槽位 `0–8`、`45` 保留在原菜单和快捷转移路线上，本任务暂不直接绘制／命中它们；装备与合成的显示归后续任务。
 - 原生 `AbstractContainerScreen` 继续处理槽位绘制／装饰、鼠标点击和释放、快捷转移、拖拽、双击、持有物与菜单关闭；针对原版私有的槽位悬停和回弹坐标，只在本屏幕上启用限定范围的 Mixin。编辑时直接屏蔽库存输入；持有物或未结束的鼠标拖拽会阻止进入编辑并提示。
 - 暂不展示原版配方书：其当前目标是尚未纳入布局的合成槽位，待合成模块任务处理。隐藏与删除基础模块仅改变客户端布局，服务端原菜单的合法自动操作仍然可以涉及这些槽位。
@@ -28,7 +28,7 @@
 | C5 | 持有物移到顶部工具栏及管理面板，点击管理入口，尝试在持有物非空或拖拽未结束时进入编辑；随后清空持有物并完成拖拽重试 | 浮层上仍能看见鼠标持有物；被拒绝时有提示，仍处于使用模式、物品不被归还／丢弃；合法进入编辑后点击、Shift、数字键、Q、拖拽等不触发库存操作；退出编辑后命中恢复。 |
 | C6 | 分别隐藏主物品栏和快捷栏，尝试点击原位置，再通过管理恢复；尝试添加同类第二实例 | 隐藏后不可绘制和直接点击，却仍保留实际库存及合法原版自动转移／收集；可恢复，不能产生第二份基础模块。 |
 | C7 | 持有物或完成一次拖拽后用 Esc／物品栏键关闭并重开；刚改变布局后关闭重开；条件允许时在物品分配拖拽中调整窗口大小，再到工具栏释放 | 按原菜单生命周期处理鼠标持有物，不吞物／复制；无旧悬停、未结束的原版拖拽或幽灵物品。布局变化不转移真实物品。 |
-| C8 | 切创造模式打开物品栏；有权限时在 E 界面已打开期间切换到创造；再在生存模式打开箱子和熔炉 | 创造目录维持原版，界面内切换立即进入创造目录；普通方块容器界面不被基础背包替换。公共叠加层未作为本任务验收。 |
+| C8 | 切创造模式打开物品栏；有权限时在 E 界面已打开期间切至创造、**不关闭目录又切回生存**，在主物品栏中试放与取回物品；再在生存模式打开箱子和熔炉 | 创造目录维持原版，界面内切回生存直接进入模块背包，物品操作使用真实玩家菜单；普通方块容器界面不被基础背包替换。公共叠加层未作为本任务验收。 |
 
 记录游戏版本、GUI scale、窗口逻辑尺寸（尤其奇数尺寸）、多人／单人环境、物品与槽位前后状态、每项实际结果和任何错误日志。客户端验收由玩家完成；代理不使用脚本代替玩家操作游戏或截图。
 
@@ -38,15 +38,15 @@
 
 ## 自动化测试与独立复审
 
-服务端 `InventoryMenuGameTests` 使用真实玩家菜单及 `menu.clicked` 执行 8 项 GameTest：原菜单 46 个槽位与主物品栏／快捷栏的真实索引、Shift 往返和自动装备、左右键、数字键、丢弃、跨两模块槽位的拖拽分配，以及双击收集。复审修复后主代理通过 `winpwsh -NoProfile -Command './gradlew.bat runGameTestServer --offline --no-daemon --console=plain; exit $LASTEXITCODE'` 复跑：**All 8 required tests passed**，`BUILD SUCCESSFUL in 18s`。该结果验证**原菜单服务端行为**，不能证明客户端隐藏显示、命中、编辑隔离或真实键鼠操作正确。
+服务端 `InventoryMenuGameTests` 使用真实玩家菜单及 `menu.clicked` 执行 8 项 GameTest：原菜单 46 个槽位与主物品栏／快捷栏的真实索引、Shift 往返和自动装备、左右键、数字键、丢弃、跨两模块槽位的拖拽分配，以及双击收集。第二轮修复后主代理通过 `winpwsh -NoProfile -Command './gradlew.bat runGameTestServer --offline --no-daemon --console=plain; exit $LASTEXITCODE'` 复跑：**All 8 required tests passed**，`BUILD SUCCESSFUL in 17s`。该结果验证**原菜单服务端行为**，不能证明客户端隐藏显示、命中、编辑隔离或真实键鼠操作正确。
 
 Windows 布局定向测试：`winpwsh -NoProfile -Command './gradlew.bat test --tests com.nullsora.latticeui.layout.InventoryLayoutTest --rerun --offline --no-daemon --console=plain; exit $LASTEXITCODE'`，`BUILD SUCCESSFUL in 11s`。检查默认双模块、固定尺寸和单例、独立移动／隐藏、保存／重开与恢复默认；不涉及原生槽位绘制。
 
 Windows 映射定向测试：`winpwsh -NoProfile -Command './gradlew.bat test --tests com.nullsora.latticeui.client.InventorySlotDisplayTest --rerun --offline --no-daemon --console=plain; exit $LASTEXITCODE'`，最近一次 `BUILD SUCCESSFUL in 10s`；检查奇数 GUI 视口的半像素位置、移动后槽位映射及隐藏直接命中。这些单测不运行 Mixin，也不验证真实客户端的光标／渲染帧时序。
 
-Windows 完整构建（删除示例模块并将仍有效的布局、持久化与导入导出测试改用真实库存模块后）：`winpwsh -NoProfile -Command './gradlew.bat build test --rerun --offline --no-daemon --console=plain; exit $LASTEXITCODE'`，`BUILD SUCCESSFUL in 21s`。`build/test-results/test/` 中 56 项，失败 0、错误 0、跳过 2；两项跳过均为 Windows 当前账户的符号链接权限场景，不能记为通过。比候选版的 97 项少 41 项：计数器／卡片及其多实例／动态尺寸专用测试已移除，其他原先依赖这些示例类型的布局、保存及导入导出测试择要改用真实库存模块；**不宣称旧测试逐项等价覆盖**。此结果不包含客户端实操或性能对照。
+Windows 完整构建（第二轮修复后）：`winpwsh -NoProfile -Command './gradlew.bat build test --rerun --offline --no-daemon --console=plain; exit $LASTEXITCODE'`，`BUILD SUCCESSFUL in 17s`。`build/test-results/test/` 中 56 项，失败 0、错误 0、跳过 2；两项跳过均为 Windows 当前账户的符号链接权限场景，不能记为通过。比候选版的 97 项少 41 项：计数器／卡片及其多实例／动态尺寸专用测试已移除，其他原先依赖这些示例类型的布局、保存及导入导出测试择要改用真实库存模块；**不宣称旧测试逐项等价覆盖**。此结果不包含客户端实操或性能对照。
 
-客户端注入对 `AbstractContainerScreen` 的 `isHovering` 和回弹字段／方法做了仅限 `LatticeInventoryScreen` 的条件化衔接（`InventorySlotDisplayMixin.java`）；编译、打包与服务端 GameTest 已通过，但 GameTest 不会加载客户端 Mixin，实际客户端限定范围仍待玩家核查。独立广度复审已经执行，修复后的**定向核验待完成**；未经运行的项目保持未验证。不因修复重新进行广度复审或清空历史发现。
+客户端注入对 `AbstractContainerScreen` 的 `isHovering` 和回弹字段／方法做了仅限 `LatticeInventoryScreen` 的条件化衔接（`InventorySlotDisplayMixin.java`）；编译、打包与服务端 GameTest 已通过，但 GameTest 不会加载客户端 Mixin，实际客户端限定范围仍待玩家核查。独立广度复审和第一轮定向核验已经执行；第二轮仅针对新增回程与浮层发现定向核验。未经运行的项目保持未验证。不因修复重新进行广度复审或清空历史发现。
 
 ### 独立广度复审发现清单（基线 `5bb93fd`，候选 `c5cef45`）
 
@@ -54,9 +54,9 @@ Windows 完整构建（删除示例模块并将仍有效的布局、持久化与
 
 | 编号／轴 | 裁定 | 发现与处理 |
 | --- | --- | --- |
-| R01／两轴 | BLOCKER | K 示例和 E 实际背包共用 `BACKPACK` 保存文件，K 重置会破坏当前版真实布局。用户决定彻底移除 K 示例入口和示例模块；布局会话改为仅保留真实背包类型。待定向核验。 |
-| R02／两轴 | BLOCKER | 生存背包界面打开期间切换至创造模式时未跳转到创造目录。宿主恢复原版 `containerTick` 的创造转场，待定向核验。 |
-| R03／Spec | BLOCKER | 原版槽位分配拖拽中调整窗口会清掉宿主按钮记录，但原版 `isQuickCrafting` 尚未结束。现跨 resize 保留按钮捕获，并在浮层处转交原版释放，待定向核验。 |
-| R04／Standards | BLOCKER | 持有物在原版 z=232 绘制，原浮层 z=350 会盖住它。现浮层深度低于持有物、高于槽位及模块，待定向核验。 |
-| R05／Standards | BLOCKER | 静止帧重新创建 36 个槽位矩形，还在原版绘制和浮层中重复画同一控件。现按布局几何修订号缓存映射，并只在浮层渲染一次控件，待定向核验。 |
-| F01／Standards | FOLLOW_UP | 新容器宿主与已存在的示例 Screen 有工具栏、管理和性能控制代码重复。用户已决定删除示例 Screen，重复来源随 R01 的删除消失；是否还值得抽取公共宿主由后续真实模块接入时评估，不作为本任务阻塞。 |
+| R01／两轴 | BLOCKER → 已修复（静态复核） | K 示例和 E 实际背包共用 `BACKPACK` 保存文件，K 重置会破坏当前版真实布局。按用户决定彻底移除 K 示例入口和示例模块；原两位审查代理确认只剩真实背包类型及 E 入口。旧开发文件不迁移。 |
+| R02／两轴 | BLOCKER | 生存背包界面打开期间切换至创造模式时未跳转到创造目录。首轮定向核验确认去程已恢复，但发现创造目录直接切回生存时仍为原版背包：`Opening` 时客户端 `containerMenu` 尚是创造菜单。现限定仅从原版创造目录返回、恢复玩家当前 `InventoryMenu`，等待第二轮定向核验。 |
+| R03／Spec | BLOCKER → 已修复（静态复核） | 原版槽位分配拖拽中调整窗口会清掉宿主按钮记录，但原版 `isQuickCrafting` 尚未结束。现跨 resize 保留按钮捕获，并在浮层处转交原版释放；原 Spec 审查代理定向复核确认代码路径收敛，实际键鼠仍需玩家验收。 |
+| R04／Standards | BLOCKER | 原浮层画在 `super.render` 之后，可能盖住鼠标持有物。首轮定向核验指出仅降低 z 会让槽位图标与数量透过面板：它们的绘制层分别约为 250/300。现改用原生 `renderLabels` 槽位之后、浮动物品之前的绘制阶段，在两侧显式提交批次；浮层用更高深度遮住槽位内容但先于浮动物品提交，等待第二轮定向核验和玩家验证。 |
+| R05／Standards | BLOCKER → 已修复（静态复核） | 静止帧重新创建 36 个槽位矩形，还在原版绘制和浮层中重复画同一控件。按布局几何修订号缓存映射，并只在浮层渲染一次控件；原 Standards 审查代理定向确认。 |
+| F01／Standards | FOLLOW_UP → 随删除消除 | 原新容器宿主与示例 Screen 工具栏等编排重复；用户已决定删除示例 Screen，原 Standards 审查代理确认重复来源随删除消失。 |
