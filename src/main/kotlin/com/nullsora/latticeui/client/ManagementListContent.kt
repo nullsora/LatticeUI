@@ -15,6 +15,7 @@ internal class ManagementListContent(
     private val surface: ManagementSurface,
     private val showNotice: (Component?) -> Unit,
     private val openSettings: (String) -> Unit,
+    private val openAdd: () -> Unit,
     private val openTransfer: () -> Unit,
     private val requestRebuild: () -> Unit,
 ) : ManagementContent {
@@ -35,32 +36,19 @@ internal class ManagementListContent(
         page = page.coerceIn(0, pageCount - 1)
         entries = all.drop(page * PAGE_SIZE).take(PAGE_SIZE)
 
-        val rows = if (session.moduleTypes.isNotEmpty() && surface.width < NARROW_ADD_WIDTH) session.moduleTypes.size else 1
-        val addHeight = if (session.moduleTypes.isEmpty()) 0 else rows * PANEL_CONTROL_HEIGHT + (rows - 1) * PANEL_GAP
-        val entryTop = addHeight + PANEL_GAP
+        val entryTop = PANEL_CONTROL_HEIGHT + PANEL_GAP
         val compact = surface.width < COMPACT_ACTION_WIDTH
         val entryHeight = if (compact) COMPACT_ENTRY_HEIGHT else ENTRY_HEIGHT
         val noticeTop = entryTop + entries.size * entryHeight + PANEL_GAP
         val pageTop = noticeTop + PANEL_NOTICE_HEIGHT + PANEL_GAP
-        layout = Layout(rows, entryTop, entryHeight, compact, noticeTop, pageTop,
+        layout = Layout(entryTop, entryHeight, compact, noticeTop, pageTop,
             pageTop + PANEL_CONTROL_HEIGHT + PANEL_GAP + PANEL_CONTROL_HEIGHT)
     }
 
     override fun build() {
-        val types = session.moduleTypes
-        val columns = if (layout.addRows == 1) types.size.coerceAtLeast(1) else 1
-        val addWidth = ((surface.width - PANEL_GAP * (columns - 1)).coerceAtLeast(0) / columns).coerceAtLeast(1)
-        types.forEachIndexed { index, type ->
-            val col = index % columns
-            val left = if (col == columns - 1) surface.right - addWidth else surface.left + col * (addWidth + PANEL_GAP)
-            val button = surface.button(left, index / columns * (PANEL_CONTROL_HEIGHT + PANEL_GAP), addWidth,
-                Component.translatable(type.addTranslationKey)) {
-                val added = session.addModule(type) != null
-                showNotice(if (added) null else Component.translatable("screen.latticeui.manage.no_room_add"))
-                requestRebuild()
-            }
-            button.active = session.canAdd(type)
-        }
+        surface.button(surface.left, 0, surface.width, Component.translatable("screen.latticeui.manage.add.open")) {
+            openAdd()
+        }.active = session.moduleTypes.isNotEmpty()
         entries.forEachIndexed { index, module ->
             addEntry(module, layout.entryTop + index * layout.entryHeight)
         }
@@ -146,7 +134,6 @@ internal class ManagementListContent(
     })
 
     private data class Layout(
-        val addRows: Int,
         val entryTop: Int,
         val entryHeight: Int,
         val compact: Boolean,
@@ -157,7 +144,6 @@ internal class ManagementListContent(
 
     private companion object {
         const val PAGE_SIZE = 3
-        const val NARROW_ADD_WIDTH = 150
         const val COMPACT_ACTION_WIDTH = 200
         const val COMPACT_ENTRY_HEIGHT = 56
         const val ENTRY_HEIGHT = 34

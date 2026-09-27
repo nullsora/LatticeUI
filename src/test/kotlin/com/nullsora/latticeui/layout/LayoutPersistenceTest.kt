@@ -21,6 +21,45 @@ class LayoutPersistenceTest {
         types: List<ModuleType> = inventoryTypes): LayoutSession = open(scope, kind, types)
 
     @Test
+    fun `local layout validates explicit variant and matching footprint without migrating old nonvariant modules`() {
+        val store = LayoutStore(directory)
+        val scope = scope("variant-local")
+        val initial = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
+        initial.setMode(LayoutMode.EDIT)
+        val equipment = initial.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
+        assertTrue(initial.setVariant(equipment.instanceId, "square"))
+        assertTrue(store.saveIfChanged(initial))
+        val file = store.path(scope, LayoutKind.BACKPACK)
+        val original = JsonParser.parseString(Files.readString(file)).asJsonObject
+        val armor = original.getAsJsonArray("modules").map { it.asJsonObject }
+            .single { it.get("type").asString == ModuleType.INVENTORY_EQUIPMENT.stableId }
+        assertEquals("square", armor.get("variant").asString)
+        assertEquals("square", store.open(scope, LayoutKind.BACKPACK).moduleViews
+            .single { it.type == ModuleType.INVENTORY_EQUIPMENT }.variantId)
+        for (mutate in listOf<(com.google.gson.JsonObject) -> Unit>(
+            { it.remove("variant") },
+            { it.addProperty("variant", "not-a-variant") },
+            { it.addProperty("variant", "vertical") },
+            { it.addProperty("variant", false) },
+        )) {
+            val bad = original.deepCopy()
+            val badArmor = bad.getAsJsonArray("modules").map { it.asJsonObject }
+                .single { it.get("type").asString == ModuleType.INVENTORY_EQUIPMENT.stableId }
+            mutate(badArmor)
+            Files.writeString(file, bad.toString())
+            assertEquals(LayoutWarning.CORRUPT_DEFAULTS, store.warning(store.open(scope, LayoutKind.BACKPACK)))
+        }
+        val nonvariant = original.deepCopy()
+        nonvariant.getAsJsonArray("modules").map { it.asJsonObject }
+            .single { it.get("type").asString == ModuleType.INVENTORY_MAIN.stableId }
+            .addProperty("variant", "vertical")
+        Files.writeString(file, nonvariant.toString())
+        assertEquals(LayoutWarning.CORRUPT_DEFAULTS, store.warning(store.open(scope, LayoutKind.BACKPACK)))
+        Files.writeString(file, original.toString())
+        assertNull(store.warning(store.open(scope, LayoutKind.BACKPACK)))
+    }
+
+    @Test
     fun `committed inventory edits survive reopening but drag previews do not`() {
         val store = LayoutStore(directory)
         val scope = scope("save")

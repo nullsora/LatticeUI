@@ -76,17 +76,17 @@ class ManagementPanelWarningTest {
         fun reset(key: String) = buttons.single { it.message == Component.translatable(key) }
         rebuild()
         reset("screen.latticeui.reset").onPress()
-        assertEquals(2, session.visibleModuleViews.size)
+        assertEquals(5, session.visibleModuleViews.size)
         rebuild()
         assertTrue(reset("screen.latticeui.reset.confirm").active)
         time += 5001
         panel.updateConfirmation() // Idle screen visually disarms without another click or rebuild.
         assertTrue(reset("screen.latticeui.reset").active)
         reset("screen.latticeui.reset").onPress() // Expired: this is a new first press.
-        assertEquals(2, session.visibleModuleViews.size)
+        assertEquals(5, session.visibleModuleViews.size)
         rebuild()
         reset("screen.latticeui.reset.confirm").onPress()
-        assertEquals(3, session.visibleModuleViews.size)
+        assertEquals(6, session.visibleModuleViews.size)
         assertEquals(LayoutMode.USE, session.mode)
         rebuild()
         assertTrue(reset("screen.latticeui.reset").active)

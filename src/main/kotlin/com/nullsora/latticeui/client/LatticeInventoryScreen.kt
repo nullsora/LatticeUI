@@ -17,11 +17,13 @@ import net.minecraft.client.gui.components.Button
 import net.minecraft.client.gui.components.Tooltip
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen
 import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen
+import net.minecraft.client.gui.screens.inventory.InventoryScreen
 import net.minecraft.network.chat.Component
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.inventory.InventoryMenu
 import net.minecraft.world.inventory.Slot
 import org.lwjgl.glfw.GLFW
+import kotlin.math.floor
 
 /** Survival inventory host with the original InventoryMenu and native menu close path. */
 class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<InventoryMenu>(
@@ -140,6 +142,23 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         LatticeModuleRenderer.render(gui, width, height, session.mode,
             if (session.mode == LayoutMode.EDIT) session.editGridGuide(panel.gridReferenceInstanceId) else null,
             session.visibleModuleViews)
+        val bounds = session.visibleModuleViews.firstOrNull { it.type == ModuleType.PLAYER_PREVIEW }?.displayBounds ?: return
+        val player = minecraft?.player ?: return
+        // Keep half-pixel layout origins in the pose; vanilla's integer scissor is inset from the frame.
+        val baseX = floor(bounds.left).toInt()
+        val baseY = floor(bounds.top).toInt()
+        val fractionX = (bounds.left - baseX).toFloat()
+        val fractionY = (bounds.top - baseY).toFloat()
+        val pose = gui.pose()
+        pose.pushPose()
+        try {
+            pose.translate(fractionX, fractionY, 0f)
+            InventoryScreen.renderEntityInInventoryFollowsMouse(gui,
+                baseX + 2, baseY + 2, baseX + bounds.width.toInt() - 2, baseY + bounds.height.toInt() - 2,
+                30, 0.0625f, pointerX.toFloat() - fractionX, pointerY.toFloat() - fractionY, player)
+        } finally {
+            pose.popPose()
+        }
     }
 
     override fun renderLabels(gui: GuiGraphics, mouseX: Int, mouseY: Int) {

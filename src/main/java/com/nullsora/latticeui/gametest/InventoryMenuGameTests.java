@@ -10,6 +10,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.IntTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
@@ -19,6 +20,7 @@ import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.phys.AABB;
@@ -219,6 +221,104 @@ public final class InventoryMenuGameTests {
         empty(menu.getSlot(9).getItem(), "collected main slot");
         empty(menu.getSlot(36).getItem(), "collected hotbar slot even when visually hidden");
         stack(menu.getSlot(10).getItem(), Items.CARROT, 2, "unrelated item");
+        helper.succeed();
+    }
+
+    @GameTest(template = "inventory_menu_empty")
+    public static void armorSlotsKeepTheirNativeRestrictionsAndEquipment(GameTestHelper helper) {
+        Player player = player(helper);
+        InventoryMenu menu = player.inventoryMenu;
+        Item[] armor = {Items.IRON_HELMET, Items.IRON_CHESTPLATE, Items.IRON_LEGGINGS, Items.IRON_BOOTS};
+        EquipmentSlot[] slots = {EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET};
+        for (int i = 0; i < armor.length; i++) {
+            Slot slot = menu.getSlot(5 + i);
+            check(slot.container == player.getInventory() && slot.getContainerSlot() == 39 - i,
+                    "armor menu slot " + (5 + i) + " must keep its original inventory index");
+            check(slot.getNoItemIcon() != null && slot.getMaxStackSize() == 1,
+                    "armor slot must retain its native icon and stack limit");
+            check(slot.mayPlace(new ItemStack(armor[i])) && !slot.mayPlace(new ItemStack(Items.APPLE)),
+                    "armor slot must accept only the matching wearable item");
+            menu.setCarried(new ItemStack(Items.APPLE));
+            menu.clicked(5 + i, 0, ClickType.PICKUP, player);
+            empty(slot.getItem(), "illegal armor placement");
+            stack(menu.getCarried(), Items.APPLE, 1, "illegal armor stays on cursor");
+            menu.setCarried(new ItemStack(armor[i]));
+            menu.clicked(5 + i, 0, ClickType.PICKUP, player);
+            stack(slot.getItem(), armor[i], 1, "equipped armor");
+            stack(player.getItemBySlot(slots[i]), armor[i], 1, "real player equipment");
+            empty(menu.getCarried(), "cursor after equipping");
+            menu.clicked(5 + i, 0, ClickType.PICKUP, player);
+            empty(slot.getItem(), "armor removed");
+            stack(menu.getCarried(), armor[i], 1, "removed armor on cursor");
+            menu.setCarried(ItemStack.EMPTY);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = "inventory_menu_empty")
+    public static void bindingCurseBlocksSurvivalRemovalAndHotbarSwap(GameTestHelper helper) {
+        Player player = player(helper);
+        InventoryMenu menu = player.inventoryMenu;
+        ItemStack boundHelmet = new ItemStack(Items.IRON_HELMET);
+        boundHelmet.enchant(helper.getLevel().registryAccess().lookupOrThrow(Registries.ENCHANTMENT)
+                .getOrThrow(Enchantments.BINDING_CURSE), 1);
+        menu.getSlot(5).setByPlayer(boundHelmet);
+        player.getInventory().setItem(0, new ItemStack(Items.GOLDEN_HELMET));
+        check(!menu.getSlot(5).mayPickup(player), "survival player cannot remove bound armor");
+        menu.clicked(5, 0, ClickType.PICKUP, player);
+        menu.clicked(5, 0, ClickType.QUICK_MOVE, player);
+        menu.clicked(5, 0, ClickType.SWAP, player);
+        stack(menu.getSlot(5).getItem(), Items.IRON_HELMET, 1, "bound helmet remains equipped");
+        stack(player.getInventory().getItem(0), Items.GOLDEN_HELMET, 1, "hotbar swap cannot bypass curse");
+        empty(menu.getCarried(), "bound armor did not reach cursor");
+        helper.succeed();
+    }
+
+    @GameTest(template = "inventory_menu_empty")
+    public static void hiddenEquivalentAutoEquipsArmorAndOffhandAndShiftReturnsBoth(GameTestHelper helper) {
+        // Hiding either client module must not change the unchanged server InventoryMenu route.
+        Player player = player(helper);
+        InventoryMenu menu = player.inventoryMenu;
+        player.getInventory().setItem(9, new ItemStack(Items.IRON_HELMET));
+        player.getInventory().setItem(10, new ItemStack(Items.SHIELD));
+        menu.clicked(9, 0, ClickType.QUICK_MOVE, player);
+        menu.clicked(10, 0, ClickType.QUICK_MOVE, player);
+        empty(menu.getSlot(9).getItem(), "armor auto-equip source");
+        empty(menu.getSlot(10).getItem(), "offhand auto-equip source");
+        stack(menu.getSlot(5).getItem(), Items.IRON_HELMET, 1, "auto-equipped helmet");
+        stack(menu.getSlot(45).getItem(), Items.SHIELD, 1, "auto-equipped shield");
+        stack(player.getItemBySlot(EquipmentSlot.HEAD), Items.IRON_HELMET, 1, "helmet belongs to player");
+        stack(player.getItemBySlot(EquipmentSlot.OFFHAND), Items.SHIELD, 1, "offhand belongs to player");
+        menu.clicked(5, 0, ClickType.QUICK_MOVE, player);
+        menu.clicked(45, 0, ClickType.QUICK_MOVE, player);
+        empty(menu.getSlot(5).getItem(), "shift-removal of helmet");
+        empty(menu.getSlot(45).getItem(), "shift-removal of shield");
+        stack(menu.getSlot(9).getItem(), Items.IRON_HELMET, 1, "helmet returned to main inventory");
+        stack(menu.getSlot(10).getItem(), Items.SHIELD, 1, "shield returned to main inventory");
+        empty(menu.getCarried(), "shift route cursor");
+        helper.succeed();
+    }
+
+    @GameTest(template = "inventory_menu_empty")
+    public static void offhandAllowsDirectPickupAndVanillaSwapButtons(GameTestHelper helper) {
+        Player player = player(helper);
+        InventoryMenu menu = player.inventoryMenu;
+        Slot offhand = menu.getSlot(45);
+        check(offhand.container == player.getInventory() && offhand.getContainerSlot() == 40,
+                "offhand must remain player inventory slot 40");
+        check(offhand.getNoItemIcon() != null, "offhand must retain the shield empty-slot icon");
+        menu.setCarried(new ItemStack(Items.APPLE, 3));
+        menu.clicked(45, 0, ClickType.PICKUP, player);
+        stack(offhand.getItem(), Items.APPLE, 3, "directly placed offhand item");
+        empty(menu.getCarried(), "offhand pickup cursor");
+        player.getInventory().setItem(0, new ItemStack(Items.CARROT, 2));
+        menu.clicked(45, 0, ClickType.SWAP, player);
+        stack(offhand.getItem(), Items.CARROT, 2, "number key swaps into offhand");
+        stack(player.getInventory().getItem(0), Items.APPLE, 3, "number key old offhand item");
+        menu.clicked(36, 40, ClickType.SWAP, player);
+        stack(offhand.getItem(), Items.APPLE, 3, "offhand key swaps with hotbar");
+        stack(menu.getSlot(36).getItem(), Items.CARROT, 2, "hotbar receives old offhand item");
+        empty(menu.getCarried(), "swap cursor");
         helper.succeed();
     }
 }

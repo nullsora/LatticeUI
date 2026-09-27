@@ -15,6 +15,103 @@ class InventoryLayoutTest {
     private val inventoryTypes = listOf(ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR)
 
     @Test
+    fun `backpack defaults include independently positioned equipment offhand and player preview`() {
+        val session = LayoutSession().also { it.resize(800, 600) }
+        val expected = mapOf(
+            ModuleType.INVENTORY_EQUIPMENT to UiRect(261.0, 260.0, 44.0, 80.0),
+            ModuleType.INVENTORY_OFFHAND to UiRect(279.0, 350.0, 26.0, 26.0),
+            ModuleType.PLAYER_PREVIEW to UiRect(503.0, 260.0, 64.0, 80.0),
+        )
+        expected.forEach { (type, bounds) ->
+            val view = session.moduleViews.single { it.type == type }
+            assertTrue(type.singleton)
+            assertEquals(bounds, view.displayBounds)
+            assertTrue(view.isVisible)
+        }
+        assertEquals(6, session.visibleModuleViews.size)
+        assertEquals(expected.keys, session.moduleTypes.filter { it in expected }.toSet())
+    }
+
+    @Test
+    fun `equipment arrangement changes reject arbitrary sizes and survive persistence`() {
+        val store = LayoutStore(directory)
+        val scope = LayoutScope.singleplayer(directory.resolve("equipment-variant"))
+        val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
+        val equipment = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
+        assertFalse(session.setVariant(equipment.instanceId, "horizontal")) // Use mode cannot edit.
+        session.setMode(LayoutMode.EDIT)
+        assertEquals("vertical", equipment.variantId)
+        assertFalse(session.setVariant(equipment.instanceId, "missing"))
+        val beforeRevision = session.layoutRevision
+        assertFalse(session.resizeModule(equipment.instanceId, 80, 26))
+        assertTrue(session.setVariant(equipment.instanceId, "horizontal"))
+        assertEquals(beforeRevision + 1, session.layoutRevision)
+        assertFalse(session.setVariant(equipment.instanceId, "horizontal"))
+        assertEquals(ModuleSize(80, 26), session.moduleViews.single { it.instanceId == equipment.instanceId }.size)
+        assertEquals("horizontal", session.moduleViews.single { it.instanceId == equipment.instanceId }.variantId)
+        assertTrue(store.saveIfChanged(session))
+        val reopened = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
+        assertEquals(ModuleSize(80, 26), reopened.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.size)
+        assertEquals("horizontal", reopened.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.variantId)
+        reopened.setMode(LayoutMode.EDIT)
+        assertTrue(reopened.setVariant(equipment.instanceId, "square"))
+        assertTrue(reopened.hideModule(equipment.instanceId))
+        assertEquals("square", reopened.moduleViews.single { it.instanceId == equipment.instanceId }.variantId)
+        assertTrue(reopened.restoreModule(equipment.instanceId))
+        assertEquals("square", reopened.moduleViews.single { it.instanceId == equipment.instanceId }.variantId)
+        assertTrue(reopened.setVariant(equipment.instanceId, "vertical"))
+        assertFalse(reopened.setVariant(reopened.moduleViews.single { it.type == ModuleType.INVENTORY_OFFHAND }.instanceId, "vertical"))
+        assertTrue(reopened.removeModule(equipment.instanceId))
+        assertEquals("vertical", reopened.addModule(ModuleType.INVENTORY_EQUIPMENT)?.variantId)
+        assertTrue(reopened.resetToDefaultLayout())
+        assertEquals("vertical", reopened.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.variantId)
+    }
+
+    @Test
+    fun `equipment variant relocates rather than collapsing or displacing another visible module`() {
+        val session = LayoutSession().also { it.resize(800, 600) }
+        session.setMode(LayoutMode.EDIT)
+        val equipment = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
+        val others = session.moduleViews.filter { it.instanceId != equipment.instanceId }
+            .associate { it.instanceId to it.displayBounds }
+        assertTrue(session.setVariant(equipment.instanceId, "horizontal"))
+        val changed = session.moduleViews.single { it.instanceId == equipment.instanceId }
+        assertTrue(changed.isVisible)
+        assertNotEquals(equipment.gridOffset, changed.gridOffset)
+        assertEquals(others, session.moduleViews.filter { it.instanceId != equipment.instanceId }
+            .associate { it.instanceId to it.displayBounds })
+        assertTrue(others.values.filterNotNull().none { it.intersects(changed.displayBounds!!) })
+
+        val compact = LayoutSession().also { it.resize(90, 90) }
+        compact.setMode(LayoutMode.EDIT)
+        val collapsed = compact.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
+        assertFalse(compact.setVariant(collapsed.instanceId, "horizontal"))
+        assertEquals(collapsed.size, compact.moduleViews.single { it.instanceId == collapsed.instanceId }.size)
+    }
+
+    @Test
+    fun `new modules hide restore and move without changing their neighbors`() {
+        val session = LayoutSession().also { it.resize(800, 600) }
+        session.setMode(LayoutMode.EDIT)
+        val types = listOf(ModuleType.INVENTORY_EQUIPMENT, ModuleType.INVENTORY_OFFHAND, ModuleType.PLAYER_PREVIEW)
+        for (type in types) {
+            val module = session.moduleViews.single { it.type == type }
+            assertFalse(session.canAdd(type))
+            assertTrue(session.hideModule(module.instanceId))
+            assertFalse(session.canAdd(type))
+            assertFalse(session.hasVisibleModuleAt(module.displayBounds!!.left + 1, module.displayBounds.top + 1))
+            assertTrue(session.restoreModule(module.instanceId))
+            assertEquals(module.displayBounds, session.moduleViews.single { it.type == type }.displayBounds)
+        }
+        val preview = session.moduleViews.single { it.type == ModuleType.PLAYER_PREVIEW }
+        val before = session.moduleViews.filter { it.type != ModuleType.PLAYER_PREVIEW }.associate { it.type to it.displayBounds }
+        assertTrue(session.mouseClicked(preview.displayBounds!!.left + 1, preview.displayBounds.top + 1, 0))
+        assertTrue(session.mouseReleased(preview.displayBounds.left + 10, preview.displayBounds.top + 1, 0))
+        assertEquals(preview.displayBounds.translated(9.0, 0.0), session.moduleViews.single { it.type == ModuleType.PLAYER_PREVIEW }.displayBounds)
+        assertEquals(before, session.moduleViews.filter { it.type != ModuleType.PLAYER_PREVIEW }.associate { it.type to it.displayBounds })
+    }
+
+    @Test
     fun `inventory definitions are fixed-size singletons and overlay has no default modules`() {
         assertEquals(listOf("inventory_main", "inventory_hotbar"), inventoryTypes.map { it.stableId })
         inventoryTypes.zip(listOf(ModuleSize(180, 62), ModuleSize(180, 26))).forEach { (type, size) ->
@@ -23,8 +120,8 @@ class InventoryLayoutTest {
             assertEquals(size, type.minSize)
             assertEquals(size, type.maxSize)
         }
-        assertEquals(inventoryTypes + ModuleType.INVENTORY_CONTROLS, LayoutSession().moduleViews.map { it.type }.sortedBy { it.ordinal })
-        assertEquals(inventoryTypes + ModuleType.INVENTORY_CONTROLS,
+        assertEquals(ModuleType.entries, LayoutSession().moduleViews.map { it.type }.sortedBy { it.ordinal })
+        assertEquals(ModuleType.entries,
             LayoutSession(availableTypes = ModuleType.entries).moduleViews.map { it.type }.sortedBy { it.ordinal })
         assertEquals(emptyList<ModuleView>(), LayoutSession(availableTypes = emptyList()).moduleViews)
         assertEquals(listOf(ModuleType.INVENTORY_MAIN), LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_MAIN)).moduleViews.map { it.type })

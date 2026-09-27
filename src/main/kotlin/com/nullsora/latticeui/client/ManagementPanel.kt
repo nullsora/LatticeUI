@@ -28,10 +28,12 @@ internal class ManagementPanel(
     private val openExportDirectory: (Path) -> Boolean = { false },
 ) {
     private val surface = ManagementSurface()
-    private val list = ManagementListContent(session, surface, ::showNotice, ::openSettings, ::openTransfer, requestRebuild)
+    private val list = ManagementListContent(session, surface, ::showNotice, ::openSettings, ::openAdd, ::openTransfer, requestRebuild)
+    private val add = ManagementAddContent(session, surface, ::showNotice, ::backToList, requestRebuild)
     private val transfer = ManagementTransferContent(session, surface, ::showNotice, ::backToList,
         exportFileName, listTransferFiles, exportLayout, importLayout, openExportDirectory, requestRebuild)
     private var settings: ModuleSettingsContent? = null
+    private var showingAdd = false
     private var showingTransfer = false
     private var content: ManagementContent? = null
     private val footerButtons = mutableListOf<Button>()
@@ -51,6 +53,7 @@ internal class ManagementPanel(
         notice = null
         if (!open) {
             settings = null
+            showingAdd = false
             showingTransfer = false
             surface.resetScroll()
         }
@@ -60,6 +63,7 @@ internal class ManagementPanel(
         resetConfirmationUntil = 0L
         list.resetPage()
         settings = null
+        showingAdd = false
         showingTransfer = false
         surface.resetScroll()
         notice = Component.translatable("screen.latticeui.manage.reset_complete")
@@ -120,7 +124,11 @@ internal class ManagementPanel(
             settings = null
             surface.resetScroll()
         }
-        val selected = if (showingTransfer) transfer else settings ?: list
+        val selected = when {
+            showingTransfer -> transfer
+            showingAdd -> add
+            else -> settings ?: list
+        }
         selected.prepare()
         surface.bind(selected.height, addWidget)
         content = selected
@@ -182,6 +190,18 @@ internal class ManagementPanel(
         // Do not cancel capture here: the press that opened settings still owns its release.
         clearNativeInput()
         settings = ModuleSettingsContent(session, surface, instanceId, ::showNotice, ::backToList, requestRebuild)
+        showingAdd = false
+        notice = null
+        surface.resetScroll()
+        requestRebuild()
+    }
+
+    private fun openAdd() {
+        resetConfirmationUntil = 0L
+        clearNativeInput()
+        settings = null
+        showingTransfer = false
+        showingAdd = true
         notice = null
         surface.resetScroll()
         requestRebuild()
@@ -191,6 +211,7 @@ internal class ManagementPanel(
         resetConfirmationUntil = 0L
         clearNativeInput()
         settings = null
+        showingAdd = false
         showingTransfer = true
         notice = null
         transfer.reset()
@@ -202,6 +223,7 @@ internal class ManagementPanel(
         resetConfirmationUntil = 0L
         clearNativeInput()
         settings = null
+        showingAdd = false
         showingTransfer = false
         notice = null
         surface.resetScroll()

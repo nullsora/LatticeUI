@@ -1,5 +1,8 @@
 package com.nullsora.latticeui.layout
 
+/** A named module arrangement, independent of its footprint (two variants may share a size). */
+data class ModuleVariant(val stableId: String, val titleTranslationKey: String, val size: ModuleSize)
+
 /**
  * Module definitions are deliberately separate from layout instances. A singleton definition may
  * have at most one instance, while ordinary definitions may be added more than once.
@@ -13,6 +16,7 @@ enum class ModuleType(
     val maxSize: ModuleSize,
     val sizeStep: ModuleSize,
     val defaultSize: ModuleSize,
+    val variants: List<ModuleVariant> = emptyList(),
 ) {
     INVENTORY_MAIN(
         stableId = "inventory_main",
@@ -44,10 +48,55 @@ enum class ModuleType(
         sizeStep = ModuleSize(9, 9),
         defaultSize = ModuleSize(32, 60),
     ),
+    INVENTORY_EQUIPMENT(
+        stableId = "inventory_equipment",
+        titleTranslationKey = "screen.latticeui.module.inventory_equipment",
+        addTranslationKey = "screen.latticeui.manage.add_inventory_equipment",
+        singleton = true,
+        minSize = ModuleSize(44, 26),
+        maxSize = ModuleSize(80, 80),
+        sizeStep = ModuleSize(9, 9),
+        defaultSize = ModuleSize(44, 80),
+        variants = listOf(
+            ModuleVariant("vertical", "screen.latticeui.manage.equipment_variant.vertical", ModuleSize(44, 80)),
+            ModuleVariant("horizontal", "screen.latticeui.manage.equipment_variant.horizontal", ModuleSize(80, 26)),
+            ModuleVariant("square", "screen.latticeui.manage.equipment_variant.square", ModuleSize(44, 44)),
+        ),
+    ),
+    INVENTORY_OFFHAND(
+        stableId = "inventory_offhand",
+        titleTranslationKey = "screen.latticeui.module.inventory_offhand",
+        addTranslationKey = "screen.latticeui.manage.add_inventory_offhand",
+        singleton = true,
+        minSize = ModuleSize(26, 26),
+        maxSize = ModuleSize(26, 26),
+        sizeStep = ModuleSize(9, 9),
+        defaultSize = ModuleSize(26, 26),
+    ),
+    PLAYER_PREVIEW(
+        stableId = "player_preview",
+        titleTranslationKey = "screen.latticeui.module.player_preview",
+        addTranslationKey = "screen.latticeui.manage.add_player_preview",
+        singleton = true,
+        minSize = ModuleSize(64, 80),
+        maxSize = ModuleSize(64, 80),
+        sizeStep = ModuleSize(9, 9),
+        defaultSize = ModuleSize(64, 80),
+    ),
+
+    ;
+
+    val defaultVariantId: String?
+        get() = variants.firstOrNull()?.stableId
 }
 
+internal fun ModuleType.supports(variantId: String?, size: ModuleSize): Boolean =
+    if (variants.isNotEmpty()) variants.any { it.stableId == variantId && it.size == size }
+    else variantId == null && supports(size)
+
 internal fun ModuleType.supports(size: ModuleSize): Boolean =
-    size.width in minSize.width..maxSize.width &&
+    (variants.isEmpty() || variants.any { it.size == size }) &&
+        size.width in minSize.width..maxSize.width &&
         size.height in minSize.height..maxSize.height &&
-        (size.width - minSize.width) % sizeStep.width == 0 &&
-        (size.height - minSize.height) % sizeStep.height == 0
+        (variants.isNotEmpty() || (size.width - minSize.width) % sizeStep.width == 0 &&
+            (size.height - minSize.height) % sizeStep.height == 0)

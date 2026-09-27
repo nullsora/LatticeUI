@@ -95,4 +95,5 @@ data class ModuleView(
     val isDragging: Boolean,
     val isDragPreviewValid: Boolean,
     val dragPreviewOffset: GridOffset?,
+    val variantId: String? = null,
 )

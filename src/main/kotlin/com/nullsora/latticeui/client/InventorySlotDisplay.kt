@@ -9,13 +9,22 @@ internal class InventorySlotDisplay(modules: List<ModuleView>) {
     private val slots: Map<Int, UiRect> = buildMap {
         modules.forEach { module ->
             val origin = module.displayBounds ?: return@forEach
-            val (start, count) = when (module.type) {
-                ModuleType.INVENTORY_MAIN -> 9 to 27
-                ModuleType.INVENTORY_HOTBAR -> 36 to 9
-                else -> return@forEach
-            }
-            for (index in 0 until count) {
-                put(start + index, InventorySlotGeometry.slot(origin, index % 9, index / 9))
+            when (module.type) {
+                ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR -> {
+                    val start = if (module.type == ModuleType.INVENTORY_MAIN) 9 else 36
+                    val count = if (module.type == ModuleType.INVENTORY_MAIN) 27 else 9
+                    for (index in 0 until count) {
+                        put(start + index, InventorySlotGeometry.slot(origin, index % 9, index / 9))
+                    }
+                }
+                ModuleType.INVENTORY_EQUIPMENT -> {
+                    val variantId = requireNotNull(module.variantId)
+                    for (index in 0 until 4) {
+                        put(5 + index, InventorySlotGeometry.slot(origin, InventorySlotGeometry.equipmentCell(variantId, index)))
+                    }
+                }
+                ModuleType.INVENTORY_OFFHAND -> put(45, InventorySlotGeometry.slot(origin, InventorySlotGeometry.cell(0, 0)))
+                else -> Unit
             }
         }
     }

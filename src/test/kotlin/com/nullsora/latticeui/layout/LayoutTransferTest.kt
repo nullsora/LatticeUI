@@ -29,11 +29,50 @@ class LayoutTransferTest {
         assertEquals(LayoutTransferResult.Failed(reason), result)
 
     @Test
+    fun `equipment variant ID is exported and imported and invalid variant records are rejected`() {
+        val store = store()
+        val source = open(store, "variant-source", ModuleType.entries)
+        source.setMode(LayoutMode.EDIT)
+        val armor = source.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
+        assertTrue(source.setVariant(armor.instanceId, "horizontal"))
+        val exported = (store.exportLayout(source) as LayoutTransferResult.Exported).path
+        val original = Files.readString(exported)
+        val root = JsonParser.parseString(original).asJsonObject
+        val record = root.getAsJsonArray("modules").map { it.asJsonObject }
+            .single { it.get("type").asString == ModuleType.INVENTORY_EQUIPMENT.stableId }
+        assertEquals("horizontal", record.get("variant").asString)
+        assertTrue(root.getAsJsonArray("modules").map { it.asJsonObject }
+            .filter { it.get("type").asString != ModuleType.INVENTORY_EQUIPMENT.stableId }
+            .none { it.has("variant") })
+        val target = open(store, "variant-target", ModuleType.entries)
+        target.setMode(LayoutMode.EDIT)
+        assertEquals(LayoutTransferResult.Imported(6, 0, emptyList<String>()),
+            store.importLayout(target, exported.fileName.toString()))
+        assertEquals("horizontal", target.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.variantId)
+        val saved = target.moduleViews
+        for (mutate in listOf<(com.google.gson.JsonObject) -> Unit>(
+            { it.remove("variant") },
+            { it.addProperty("variant", "unknown") },
+            { it.addProperty("variant", "vertical") }, // Valid ID but mismatched footprint.
+            { it.addProperty("variant", 7) },
+        )) {
+            mutate(record)
+            Files.writeString(exported, root.toString())
+            failure(store.importLayout(target, exported.fileName.toString()), LayoutTransferFailure.INVALID_DATA)
+            assertEquals(saved, target.moduleViews)
+            record.addProperty("variant", "horizontal")
+        }
+        record.addProperty("otherSetting", true)
+        Files.writeString(exported, root.toString())
+        failure(store.importLayout(target, exported.fileName.toString()), LayoutTransferFailure.INVALID_DATA)
+    }
+
+    @Test
     fun `backpack layout import without controls restores its unremovable entry point`() {
         val store = store()
         val source = open(store, "controls-source", ModuleType.entries)
         val export = store.exportLayout(source) as LayoutTransferResult.Exported
-        assertEquals(3, export.moduleCount)
+        assertEquals(6, export.moduleCount)
         val root = JsonParser.parseString(Files.readString(export.path)).asJsonObject
         val records = root.getAsJsonArray("modules")
         val controlIndex = records.indexOfFirst { it.asJsonObject.get("type").asString == "inventory_controls" }
@@ -43,10 +82,10 @@ class LayoutTransferTest {
 
         val target = open(store, "controls-target", ModuleType.entries)
         target.setMode(LayoutMode.EDIT)
-        assertEquals(LayoutTransferResult.Imported(2, 0, emptyList<String>()),
+        assertEquals(LayoutTransferResult.Imported(5, 0, emptyList<String>()),
             store.importLayout(target, export.path.fileName.toString()))
         assertEquals(1, target.moduleViews.count { it.type == ModuleType.INVENTORY_CONTROLS && it.isVisible })
-        assertEquals(3, open(store, "controls-target", ModuleType.entries).moduleViews.size)
+        assertEquals(6, open(store, "controls-target", ModuleType.entries).moduleViews.size)
     }
 
     @Test

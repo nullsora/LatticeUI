@@ -162,13 +162,38 @@ class LayoutSession(
         val instance = instanceById(instanceId) ?: return failedMutation(hadDragPreview)
         val size = ModuleSize(width, height)
         val proposed = instance.toLayoutParticipant().copy(size = size)
-        if (instance.size == size || !instance.type.supports(size) ||
+        if (instance.type.variants.isNotEmpty() || instance.size == size || !instance.type.supports(size) ||
             (!instance.hidden && !evaluatePlacement { canResize(instance, proposed) })
         ) {
             return failedMutation(hadDragPreview)
         }
 
         instance.size = size
+        layoutRevision++
+        lastEditedInstanceId = instanceId
+        recalculateLayout()
+        return true
+    }
+
+    /** Switches a named arrangement; visible modules find a stable spot if their new footprint conflicts. */
+    fun setVariant(instanceId: String, variantId: String): Boolean {
+        if (mode != LayoutMode.EDIT) return false
+        val hadDragPreview = clearInput()
+        val instance = instanceById(instanceId) ?: return failedMutation(hadDragPreview)
+        val variant = instance.type.variants.firstOrNull { it.stableId == variantId }
+            ?: return failedMutation(hadDragPreview)
+        if (instance.variantId == variantId) return failedMutation(hadDragPreview)
+        val size = variant.size
+        val proposed = instance.toLayoutParticipant().copy(size = size)
+        val placement = when {
+            instance.hidden -> instance.gridOffset
+            evaluatePlacement { isStablePlacement(instance, proposed) } -> instance.gridOffset
+            else -> evaluatePlacement { findAvailablePlacement(instance, proposed) }
+                ?: return failedMutation(hadDragPreview)
+        }
+        instance.size = size
+        instance.variantId = variantId
+        instance.gridOffset = placement
         layoutRevision++
         lastEditedInstanceId = instanceId
         recalculateLayout()
@@ -397,6 +422,7 @@ class LayoutSession(
                     anchor = instance.anchor,
                     size = instance.size,
                     hidden = instance.hidden,
+                    variantId = instance.variantId,
                 )
             }
         }
@@ -454,7 +480,7 @@ class LayoutSession(
             val type = availableTypes.firstOrNull {
                 it.stableId == record.typeId && (kind == LayoutKind.BACKPACK || it != ModuleType.INVENTORY_CONTROLS)
             }
-            if (type == null || !type.supports(record.size)) {
+            if (type == null || !type.supports(record.variantId, record.size)) {
                 dormantModules[record.instanceId] = record
             } else {
                 val suffix = record.instanceId.substringAfterLast('-').toIntOrNull()?.takeIf { it > 0 }
@@ -467,6 +493,7 @@ class LayoutSession(
                 val instance = createModuleInstance(type, record.instanceId, number, record.offset)
                 instance.anchor = record.anchor
                 instance.size = record.size
+                instance.variantId = record.variantId
                 instance.hidden = record.hidden && !isRequiredControl(instance)
                 moduleInstances += instance
             }
@@ -633,6 +660,15 @@ class LayoutSession(
         }
         if (ModuleType.INVENTORY_HOTBAR in availableTypes) {
             moduleInstances += createInstance(ModuleType.INVENTORY_HOTBAR, GridOffset(0, 6))
+        }
+        if (ModuleType.INVENTORY_EQUIPMENT in availableTypes) {
+            moduleInstances += createInstance(ModuleType.INVENTORY_EQUIPMENT, GridOffset(-13, 0))
+        }
+        if (ModuleType.INVENTORY_OFFHAND in availableTypes) {
+            moduleInstances += createInstance(ModuleType.INVENTORY_OFFHAND, GridOffset(-12, 7))
+        }
+        if (ModuleType.PLAYER_PREVIEW in availableTypes) {
+            moduleInstances += createInstance(ModuleType.PLAYER_PREVIEW, GridOffset(15, 0))
         }
     }
 

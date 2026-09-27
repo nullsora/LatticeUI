@@ -1,0 +1,153 @@
+package com.nullsora.latticeui.client
+
+import com.nullsora.latticeui.layout.LayoutMode
+import com.nullsora.latticeui.layout.LayoutSession
+import com.nullsora.latticeui.layout.ModuleType
+import com.nullsora.latticeui.layout.UiRect
+import net.minecraft.client.gui.components.Button
+import net.minecraft.network.chat.Component
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class ManagementPanelTest {
+    @Test
+    fun `add page lists every optional type once and restores the management page`() {
+        val session = LayoutSession().also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
+        val panel = ManagementPanel(session, {}, {})
+        val buttons = mutableListOf<Button>()
+        panel.toggleOpen()
+        fun rebuild() {
+            buttons.clear()
+            panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 32.0, 60.0)) { it.also(buttons::add) }
+        }
+        fun button(key: String) = buttons.single { it.message == Component.translatable(key) }
+        rebuild()
+        assertTrue(button("screen.latticeui.manage.next").active)
+        assertFalse(buttons.any { it.message == Component.translatable(ModuleType.INVENTORY_MAIN.addTranslationKey) })
+        button("screen.latticeui.manage.next").onPress()
+        rebuild()
+        assertFalse(button("screen.latticeui.manage.next").active)
+        button("screen.latticeui.manage.add.open").onPress()
+        rebuild()
+        assertEquals(5, session.moduleTypes.size)
+        for (type in session.moduleTypes) {
+            assertFalse(button(type.addTranslationKey).active) // Existing singletons cannot be duplicated.
+        }
+        assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.manage.settings") })
+        assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.reset") })
+        assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.close") })
+        button("screen.latticeui.manage.back").onPress()
+        rebuild()
+        assertFalse(button("screen.latticeui.manage.next").active) // List pagination survived navigation.
+        assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.transfer.open") })
+        button("screen.latticeui.transfer.open").onPress()
+        rebuild()
+        assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.transfer.import") })
+        button("screen.latticeui.manage.back").onPress()
+        rebuild()
+        assertFalse(button("screen.latticeui.manage.next").active)
+
+        val equipment = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
+        assertTrue(session.removeModule(equipment.instanceId))
+        rebuild()
+        button("screen.latticeui.manage.add.open").onPress()
+        rebuild()
+        assertTrue(button(ModuleType.INVENTORY_EQUIPMENT.addTranslationKey).active)
+        assertFalse(button(ModuleType.INVENTORY_OFFHAND.addTranslationKey).active)
+        button(ModuleType.INVENTORY_EQUIPMENT.addTranslationKey).onPress()
+        rebuild()
+        assertEquals(1, session.moduleViews.count { it.type == ModuleType.INVENTORY_EQUIPMENT })
+        assertFalse(button(ModuleType.INVENTORY_EQUIPMENT.addTranslationKey).active)
+    }
+
+    @Test
+    fun `add page remains scrollable at narrow sizes while footer and controls stay unobstructed`() {
+        val session = LayoutSession().also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
+        val panel = ManagementPanel(session, {}, {})
+        val buttons = mutableListOf<Button>()
+        panel.toggleOpen()
+        fun rebuild() {
+            buttons.clear()
+            panel.rebuild(175, 145, controls = UiRect(9.0, 9.0, 32.0, 60.0)) { it.also(buttons::add) }
+        }
+        rebuild()
+        buttons.single { it.message == Component.translatable("screen.latticeui.manage.add.open") }.onPress()
+        val seen = mutableSetOf<Component>()
+        repeat(16) {
+            rebuild()
+            seen += buttons.filter { it.visible }.map { it.message }
+            assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.close") })
+            assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.reset") })
+            assertTrue(panel.blocksPointer(100.0, 45.0))
+            assertFalse(panel.blocksPointer(18.0, 20.0))
+            panel.mouseScrolled(100.0, 45.0, -1.0)
+        }
+        assertTrue(session.moduleTypes.all { Component.translatable(it.addTranslationKey) in seen })
+        assertTrue(panel.blocksPointer(100.0, 120.0))
+    }
+
+    @Test
+    fun `equipment settings expose three explicit choices without size buttons`() {
+        val session = LayoutSession().also { it.resize(800, 600) }
+        val panel = ManagementPanel(session, {}, {})
+        val buttons = mutableListOf<Button>()
+        panel.toggleOpen()
+        fun rebuild() {
+            buttons.clear()
+            panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 32.0, 60.0)) { it.also(buttons::add) }
+        }
+        fun variant(key: String) = buttons.single { it.message == Component.translatable(key) }
+        // Equipment is on the second management page with the default six modules.
+        rebuild()
+        buttons.single { it.message == Component.translatable("screen.latticeui.manage.next") }.onPress()
+        rebuild()
+        buttons.first { it.message == Component.translatable("screen.latticeui.manage.settings") }.onPress()
+        rebuild()
+        val equipment = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
+        val variants = equipment.type.variants
+        assertEquals(3, variants.size)
+        assertTrue(variants.none { variant(it.titleTranslationKey).active }) // USE mode.
+        assertFalse(buttons.any { it.message == Component.literal("+") || it.message == Component.literal("-") })
+        session.setMode(LayoutMode.EDIT)
+        rebuild()
+        assertFalse(variant(variants[0].titleTranslationKey).active) // Already selected.
+        assertTrue(variant(variants[1].titleTranslationKey).active)
+        variant(variants[1].titleTranslationKey).onPress()
+        rebuild()
+        assertEquals(variants[1].stableId, session.moduleViews.single { it.instanceId == equipment.instanceId }.variantId)
+        assertFalse(variant(variants[1].titleTranslationKey).active)
+        variant(variants[2].titleTranslationKey).onPress()
+        rebuild()
+        assertEquals(variants[2].stableId, session.moduleViews.single { it.instanceId == equipment.instanceId }.variantId)
+        buttons.single { it.message == Component.translatable("screen.latticeui.manage.back") }.onPress()
+        rebuild()
+        assertFalse(buttons.single { it.message == Component.translatable("screen.latticeui.manage.next") }.active)
+    }
+
+    @Test
+    fun `equipment variant that cannot fit leaves the old selection intact`() {
+        val session = LayoutSession().also { it.resize(90, 90); it.setMode(LayoutMode.EDIT) }
+        val equipment = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
+        val panel = ManagementPanel(session, {}, {})
+        val buttons = mutableListOf<Button>()
+        panel.toggleOpen()
+        fun rebuild() {
+            buttons.clear()
+            panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 32.0, 60.0)) { it.also(buttons::add) }
+        }
+        rebuild()
+        buttons.single { it.message == Component.translatable("screen.latticeui.manage.next") }.onPress()
+        rebuild()
+        buttons.first { it.message == Component.translatable("screen.latticeui.manage.settings") }.onPress()
+        rebuild()
+        val horizontal = buttons.single { it.message == Component.translatable(equipment.type.variants[1].titleTranslationKey) }
+        assertTrue(horizontal.active)
+        horizontal.onPress()
+        rebuild()
+        assertEquals(equipment.variantId,
+            session.moduleViews.single { it.instanceId == equipment.instanceId }.variantId)
+        assertTrue(buttons.single { it.message == Component.translatable(equipment.type.variants[1].titleTranslationKey) }.active)
+    }
+}

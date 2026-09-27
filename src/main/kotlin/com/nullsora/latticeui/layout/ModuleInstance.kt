@@ -6,6 +6,7 @@ internal class ModuleInstance(
     val type: ModuleType,
     var gridOffset: GridOffset,
     var size: ModuleSize = type.defaultSize,
+    var variantId: String? = type.defaultVariantId,
     var anchor: LayoutAnchor = LayoutAnchor.CENTER,
     var hidden: Boolean = false,
 )

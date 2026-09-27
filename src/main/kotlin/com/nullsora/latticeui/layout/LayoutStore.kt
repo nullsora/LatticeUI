@@ -90,6 +90,7 @@ internal data class SavedModule(
     val anchor: LayoutAnchor,
     val size: ModuleSize,
     val hidden: Boolean,
+    val variantId: String? = null,
     val original: JsonObject? = null,
 )
 
@@ -403,6 +404,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
                 addProperty("width", module.size.width)
                 addProperty("height", module.size.height)
                 addProperty("hidden", module.hidden)
+                module.variantId?.let { addProperty("variant", it) }
             })
         }
         add("modules", array)
@@ -437,15 +439,19 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
             require(offset.x in -MAX_OFFSET..MAX_OFFSET && offset.y in -MAX_OFFSET..MAX_OFFSET) { "Invalid grid offset" }
             val anchor = LayoutAnchor.valueOf(raw.string("anchor"))
             val hidden = raw.boolean("hidden")
+            val variantId = if (raw.has("variant")) raw.string("variant").also { id ->
+                require(id.matches(TYPE_ID)) { "Invalid module variant ID" }
+            } else null
             val type = ModuleType.entries.firstOrNull { it.stableId == typeId }
             // Local loading preserves unavailable records and validates known definitions. A
             // transfer instead discards missing definitions, so their type-specific constraints
             // cannot block valid modules from a different modpack.
             if (type != null && (validateUnavailableTypes || type in availableTypes)) {
-                require(type.supports(size)) { "Unsupported module size" }
+                require(type.supports(variantId, size)) { "Unsupported module variant or size" }
                 require(!type.singleton || singletonTypes.add(typeId)) { "Duplicate singleton module" }
             }
-            SavedModule(typeId, id, offset, anchor, size, hidden, if (type !in availableTypes) raw.deepCopy() else null)
+            SavedModule(typeId, id, offset, anchor, size, hidden, variantId,
+                original = if (type !in availableTypes) raw.deepCopy() else null)
         }
         val minimum = modules.mapNotNull { it.instanceId.substringAfterLast('-').toIntOrNull()?.takeIf { number -> number > 0 } }
             .maxOrNull()?.let { if (it == Int.MAX_VALUE) Int.MAX_VALUE else it + 1 } ?: 1
@@ -564,7 +570,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
         val TYPE_ID = Regex("[a-z0-9_.:-]{1,128}")
         val INSTANCE_ID = Regex("[A-Za-z0-9_.:-]{1,128}")
         val TRANSFER_ROOT_FIELDS = setOf("version", "kind", "nextInstanceNumber", "modules")
-        val TRANSFER_MODULE_FIELDS = setOf("type", "instanceId", "gridX", "gridY", "anchor", "width", "height", "hidden")
+        val TRANSFER_MODULE_FIELDS = setOf("type", "instanceId", "gridX", "gridY", "anchor", "width", "height", "hidden", "variant")
         val EXPORT_TIMESTAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd_HH-mm-ss-SSS")
     }
 }

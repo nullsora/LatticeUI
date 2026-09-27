@@ -5,6 +5,7 @@ import com.nullsora.latticeui.layout.EditGridGuide
 import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.ModuleType
 import com.nullsora.latticeui.layout.ModuleView
+import com.nullsora.latticeui.layout.UiRect
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 import net.minecraft.client.gui.GuiGraphics
@@ -75,17 +76,30 @@ internal object LatticeModuleRenderer {
                     val rows = if (module.type == ModuleType.INVENTORY_MAIN) 3 else 1
                     for (row in 0 until rows) {
                         for (column in 0 until 9) {
-                            val x = InventorySlotGeometry.cellLeft(column)
-                            val y = InventorySlotGeometry.cellTop(row)
-                            guiGraphics.fill(x, y, x + 18, y + 18, SLOT_EDGE)
-                            guiGraphics.fill(x + 1, y + 1, x + 17, y + 17, INVENTORY_SLOT_BACKGROUND)
+                            renderSlotBackground(guiGraphics, InventorySlotGeometry.cell(column, row))
                         }
                     }
                 }
+                ModuleType.INVENTORY_EQUIPMENT -> {
+                    val variantId = requireNotNull(module.variantId)
+                    for (index in 0 until 4) {
+                        renderSlotBackground(guiGraphics, InventorySlotGeometry.equipmentCell(variantId, index))
+                    }
+                }
+                ModuleType.INVENTORY_OFFHAND -> renderSlotBackground(guiGraphics, InventorySlotGeometry.cell(0, 0))
+                ModuleType.PLAYER_PREVIEW -> Unit // The live player renders in the host's background pass.
             }
         } finally {
             pose.popPose()
         }
+    }
+
+    private fun renderSlotBackground(guiGraphics: GuiGraphics, cell: UiRect) {
+        val x = cell.left.toInt()
+        val y = cell.top.toInt()
+        guiGraphics.fill(x, y, x + InventorySlotGeometry.CELL_SIZE, y + InventorySlotGeometry.CELL_SIZE, SLOT_EDGE)
+        guiGraphics.fill(x + 1, y + 1, x + InventorySlotGeometry.CELL_SIZE - 1,
+            y + InventorySlotGeometry.CELL_SIZE - 1, INVENTORY_SLOT_BACKGROUND)
     }
 
     private fun moduleOutlineColor(module: ModuleView): Int = when {
