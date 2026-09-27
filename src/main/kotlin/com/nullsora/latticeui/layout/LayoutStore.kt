@@ -236,9 +236,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
         kind: LayoutKind,
         availableTypes: List<ModuleType> = ModuleType.entries,
     ): LayoutSession {
-        val effectiveTypes = if (kind == LayoutKind.SHARED_OVERLAY) availableTypes.filterNot {
-            it == ModuleType.INVENTORY_CONTROLS
-        } else availableTypes
+        val effectiveTypes = availableTypes.filter { kind in it.allowedKinds }
         val file = path(scope, kind)
         val session = LayoutSession(kind, effectiveTypes)
         var writable = true
@@ -414,7 +412,6 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
         bytes: ByteArray,
         kind: LayoutKind,
         availableTypes: List<ModuleType>,
-        validateUnavailableTypes: Boolean = true,
     ): LoadedLayout {
         // Strict UTF-8 rather than silently replacing invalid bytes in a recoverable file.
         require(bytes.size <= MAX_FILE_BYTES) { "Layout file is too large" }
@@ -439,14 +436,14 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
             require(offset.x in -MAX_OFFSET..MAX_OFFSET && offset.y in -MAX_OFFSET..MAX_OFFSET) { "Invalid grid offset" }
             val anchor = LayoutAnchor.valueOf(raw.string("anchor"))
             val hidden = raw.boolean("hidden")
-            val variantId = if (raw.has("variant")) raw.string("variant").also { id ->
-                require(id.matches(TYPE_ID)) { "Invalid module variant ID" }
-            } else null
             val type = ModuleType.entries.firstOrNull { it.stableId == typeId }
-            // Local loading preserves unavailable records and validates known definitions. A
-            // transfer instead discards missing definitions, so their type-specific constraints
-            // cannot block valid modules from a different modpack.
-            if (type != null && (validateUnavailableTypes || type in availableTypes)) {
+            // Unavailable definitions are opaque. Preserve their local JSON or skip them on
+            // transfer; only modules we can instantiate may constrain a variant's representation.
+            var variantId: String? = null
+            if (type != null && type in availableTypes) {
+                variantId = if (raw.has("variant")) raw.string("variant").also { id ->
+                    require(id.matches(TYPE_ID)) { "Invalid module variant ID" }
+                } else null
                 require(type.supports(variantId, size)) { "Unsupported module variant or size" }
                 require(!type.singleton || singletonTypes.add(typeId)) { "Duplicate singleton module" }
             }
@@ -463,7 +460,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
 
     /** Transfer files have no extension fields; local save files retain their older dormant raw records. */
     private fun decodeTransfer(bytes: ByteArray, kind: LayoutKind, availableTypes: List<ModuleType>): LoadedLayout {
-        val decoded = decode(bytes, kind, availableTypes, validateUnavailableTypes = false)
+        val decoded = decode(bytes, kind, availableTypes)
         val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
         val root = JsonParser.parseString(text).asJsonObject
         require(root.keySet().all { it in TRANSFER_ROOT_FIELDS }) { "Unexpected transfer field" }

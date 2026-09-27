@@ -26,6 +26,17 @@
 
 - JUnit：`InventoryLayoutTest`、`InventorySlotDisplayTest`、`LayoutPersistenceTest`、`LayoutTransferTest`、`ManagementPanelTest` 覆盖默认单例、移动／隐藏／恢复、变体与尺寸一致性、无效导入拒绝、浮点显示映射，以及管理页与变体按钮。此类测试**不运行 Minecraft 客户端渲染和 Mixin**。
 - 真实菜单 GameTest：`InventoryMenuGameTests` 共 12 项，Windows `runGameTestServer --offline --no-daemon --console=plain` 通过（12/12）。新增覆盖装备槽的合法／非法放入与取回、绑定诅咒限制、头盔及盾牌的 Shift 自动装备和归还、副手的直接放置及数字／副手键交换；还包含 issue 06 的 8 项库存交互回归。GameTest 校验服务端原菜单状态，**不代表**当前屏幕能正确绘制或点击这些槽位，也不能直接检测视觉隐藏／人物渲染。
-- Windows 定向 JUnit：`test --tests com.nullsora.latticeui.client.ManagementPanelTest --tests com.nullsora.latticeui.layout.InventoryLayoutTest --tests com.nullsora.latticeui.client.InventorySlotDisplayTest --rerun --offline --no-daemon --console=plain` 通过。完整构建及独立复审结果将在候选最终核验后补充。
+- Windows 定向 JUnit：`test --tests com.nullsora.latticeui.client.ManagementPanelTest --tests com.nullsora.latticeui.layout.InventoryLayoutTest --tests com.nullsora.latticeui.client.InventorySlotDisplayTest --rerun --offline --no-daemon --console=plain` 通过。最终 `./gradlew.bat build test --rerun-tasks --offline --no-daemon --console=plain` 构建成功，JUnit XML 共 **80 项、失败 0、错误 0、跳过 2**；两项跳过均为当前 Windows 账户无法创建符号链接的文件安全测试，不能视为通过。修复后三种变体和共享叠加层过滤测试已纳入该全量结果；`runGameTestServer` 再次通过 **12/12**。
+
+## 独立复审发现及裁定
+
+以交接时的 `30d19fb` 为基线，候选提交 `7a55f62` 进行**一次**独立广度复审（Standards／Spec 两轴）。以下发现保持记录，三个阻塞一起修复后由**原审查代理**做一轮定向静态核验，均确认解决；核验不能替代游戏内验证。
+
+| 编号／轴 | 裁定 | 发现与处理 |
+| --- | --- | --- |
+| U01／Standards | BLOCKER → 已修复 | 缺失模块的 `variant` 若为对象或扩展字符串，之前可能使整份布局回退或导入失败。只对当前可实例化类型严校验其变体与尺寸；未知类型本地原样保留，导入时忽略；加入保存／导入回归测试。 |
+| U02／Standards | BLOCKER → 已修复 | 变体 ID 在模块定义、槽格排列在另一处重复硬编码。改由变体定义持有按装备槽顺序排列的局部槽格；绘制与命中从同一变体几何读取。 |
+| U03／Spec | BLOCKER → 已修复 | 共享叠加层曾允许添加／载入装备和副手等基础模块，违背基础模块只用于背包的规格。模块声明可用布局类型；添加、保存加载和导入均按类型过滤，测试覆盖三条路径。 |
+| F01／Standards | FOLLOW_UP | 未来增加其他装备变体定义时，可在定义层显式校验 `slotCells` 长度与越界；当前三种排列均有正确槽格及回归测试，不阻塞本次提交。 |
 
 玩家客户端验收未完成，且 issue 06 在 tracker 上仍有未解除依赖；不标记 `Completion: completed`。

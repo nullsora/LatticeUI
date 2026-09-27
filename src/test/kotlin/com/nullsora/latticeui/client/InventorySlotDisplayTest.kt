@@ -17,6 +17,24 @@ class InventorySlotDisplayTest {
     )).also { it.resize(801, 601) }
 
     @Test
+    fun `equipment variant definitions own the ordered four native slot cells`() {
+        val expected = mapOf(
+            "vertical" to listOf(0 to 0, 0 to 1, 0 to 2, 0 to 3),
+            "horizontal" to listOf(0 to 0, 1 to 0, 2 to 0, 3 to 0),
+            "square" to listOf(0 to 0, 1 to 0, 0 to 1, 1 to 1),
+        )
+        for (variant in ModuleType.INVENTORY_EQUIPMENT.variants) {
+            val positions = expected.getValue(variant.stableId)
+            assertEquals(positions.map { (column, row) -> InventorySlotGeometry.cell(column, row) },
+                variant.slotCells.map { InventorySlotGeometry.cell(it.column, it.row) })
+            positions.forEachIndexed { index, (column, row) ->
+                assertEquals(InventorySlotGeometry.cell(column, row),
+                    InventorySlotGeometry.equipmentCell(variant.stableId, index))
+            }
+        }
+    }
+
+    @Test
     fun `equipment cells use explicit variant ID even if two views have the same footprint`() {
         val armor = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
             .single { it.type == ModuleType.INVENTORY_EQUIPMENT }

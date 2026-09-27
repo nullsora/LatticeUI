@@ -1,7 +1,18 @@
 package com.nullsora.latticeui.layout
 
 /** A named module arrangement, independent of its footprint (two variants may share a size). */
-data class ModuleVariant(val stableId: String, val titleTranslationKey: String, val size: ModuleSize)
+data class ModuleVariant(
+    val stableId: String,
+    val titleTranslationKey: String,
+    val size: ModuleSize,
+    /** Ordered local cells for the native slots owned by this module; unrelated variants may omit them. */
+    val slotCells: List<ModuleSlotCell> = emptyList(),
+)
+
+data class ModuleSlotCell(val column: Int, val row: Int)
+
+private fun equipmentCells(columns: Int): List<ModuleSlotCell> =
+    List(4) { index -> ModuleSlotCell(index % columns, index / columns) }
 
 /**
  * Module definitions are deliberately separate from layout instances. A singleton definition may
@@ -17,6 +28,8 @@ enum class ModuleType(
     val sizeStep: ModuleSize,
     val defaultSize: ModuleSize,
     val variants: List<ModuleVariant> = emptyList(),
+    /** Explicit layout contexts; this release has only backpack module definitions. */
+    val allowedKinds: Set<LayoutKind> = setOf(LayoutKind.BACKPACK),
 ) {
     INVENTORY_MAIN(
         stableId = "inventory_main",
@@ -58,9 +71,9 @@ enum class ModuleType(
         sizeStep = ModuleSize(9, 9),
         defaultSize = ModuleSize(44, 80),
         variants = listOf(
-            ModuleVariant("vertical", "screen.latticeui.manage.equipment_variant.vertical", ModuleSize(44, 80)),
-            ModuleVariant("horizontal", "screen.latticeui.manage.equipment_variant.horizontal", ModuleSize(80, 26)),
-            ModuleVariant("square", "screen.latticeui.manage.equipment_variant.square", ModuleSize(44, 44)),
+            ModuleVariant("vertical", "screen.latticeui.manage.equipment_variant.vertical", ModuleSize(44, 80), equipmentCells(1)),
+            ModuleVariant("horizontal", "screen.latticeui.manage.equipment_variant.horizontal", ModuleSize(80, 26), equipmentCells(4)),
+            ModuleVariant("square", "screen.latticeui.manage.equipment_variant.square", ModuleSize(44, 44), equipmentCells(2)),
         ),
     ),
     INVENTORY_OFFHAND(

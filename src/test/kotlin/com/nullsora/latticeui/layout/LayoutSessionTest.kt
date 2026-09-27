@@ -113,12 +113,13 @@ class LayoutSessionTest {
     }
 
     @Test
-    fun `overlay has no defaults but may explicitly add inventory modules`() {
+    fun `overlay has no backpack defaults or addable inventory modules`() {
         val overlay = LayoutSession(LayoutKind.SHARED_OVERLAY)
         overlay.resize(800, 600)
         assertTrue(overlay.moduleViews.isEmpty())
         overlay.setMode(LayoutMode.EDIT)
-        assertEquals(ModuleType.INVENTORY_HOTBAR, overlay.addModule(ModuleType.INVENTORY_HOTBAR)?.type)
+        assertFalse(overlay.canAdd(ModuleType.INVENTORY_HOTBAR))
+        assertNull(overlay.addModule(ModuleType.INVENTORY_HOTBAR))
         assertNull(overlay.addModule(ModuleType.INVENTORY_HOTBAR))
         overlay.resetToDefaultLayout()
         assertTrue(overlay.moduleViews.isEmpty())

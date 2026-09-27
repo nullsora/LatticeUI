@@ -29,6 +29,47 @@ class LayoutTransferTest {
         assertEquals(LayoutTransferResult.Failed(reason), result)
 
     @Test
+    fun `unknown variant object and extension fields are ignored without poisoning installed modules`() {
+        val store = store()
+        val path = (store.exportLayout(open(store, "extension-source")) as LayoutTransferResult.Exported).path
+        val root = JsonParser.parseString(Files.readString(path)).asJsonObject
+        root.getAsJsonArray("modules").add(JsonParser.parseString(
+            """{"type":"future_module","instanceId":"future-custom","gridX":0,"gridY":0,"anchor":"CENTER","width":44,"height":44,"hidden":false,"variant":{"shape":[0,1]},"custom":{"tag":"opaque"}}"""))
+        Files.writeString(path, root.toString())
+        val destination = open(store, "extension-target")
+        destination.setMode(LayoutMode.EDIT)
+        assertEquals(LayoutTransferResult.Imported(2, 1, listOf("future_module")),
+            store.importLayout(destination, path.fileName.toString()))
+        assertEquals(inventoryTypes, destination.moduleViews.map { it.type })
+        root.getAsJsonArray("modules").last().asJsonObject.addProperty("variant", "future/shape-v2")
+        Files.writeString(path, root.toString())
+        assertEquals(LayoutTransferResult.Imported(2, 1, listOf("future_module")),
+            store.importLayout(destination, path.fileName.toString()))
+        assertEquals(inventoryTypes, destination.moduleViews.map { it.type })
+    }
+
+    @Test
+    fun `shared overlay import skips backpack module records including equipment variants`() {
+        val store = store()
+        val path = (store.exportLayout(open(store, "backpack-source", ModuleType.entries)) as LayoutTransferResult.Exported).path
+        val root = JsonParser.parseString(Files.readString(path)).asJsonObject
+        root.addProperty("kind", LayoutKind.SHARED_OVERLAY.fileId)
+        Files.writeString(path, root.toString())
+        val scope = LayoutScope.singleplayer(directory.resolve("overlay-target"))
+        val local = store.path(scope, LayoutKind.SHARED_OVERLAY)
+        Files.createDirectories(local.parent)
+        Files.writeString(local, root.toString())
+        val overlay = store.open(scope, LayoutKind.SHARED_OVERLAY, ModuleType.entries).also { it.resize(800, 600) }
+        assertEquals(null, store.warning(overlay))
+        assertTrue(overlay.moduleViews.isEmpty())
+        overlay.setMode(LayoutMode.EDIT)
+        val ignored = root.getAsJsonArray("modules").map { it.asJsonObject.get("type").asString }
+        assertEquals(LayoutTransferResult.Imported(0, 6, ignored), store.importLayout(overlay, path.fileName.toString()))
+        assertTrue(overlay.moduleViews.isEmpty())
+        assertTrue(store.open(scope, LayoutKind.SHARED_OVERLAY).moduleViews.isEmpty())
+    }
+
+    @Test
     fun `equipment variant ID is exported and imported and invalid variant records are rejected`() {
         val store = store()
         val source = open(store, "variant-source", ModuleType.entries)
@@ -306,15 +347,15 @@ class LayoutTransferTest {
         val overlay = store.open(LayoutScope.singleplayer(directory.resolve("source")), LayoutKind.SHARED_OVERLAY)
         overlay.resize(800, 600)
         overlay.setMode(LayoutMode.EDIT)
-        val main = requireNotNull(overlay.addModule(ModuleType.INVENTORY_MAIN))
+        assertFalse(overlay.canAdd(ModuleType.INVENTORY_MAIN))
         val export = (store.exportLayout(overlay) as LayoutTransferResult.Exported).path
         val backpack = open(store, "target")
         backpack.setMode(LayoutMode.EDIT)
         failure(store.importLayout(backpack, export.fileName.toString()), LayoutTransferFailure.UNSUPPORTED_FORMAT)
         val other = store.open(LayoutScope.singleplayer(directory.resolve("other")), LayoutKind.SHARED_OVERLAY)
         other.setMode(LayoutMode.EDIT)
-        assertEquals(LayoutTransferResult.Imported(1, 0, emptyList<String>()), store.importLayout(other, export.fileName.toString()))
-        assertEquals(main.instanceId, other.moduleViews.single().instanceId)
+        assertEquals(LayoutTransferResult.Imported(0, 0, emptyList<String>()), store.importLayout(other, export.fileName.toString()))
+        assertTrue(other.moduleViews.isEmpty())
     }
 
     @Test

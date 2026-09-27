@@ -21,6 +21,39 @@ class LayoutPersistenceTest {
         types: List<ModuleType> = inventoryTypes): LayoutSession = open(scope, kind, types)
 
     @Test
+    fun `local unknown variant object and custom fields survive edits as opaque dormant records`() {
+        val store = LayoutStore(directory)
+        val scope = scope("unknown-variant")
+        val file = store.path(scope, LayoutKind.BACKPACK)
+        Files.createDirectories(file.parent)
+        val unknown = JsonParser.parseString(
+            """{"type":"future_module","instanceId":"future-80","gridX":0,"gridY":0,"anchor":"CENTER","width":44,"height":44,"hidden":false,"variant":{"shape":[0,1]},"custom":{"tag":"opaque"}}""").asJsonObject
+        val root = JsonParser.parseString("""{"version":1,"kind":"backpack","modules":[]}""").asJsonObject
+        root.getAsJsonArray("modules").add(unknown)
+        Files.writeString(file, root.toString())
+        val session = store.open(scope, LayoutKind.BACKPACK, inventoryTypes).also { it.resize(800, 600) }
+        assertNull(store.warning(session))
+        session.setMode(LayoutMode.EDIT)
+        assertEquals(ModuleType.INVENTORY_MAIN, session.addModule(ModuleType.INVENTORY_MAIN)?.type)
+        assertTrue(store.saveIfChanged(session))
+        val saved = JsonParser.parseString(Files.readString(file)).asJsonObject.getAsJsonArray("modules")
+        assertEquals(unknown, saved.first().asJsonObject)
+        assertEquals(listOf(ModuleType.INVENTORY_MAIN),
+            store.open(scope, LayoutKind.BACKPACK, inventoryTypes).moduleViews.map { it.type })
+        val withString = JsonParser.parseString(Files.readString(file)).asJsonObject
+        withString.getAsJsonArray("modules").first().asJsonObject.addProperty("variant", "future/shape-v2")
+        Files.writeString(file, withString.toString())
+        val reopenedStore = LayoutStore(directory)
+        val reopened = reopenedStore.open(scope, LayoutKind.BACKPACK, inventoryTypes)
+        assertNull(reopenedStore.warning(reopened))
+        reopened.setMode(LayoutMode.EDIT)
+        assertTrue(reopened.hideModule(reopened.moduleViews.single().instanceId))
+        assertTrue(reopenedStore.saveIfChanged(reopened))
+        assertEquals("future/shape-v2", JsonParser.parseString(Files.readString(file)).asJsonObject
+            .getAsJsonArray("modules").first().asJsonObject.get("variant").asString)
+    }
+
+    @Test
     fun `local layout validates explicit variant and matching footprint without migrating old nonvariant modules`() {
         val store = LayoutStore(directory)
         val scope = scope("variant-local")
@@ -102,10 +135,12 @@ class LayoutPersistenceTest {
         assertTrue(overlay.moduleViews.isEmpty())
         overlay.resize(800, 600)
         overlay.setMode(LayoutMode.EDIT)
-        val hotbar = requireNotNull(overlay.addModule(ModuleType.INVENTORY_HOTBAR))
-        assertTrue(store.saveIfChanged(overlay))
+        assertTrue(overlay.moduleTypes.isEmpty())
+        assertFalse(overlay.canAdd(ModuleType.INVENTORY_HOTBAR))
+        assertNull(overlay.addModule(ModuleType.INVENTORY_HOTBAR))
+        assertFalse(store.saveIfChanged(overlay))
         assertFalse(store.openInventory(one, LayoutKind.BACKPACK).moduleViews.first().isVisible)
-        assertEquals(hotbar.instanceId, store.openInventory(one, LayoutKind.SHARED_OVERLAY).moduleViews.single().instanceId)
+        assertTrue(store.openInventory(one, LayoutKind.SHARED_OVERLAY).moduleViews.isEmpty())
         assertEquals(2, store.openInventory(scope("two"), LayoutKind.BACKPACK).moduleViews.size)
         assertEquals(2, store.openInventory(remote, LayoutKind.BACKPACK).moduleViews.size)
         assertTrue(store.openInventory(scope("two"), LayoutKind.SHARED_OVERLAY).moduleViews.isEmpty())

@@ -15,6 +15,23 @@ class InventoryLayoutTest {
     private val inventoryTypes = listOf(ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR)
 
     @Test
+    fun `shared overlay cannot offer or instantiate any backpack base module`() {
+        val shared = LayoutSession(LayoutKind.SHARED_OVERLAY, ModuleType.entries).also { it.resize(800, 600) }
+        shared.setMode(LayoutMode.EDIT)
+        assertTrue(shared.moduleTypes.isEmpty())
+        for (type in ModuleType.entries) {
+            assertFalse(shared.canAdd(type))
+            assertNull(shared.addModule(type))
+        }
+        assertTrue(shared.moduleViews.isEmpty())
+        val records = LayoutSession().savedModules()
+        shared.loadSaved(records)
+        assertTrue(shared.moduleViews.isEmpty())
+        assertEquals(records, shared.savedModules()) // Dormant local records must not become inventory slots.
+        assertEquals(ModuleType.entries, LayoutSession(LayoutKind.BACKPACK).moduleViews.map { it.type }.sortedBy { it.ordinal })
+    }
+
+    @Test
     fun `backpack defaults include independently positioned equipment offhand and player preview`() {
         val session = LayoutSession().also { it.resize(800, 600) }
         val expected = mapOf(

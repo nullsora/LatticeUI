@@ -50,7 +50,7 @@ class LayoutSession(
 
     /** Definitions available in this layout context. */
     val moduleTypes: List<ModuleType>
-        get() = availableTypes.filterNot { it == ModuleType.INVENTORY_CONTROLS }
+        get() = availableTypes.filter { kind in it.allowedKinds && it != ModuleType.INVENTORY_CONTROLS }
 
     /** All instances, including hidden and temporarily collapsed ones, for module management. */
     val moduleViews: List<ModuleView>
@@ -477,9 +477,7 @@ class LayoutSession(
         })
         modules.forEach { record ->
             savedOrder += record.instanceId
-            val type = availableTypes.firstOrNull {
-                it.stableId == record.typeId && (kind == LayoutKind.BACKPACK || it != ModuleType.INVENTORY_CONTROLS)
-            }
+            val type = availableTypes.firstOrNull { it.stableId == record.typeId && kind in it.allowedKinds }
             if (type == null || !type.supports(record.variantId, record.size)) {
                 dormantModules[record.instanceId] = record
             } else {
