@@ -15,6 +15,67 @@ class InventoryLayoutTest {
     private val inventoryTypes = listOf(ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR)
 
     @Test
+    fun `slot modules and preview use center aligned nine pixel footprint widths`() {
+        val session = LayoutSession().also { it.resize(800, 600) }
+        val modules = session.moduleViews.associateBy { it.type }
+        val expectedSizes = mapOf(
+            ModuleType.INVENTORY_MAIN to ModuleSize(180, 62),
+            ModuleType.INVENTORY_HOTBAR to ModuleSize(180, 26),
+            ModuleType.INVENTORY_EQUIPMENT to ModuleSize(36, 80),
+            ModuleType.INVENTORY_OFFHAND to ModuleSize(36, 26),
+            ModuleType.PLAYER_PREVIEW to ModuleSize(72, 80),
+        )
+        for ((type, size) in expectedSizes) {
+            val view = modules.getValue(type)
+            assertEquals(LayoutAnchor.CENTER, view.anchor)
+            assertEquals(size, view.size, "$type footprint")
+            assertEquals(0.0, kotlin.math.abs((view.displayBounds!!.left - modules.getValue(ModuleType.INVENTORY_MAIN).displayBounds!!.left) % GRID_SIZE),
+                "$type must stay in the main inventory's 9px x phase")
+        }
+        assertEquals(UiRect(265.0, 260.0, 36.0, 80.0), modules.getValue(ModuleType.INVENTORY_EQUIPMENT).displayBounds)
+        assertEquals(UiRect(274.0, 350.0, 36.0, 26.0), modules.getValue(ModuleType.INVENTORY_OFFHAND).displayBounds)
+        assertEquals(UiRect(499.0, 260.0, 72.0, 80.0), modules.getValue(ModuleType.PLAYER_PREVIEW).displayBounds)
+    }
+
+    @Test
+    fun `every equipment variant footprint retains grid phase when selected`() {
+        val expected = mapOf("vertical" to ModuleSize(36, 80), "horizontal" to ModuleSize(90, 26),
+            "square" to ModuleSize(54, 44))
+        val equipmentType = ModuleType.INVENTORY_EQUIPMENT
+        for (variant in equipmentType.variants) {
+            assertEquals(expected.getValue(variant.stableId), variant.size, "${variant.stableId} footprint")
+        }
+        val session = LayoutSession().also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
+        val equipmentId = session.moduleViews.single { it.type == equipmentType }.instanceId
+        val mainLeft = session.moduleViews.single { it.type == ModuleType.INVENTORY_MAIN }.displayBounds!!.left
+        for ((id, size) in expected) {
+            if (id != "vertical") assertTrue(session.setVariant(equipmentId, id))
+            val view = session.moduleViews.single { it.instanceId == equipmentId }
+            assertEquals(size, view.size, "$id session footprint")
+            assertTrue(view.isVisible && view.displayBounds != null)
+            assertEquals(0.0, kotlin.math.abs((view.displayBounds!!.left - mainLeft) % GRID_SIZE), "$id x phase")
+        }
+    }
+
+    @Test
+    fun `slot-only equipment still exposes a visible invalid drag preview in edit mode`() {
+        val session = LayoutSession().also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
+        val equipment = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
+        val main = session.moduleViews.single { it.type == ModuleType.INVENTORY_MAIN }
+        val origin = equipment.displayBounds!!
+        assertTrue(session.mouseClicked(origin.left + 1, origin.top + 1, 0))
+        assertTrue(session.mouseDragged(main.displayBounds!!.left + 10, origin.top + 1, 0))
+        val preview = session.visibleModuleViews.single { it.instanceId == equipment.instanceId }
+        assertTrue(preview.isDragging)
+        assertFalse(preview.isDragPreviewValid)
+        assertTrue(preview.displayBounds!!.intersects(main.displayBounds))
+        assertTrue(session.mouseReleased(main.displayBounds.left + 10, origin.top + 1, 0))
+        val restored = session.moduleViews.single { it.instanceId == equipment.instanceId }
+        assertEquals(origin, restored.displayBounds)
+        assertEquals(equipment.gridOffset, restored.gridOffset)
+    }
+
+    @Test
     fun `shared overlay cannot offer or instantiate any backpack base module`() {
         val shared = LayoutSession(LayoutKind.SHARED_OVERLAY, ModuleType.entries).also { it.resize(800, 600) }
         shared.setMode(LayoutMode.EDIT)
@@ -35,9 +96,9 @@ class InventoryLayoutTest {
     fun `backpack defaults include independently positioned equipment offhand and player preview`() {
         val session = LayoutSession().also { it.resize(800, 600) }
         val expected = mapOf(
-            ModuleType.INVENTORY_EQUIPMENT to UiRect(261.0, 260.0, 44.0, 80.0),
-            ModuleType.INVENTORY_OFFHAND to UiRect(279.0, 350.0, 26.0, 26.0),
-            ModuleType.PLAYER_PREVIEW to UiRect(503.0, 260.0, 64.0, 80.0),
+            ModuleType.INVENTORY_EQUIPMENT to UiRect(265.0, 260.0, 36.0, 80.0),
+            ModuleType.INVENTORY_OFFHAND to UiRect(274.0, 350.0, 36.0, 26.0),
+            ModuleType.PLAYER_PREVIEW to UiRect(499.0, 260.0, 72.0, 80.0),
         )
         expected.forEach { (type, bounds) ->
             val view = session.moduleViews.single { it.type == type }
@@ -60,15 +121,15 @@ class InventoryLayoutTest {
         assertEquals("vertical", equipment.variantId)
         assertFalse(session.setVariant(equipment.instanceId, "missing"))
         val beforeRevision = session.layoutRevision
-        assertFalse(session.resizeModule(equipment.instanceId, 80, 26))
+        assertFalse(session.resizeModule(equipment.instanceId, 80, 26)) // Legacy footprint cannot bypass explicit variant selection.
         assertTrue(session.setVariant(equipment.instanceId, "horizontal"))
         assertEquals(beforeRevision + 1, session.layoutRevision)
         assertFalse(session.setVariant(equipment.instanceId, "horizontal"))
-        assertEquals(ModuleSize(80, 26), session.moduleViews.single { it.instanceId == equipment.instanceId }.size)
+        assertEquals(ModuleSize(90, 26), session.moduleViews.single { it.instanceId == equipment.instanceId }.size)
         assertEquals("horizontal", session.moduleViews.single { it.instanceId == equipment.instanceId }.variantId)
         assertTrue(store.saveIfChanged(session))
         val reopened = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
-        assertEquals(ModuleSize(80, 26), reopened.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.size)
+        assertEquals(ModuleSize(90, 26), reopened.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.size)
         assertEquals("horizontal", reopened.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.variantId)
         reopened.setMode(LayoutMode.EDIT)
         assertTrue(reopened.setVariant(equipment.instanceId, "square"))

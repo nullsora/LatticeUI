@@ -66,8 +66,12 @@ internal object LatticeModuleRenderer {
             pose.translate(bounds.left.toFloat(), bounds.top.toFloat(), 0.0f)
             val width = bounds.width.roundToInt()
             val height = bounds.height.roundToInt()
-            guiGraphics.fill(0, 0, width, height, MODULE_BACKGROUND)
-            guiGraphics.renderOutline(0, 0, width, height, moduleOutlineColor(module))
+            val slotModule = module.type == ModuleType.INVENTORY_MAIN || module.type == ModuleType.INVENTORY_HOTBAR ||
+                module.type == ModuleType.INVENTORY_EQUIPMENT || module.type == ModuleType.INVENTORY_OFFHAND
+            if (!slotModule) guiGraphics.fill(0, 0, width, height, MODULE_BACKGROUND)
+            if (!slotModule || mode == LayoutMode.EDIT) {
+                guiGraphics.renderOutline(0, 0, width, height, moduleOutlineColor(module))
+            }
             when (module.type) {
                 ModuleType.INVENTORY_CONTROLS -> {
                     if (mode == LayoutMode.EDIT) guiGraphics.fill(3, 3, 29, 30, CONTROL_ACTIVE)

@@ -17,6 +17,37 @@ class InventorySlotDisplayTest {
     )).also { it.resize(801, 601) }
 
     @Test
+    fun `center anchored armor and offhand slot hits share main grid phase at odd viewport widths`() {
+        val session = LayoutSession().also { it.resize(801, 601) }
+        val display = InventorySlotDisplay(session.visibleModuleViews)
+        val main = display.rect(9)!!
+        assertEquals(UiRect(319.5, 274.5, 16.0, 16.0), main)
+        assertEquals(UiRect(274.5, 265.5, 16.0, 16.0), display.rect(5))
+        assertEquals(UiRect(274.5, 319.5, 16.0, 16.0), display.rect(8))
+        assertEquals(UiRect(283.5, 355.5, 16.0, 16.0), display.rect(45))
+        for (slot in listOf(5, 6, 7, 8, 45)) {
+            assertEquals(0.0, kotlin.math.abs((display.rect(slot)!!.left - main.left) % 9.0), "menu slot $slot x phase")
+        }
+    }
+
+    @Test
+    fun `native slot cells leave eight pixels left and ten right across equipment variants`() {
+        val session = LayoutSession().also { it.resize(801, 601) }
+        val equipment = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
+        val offhand = session.moduleViews.single { it.type == ModuleType.INVENTORY_OFFHAND }
+        assertEquals(36, offhand.size.width)
+        assertEquals(8.0, InventorySlotGeometry.cell(0, 0).left)
+        assertEquals(10.0, offhand.size.width - InventorySlotGeometry.cell(0, 0).right)
+        for ((variantId, width) in listOf("vertical" to 36, "horizontal" to 90, "square" to 54)) {
+            val variant = equipment.type.variants.single { it.stableId == variantId }
+            assertEquals(width, variant.size.width, "$variantId width")
+            val cells = (0..3).map { InventorySlotGeometry.equipmentCell(variantId, it) }
+            assertEquals(8.0, cells.minOf { it.left }, "$variantId left padding")
+            assertEquals(10.0, variant.size.width - cells.maxOf { it.right }, "$variantId right padding")
+        }
+    }
+
+    @Test
     fun `equipment variant definitions own the ordered four native slot cells`() {
         val expected = mapOf(
             "vertical" to listOf(0 to 0, 0 to 1, 0 to 2, 0 to 3),
@@ -38,9 +69,9 @@ class InventorySlotDisplayTest {
     fun `equipment cells use explicit variant ID even if two views have the same footprint`() {
         val armor = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
             .single { it.type == ModuleType.INVENTORY_EQUIPMENT }
-        val horizontal = InventorySlotDisplay(listOf(armor.copy(variantId = "horizontal", size = ModuleSize(44, 80))))
-        val square = InventorySlotDisplay(listOf(armor.copy(variantId = "square", size = ModuleSize(44, 80))))
-        assertEquals(armor.size, ModuleSize(44, 80))
+        val horizontal = InventorySlotDisplay(listOf(armor.copy(variantId = "horizontal", size = ModuleSize(36, 80))))
+        val square = InventorySlotDisplay(listOf(armor.copy(variantId = "square", size = ModuleSize(36, 80))))
+        assertEquals(armor.size, ModuleSize(36, 80))
         assertEquals(armor.displayBounds!!.left + 63, horizontal.rect(8)!!.left)
         assertEquals(armor.displayBounds.left + 27, square.rect(8)!!.left)
         assertEquals(armor.displayBounds.top + 23, square.rect(8)!!.top)
@@ -50,9 +81,9 @@ class InventorySlotDisplayTest {
     fun `equipment and offhand use native menu indices while player preview has no slots`() {
         val session = LayoutSession().also { it.resize(801, 601) }
         val display = InventorySlotDisplay(session.visibleModuleViews)
-        assertEquals(UiRect(270.5, 265.5, 16.0, 16.0), display.rect(5))
-        assertEquals(UiRect(270.5, 319.5, 16.0, 16.0), display.rect(8))
-        assertEquals(UiRect(288.5, 355.5, 16.0, 16.0), display.rect(45))
+        assertEquals(UiRect(274.5, 265.5, 16.0, 16.0), display.rect(5))
+        assertEquals(UiRect(274.5, 319.5, 16.0, 16.0), display.rect(8))
+        assertEquals(UiRect(283.5, 355.5, 16.0, 16.0), display.rect(45))
         (0..4).forEach { assertNull(display.rect(it)) }
         assertTrue(display.hits(45, 288.0, 355.0))
 
