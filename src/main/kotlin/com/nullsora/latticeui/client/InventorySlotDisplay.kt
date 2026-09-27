@@ -12,10 +12,10 @@ internal class InventorySlotDisplay(modules: List<ModuleView>) {
             val (start, count) = when (module.type) {
                 ModuleType.INVENTORY_MAIN -> 9 to 27
                 ModuleType.INVENTORY_HOTBAR -> 36 to 9
+                else -> return@forEach
             }
             for (index in 0 until count) {
-                put(start + index, UiRect(origin.left + 9 + 18 * (index % 9),
-                    origin.top + 19 + 18 * (index / 9), 16.0, 16.0))
+                put(start + index, InventorySlotGeometry.slot(origin, index % 9, index / 9))
             }
         }
     }

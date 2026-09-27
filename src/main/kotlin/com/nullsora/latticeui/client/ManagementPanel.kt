@@ -6,6 +6,7 @@ import com.nullsora.latticeui.layout.LayoutTransferFailure
 import com.nullsora.latticeui.layout.LayoutTransferResult
 import com.nullsora.latticeui.layout.ModuleView
 import com.nullsora.latticeui.layout.UiRect
+import net.minecraft.Util
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.Button
@@ -17,6 +18,9 @@ internal class ManagementPanel(
     private val session: LayoutSession,
     private val requestRebuild: () -> Unit,
     private val clearNativeInput: () -> Unit,
+    private val closeScreen: () -> Unit = {},
+    private val resetLayout: () -> Boolean = { session.resetToDefaultLayout() },
+    private val nowMillis: () -> Long = Util::getMillis,
     private val exportFileName: () -> String? = { null },
     private val listTransferFiles: () -> List<String> = { emptyList() },
     private val exportLayout: () -> LayoutTransferResult = { LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION) },
@@ -30,17 +34,19 @@ internal class ManagementPanel(
     private var settings: ModuleSettingsContent? = null
     private var showingTransfer = false
     private var content: ManagementContent? = null
+    private val footerButtons = mutableListOf<Button>()
     private var open = false
     private var bounds: UiRect? = null
     private var notice: Component? = null
     private var capturedButton: Int? = null
+    private var resetConfirmationUntil = 0L
 
     val isOpen: Boolean get() = open
     val hasPointerCapture: Boolean get() = capturedButton != null
     val gridReferenceInstanceId: String? get() = if (open) settings?.selectedModule?.instanceId else null
 
     fun toggleOpen() {
-        cancelInput() // Toolbar explicitly cancels input before changing surfaces.
+        cancelInput() // The control module cancels input before changing surfaces.
         open = !open
         notice = null
         if (!open) {
@@ -51,6 +57,7 @@ internal class ManagementPanel(
     }
 
     fun resetAfterLayoutReset() {
+        resetConfirmationUntil = 0L
         list.resetPage()
         settings = null
         showingTransfer = false
@@ -60,7 +67,11 @@ internal class ManagementPanel(
 
     fun showNotice(message: Component?) { notice = message }
     fun clearNotice() { notice = null }
-    fun cancelInput() { capturedButton = null }
+    fun cancelInput() {
+        capturedButton = null
+        if (resetConfirmationUntil != 0L) notice = null
+        resetConfirmationUntil = 0L
+    }
 
     fun blocksPointer(mouseX: Double, mouseY: Double): Boolean = bounds?.contains(mouseX, mouseY) == true
 
@@ -84,15 +95,25 @@ internal class ManagementPanel(
         return true
     }
 
-    fun rebuild(screenWidth: Int, screenHeight: Int, warningInset: Int = 0, addWidget: (Button) -> Button) {
+    /** Called during rendering so an idle confirmation expires visibly, without waiting for input. */
+    fun updateConfirmation() {
+        if (resetConfirmationUntil == 0L || nowMillis() < resetConfirmationUntil) return
+        resetConfirmationUntil = 0L
+        if (notice == Component.translatable("screen.latticeui.reset.confirm_notice")) notice = null
+        footerButtons.firstOrNull()?.setMessage(Component.translatable("screen.latticeui.reset"))
+    }
+
+    fun rebuild(screenWidth: Int, screenHeight: Int, warningInset: Int = 0,
+        controls: UiRect? = null, addWidget: (Button) -> Button) {
         // Keep the original press even if its button disappears during navigation/mutation.
         // Only a matching release, explicit cancellation, or Screen.init resize clears it.
         bounds = null
         content = null
+        footerButtons.clear()
         surface.clearWidgets()
         if (!open) return
 
-        val panel = panelBounds(screenWidth, screenHeight, warningInset)
+        val panel = panelBounds(screenWidth, screenHeight, warningInset, controls)
         bounds = panel
         surface.prepare(contentBoundsFor(panel))
         if (settings != null && settings?.exists() != true) {
@@ -104,9 +125,35 @@ internal class ManagementPanel(
         surface.bind(selected.height, addWidget)
         content = selected
         selected.build()
+        if (panel.width >= 64 && panel.height >= HEADER_HEIGHT + FOOTER_HEIGHT) {
+            val left = panel.left.toInt() + PADDING
+            val right = panel.right.toInt() - PADDING
+            val top = panel.bottom.toInt() - FOOTER_HEIGHT + 2
+            val controlWidth = ((right - left - PANEL_GAP) / 2).coerceAtLeast(1)
+            val reset = Button.builder(Component.translatable(if (nowMillis() < resetConfirmationUntil)
+                "screen.latticeui.reset.confirm" else "screen.latticeui.reset")) {
+                val now = nowMillis()
+                if (now >= resetConfirmationUntil) {
+                    resetConfirmationUntil = now + RESET_CONFIRM_MILLIS
+                    notice = Component.translatable("screen.latticeui.reset.confirm_notice")
+                } else {
+                    resetConfirmationUntil = 0L
+                    if (resetLayout()) {
+                        resetAfterLayoutReset()
+                        clearNativeInput()
+                    }
+                }
+                requestRebuild()
+            }.bounds(left, top, controlWidth, PANEL_CONTROL_HEIGHT).build()
+            addWidget(reset).also(footerButtons::add)
+            addWidget(Button.builder(Component.translatable("screen.latticeui.close")) {
+                closeScreen()
+            }.bounds(right - controlWidth, top, controlWidth, PANEL_CONTROL_HEIGHT).build()).also(footerButtons::add)
+        }
     }
 
     fun render(gui: GuiGraphics, font: Font, mouseX: Int, mouseY: Int, partialTick: Float) {
+        updateConfirmation()
         val panel = bounds ?: return
         val selected = content ?: return
         val left = panel.left.toInt()
@@ -127,9 +174,11 @@ internal class ManagementPanel(
             ClientText.wrapped(gui, font, panelNotice(selected),
                 surface.left, surface.y(selected.noticeTop) + 1, surface.width, STATUS_COLOR)
         }
+        footerButtons.forEach { it.render(gui, mouseX, mouseY, partialTick) }
     }
 
     private fun openSettings(instanceId: String) {
+        resetConfirmationUntil = 0L
         // Do not cancel capture here: the press that opened settings still owns its release.
         clearNativeInput()
         settings = ModuleSettingsContent(session, surface, instanceId, ::showNotice, ::backToList, requestRebuild)
@@ -139,6 +188,7 @@ internal class ManagementPanel(
     }
 
     private fun openTransfer() {
+        resetConfirmationUntil = 0L
         clearNativeInput()
         settings = null
         showingTransfer = true
@@ -149,6 +199,7 @@ internal class ManagementPanel(
     }
 
     private fun backToList() {
+        resetConfirmationUntil = 0L
         clearNativeInput()
         settings = null
         showingTransfer = false
@@ -175,11 +226,17 @@ internal class ManagementPanel(
         else -> null
     }
 
-    private fun panelBounds(screenWidth: Int, screenHeight: Int, warningInset: Int): UiRect {
-        val panelWidth = (screenWidth - PANEL_MARGIN * 2).coerceAtMost(PANEL_WIDTH).coerceAtLeast(0)
-        val right = (screenWidth - PANEL_MARGIN).coerceAtLeast(0)
+    private fun panelBounds(screenWidth: Int, screenHeight: Int, warningInset: Int, controls: UiRect?): UiRect {
+        val leftSpace = controls?.let { (it.left.toInt() - PANEL_GAP - PANEL_MARGIN).coerceAtLeast(0) } ?: 0
+        val rightSpace = controls?.let { (screenWidth - it.right.toInt() - PANEL_GAP - PANEL_MARGIN).coerceAtLeast(0) } ?: 0
+        val placeLeft = controls != null && leftSpace > rightSpace
+        val panelWidth = (if (controls == null) screenWidth - PANEL_MARGIN * 2
+            else if (placeLeft) leftSpace else rightSpace).coerceAtMost(PANEL_WIDTH).coerceAtLeast(0)
+        val right = if (placeLeft) (controls.left.toInt() - PANEL_GAP).coerceAtLeast(0)
+            else if (controls != null) (controls.right.toInt() + PANEL_GAP + panelWidth).coerceAtMost(screenWidth)
+            else (screenWidth - PANEL_MARGIN).coerceAtLeast(0)
         val bottom = (screenHeight - PANEL_MARGIN - warningInset).coerceAtLeast(0)
-        val top = PANEL_TOP.coerceAtMost(bottom).coerceAtLeast((TOOLBAR_BOTTOM + PANEL_GAP).coerceAtMost(bottom))
+        val top = PANEL_MARGIN.coerceAtMost(bottom)
         return UiRect((right - panelWidth).coerceAtLeast(0).toDouble(), top.toDouble(),
             panelWidth.toDouble(), (bottom - top).coerceAtLeast(0).toDouble())
     }
@@ -188,15 +245,15 @@ internal class ManagementPanel(
         val left = (panel.left.toInt() + PADDING).coerceAtMost(panel.right.toInt())
         val right = (panel.right.toInt() - PADDING).coerceAtLeast(left)
         val top = (panel.top.toInt() + HEADER_HEIGHT).coerceAtMost(panel.bottom.toInt())
-        val bottom = (panel.bottom.toInt() - BOTTOM_INSET).coerceAtLeast(top)
+        val bottom = (panel.bottom.toInt() - BOTTOM_INSET - FOOTER_HEIGHT).coerceAtLeast(top)
         return UiRect(left.toDouble(), top.toDouble(), (right - left).toDouble(), (bottom - top).toDouble())
     }
 
     private companion object {
         const val PANEL_MARGIN = 8
         const val PANEL_WIDTH = 288
-        const val PANEL_TOP = 38
-        const val TOOLBAR_BOTTOM = 30
+        const val FOOTER_HEIGHT = 27
+        const val RESET_CONFIRM_MILLIS = 5000L
         const val PADDING = 6
         const val HEADER_HEIGHT = 20
         const val BOTTOM_INSET = 3

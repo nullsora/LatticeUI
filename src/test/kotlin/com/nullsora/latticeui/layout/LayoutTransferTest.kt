@@ -21,11 +21,33 @@ class LayoutTransferTest {
     @TempDir lateinit var directory: Path
 
     private fun store() = LayoutStore(directory.resolve("config/latticeui/layouts"))
-    private fun open(store: LayoutStore, name: String, types: List<ModuleType> = ModuleType.entries): LayoutSession =
+    private fun open(store: LayoutStore, name: String, types: List<ModuleType> = inventoryTypes): LayoutSession =
         store.open(LayoutScope.singleplayer(directory.resolve(name)), LayoutKind.BACKPACK, types).apply { resize(800, 600) }
+    private val inventoryTypes = listOf(ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR)
 
     private fun failure(result: LayoutTransferResult, reason: LayoutTransferFailure) =
         assertEquals(LayoutTransferResult.Failed(reason), result)
+
+    @Test
+    fun `backpack layout import without controls restores its unremovable entry point`() {
+        val store = store()
+        val source = open(store, "controls-source", ModuleType.entries)
+        val export = store.exportLayout(source) as LayoutTransferResult.Exported
+        assertEquals(3, export.moduleCount)
+        val root = JsonParser.parseString(Files.readString(export.path)).asJsonObject
+        val records = root.getAsJsonArray("modules")
+        val controlIndex = records.indexOfFirst { it.asJsonObject.get("type").asString == "inventory_controls" }
+        assertTrue(controlIndex >= 0)
+        records.remove(controlIndex)
+        Files.writeString(export.path, root.toString())
+
+        val target = open(store, "controls-target", ModuleType.entries)
+        target.setMode(LayoutMode.EDIT)
+        assertEquals(LayoutTransferResult.Imported(2, 0, emptyList<String>()),
+            store.importLayout(target, export.path.fileName.toString()))
+        assertEquals(1, target.moduleViews.count { it.type == ModuleType.INVENTORY_CONTROLS && it.isVisible })
+        assertEquals(3, open(store, "controls-target", ModuleType.entries).moduleViews.size)
+    }
 
     @Test
     fun `exports with identical timestamps use distinct filenames without replacing previous contents`() {
@@ -159,7 +181,7 @@ class LayoutTransferTest {
     fun `unavailable module with invalid size is skipped without poisoning installed modules`() {
         val store = store()
         val exported = (store.exportLayout(open(store, "source")) as LayoutTransferResult.Exported).path
-        Files.writeString(exported, Files.readString(exported).replace("\"height\": 40", "\"height\": 41"))
+        Files.writeString(exported, Files.readString(exported).replace("\"height\": 26", "\"height\": 27"))
         val target = open(store, "target", listOf(ModuleType.INVENTORY_MAIN))
         target.setMode(LayoutMode.EDIT)
         assertEquals(LayoutTransferResult.Imported(1, 1, listOf("inventory_hotbar")),
@@ -176,8 +198,8 @@ class LayoutTransferTest {
         val scope = LayoutScope.singleplayer(directory.resolve("target"))
         val saved = Files.readString(store.path(scope, LayoutKind.BACKPACK))
         val original = session.moduleViews.map { listOf(it.instanceId, it.gridOffset, it.isVisible) }
-        val good = """{"version":1,"kind":"backpack","modules":[{"type":"inventory_main","instanceId":"main-1","gridX":0,"gridY":0,"anchor":"CENTER","width":180,"height":76,"hidden":false}]}"""
-        val duplicate = """{"type":"inventory_main","instanceId":"main-2","gridX":0,"gridY":0,"anchor":"CENTER","width":180,"height":76,"hidden":false}"""
+        val good = """{"version":1,"kind":"backpack","modules":[{"type":"inventory_main","instanceId":"main-1","gridX":0,"gridY":0,"anchor":"CENTER","width":180,"height":62,"hidden":false}]}"""
+        val duplicate = """{"type":"inventory_main","instanceId":"main-2","gridX":0,"gridY":0,"anchor":"CENTER","width":180,"height":62,"hidden":false}"""
         val cases = listOf(
             "not json" to LayoutTransferFailure.INVALID_DATA,
             good.replace("\"version\":1", "\"version\":2") to LayoutTransferFailure.UNSUPPORTED_FORMAT,
@@ -261,7 +283,7 @@ class LayoutTransferTest {
         val store = store()
         val export = (store.exportLayout(open(store, "source")) as LayoutTransferResult.Exported).path
         val scope = LayoutScope.singleplayer(directory.resolve("target"))
-        val target = store.open(scope, LayoutKind.BACKPACK)
+        val target = store.open(scope, LayoutKind.BACKPACK, inventoryTypes)
         target.setMode(LayoutMode.EDIT)
         assertEquals(LayoutTransferResult.Imported(2, 0, emptyList<String>()), store.importLayout(target, export.fileName.toString()))
         val file = store.path(scope, LayoutKind.BACKPACK)
@@ -299,7 +321,7 @@ class LayoutTransferTest {
         val importPath = broken.exportDirectory.resolve(export.fileName)
         Files.createDirectories(importPath.parent)
         Files.copy(export, importPath)
-        val session = broken.open(LayoutScope.multiplayer("other.example"), LayoutKind.BACKPACK)
+        val session = broken.open(LayoutScope.multiplayer("other.example"), LayoutKind.BACKPACK, inventoryTypes)
         session.setMode(LayoutMode.EDIT)
         failure(broken.importLayout(session, importPath.fileName.toString()), LayoutTransferFailure.SAVE_FAILED)
         assertEquals(LayoutWarning.SAVE_FAILED, broken.warning(session))

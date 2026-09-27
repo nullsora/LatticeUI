@@ -19,10 +19,12 @@ class InventorySlotDisplayTest {
     fun `the main inventory and hotbar retain real slot indices at fractional screen positions`() {
         val session = inventorySession()
         val display = InventorySlotDisplay(session.visibleModuleViews)
-        assertEquals(UiRect(319.5, 281.5, 16.0, 16.0), display.rect(9))
-        assertEquals(UiRect(463.5, 317.5, 16.0, 16.0), display.rect(35))
-        assertEquals(UiRect(319.5, 362.5, 16.0, 16.0), display.rect(36))
-        assertEquals(UiRect(463.5, 362.5, 16.0, 16.0), display.rect(44))
+        assertEquals(UiRect(319.5, 274.5, 16.0, 16.0), display.rect(9))
+        assertEquals(UiRect(463.5, 310.5, 16.0, 16.0), display.rect(35))
+        assertEquals(UiRect(319.5, 346.5, 16.0, 16.0), display.rect(36))
+        assertEquals(UiRect(463.5, 346.5, 16.0, 16.0), display.rect(44))
+        assertEquals(UiRect(8.0, 4.0, 18.0, 18.0), InventorySlotGeometry.cell(0, 0))
+        assertEquals(UiRect(152.0, 40.0, 18.0, 18.0), InventorySlotGeometry.cell(8, 2))
         (0..8).forEach { assertNull(display.rect(it)) }
         assertNull(display.rect(45))
 
@@ -31,7 +33,7 @@ class InventorySlotDisplayTest {
         assertTrue(session.mouseClicked(main.left + 1, main.top + 1, 0))
         assertTrue(session.mouseReleased(main.left + 10, main.top + 1, 0))
         val moved = InventorySlotDisplay(session.visibleModuleViews)
-        assertEquals(UiRect(328.5, 281.5, 16.0, 16.0), moved.rect(9))
+        assertEquals(UiRect(328.5, 274.5, 16.0, 16.0), moved.rect(9))
         assertEquals(display.rect(36), moved.rect(36))
     }
 
@@ -43,9 +45,9 @@ class InventorySlotDisplayTest {
         val display = InventorySlotDisplay(session.visibleModuleViews)
         assertNull(display.rect(9))
         assertNull(display.rect(35))
-        assertTrue(display.hits(36, 318.6, 361.6)) // Vanilla's one-pixel hit padding.
-        assertFalse(display.hits(36, 318.49, 361.6))
-        assertFalse(display.hits(36, 336.5, 362.5))
-        assertFalse(display.hits(9, 319.5, 281.5))
+        assertTrue(display.hits(36, 318.6, 345.6)) // Vanilla's one-pixel hit padding.
+        assertFalse(display.hits(36, 318.49, 345.6))
+        assertFalse(display.hits(36, 336.5, 346.5))
+        assertFalse(display.hits(9, 319.5, 274.5))
     }
 }

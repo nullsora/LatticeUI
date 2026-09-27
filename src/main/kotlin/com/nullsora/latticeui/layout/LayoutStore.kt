@@ -235,8 +235,11 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
         kind: LayoutKind,
         availableTypes: List<ModuleType> = ModuleType.entries,
     ): LayoutSession {
+        val effectiveTypes = if (kind == LayoutKind.SHARED_OVERLAY) availableTypes.filterNot {
+            it == ModuleType.INVENTORY_CONTROLS
+        } else availableTypes
         val file = path(scope, kind)
-        val session = LayoutSession(kind, availableTypes)
+        val session = LayoutSession(kind, effectiveTypes)
         var writable = true
         var warning: LayoutWarning? = null
         var archivePrimary = false
@@ -244,7 +247,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
         if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
             try {
                 source = readBounded(file)
-                val layout = decode(source, kind, availableTypes)
+                val layout = decode(source, kind, effectiveTypes)
                 session.loadSaved(layout.modules, layout.nextInstanceNumber)
             } catch (exception: UnsupportedLayoutException) {
                 writable = false
@@ -262,7 +265,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
                 val backup = file.resolveSibling("${file.fileName}.bak")
                 if (Files.exists(backup, LinkOption.NOFOLLOW_LINKS)) {
                     try {
-                        val recovered = decode(readBounded(backup), kind, availableTypes)
+                        val recovered = decode(readBounded(backup), kind, effectiveTypes)
                         session.loadSaved(recovered.modules, recovered.nextInstanceNumber)
                         warning = if (writable) LayoutWarning.RECOVERED_BACKUP else LayoutWarning.READ_ONLY_BACKUP
                     } catch (backupException: Exception) {
@@ -272,7 +275,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
                 logger.warn("LatticeUI layout {} cannot be loaded; original preserved", file, exception)
             }
         }
-        opened[session] = OpenedLayout(file, kind, availableTypes, session.savedModules(), session.nextSavedInstanceNumber, source,
+        opened[session] = OpenedLayout(file, kind, effectiveTypes, session.savedModules(), session.nextSavedInstanceNumber, source,
             writable, archivePrimary, warning)
         return session
     }

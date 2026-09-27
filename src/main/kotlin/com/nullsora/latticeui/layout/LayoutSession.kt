@@ -50,7 +50,7 @@ class LayoutSession(
 
     /** Definitions available in this layout context. */
     val moduleTypes: List<ModuleType>
-        get() = availableTypes
+        get() = availableTypes.filterNot { it == ModuleType.INVENTORY_CONTROLS }
 
     /** All instances, including hidden and temporarily collapsed ones, for module management. */
     val moduleViews: List<ModuleView>
@@ -103,6 +103,7 @@ class LayoutSession(
 
         viewportWidth = width
         viewportHeight = height
+        ensureControlOnScreen()
         recalculateLayout()
     }
 
@@ -118,7 +119,7 @@ class LayoutSession(
 
     /** Adds a new instance at the first stable grid location, if the type permits it. */
     fun addModule(type: ModuleType): ModuleView? {
-        if (mode != LayoutMode.EDIT || type !in availableTypes) {
+        if (mode != LayoutMode.EDIT || type !in moduleTypes) {
             return null
         }
 
@@ -144,7 +145,7 @@ class LayoutSession(
     }
 
     fun canAdd(type: ModuleType): Boolean {
-        if (mode != LayoutMode.EDIT || type !in availableTypes || (type.singleton && moduleInstances.any { it.type == type })) {
+        if (mode != LayoutMode.EDIT || type !in moduleTypes || (type.singleton && moduleInstances.any { it.type == type })) {
             return false
         }
 
@@ -224,7 +225,7 @@ class LayoutSession(
 
         val hadDragPreview = clearInput()
         val instance = instanceById(instanceId) ?: return failedMutation(hadDragPreview)
-        if (instance.hidden) {
+        if (instance.hidden || isRequiredControl(instance)) {
             return failedMutation(hadDragPreview)
         }
 
@@ -288,6 +289,7 @@ class LayoutSession(
 
         val hadDragPreview = clearInput()
         val instance = instanceById(instanceId) ?: return failedMutation(hadDragPreview)
+        if (isRequiredControl(instance)) return failedMutation(hadDragPreview)
         moduleInstances.remove(instance)
         savedOrder.remove(instanceId)
         layoutRevision++
@@ -449,7 +451,9 @@ class LayoutSession(
         })
         modules.forEach { record ->
             savedOrder += record.instanceId
-            val type = availableTypes.firstOrNull { it.stableId == record.typeId }
+            val type = availableTypes.firstOrNull {
+                it.stableId == record.typeId && (kind == LayoutKind.BACKPACK || it != ModuleType.INVENTORY_CONTROLS)
+            }
             if (type == null || !type.supports(record.size)) {
                 dormantModules[record.instanceId] = record
             } else {
@@ -463,7 +467,7 @@ class LayoutSession(
                 val instance = createModuleInstance(type, record.instanceId, number, record.offset)
                 instance.anchor = record.anchor
                 instance.size = record.size
-                instance.hidden = record.hidden
+                instance.hidden = record.hidden && !isRequiredControl(instance)
                 moduleInstances += instance
             }
         }
@@ -472,6 +476,8 @@ class LayoutSession(
         nextInstanceNumber = maxOf(nextInstanceNumber, (usedNumbers.maxOrNull() ?: 0).let {
             if (it == Int.MAX_VALUE) Int.MAX_VALUE else it + 1
         })
+        ensureControlPresent()
+        ensureControlOnScreen()
         lastEditedInstanceId = null
         layoutRevision = 0
         recalculateLayout()
@@ -621,12 +627,42 @@ class LayoutSession(
     }
 
     private fun installInventoryDefaults() {
+        ensureControlPresent()
         if (ModuleType.INVENTORY_MAIN in availableTypes) {
             moduleInstances += createInstance(ModuleType.INVENTORY_MAIN, GridOffset(0, 0))
         }
         if (ModuleType.INVENTORY_HOTBAR in availableTypes) {
-            moduleInstances += createInstance(ModuleType.INVENTORY_HOTBAR, GridOffset(0, 7))
+            moduleInstances += createInstance(ModuleType.INVENTORY_HOTBAR, GridOffset(0, 6))
         }
+    }
+
+    private fun isRequiredControl(instance: ModuleInstance): Boolean =
+        kind == LayoutKind.BACKPACK && instance.type == ModuleType.INVENTORY_CONTROLS
+
+    private fun ensureControlPresent() {
+        if (kind != LayoutKind.BACKPACK || ModuleType.INVENTORY_CONTROLS !in availableTypes) return
+        val control = moduleInstances.firstOrNull(::isRequiredControl)
+            ?: createInstance(ModuleType.INVENTORY_CONTROLS, GridOffset(1, 1)).also {
+                it.anchor = LayoutAnchor.TOP_LEFT
+                moduleInstances.add(0, it)
+            }
+        control.hidden = false
+        // A settings entry point must win collision resolution over optional inventory views.
+        moduleInstances.remove(control)
+        moduleInstances.add(0, control)
+    }
+
+    private fun ensureControlOnScreen() {
+        val control = moduleInstances.firstOrNull(::isRequiredControl) ?: return
+        if (viewportWidth < control.size.width || viewportHeight < control.size.height) return
+        val bounds = LayoutGeometry.bounds(viewportWidth, viewportHeight, control.gridOffset, control.size, control.anchor)
+        if (LayoutGeometry.isFullyInViewport(bounds, viewportWidth, viewportHeight)) return
+        // Preserve the user's position on normal resizes; only recover an unreachable control.
+        control.anchor = LayoutAnchor.TOP_LEFT
+        control.gridOffset = if (viewportWidth >= control.size.width + GRID_SIZE && viewportHeight >= control.size.height + GRID_SIZE) {
+            GridOffset(1, 1)
+        } else GridOffset(0, 0)
+        layoutRevision++
     }
 
     private fun createInstance(type: ModuleType, gridOffset: GridOffset): ModuleInstance {

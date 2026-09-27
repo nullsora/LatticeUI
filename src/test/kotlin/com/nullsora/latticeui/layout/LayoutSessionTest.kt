@@ -8,17 +8,19 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class LayoutSessionTest {
-    private fun session(width: Int = 800, height: Int = 600) = LayoutSession().also { it.resize(width, height) }
+    private fun session(width: Int = 800, height: Int = 600) = LayoutSession(
+        availableTypes = listOf(ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR),
+    ).also { it.resize(width, height) }
 
     @Test
     fun `edit grid lines retain fractional origins across viewport changes`() {
         val layout = session(801, 601)
         val main = layout.moduleViews.first()
-        assertEquals(UiRect(310.5, 262.5, 180.0, 76.0), main.displayBounds)
-        assertEquals(EditGridGuide(310.5, 262.5, 400.5, 300.5), layout.editGridGuide())
+        assertEquals(UiRect(310.5, 269.5, 180.0, 62.0), main.displayBounds)
+        assertEquals(EditGridGuide(310.5, 269.5, 400.5, 300.5), layout.editGridGuide())
         val before = main.gridOffset
         layout.resize(803, 603)
-        assertEquals(UiRect(311.5, 263.5, 180.0, 76.0), layout.moduleViews.first().displayBounds)
+        assertEquals(UiRect(311.5, 270.5, 180.0, 62.0), layout.moduleViews.first().displayBounds)
         assertEquals(before, layout.moduleViews.first().gridOffset)
     }
 
@@ -126,11 +128,11 @@ class LayoutSessionTest {
     fun `fixed inventory sizes reject resize in both modes`() {
         val layout = session()
         val main = layout.moduleViews.first()
-        assertFalse(layout.resizeModule(main.instanceId, 180, 76))
+        assertFalse(layout.resizeModule(main.instanceId, 180, 62))
         layout.setMode(LayoutMode.EDIT)
-        assertFalse(layout.resizeModule(main.instanceId, 198, 76))
-        assertFalse(layout.resizeModule(main.instanceId, 180, 94))
-        assertEquals(ModuleSize(180, 76), layout.moduleViews.first().size)
+        assertFalse(layout.resizeModule(main.instanceId, 198, 62))
+        assertFalse(layout.resizeModule(main.instanceId, 180, 80))
+        assertEquals(ModuleSize(180, 62), layout.moduleViews.first().size)
     }
 
     @Test

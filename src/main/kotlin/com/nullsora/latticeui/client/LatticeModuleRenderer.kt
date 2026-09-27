@@ -7,14 +7,11 @@ import com.nullsora.latticeui.layout.ModuleType
 import com.nullsora.latticeui.layout.ModuleView
 import kotlin.math.ceil
 import kotlin.math.roundToInt
-import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
-import net.minecraft.network.chat.Component
 
 internal object LatticeModuleRenderer {
     fun render(
         guiGraphics: GuiGraphics,
-        font: Font,
         viewportWidth: Int,
         viewportHeight: Int,
         mode: LayoutMode,
@@ -27,12 +24,12 @@ internal object LatticeModuleRenderer {
             }
             modules.forEach { module ->
                 if (!module.isDragging) {
-                    renderInventoryModule(guiGraphics, font, module)
+                    renderModule(guiGraphics, module, mode)
                 }
             }
             modules.forEach { module ->
                 if (module.isDragging) {
-                    renderInventoryModule(guiGraphics, font, module)
+                    renderModule(guiGraphics, module, mode)
                 }
             }
         }
@@ -60,7 +57,7 @@ internal object LatticeModuleRenderer {
         renderTranslatedFill(guiGraphics, 0.0, guide.anchorY, 0, -1, viewportWidth, 1, GRID_ANCHOR_COLOR)
     }
 
-    private fun renderInventoryModule(guiGraphics: GuiGraphics, font: Font, module: ModuleView) {
+    private fun renderModule(guiGraphics: GuiGraphics, module: ModuleView, mode: LayoutMode) {
         val bounds = module.displayBounds ?: return
         val pose = guiGraphics.pose()
         pose.pushPose()
@@ -70,16 +67,20 @@ internal object LatticeModuleRenderer {
             val height = bounds.height.roundToInt()
             guiGraphics.fill(0, 0, width, height, MODULE_BACKGROUND)
             guiGraphics.renderOutline(0, 0, width, height, moduleOutlineColor(module))
-            ClientText.draw(
-                guiGraphics, font, Component.translatable(module.type.titleTranslationKey),
-                8, 5, width - 16, TEXT_COLOR,
-            )
-            val rows = if (module.type == ModuleType.INVENTORY_MAIN) 3 else 1
-            for (row in 0 until rows) {
-                for (column in 0 until 9) {
-                    val x = 8 + column * 18
-                    val y = 18 + row * 18
-                    guiGraphics.fill(x, y, x + 18, y + 18, INVENTORY_SLOT_BACKGROUND)
+            when (module.type) {
+                ModuleType.INVENTORY_CONTROLS -> {
+                    if (mode == LayoutMode.EDIT) guiGraphics.fill(3, 3, 29, 30, CONTROL_ACTIVE)
+                }
+                ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR -> {
+                    val rows = if (module.type == ModuleType.INVENTORY_MAIN) 3 else 1
+                    for (row in 0 until rows) {
+                        for (column in 0 until 9) {
+                            val x = InventorySlotGeometry.cellLeft(column)
+                            val y = InventorySlotGeometry.cellTop(row)
+                            guiGraphics.fill(x, y, x + 18, y + 18, SLOT_EDGE)
+                            guiGraphics.fill(x + 1, y + 1, x + 17, y + 17, INVENTORY_SLOT_BACKGROUND)
+                        }
+                    }
                 }
             }
         } finally {
@@ -133,10 +134,11 @@ internal object LatticeModuleRenderer {
 
     private val MODULE_BACKGROUND = 0xE61A2233.toInt()
     private val INVENTORY_SLOT_BACKGROUND = 0xFF303A4C.toInt()
+    private val SLOT_EDGE = 0xFF8799B3.toInt()
+    private val CONTROL_ACTIVE = 0xFF539269.toInt()
     private val MODULE_OUTLINE = 0xFF8AA4C8.toInt()
     private val DRAG_VALID_OUTLINE = 0xFF75D88A.toInt()
     private val DRAG_INVALID_OUTLINE = 0xFFFF6B6B.toInt()
     private val GRID_LINE_COLOR = 0x2C8AA4C8
     private val GRID_ANCHOR_COLOR = 0x708AA4C8
-    private val TEXT_COLOR = 0xFFFFFFFF.toInt()
 }

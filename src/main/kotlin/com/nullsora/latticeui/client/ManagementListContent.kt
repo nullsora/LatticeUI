@@ -3,6 +3,7 @@ package com.nullsora.latticeui.client
 import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.ModuleView
+import com.nullsora.latticeui.layout.ModuleType
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.Tooltip
@@ -97,7 +98,7 @@ internal class ManagementListContent(
             val changed = if (module.isVisible) session.hideModule(module.instanceId) else session.restoreModule(module.instanceId)
             showNotice(if (changed) null else Component.translatable("screen.latticeui.manage.no_room_recover"))
             requestRebuild()
-        }.active = editable
+        }.active = editable && module.type != ModuleType.INVENTORY_CONTROLS
 
         val secondLeft = if (layout.compact) surface.right - actionWidth else surface.left + actionWidth + PANEL_GAP
         surface.button(secondLeft, actionTop, actionWidth, Component.translatable("screen.latticeui.manage.recover"),
@@ -105,7 +106,7 @@ internal class ManagementListContent(
             val changed = session.recoverModule(module.instanceId)
             showNotice(if (changed) null else Component.translatable("screen.latticeui.manage.no_room_recover"))
             requestRebuild()
-        }.active = editable
+        }.active = editable && module.type != ModuleType.INVENTORY_CONTROLS
 
         val settingsLeft = if (layout.compact) surface.left else secondLeft + actionWidth + PANEL_GAP
         val settingsTop = if (layout.compact) actionTop + PANEL_CONTROL_HEIGHT + PANEL_GAP else actionTop
@@ -117,7 +118,7 @@ internal class ManagementListContent(
             val changed = session.removeModule(module.instanceId)
             showNotice(if (changed) null else Component.translatable("screen.latticeui.manage.change_rejected"))
             requestRebuild()
-        }.active = editable
+        }.active = editable && module.type != ModuleType.INVENTORY_CONTROLS
     }
 
     override fun render(gui: GuiGraphics, font: Font) {
