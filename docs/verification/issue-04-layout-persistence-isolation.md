@@ -19,7 +19,7 @@
 
 ## 自动化证据
 
-2026-09-23 在项目目录通过 Windows PowerShell 执行（首次实现提交 `6c8fde8` 时的记录；复审修复后的最终结果在下方补记）：
+2026-09-23 在项目目录通过 Windows PowerShell 执行（首次实现提交 `8e31e07` 时的记录；复审修复后的最终结果在下方补记）：
 
 ```text
 winpwsh -NoProfile -Command './gradlew.bat build test --rerun --offline --no-daemon --console=plain'
@@ -34,7 +34,7 @@ BUILD SUCCESSFUL in 12s
 
 ## 复审发现清单
 
-主代理按项目 `AGENTS.md` 的复审协议裁定，保留历史发现。`BLOCKER` 已按发现批量修复；复核只核对这些问题及直接回归。
+主代理按当时约定的复审协议裁定，保留历史发现。`BLOCKER` 已按发现批量修复；复核只核对这些问题及直接回归。
 
 | 编号 | 分类 | 发现与裁定／进度 |
 |---|---|---|

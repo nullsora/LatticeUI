@@ -51,7 +51,7 @@
 
 Windows `./gradlew.bat build test --rerun-tasks --offline --no-daemon --console=plain` 通过：JUnit XML **63 项，失败 0、错误 0、符号链接权限跳过 2**。定向测试包括逐格槽位几何／浮点命中、不可移除控制模块的拖动／保存／恢复、缺失控制模块导入、面板避让和使用模式的限时二次重置确认、编辑警告避开移动后的控制模块。Windows `runGameTestServer --offline --no-daemon --console=plain` 再次通过 **8 项 GameTest**；服务端测试不验证 GUI 颜色、文字、浮层或键鼠手感。玩家此后已报告调整版验收无问题；原版性能对照仍待提供。
 
-本次针对新增调整，以变更前 `2784857` 为基线做**一次独立广度复审**（Standards／Spec 两轴）；后续均复用同一审查代理进行两轮定向核验。保留发现及主代理裁定：
+本次针对新增调整，以变更前 `e1fee12` 为基线做**一次独立广度复审**（Standards／Spec 两轴）；后续均复用同一审查代理进行两轮定向核验。保留发现及主代理裁定：
 
 | 编号／轴 | 裁定 | 发现与处理 |
 | --- | --- | --- |
@@ -71,7 +71,7 @@ Windows 完整构建（第二轮修复后）：`winpwsh -NoProfile -Command './g
 
 客户端注入对 `AbstractContainerScreen` 的 `isHovering` 和回弹字段／方法做了仅限 `LatticeInventoryScreen` 的条件化衔接（`InventorySlotDisplayMixin.java`）；编译、打包与服务端 GameTest 已通过，但 GameTest 不会加载客户端 Mixin，实际客户端限定范围仍待玩家核查。原两位审查代理已完成一次独立广度复审及两轮**定向静态复核**，所记录代码阻塞已修复；未在真实客户端执行的项目保持未验证。没有重新进行广度复审或清空历史发现。
 
-### 独立广度复审发现清单（基线 `5bb93fd`，候选 `c5cef45`）
+### 独立广度复审发现清单（基线 `6cc220a`，候选 `d81a9b3`）
 
 本次一次复审按 Standards 与 Spec 两轴由独立代理并行完成。以下保留历史发现与主代理裁定；客户端验收和原版性能对照属于玩家待办，而不是自动化通过项。用户在复审后新增“删除 K 示例界面及示例模块”的要求，作为本任务更新范围交由原审查代理定向核验，不清空本表重新广度复审。
 
