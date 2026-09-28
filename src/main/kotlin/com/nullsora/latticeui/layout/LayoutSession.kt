@@ -670,6 +670,9 @@ class LayoutSession(
         if (ModuleType.PLAYER_PREVIEW in availableTypes) {
             moduleInstances += createInstance(ModuleType.PLAYER_PREVIEW, GridOffset(11, -4))
         }
+        if (ModuleType.INVENTORY_CRAFTING in availableTypes) {
+            moduleInstances += createInstance(ModuleType.INVENTORY_CRAFTING, GridOffset(0, -9))
+        }
     }
 
     private fun isRequiredControl(instance: ModuleInstance): Boolean =

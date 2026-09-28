@@ -17,6 +17,8 @@ import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.inventory.ResultSlot;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -26,8 +28,10 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.phys.AABB;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+import java.util.function.Consumer;
 
 /** Server inventory contract only: display mapping, visibility and input routing require client verification. */
 @GameTestHolder("latticeui")
@@ -65,6 +69,194 @@ public final class InventoryMenuGameTests {
         Player player = helper.makeMockPlayer(GameType.SURVIVAL);
         player.moveTo(helper.absolutePos(new BlockPos(0, 0, 0)), 0, 0);
         return player;
+    }
+
+    @SuppressWarnings("removal")
+    private static ServerPlayer craftingPlayer(GameTestHelper helper) {
+        ServerPlayer player = helper.makeMockServerPlayerInLevel();
+        player.moveTo(helper.absolutePos(new BlockPos(0, 0, 0)), 0, 0);
+        return player;
+    }
+
+    @GameTest(template = "inventory_menu_empty")
+    public static void craftingResultUpdatesAndNormalPickupConsumesInputs(GameTestHelper helper) {
+        ServerPlayer player = craftingPlayer(helper);
+        InventoryMenu menu = player.inventoryMenu;
+        check(menu == player.containerMenu, "crafting uses the live inventory menu");
+        check(menu.getSlot(0) instanceof ResultSlot && menu.getSlot(0).index == 0,
+                "crafting output remains native ResultSlot at menu index 0");
+        for (int index = 1; index <= 4; index++) {
+            check(menu.getSlot(index).container == menu.getCraftSlots() &&
+                    menu.getSlot(index).getContainerSlot() == index - 1,
+                    "craft input must retain native menu index " + index);
+        }
+        menu.getSlot(1).set(new ItemStack(Items.OAK_LOG, 2));
+        stack(menu.getSlot(0).getItem(), Items.OAK_PLANKS, 4, "computed recipe result");
+        menu.clicked(0, 0, ClickType.PICKUP, player);
+        stack(menu.getCarried(), Items.OAK_PLANKS, 4, "crafted cursor");
+        stack(menu.getSlot(1).getItem(), Items.OAK_LOG, 1, "consumed exactly one log");
+        stack(menu.getSlot(0).getItem(), Items.OAK_PLANKS, 4, "second result recalculated");
+        menu.getSlot(1).set(ItemStack.EMPTY);
+        empty(menu.getSlot(0).getItem(), "result cleared after removing inputs");
+        helper.succeed();
+    }
+
+    @GameTest(template = "inventory_menu_empty")
+    public static void shiftCraftingUsesResultCallbackAndProducesEveryOutput(GameTestHelper helper) {
+        ServerPlayer player = craftingPlayer(helper);
+        InventoryMenu menu = player.inventoryMenu;
+        int[] crafted = {0};
+        Consumer<PlayerEvent.ItemCraftedEvent> callback = event -> {
+            if (event.getEntity() == player) {
+                stack(event.getCrafting(), Items.OAK_PLANKS, 4, "craft event output");
+                check(event.getInventory() == menu.getCraftSlots(), "craft event receives actual input matrix");
+                crafted[0]++;
+            }
+        };
+        NeoForge.EVENT_BUS.addListener(callback);
+        try {
+            menu.getSlot(1).set(new ItemStack(Items.OAK_LOG, 3));
+            menu.clicked(0, 0, ClickType.QUICK_MOVE, player);
+            empty(menu.getSlot(1).getItem(), "shift consumed three logs");
+            empty(menu.getSlot(0).getItem(), "no recipe after shift");
+            int outputCount = 0;
+            for (int index = 0; index < 36; index++) {
+                ItemStack stack = player.getInventory().getItem(index);
+                if (stack.is(Items.OAK_PLANKS)) outputCount += stack.getCount();
+            }
+            check(outputCount == 12, "shift must put exactly 12 planks in inventory; got " + outputCount);
+            empty(menu.getCarried(), "shift cursor");
+            check(crafted[0] == 3, "one native crafting callback per recipe execution; got " + crafted[0]);
+        } finally {
+            NeoForge.EVENT_BUS.unregister(callback);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = "inventory_menu_empty")
+    public static void craftingRemainderStaysInMatrixAndOutputCannotAcceptItems(GameTestHelper helper) {
+        ServerPlayer player = craftingPlayer(helper);
+        InventoryMenu menu = player.inventoryMenu;
+        menu.getSlot(1).set(new ItemStack(Items.HONEY_BOTTLE));
+        stack(menu.getSlot(0).getItem(), Items.SUGAR, 3, "honey recipe result");
+        menu.setCarried(new ItemStack(Items.APPLE, 2));
+        menu.clicked(0, 0, ClickType.PICKUP, player);
+        stack(menu.getCarried(), Items.APPLE, 2, "cannot put apple into output");
+        stack(menu.getSlot(0).getItem(), Items.SUGAR, 3, "blocked output unchanged");
+        menu.setCarried(ItemStack.EMPTY);
+        menu.clicked(0, 0, ClickType.PICKUP, player);
+        stack(menu.getCarried(), Items.SUGAR, 3, "crafted sugar");
+        stack(menu.getSlot(1).getItem(), Items.GLASS_BOTTLE, 1, "honey remainder in input slot");
+        empty(menu.getSlot(0).getItem(), "honey result consumed");
+        helper.succeed();
+    }
+
+    @GameTest(template = "inventory_menu_empty")
+    public static void shiftCraftingLeavesNativeRemainderInInputSlot(GameTestHelper helper) {
+        ServerPlayer player = craftingPlayer(helper);
+        InventoryMenu menu = player.inventoryMenu;
+        menu.getSlot(1).set(new ItemStack(Items.HONEY_BOTTLE));
+        menu.clicked(0, 0, ClickType.QUICK_MOVE, player);
+        stack(menu.getSlot(1).getItem(), Items.GLASS_BOTTLE, 1, "shift honey remainder");
+        empty(menu.getSlot(0).getItem(), "shift sugar output consumed");
+        int sugar = 0;
+        for (int index = 0; index < 36; index++) {
+            ItemStack item = player.getInventory().getItem(index);
+            if (item.is(Items.SUGAR)) sugar += item.getCount();
+        }
+        check(sugar == 3, "shift sugar recipe must yield 3 sugar, got " + sugar);
+        empty(menu.getCarried(), "shift honey cursor");
+        helper.succeed();
+    }
+
+    @GameTest(template = "inventory_menu_empty")
+    public static void outputCannotSwapWithHotbarOrEnterQuickCraft(GameTestHelper helper) {
+        ServerPlayer player = craftingPlayer(helper);
+        InventoryMenu menu = player.inventoryMenu;
+        menu.getSlot(1).set(new ItemStack(Items.OAK_LOG));
+        player.getInventory().setItem(0, new ItemStack(Items.CARROT, 2));
+        menu.clicked(0, 0, ClickType.SWAP, player);
+        stack(menu.getSlot(0).getItem(), Items.OAK_PLANKS, 4, "hotbar item cannot replace output");
+        stack(menu.getSlot(36).getItem(), Items.CARROT, 2, "hotbar remains unchanged");
+        stack(menu.getSlot(1).getItem(), Items.OAK_LOG, 1, "swap did not consume input");
+        menu.setCarried(new ItemStack(Items.APPLE, 4));
+        menu.clicked(-999, AbstractContainerMenu.getQuickcraftMask(0, 0), ClickType.QUICK_CRAFT, player);
+        menu.clicked(0, AbstractContainerMenu.getQuickcraftMask(1, 0), ClickType.QUICK_CRAFT, player);
+        menu.clicked(-999, AbstractContainerMenu.getQuickcraftMask(2, 0), ClickType.QUICK_CRAFT, player);
+        stack(menu.getCarried(), Items.APPLE, 4, "quick craft cannot place in output");
+        stack(menu.getSlot(0).getItem(), Items.OAK_PLANKS, 4, "quick craft leaves result");
+        helper.succeed();
+    }
+
+    @GameTest(template = "inventory_menu_empty")
+    public static void doubleCollectSkipsResultButCanCollectCraftInputs(GameTestHelper helper) {
+        ServerPlayer player = craftingPlayer(helper);
+        InventoryMenu menu = player.inventoryMenu;
+        menu.getSlot(1).set(new ItemStack(Items.OAK_LOG, 2));
+        menu.setCarried(new ItemStack(Items.OAK_PLANKS, 1));
+        menu.clicked(3, 0, ClickType.PICKUP_ALL, player);
+        stack(menu.getCarried(), Items.OAK_PLANKS, 1, "double collect excludes crafted output");
+        stack(menu.getSlot(0).getItem(), Items.OAK_PLANKS, 4, "double collect does not craft");
+        menu.getSlot(2).set(new ItemStack(Items.OAK_LOG, 3));
+        menu.setCarried(new ItemStack(Items.OAK_LOG, 1));
+        menu.clicked(3, 0, ClickType.PICKUP_ALL, player);
+        stack(menu.getCarried(), Items.OAK_LOG, 6, "double collect can scan two crafting inputs");
+        empty(menu.getSlot(1).getItem(), "first collected input");
+        empty(menu.getSlot(2).getItem(), "second collected input");
+        empty(menu.getSlot(0).getItem(), "result recomputed after collecting inputs");
+        helper.succeed();
+    }
+
+    @GameTest(template = "inventory_menu_empty")
+    public static void fullInventoryStopsShiftCraftWithoutConsumingIngredients(GameTestHelper helper) {
+        ServerPlayer player = craftingPlayer(helper);
+        InventoryMenu menu = player.inventoryMenu;
+        for (int index = 0; index < 36; index++) {
+            player.getInventory().setItem(index, new ItemStack(Items.COBBLESTONE, 64));
+        }
+        menu.getSlot(1).set(new ItemStack(Items.OAK_LOG, 2));
+        menu.clicked(0, 0, ClickType.QUICK_MOVE, player);
+        stack(menu.getSlot(1).getItem(), Items.OAK_LOG, 2, "failed shift retains materials");
+        stack(menu.getSlot(0).getItem(), Items.OAK_PLANKS, 4, "failed shift retains output");
+        empty(menu.getCarried(), "failed shift leaves cursor empty");
+        menu.clicked(0, 0, ClickType.PICKUP, player);
+        stack(menu.getCarried(), Items.OAK_PLANKS, 4, "normal pickup works even when inventory is full");
+        stack(menu.getSlot(1).getItem(), Items.OAK_LOG, 1, "normal pickup consumes once");
+        helper.succeed();
+    }
+
+    @GameTest(template = "inventory_menu_empty")
+    public static void serverMenuCloseReturnsCraftInputsAndCursorExactlyOnce(GameTestHelper helper) {
+        ServerPlayer player = craftingPlayer(helper);
+        InventoryMenu menu = player.inventoryMenu;
+        menu.getSlot(1).set(new ItemStack(Items.OAK_LOG, 2));
+        menu.getSlot(4).set(new ItemStack(Items.HONEY_BOTTLE, 1));
+        menu.setCarried(new ItemStack(Items.APPLE, 3));
+        // The close packet invokes ServerPlayer.doCloseContainer, not the client Screen.removed hook.
+        player.doCloseContainer();
+        empty(menu.getSlot(1).getItem(), "closed input one");
+        empty(menu.getSlot(4).getItem(), "closed input four");
+        empty(menu.getSlot(0).getItem(), "closed output");
+        empty(menu.getCarried(), "closed cursor");
+        int logs = 0;
+        int honey = 0;
+        int apples = 0;
+        for (int index = 0; index < 36; index++) {
+            ItemStack item = player.getInventory().getItem(index);
+            if (item.is(Items.OAK_LOG)) logs += item.getCount();
+            if (item.is(Items.HONEY_BOTTLE)) honey += item.getCount();
+            if (item.is(Items.APPLE)) apples += item.getCount();
+        }
+        check(logs == 2 && honey == 1 && apples == 3,
+                "close must return inputs and cursor once, got logs=" + logs + ", honey=" + honey + ", apples=" + apples);
+        player.doCloseContainer();
+        int total = 0;
+        for (int index = 0; index < 36; index++) {
+            ItemStack item = player.getInventory().getItem(index);
+            if (item.is(Items.OAK_LOG) || item.is(Items.HONEY_BOTTLE) || item.is(Items.APPLE)) total += item.getCount();
+        }
+        check(total == 6, "repeat close must not duplicate returned materials or cursor");
+        helper.succeed();
     }
 
     private static void check(boolean condition, String message) {

@@ -28,10 +28,13 @@ class ManagementPanelTest {
         assertFalse(buttons.any { it.message == Component.translatable(ModuleType.INVENTORY_MAIN.addTranslationKey) })
         button("screen.latticeui.manage.next").onPress()
         rebuild()
+        assertTrue(button("screen.latticeui.manage.next").active)
+        button("screen.latticeui.manage.next").onPress()
+        rebuild()
         assertFalse(button("screen.latticeui.manage.next").active)
         button("screen.latticeui.manage.add.open").onPress()
         rebuild()
-        assertEquals(5, session.moduleTypes.size)
+        assertEquals(6, session.moduleTypes.size)
         for (type in session.moduleTypes) {
             assertFalse(button(type.addTranslationKey).active) // Existing singletons cannot be duplicated.
         }
@@ -123,7 +126,7 @@ class ManagementPanelTest {
         assertEquals(variants[2].stableId, session.moduleViews.single { it.instanceId == equipment.instanceId }.variantId)
         buttons.single { it.message == Component.translatable("screen.latticeui.manage.back") }.onPress()
         rebuild()
-        assertFalse(buttons.single { it.message == Component.translatable("screen.latticeui.manage.next") }.active)
+        assertTrue(buttons.single { it.message == Component.translatable("screen.latticeui.manage.next") }.active)
     }
 
     @Test

@@ -67,7 +67,8 @@ internal object LatticeModuleRenderer {
             val width = bounds.width.roundToInt()
             val height = bounds.height.roundToInt()
             val slotModule = module.type == ModuleType.INVENTORY_MAIN || module.type == ModuleType.INVENTORY_HOTBAR ||
-                module.type == ModuleType.INVENTORY_EQUIPMENT || module.type == ModuleType.INVENTORY_OFFHAND
+                module.type == ModuleType.INVENTORY_EQUIPMENT || module.type == ModuleType.INVENTORY_OFFHAND ||
+                module.type == ModuleType.INVENTORY_CRAFTING
             if (!slotModule) {
                 guiGraphics.fill(0, 0, width, height, MODULE_BACKGROUND)
                 // Keep the preview and controls' existing paint order.
@@ -96,6 +97,14 @@ internal object LatticeModuleRenderer {
                     }
                 }
                 ModuleType.INVENTORY_OFFHAND -> renderSlotBackground(guiGraphics, InventorySlotGeometry.cell(0, 0))
+                ModuleType.INVENTORY_CRAFTING -> {
+                    for (row in 0 until 2) {
+                        for (column in 0 until 2) {
+                            renderSlotBackground(guiGraphics, InventorySlotGeometry.cell(column, row))
+                        }
+                    }
+                    renderSlotBackground(guiGraphics, InventorySlotGeometry.cell(2, 0))
+                }
                 ModuleType.PLAYER_PREVIEW -> Unit // The live player renders in the host's background pass.
             }
             // With no outer padding, each cell reaches the edge. Draw the edit/drag outline last

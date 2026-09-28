@@ -64,7 +64,7 @@ class LayoutTransferTest {
         assertTrue(overlay.moduleViews.isEmpty())
         overlay.setMode(LayoutMode.EDIT)
         val ignored = root.getAsJsonArray("modules").map { it.asJsonObject.get("type").asString }
-        assertEquals(LayoutTransferResult.Imported(0, 6, ignored), store.importLayout(overlay, path.fileName.toString()))
+        assertEquals(LayoutTransferResult.Imported(0, 7, ignored), store.importLayout(overlay, path.fileName.toString()))
         assertTrue(overlay.moduleViews.isEmpty())
         assertTrue(store.open(scope, LayoutKind.SHARED_OVERLAY).moduleViews.isEmpty())
     }
@@ -87,7 +87,7 @@ class LayoutTransferTest {
             .none { it.has("variant") })
         val target = open(store, "variant-target", ModuleType.entries)
         target.setMode(LayoutMode.EDIT)
-        assertEquals(LayoutTransferResult.Imported(6, 0, emptyList<String>()),
+        assertEquals(LayoutTransferResult.Imported(7, 0, emptyList<String>()),
             store.importLayout(target, exported.fileName.toString()))
         assertEquals("horizontal", target.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.variantId)
         val saved = target.moduleViews
@@ -113,7 +113,7 @@ class LayoutTransferTest {
         val store = store()
         val source = open(store, "controls-source", ModuleType.entries)
         val export = store.exportLayout(source) as LayoutTransferResult.Exported
-        assertEquals(6, export.moduleCount)
+        assertEquals(7, export.moduleCount)
         val root = JsonParser.parseString(Files.readString(export.path)).asJsonObject
         val records = root.getAsJsonArray("modules")
         val controlIndex = records.indexOfFirst { it.asJsonObject.get("type").asString == "inventory_controls" }
@@ -123,10 +123,10 @@ class LayoutTransferTest {
 
         val target = open(store, "controls-target", ModuleType.entries)
         target.setMode(LayoutMode.EDIT)
-        assertEquals(LayoutTransferResult.Imported(5, 0, emptyList<String>()),
+        assertEquals(LayoutTransferResult.Imported(6, 0, emptyList<String>()),
             store.importLayout(target, export.path.fileName.toString()))
         assertEquals(1, target.moduleViews.count { it.type == ModuleType.INVENTORY_CONTROLS && it.isVisible })
-        assertEquals(6, open(store, "controls-target", ModuleType.entries).moduleViews.size)
+        assertEquals(7, open(store, "controls-target", ModuleType.entries).moduleViews.size)
     }
 
     @Test

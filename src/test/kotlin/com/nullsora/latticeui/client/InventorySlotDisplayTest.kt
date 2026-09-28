@@ -12,6 +12,28 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class InventorySlotDisplayTest {
+    @Test
+    fun `crafting result and inputs use original menu indices and visible module cells`() {
+        val session = LayoutSession().also { it.resize(801, 601) }
+        val crafting = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
+        val bounds = crafting.displayBounds!!
+        val display = InventorySlotDisplay(session.visibleModuleViews)
+        for ((index, col, row) in listOf(Triple(0, 2, 0), Triple(1, 0, 0), Triple(2, 1, 0), Triple(3, 0, 1), Triple(4, 1, 1))) {
+            val expected = UiRect(bounds.left + col * 18 + 1, bounds.top + row * 18 + 1, 16.0, 16.0)
+            assertEquals(expected, display.rect(index), "menu slot $index")
+            assertTrue(display.hits(index, bounds.left + col * 18, bounds.top + row * 18))
+        }
+        session.setMode(LayoutMode.EDIT)
+        assertTrue(session.hideModule(crafting.instanceId))
+        assertTrue((0..4).all { InventorySlotDisplay(session.visibleModuleViews).rect(it) == null })
+        assertTrue(session.restoreModule(crafting.instanceId))
+        assertTrue(session.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
+        assertTrue(session.mouseReleased(bounds.left + 10, bounds.top + 1, 0))
+        val moved = InventorySlotDisplay(session.visibleModuleViews)
+        assertEquals(display.rect(0)!!.translated(9.0, 0.0), moved.rect(0))
+        assertEquals(display.rect(4)!!.translated(9.0, 0.0), moved.rect(4))
+        assertEquals(display.rect(9), moved.rect(9))
+    }
     private fun inventorySession() = LayoutSession(availableTypes = listOf(
         ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR,
     )).also { it.resize(801, 601) }
@@ -110,7 +132,7 @@ class InventorySlotDisplayTest {
         assertEquals(UiRect(275.5, 265.5, 16.0, 16.0), display.rect(5))
         assertEquals(UiRect(275.5, 319.5, 16.0, 16.0), display.rect(8))
         assertEquals(UiRect(284.5, 355.5, 16.0, 16.0), display.rect(45))
-        (0..4).forEach { assertNull(display.rect(it)) }
+        (0..4).forEach { assertTrue(display.rect(it) != null) }
         assertTrue(display.hits(45, 288.0, 355.0))
 
         session.setMode(LayoutMode.EDIT)

@@ -12,6 +12,30 @@ import org.junit.jupiter.api.io.TempDir
 class InventoryLayoutTest {
     @TempDir lateinit var directory: Path
 
+    @Test
+    fun `crafting is a fixed singleton with a nonoverlapping default and survives hide restore and move`() {
+        val session = LayoutSession().also { it.resize(800, 600) }
+        val crafting = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
+        assertTrue(crafting.type.singleton)
+        assertEquals(ModuleSize(54, 36), crafting.size)
+        assertEquals(crafting.size, crafting.type.minSize)
+        assertEquals(crafting.size, crafting.type.maxSize)
+        assertEquals(UiRect(400.0, 219.0, 54.0, 36.0), crafting.displayBounds)
+        assertTrue(session.visibleModuleViews.filter { it != crafting }.none { it.displayBounds!!.intersects(crafting.displayBounds!!) })
+        session.resize(320, 240)
+        assertEquals(UiRect(160.0, 39.0, 54.0, 36.0), session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }.displayBounds)
+        assertEquals(7, session.visibleModuleViews.size, "all defaults fit a 320 by 240 GUI viewport")
+        session.resize(800, 600)
+        session.setMode(LayoutMode.EDIT)
+        assertNull(session.addModule(ModuleType.INVENTORY_CRAFTING))
+        assertTrue(session.hideModule(crafting.instanceId))
+        assertFalse(session.canAdd(ModuleType.INVENTORY_CRAFTING))
+        assertTrue(session.restoreModule(crafting.instanceId))
+        assertTrue(session.mouseClicked(crafting.displayBounds!!.left + 1, crafting.displayBounds.top + 1, 0))
+        assertTrue(session.mouseReleased(crafting.displayBounds.left + 10, crafting.displayBounds.top + 1, 0))
+        assertEquals(crafting.displayBounds.translated(9.0, 0.0), session.moduleViews.single { it.instanceId == crafting.instanceId }.displayBounds)
+    }
+
     private val inventoryTypes = listOf(ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR)
 
     @Test
@@ -144,7 +168,7 @@ class InventoryLayoutTest {
             assertEquals(bounds, view.displayBounds)
             assertTrue(view.isVisible)
         }
-        assertEquals(6, session.visibleModuleViews.size)
+        assertEquals(7, session.visibleModuleViews.size)
         assertEquals(expected.keys, session.moduleTypes.filter { it in expected }.toSet())
     }
 

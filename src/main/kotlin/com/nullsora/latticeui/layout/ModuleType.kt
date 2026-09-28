@@ -108,6 +108,16 @@ enum class ModuleType(
         stepGridSize = ModuleGridSize(1, 1),
         defaultGridSize = ModuleGridSize(6, 8),
     ),
+    INVENTORY_CRAFTING(
+        stableId = "inventory_crafting",
+        titleTranslationKey = "screen.latticeui.module.inventory_crafting",
+        addTranslationKey = "screen.latticeui.manage.add_inventory_crafting",
+        singleton = true,
+        minGridSize = ModuleGridSize(6, 4),
+        maxGridSize = ModuleGridSize(6, 4),
+        stepGridSize = ModuleGridSize(1, 1),
+        defaultGridSize = ModuleGridSize(6, 4),
+    ),
 
     ;
 
