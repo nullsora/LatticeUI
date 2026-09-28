@@ -253,13 +253,13 @@ class InventoryLayoutTest {
         val session = inventorySession()
         val (main, hotbar) = session.moduleViews
         assertEquals(inventoryTypes, session.moduleViews.map { it.type })
-        assertEquals(GridOffset(0, 0), main.gridOffset)
-        assertEquals(GridOffset(0, 6), hotbar.gridOffset)
+        assertEquals(GridOffset(-9, -3), main.gridOffset)
+        assertEquals(GridOffset(-9, 5), hotbar.gridOffset)
         assertEquals(LayoutAnchor.CENTER, main.anchor)
         assertEquals(LayoutAnchor.CENTER, hotbar.anchor)
         assertEquals(UiRect(319.0, 273.0, 162.0, 54.0), main.displayBounds)
         assertEquals(UiRect(319.0, 345.0, 162.0, 18.0), hotbar.displayBounds)
-        assertEquals(6 * GRID_SIZE, hotbar.displayBounds!!.top - (600 - 18) / 2.0)
+        assertEquals(5 * GRID_SIZE, hotbar.displayBounds!!.top - 600 / 2.0)
         assertEquals(2, session.visibleModuleViews.size)
         for (view in session.moduleViews) {
             assertFalse(session.mouseClicked(view.displayBounds!!.left + 1, view.displayBounds.top + 1, 0))
@@ -296,7 +296,7 @@ class InventoryLayoutTest {
         assertTrue(session.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
         assertTrue(session.mouseReleased(bounds.left + 10, bounds.top + 1, 0))
         val moved = session.moduleViews.first()
-        assertEquals(GridOffset(1, 0), moved.gridOffset)
+        assertEquals(GridOffset(-8, -3), moved.gridOffset)
         assertEquals(bounds.translated(GRID_SIZE, 0.0), moved.displayBounds)
         assertEquals(hotbarBounds, session.moduleViews.last().displayBounds)
         session.setMode(LayoutMode.USE)
@@ -324,7 +324,7 @@ class InventoryLayoutTest {
         assertEquals(listOf(ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR), reopened.moduleViews.map { it.type })
         reopened.setMode(LayoutMode.EDIT)
         assertTrue(reopened.resetToDefaultLayout())
-        assertEquals(listOf(GridOffset(0, 0), GridOffset(0, 6)), reopened.moduleViews.map { it.gridOffset })
+        assertEquals(listOf(GridOffset(-9, -3), GridOffset(-9, 5)), reopened.moduleViews.map { it.gridOffset })
         assertEquals(2, reopened.visibleModuleViews.size)
         assertNotEquals(main.instanceId, reopened.moduleViews.first().instanceId)
     }
@@ -348,7 +348,7 @@ class InventoryLayoutTest {
         val session = LayoutSession().also { it.resize(800, 600) }
         val controls = session.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }
         assertEquals(LayoutAnchor.TOP_LEFT, controls.anchor)
-        assertEquals(UiRect(9.0, 9.0, 32.0, 60.0), controls.displayBounds)
+        assertEquals(UiRect(9.0, 9.0, 36.0, 63.0), controls.displayBounds)
         assertFalse(ModuleType.INVENTORY_CONTROLS in session.moduleTypes)
 
         session.setMode(LayoutMode.EDIT)
@@ -360,12 +360,23 @@ class InventoryLayoutTest {
         assertTrue(session.moduleViews.single().isVisible)
 
         session.loadSaved(listOf(SavedModule(ModuleType.INVENTORY_CONTROLS.stableId,
-            "inventory_controls-9", GridOffset(1, 1), LayoutAnchor.TOP_LEFT, ModuleSize(32, 60), true)))
+            "inventory_controls-9", GridOffset(1, 1), LayoutAnchor.TOP_LEFT, ModuleSize(36, 63), true)))
         assertEquals("inventory_controls-9", session.moduleViews.single().instanceId)
         assertTrue(session.moduleViews.single().isVisible)
         assertFalse(session.savedModules().single().hidden)
         session.resetToDefaultLayout()
         assertEquals(1, session.moduleViews.count { it.type == ModuleType.INVENTORY_CONTROLS })
+    }
+
+    @Test
+    fun `old non-grid control footprint is not accepted as the new controls`() {
+        val session = LayoutSession().also { it.resize(800, 600) }
+        val old = SavedModule(ModuleType.INVENTORY_CONTROLS.stableId,
+            "inventory_controls-old", GridOffset(1, 1), LayoutAnchor.TOP_LEFT, ModuleSize(32, 60), false)
+        session.loadSaved(listOf(old))
+        assertEquals(ModuleSize(36, 63), session.moduleViews.single().size)
+        assertNotEquals(old.instanceId, session.moduleViews.single().instanceId)
+        assertTrue(old in session.savedModules()) // No migration or silent rewriting of the old record.
     }
 
     @Test

@@ -20,7 +20,7 @@ class ManagementPanelTest {
         panel.toggleOpen()
         fun rebuild() {
             buttons.clear()
-            panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 32.0, 60.0)) { it.also(buttons::add) }
+            panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
         }
         fun button(key: String) = buttons.single { it.message == Component.translatable(key) }
         rebuild()
@@ -70,7 +70,7 @@ class ManagementPanelTest {
         panel.toggleOpen()
         fun rebuild() {
             buttons.clear()
-            panel.rebuild(175, 145, controls = UiRect(9.0, 9.0, 32.0, 60.0)) { it.also(buttons::add) }
+            panel.rebuild(175, 145, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
         }
         rebuild()
         buttons.single { it.message == Component.translatable("screen.latticeui.manage.add.open") }.onPress()
@@ -96,7 +96,7 @@ class ManagementPanelTest {
         panel.toggleOpen()
         fun rebuild() {
             buttons.clear()
-            panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 32.0, 60.0)) { it.also(buttons::add) }
+            panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
         }
         fun variant(key: String) = buttons.single { it.message == Component.translatable(key) }
         // Equipment is on the second management page with the default six modules.
@@ -135,7 +135,7 @@ class ManagementPanelTest {
         panel.toggleOpen()
         fun rebuild() {
             buttons.clear()
-            panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 32.0, 60.0)) { it.also(buttons::add) }
+            panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
         }
         rebuild()
         buttons.single { it.message == Component.translatable("screen.latticeui.manage.next") }.onPress()

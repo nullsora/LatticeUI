@@ -653,20 +653,22 @@ class LayoutSession(
 
     private fun installInventoryDefaults() {
         ensureControlPresent()
+        // Center anchors connect to each module's top-left corner; these grid displacements
+        // preserve the existing visible arrangement at both even and odd viewport sizes.
         if (ModuleType.INVENTORY_MAIN in availableTypes) {
-            moduleInstances += createInstance(ModuleType.INVENTORY_MAIN, GridOffset(0, 0))
+            moduleInstances += createInstance(ModuleType.INVENTORY_MAIN, GridOffset(-9, -3))
         }
         if (ModuleType.INVENTORY_HOTBAR in availableTypes) {
-            moduleInstances += createInstance(ModuleType.INVENTORY_HOTBAR, GridOffset(0, 6))
+            moduleInstances += createInstance(ModuleType.INVENTORY_HOTBAR, GridOffset(-9, 5))
         }
         if (ModuleType.INVENTORY_EQUIPMENT in availableTypes) {
-            moduleInstances += createInstance(ModuleType.INVENTORY_EQUIPMENT, GridOffset(-13, 0))
+            moduleInstances += createInstance(ModuleType.INVENTORY_EQUIPMENT, GridOffset(-14, -4))
         }
         if (ModuleType.INVENTORY_OFFHAND in availableTypes) {
-            moduleInstances += createInstance(ModuleType.INVENTORY_OFFHAND, GridOffset(-12, 7))
+            moduleInstances += createInstance(ModuleType.INVENTORY_OFFHAND, GridOffset(-13, 6))
         }
         if (ModuleType.PLAYER_PREVIEW in availableTypes) {
-            moduleInstances += createInstance(ModuleType.PLAYER_PREVIEW, GridOffset(15, 0))
+            moduleInstances += createInstance(ModuleType.PLAYER_PREVIEW, GridOffset(11, -4))
         }
     }
 

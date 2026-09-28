@@ -45,7 +45,7 @@ class ManagementPanelWarningTest {
         val buttons = mutableListOf<Button>()
         val panel = ManagementPanel(session, {}, {})
         panel.toggleOpen()
-        val controls = UiRect(385.0, 90.0, 32.0, 60.0)
+        val controls = UiRect(385.0, 90.0, 36.0, 63.0)
         panel.rebuild(800, 600, controls = controls) { it.also(buttons::add) }
         assertTrue(panel.blocksPointer(370.0, 120.0))
         assertFalse(panel.blocksPointer(395.0, 120.0))
@@ -53,7 +53,7 @@ class ManagementPanelWarningTest {
         assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.close") })
         buttons.clear()
         session.setMode(LayoutMode.EDIT)
-        panel.rebuild(800, 600, controls = UiRect(8.0, 8.0, 32.0, 60.0)) { it.also(buttons::add) }
+        panel.rebuild(800, 600, controls = UiRect(8.0, 8.0, 36.0, 63.0)) { it.also(buttons::add) }
         assertFalse(panel.blocksPointer(16.0, 20.0))
         assertTrue(panel.blocksPointer(60.0, 20.0))
         assertEquals(1, buttons.count { it.message == Component.translatable("screen.latticeui.reset") && it.active })
@@ -71,7 +71,7 @@ class ManagementPanelWarningTest {
         panel.toggleOpen()
         fun rebuild() {
             buttons.clear()
-            panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 32.0, 60.0)) { it.also(buttons::add) }
+            panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
         }
         fun reset(key: String) = buttons.single { it.message == Component.translatable(key) }
         rebuild()

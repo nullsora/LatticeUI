@@ -1,13 +1,25 @@
 package com.nullsora.latticeui.layout
 
+/** Registration-time footprint in layout-grid units; persisted and rendered sizes remain GUI pixels. */
+data class ModuleGridSize(val widthUnits: Int, val heightUnits: Int) {
+    init {
+        require(widthUnits > 0 && heightUnits > 0)
+    }
+
+    fun toPixels(): ModuleSize = ModuleSize(Math.multiplyExact(widthUnits, GRID_SIZE.toInt()),
+        Math.multiplyExact(heightUnits, GRID_SIZE.toInt()))
+}
+
 /** A named module arrangement, independent of its footprint (two variants may share a size). */
 data class ModuleVariant(
     val stableId: String,
     val titleTranslationKey: String,
-    val size: ModuleSize,
+    val gridSize: ModuleGridSize,
     /** Ordered local cells for the native slots owned by this module; unrelated variants may omit them. */
     val slotCells: List<ModuleSlotCell> = emptyList(),
-)
+) {
+    val size: ModuleSize = gridSize.toPixels()
+}
 
 data class ModuleSlotCell(val column: Int, val row: Int)
 
@@ -23,10 +35,10 @@ enum class ModuleType(
     val titleTranslationKey: String,
     val addTranslationKey: String,
     val singleton: Boolean,
-    val minSize: ModuleSize,
-    val maxSize: ModuleSize,
-    val sizeStep: ModuleSize,
-    val defaultSize: ModuleSize,
+    val minGridSize: ModuleGridSize,
+    val maxGridSize: ModuleGridSize,
+    val stepGridSize: ModuleGridSize,
+    val defaultGridSize: ModuleGridSize,
     val variants: List<ModuleVariant> = emptyList(),
     /** Explicit layout contexts; this release has only backpack module definitions. */
     val allowedKinds: Set<LayoutKind> = setOf(LayoutKind.BACKPACK),
@@ -36,44 +48,44 @@ enum class ModuleType(
         titleTranslationKey = "screen.latticeui.module.inventory_main",
         addTranslationKey = "screen.latticeui.manage.add_inventory_main",
         singleton = true,
-        minSize = ModuleSize(162, 54),
-        maxSize = ModuleSize(162, 54),
-        sizeStep = ModuleSize(9, 9),
-        defaultSize = ModuleSize(162, 54),
+        minGridSize = ModuleGridSize(18, 6),
+        maxGridSize = ModuleGridSize(18, 6),
+        stepGridSize = ModuleGridSize(1, 1),
+        defaultGridSize = ModuleGridSize(18, 6),
     ),
     INVENTORY_HOTBAR(
         stableId = "inventory_hotbar",
         titleTranslationKey = "screen.latticeui.module.inventory_hotbar",
         addTranslationKey = "screen.latticeui.manage.add_inventory_hotbar",
         singleton = true,
-        minSize = ModuleSize(162, 18),
-        maxSize = ModuleSize(162, 18),
-        sizeStep = ModuleSize(9, 9),
-        defaultSize = ModuleSize(162, 18),
+        minGridSize = ModuleGridSize(18, 2),
+        maxGridSize = ModuleGridSize(18, 2),
+        stepGridSize = ModuleGridSize(1, 1),
+        defaultGridSize = ModuleGridSize(18, 2),
     ),
     INVENTORY_CONTROLS(
         stableId = "inventory_controls",
         titleTranslationKey = "screen.latticeui.module.inventory_controls",
         addTranslationKey = "screen.latticeui.module.inventory_controls",
         singleton = true,
-        minSize = ModuleSize(32, 60),
-        maxSize = ModuleSize(32, 60),
-        sizeStep = ModuleSize(9, 9),
-        defaultSize = ModuleSize(32, 60),
+        minGridSize = ModuleGridSize(4, 7),
+        maxGridSize = ModuleGridSize(4, 7),
+        stepGridSize = ModuleGridSize(1, 1),
+        defaultGridSize = ModuleGridSize(4, 7),
     ),
     INVENTORY_EQUIPMENT(
         stableId = "inventory_equipment",
         titleTranslationKey = "screen.latticeui.module.inventory_equipment",
         addTranslationKey = "screen.latticeui.manage.add_inventory_equipment",
         singleton = true,
-        minSize = ModuleSize(18, 18),
-        maxSize = ModuleSize(72, 72),
-        sizeStep = ModuleSize(9, 9),
-        defaultSize = ModuleSize(18, 72),
+        minGridSize = ModuleGridSize(2, 2),
+        maxGridSize = ModuleGridSize(8, 8),
+        stepGridSize = ModuleGridSize(1, 1),
+        defaultGridSize = ModuleGridSize(2, 8),
         variants = listOf(
-            ModuleVariant("vertical", "screen.latticeui.manage.equipment_variant.vertical", ModuleSize(18, 72), equipmentCells(1)),
-            ModuleVariant("horizontal", "screen.latticeui.manage.equipment_variant.horizontal", ModuleSize(72, 18), equipmentCells(4)),
-            ModuleVariant("square", "screen.latticeui.manage.equipment_variant.square", ModuleSize(36, 36), equipmentCells(2)),
+            ModuleVariant("vertical", "screen.latticeui.manage.equipment_variant.vertical", ModuleGridSize(2, 8), equipmentCells(1)),
+            ModuleVariant("horizontal", "screen.latticeui.manage.equipment_variant.horizontal", ModuleGridSize(8, 2), equipmentCells(4)),
+            ModuleVariant("square", "screen.latticeui.manage.equipment_variant.square", ModuleGridSize(4, 4), equipmentCells(2)),
         ),
     ),
     INVENTORY_OFFHAND(
@@ -81,23 +93,28 @@ enum class ModuleType(
         titleTranslationKey = "screen.latticeui.module.inventory_offhand",
         addTranslationKey = "screen.latticeui.manage.add_inventory_offhand",
         singleton = true,
-        minSize = ModuleSize(18, 18),
-        maxSize = ModuleSize(18, 18),
-        sizeStep = ModuleSize(9, 9),
-        defaultSize = ModuleSize(18, 18),
+        minGridSize = ModuleGridSize(2, 2),
+        maxGridSize = ModuleGridSize(2, 2),
+        stepGridSize = ModuleGridSize(1, 1),
+        defaultGridSize = ModuleGridSize(2, 2),
     ),
     PLAYER_PREVIEW(
         stableId = "player_preview",
         titleTranslationKey = "screen.latticeui.module.player_preview",
         addTranslationKey = "screen.latticeui.manage.add_player_preview",
         singleton = true,
-        minSize = ModuleSize(72, 72),
-        maxSize = ModuleSize(72, 72),
-        sizeStep = ModuleSize(9, 9),
-        defaultSize = ModuleSize(72, 72),
+        minGridSize = ModuleGridSize(8, 8),
+        maxGridSize = ModuleGridSize(8, 8),
+        stepGridSize = ModuleGridSize(1, 1),
+        defaultGridSize = ModuleGridSize(8, 8),
     ),
 
     ;
+
+    val minSize: ModuleSize = minGridSize.toPixels()
+    val maxSize: ModuleSize = maxGridSize.toPixels()
+    val sizeStep: ModuleSize = stepGridSize.toPixels()
+    val defaultSize: ModuleSize = defaultGridSize.toPixels()
 
     val defaultVariantId: String?
         get() = variants.firstOrNull()?.stableId

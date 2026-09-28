@@ -13,11 +13,98 @@ class LayoutSessionTest {
     ).also { it.resize(width, height) }
 
     @Test
+    fun `nine anchors attach module corners without losing half pixels on odd viewports`() {
+        val left = mapOf(0.0 to 0.0, 0.5 to 400.5, 1.0 to 639.0)
+        val top = mapOf(0.0 to 0.0, 0.5 to 300.5, 1.0 to 547.0)
+        for (anchor in LayoutAnchor.entries) {
+            val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_MAIN)).also { it.resize(801, 601) }
+            layout.loadSaved(listOf(SavedModule(ModuleType.INVENTORY_MAIN.stableId, "main-1",
+                GridOffset(0, 0), anchor, ModuleType.INVENTORY_MAIN.defaultSize, false)))
+            assertEquals(UiRect(left.getValue(anchor.horizontalFactor), top.getValue(anchor.verticalFactor), 162.0, 54.0),
+                layout.visibleModuleViews.single().displayBounds, "$anchor attached edge")
+        }
+    }
+
+    @Test
+    fun `default grid offsets preserve the visible backpack arrangement with corner anchors`() {
+        val layout = LayoutSession().also { it.resize(800, 600) }
+        val expected = mapOf(
+            ModuleType.INVENTORY_MAIN to (GridOffset(-9, -3) to UiRect(319.0, 273.0, 162.0, 54.0)),
+            ModuleType.INVENTORY_HOTBAR to (GridOffset(-9, 5) to UiRect(319.0, 345.0, 162.0, 18.0)),
+            ModuleType.INVENTORY_EQUIPMENT to (GridOffset(-14, -4) to UiRect(274.0, 264.0, 18.0, 72.0)),
+            ModuleType.INVENTORY_OFFHAND to (GridOffset(-13, 6) to UiRect(283.0, 354.0, 18.0, 18.0)),
+            ModuleType.PLAYER_PREVIEW to (GridOffset(11, -4) to UiRect(499.0, 264.0, 72.0, 72.0)),
+        )
+        expected.forEach { (type, position) ->
+            val module = layout.visibleModuleViews.single { it.type == type }
+            assertEquals(position.first, module.gridOffset, "$type offset")
+            assertEquals(position.second, module.displayBounds, "$type visible bounds")
+        }
+        assertEquals(UiRect(9.0, 9.0, 36.0, 63.0),
+            layout.visibleModuleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }.displayBounds)
+    }
+
+    @Test
+    fun `registered footprints use grid units and expose pixel sizes at runtime`() {
+        val sizes = mapOf(
+            ModuleType.INVENTORY_MAIN to ModuleGridSize(18, 6),
+            ModuleType.INVENTORY_HOTBAR to ModuleGridSize(18, 2),
+            ModuleType.INVENTORY_EQUIPMENT to ModuleGridSize(2, 8),
+            ModuleType.INVENTORY_OFFHAND to ModuleGridSize(2, 2),
+            ModuleType.PLAYER_PREVIEW to ModuleGridSize(8, 8),
+            ModuleType.INVENTORY_CONTROLS to ModuleGridSize(4, 7),
+        )
+        sizes.forEach { (type, gridSize) ->
+            assertEquals(gridSize, type.defaultGridSize)
+            assertEquals(gridSize.toPixels(), type.defaultSize)
+            assertEquals(ModuleGridSize(1, 1), type.stepGridSize)
+        }
+        assertEquals(ModuleGridSize(2, 2), ModuleType.INVENTORY_EQUIPMENT.minGridSize)
+        assertEquals(ModuleGridSize(8, 8), ModuleType.INVENTORY_EQUIPMENT.maxGridSize)
+        assertEquals(listOf(ModuleGridSize(2, 8), ModuleGridSize(8, 2), ModuleGridSize(4, 4)),
+            ModuleType.INVENTORY_EQUIPMENT.variants.map { it.gridSize })
+        assertEquals(ModuleSize(27, 27), ModuleGridSize(3, 3).toPixels())
+    }
+
+    @Test
+    fun `even and odd footprints share the center grid origin and anchor switching stays near the old bounds`() {
+        val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CONTROLS, ModuleType.INVENTORY_MAIN))
+            .also { it.resize(801, 601) }
+        layout.loadSaved(listOf(
+            SavedModule(ModuleType.INVENTORY_CONTROLS.stableId, "controls-1", GridOffset(12, 0),
+                LayoutAnchor.CENTER, ModuleType.INVENTORY_CONTROLS.defaultSize, false),
+            SavedModule(ModuleType.INVENTORY_MAIN.stableId, "main-2", GridOffset(-9, -3),
+                LayoutAnchor.CENTER, ModuleType.INVENTORY_MAIN.defaultSize, false),
+        ))
+        val control = layout.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }
+        val main = layout.moduleViews.single { it.type == ModuleType.INVENTORY_MAIN }
+        assertEquals(UiRect(508.5, 300.5, 36.0, 63.0), control.displayBounds)
+        assertEquals(UiRect(319.5, 273.5, 162.0, 54.0), main.displayBounds)
+        assertEquals(EditGridGuide(400.5, 300.5, 400.5, 300.5), layout.editGridGuide(control.instanceId))
+        assertEquals(layout.editGridGuide(control.instanceId), layout.editGridGuide(main.instanceId))
+        layout.setMode(LayoutMode.EDIT)
+        for (anchor in LayoutAnchor.entries) {
+            if (anchor == LayoutAnchor.CENTER) continue
+            val before = layout.moduleViews.single { it.instanceId == main.instanceId }.displayBounds!!
+            assertTrue(layout.setAnchor(main.instanceId, anchor), "$anchor conversion")
+            val after = layout.moduleViews.single { it.instanceId == main.instanceId }.displayBounds!!
+            assertTrue(kotlin.math.abs(after.left - before.left) <= GRID_SIZE / 2, "$anchor x snap")
+            assertTrue(kotlin.math.abs(after.top - before.top) <= GRID_SIZE / 2, "$anchor y snap")
+        }
+        val beforeResize = layout.moduleViews.single { it.instanceId == main.instanceId }.displayBounds!!
+        layout.resize(803, 603)
+        assertEquals(beforeResize.translated(2.0, 2.0),
+            layout.moduleViews.single { it.instanceId == main.instanceId }.displayBounds)
+        assertEquals(UiRect(509.5, 301.5, 36.0, 63.0),
+            layout.moduleViews.single { it.instanceId == control.instanceId }.displayBounds)
+    }
+
+    @Test
     fun `edit grid lines retain fractional origins across viewport changes`() {
         val layout = session(801, 601)
         val main = layout.moduleViews.first()
         assertEquals(UiRect(319.5, 273.5, 162.0, 54.0), main.displayBounds)
-        assertEquals(EditGridGuide(319.5, 273.5, 400.5, 300.5), layout.editGridGuide())
+        assertEquals(EditGridGuide(400.5, 300.5, 400.5, 300.5), layout.editGridGuide())
         val before = main.gridOffset
         layout.resize(803, 603)
         assertEquals(UiRect(320.5, 274.5, 162.0, 54.0), layout.moduleViews.first().displayBounds)
@@ -33,10 +120,10 @@ class LayoutSessionTest {
         layout.setMode(LayoutMode.EDIT)
         assertTrue(layout.mouseClicked(bounds.left + 2, bounds.top + 2, 0))
         assertTrue(layout.mouseDragged(bounds.left + 12, bounds.top + 2, 0))
-        assertEquals(GridOffset(1, 0), layout.moduleViews.first().dragPreviewOffset)
+        assertEquals(GridOffset(-8, -3), layout.moduleViews.first().dragPreviewOffset)
         assertEquals(bounds.translated(GRID_SIZE, 0.0), layout.moduleViews.first().displayBounds)
         assertTrue(layout.mouseReleased(bounds.left + 12, bounds.top + 2, 0))
-        assertEquals(GridOffset(1, 0), layout.moduleViews.first().gridOffset)
+        assertEquals(GridOffset(-8, -3), layout.moduleViews.first().gridOffset)
         assertEquals(originalHotbar.displayBounds, layout.moduleViews.last().displayBounds)
         layout.setMode(LayoutMode.USE)
         assertFalse(layout.mouseClicked(bounds.left + 10, bounds.top + 2, 0))

@@ -8,12 +8,12 @@ import org.junit.jupiter.api.Test
 class InventoryEditWarningTest {
     @Test
     fun `edit warning avoids controls at top or bottom of narrow viewport`() {
-        val topControls = UiRect(9.0, 9.0, 32.0, 60.0)
+        val topControls = UiRect(9.0, 9.0, 36.0, 63.0)
         val defaultWarning = inventoryEditWarningBounds(320, 240, 0, topControls)
         assertEquals(202.0, defaultWarning.top)
         assertFalse(defaultWarning.intersects(topControls))
 
-        val bottomControls = UiRect(9.0, 171.0, 32.0, 60.0)
+        val bottomControls = UiRect(9.0, 168.0, 36.0, 63.0)
         val raisedWarning = inventoryEditWarningBounds(320, 240, 0, bottomControls)
         assertEquals(2.0, raisedWarning.top)
         assertFalse(raisedWarning.intersects(bottomControls))

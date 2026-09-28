@@ -141,11 +141,13 @@ internal object LayoutGeometry {
         }
     }
 
+    // Left/center screen anchors attach the module's left/top edge; right/bottom attach its far edge.
+    // Thus odd and even grid spans share the same origin phase at any one screen anchor.
     private fun anchorOriginX(viewportWidth: Int, size: ModuleSize, anchor: LayoutAnchor): Double =
-        viewportWidth * anchor.horizontalFactor - size.width * anchor.horizontalFactor
+        viewportWidth * anchor.horizontalFactor - (if (anchor.horizontalFactor == 1.0) size.width.toDouble() else 0.0)
 
     private fun anchorOriginY(viewportHeight: Int, size: ModuleSize, anchor: LayoutAnchor): Double =
-        viewportHeight * anchor.verticalFactor - size.height * anchor.verticalFactor
+        viewportHeight * anchor.verticalFactor - (if (anchor.verticalFactor == 1.0) size.height.toDouble() else 0.0)
 
     private fun candidatesAtRadius(radius: Int): List<GridOffset> {
         if (radius == 0) {
