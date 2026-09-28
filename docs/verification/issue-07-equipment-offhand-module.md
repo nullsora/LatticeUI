@@ -1,6 +1,6 @@
 # Issue 07：装备、副手和人物展示——验收记录
 
-任务：[07 装备与副手模块](../../.scratch/latticeui-core/issues/07-equipment-offhand-module.md)；依据：[本体规格](../../.scratch/latticeui-core/spec.md)、[槽位显示映射 ADR](../adr/0002-separate-slot-display-mapping.md)、[隐藏模块 ADR](../adr/0003-hidden-modules-preserve-inventory-semantics.md)。Issue 06 仍缺玩家提供的原版性能对照，不更改其状态或完成标记。
+任务：[07 装备与副手模块](../../.scratch/latticeui-core/issues/07-equipment-offhand-module.md)；依据：[本体规格](../../.scratch/latticeui-core/spec.md)、[槽位显示映射 ADR](../adr/0002-separate-slot-display-mapping.md)、[隐藏模块 ADR](../adr/0003-hidden-modules-preserve-inventory-semantics.md)。Issue 06 原定原版同条件性能对照未测；玩家后续明确免除并要求 06／07／08 结案，决定见本文末尾。
 
 ## 实现边界
 
@@ -71,4 +71,8 @@
 
 玩家将 `PLAYER_PREVIEW` 的固定注册尺寸从 `8×8` 改为 `6×8` 格，即 `54×72` GUI 逻辑像素，并反馈其余验收没有问题。宽度收缩不改变现有中心锚点的左上角偏移和 9px 相位；人物渲染仍复用原版入口，客户端呈现结果以玩家反馈为准。同步了布局／格数注册测试，Windows 定向测试先因旧尺寸断言失败 6 项，修正断言后定向与全量构建通过：JUnit **95 项、失败 0、错误 0、符号链接权限跳过 2**。服务端菜单代码未变，12 项 GameTest 沿用上轮通过结果，本次未重复运行。Issue 06 仍缺原版同条件性能对照及正式 `Completion: completed`，故 Issue 07 在 tracker 上继续 `ready-for-human`，此处只记录客户端反馈和编码收工，不代替依赖解除。
 
-玩家客户端验收未完成，且 issue 06 在 tracker 上仍有未解除依赖；不标记 `Completion: completed`。
+截至上一记录时未收到逐项客户端验收，且 Issue 06 的 tracker 依赖尚未解除；此处记录的是当时状态，最新结案决定见下文。
+
+### 2026-09-28：玩家确认并解除依赖，Issue 07 结案
+
+玩家先前反馈人物展示宽度调整后其余验收没有问题，本次明确要求 06／07／08 均标记完成。Issue 06 已按玩家决定在保留“原版对照未测”事实的前提下免除该项并结案，Issue 07 的 tracker 依赖随之解除。根据上述已记录的槽位测试、独立复审及客户端总体反馈，本任务标记 `Completion: completed`；玩家没有提供 E1–E7 逐项结果，不以概括反馈补写。后续建议及现有跳过测试保持原记录，`Status: ready-for-human` 仅保留最后的 triage 分类。

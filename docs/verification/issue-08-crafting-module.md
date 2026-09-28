@@ -1,6 +1,6 @@
 # Issue 08：2×2 合成模块——验证记录
 
-任务：[08 合成模块](../../.scratch/latticeui-core/issues/08-crafting-module.md)；依据：[本体规格](../../.scratch/latticeui-core/spec.md)、[槽位显示映射 ADR](../adr/0002-separate-slot-display-mapping.md)、[隐藏模块 ADR](../adr/0003-hidden-modules-preserve-inventory-semantics.md)。Issue 06 尚缺同条件原版性能对照且未结案，因此不提前解除本任务依赖。
+任务：[08 合成模块](../../.scratch/latticeui-core/issues/08-crafting-module.md)；依据：[本体规格](../../.scratch/latticeui-core/spec.md)、[槽位显示映射 ADR](../adr/0002-separate-slot-display-mapping.md)、[隐藏模块 ADR](../adr/0003-hidden-modules-preserve-inventory-semantics.md)。Issue 06 原定同条件原版性能对照未测；玩家后续明确免除并结案，本任务依赖的解除见本文末尾。
 
 ## 实现范围
 
@@ -15,9 +15,9 @@
 - Windows `winpwsh -NoProfile -Command './gradlew.bat build --offline --no-daemon --console=plain'` 成功；JUnit XML：**97 项，失败 0，错误 0，跳过 2**。两项跳过为既有 Windows 符号链接权限用例，不能算作通过。布局／显示映射测试覆盖默认占位、单例、移动、隐藏／恢复、槽位索引及半像素坐标；管理分页和布局导入导出的模块数量回归亦通过。这些单测不运行真实客户端渲染或 Mixin。
 - Windows `winpwsh -NoProfile -Command './gradlew.bat runGameTestServer --offline --no-daemon --console=plain'`：**20/20** 真实菜单 GameTest 通过，其中 8 项新增合成测试。覆盖配方产物更新、普通和 Shift 合成、NeoForge 合成回调、蜂蜜瓶配方的玻璃瓶剩余物、输出放入／拖放限制、双击收集扫描、背包满时的 Shift 行为，以及关闭背包后材料和鼠标持有物恰好归还一次。测试针对原生服务端菜单行为；显示隐藏不发送服务端可见性状态，**不能由 GameTest 证明客户端实际命中或视觉表现**。
 
-## 玩家客户端验收（待执行）
+## 玩家客户端验收清单（反馈见末尾）
 
-请在 Minecraft 1.21.1 生存背包实际操作；先用可丢弃的测试物品并记录操作前后数量，客户端由玩家自行执行，不自动控制或截图。
+供玩家在 Minecraft 1.21.1 生存背包复验；建议使用可丢弃的测试物品并记录操作前后数量。客户端由玩家自行操作，不由代理自动控制或截图。
 
 | 编号 | 操作 | 预期 |
 | --- | --- | --- |
@@ -30,7 +30,7 @@
 
 请在 C1、C4 额外检查**横向／纵向两种样式**：两个方向均可一眼区分输入、箭头和居中结果，箭头间隔没有可点击槽位；设置切换后位置、结果与高亮一致，保存／重新打开保留所选变体，冲突时不会盖住其他模块。
 
-尚未执行真实客户端验收；此记录不声称可替代玩家观察到的渲染、交互和关闭效果。
+候选交付时尚未取得真实客户端反馈；自动化结果不能替代玩家观察到的渲染、交互和关闭效果。后续反馈另见末尾记录。
 
 ## 独立复审发现及裁定
 
@@ -60,3 +60,11 @@ Windows 定向显示映射测试及 `compileTestKotlin` 通过；完整 `build -
 | H02／Standards | FOLLOW_UP（人工验收） | 审查指出单测没有直接断言箭头像素画法。现有行为测试只在已约定的布局／槽位显示映射边界检查尺寸、居中产物及无槽箭头间隔；真实客户端绘制不以内部矩形测试替代，两个方向的视觉效果由玩家按 C1、C4 检查，与 H01 一并确认。 |
 
 Spec 轴未发现可证实的缺失或超范围行为。上述非阻塞建议不等于客户端已通过；本轮仍不写 `Completion: completed`。
+
+### 2026-09-28：玩家客户端总体验收反馈
+
+玩家在本轮讨论后反馈“验收没有问题，先收工吧”，记录新版合成模块的客户端总体反馈通过，包括此前要求的可辨识外观与纵向变体；没有提供 C1–C6 的逐项环境、结果或原版性能测量，不据此补写未测证据。H01／H02 的人工反馈已取得，F02／F03 保留为非阻塞后续建议。Issue 06 的同条件原版性能对照及 `Completion: completed` 仍缺，本任务 tracker 依赖未解除，暂不写完成字段。
+
+### 2026-09-28：玩家要求结案，依赖解除
+
+玩家提供本体背包侧性能样本并明确免除 Issue 06 原定的同条件原版对照，以“主观完全无影响”为接受依据；样本的用途和限制见[Issue 06 验证记录](issue-06-inventory-hotbar-slot-mapping.md)。Issue 06 已结案，本任务 tracker 依赖解除。结合原生合成菜单 GameTest 20/20、JUnit 103 项（失败／错误 0，既有跳过 2）、独立复审以及玩家对新版合成模块的客户端总体肯定反馈，按其要求标记 `Completion: completed`。C1–C6 的逐项记录仍未提供，F02／F03 作为非阻塞后续事项保留；完成标记并不声称获得原版性能对照。
