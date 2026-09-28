@@ -25,9 +25,8 @@ internal class InventorySlotDisplay(modules: List<ModuleView>) {
                 }
                 ModuleType.INVENTORY_OFFHAND -> put(45, InventorySlotGeometry.slot(origin, InventorySlotGeometry.cell(0, 0)))
                 ModuleType.INVENTORY_CRAFTING -> {
-                    put(0, InventorySlotGeometry.slot(origin, 2, 0))
-                    for (index in 0 until 4) {
-                        put(index + 1, InventorySlotGeometry.slot(origin, index % 2, index / 2))
+                    InventorySlotGeometry.craftingCells(requireNotNull(module.variantId)).forEachIndexed { index, cell ->
+                        put(index, InventorySlotGeometry.slot(origin, cell))
                     }
                 }
                 else -> Unit

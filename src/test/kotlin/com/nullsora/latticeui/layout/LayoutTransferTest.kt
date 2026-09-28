@@ -29,6 +29,35 @@ class LayoutTransferTest {
         assertEquals(LayoutTransferResult.Failed(reason), result)
 
     @Test
+    fun `crafting variant export import validates geometry without changing inventory ownership`() {
+        val store = store()
+        val source = open(store, "craft-source", ModuleType.entries).also { it.setMode(LayoutMode.EDIT) }
+        val crafting = source.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
+        assertTrue(source.setVariant(crafting.instanceId, "vertical"))
+        val exported = (store.exportLayout(source) as LayoutTransferResult.Exported).path
+        val root = JsonParser.parseString(Files.readString(exported)).asJsonObject
+        val record = root.getAsJsonArray("modules").map { it.asJsonObject }
+            .single { it.get("type").asString == ModuleType.INVENTORY_CRAFTING.stableId }
+        assertEquals("vertical", record.get("variant").asString)
+        val target = open(store, "craft-target", ModuleType.entries).also { it.setMode(LayoutMode.EDIT) }
+        assertEquals(LayoutTransferResult.Imported(7, 0, emptyList<String>()),
+            store.importLayout(target, exported.fileName.toString()))
+        assertEquals("vertical", target.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }.variantId)
+        val before = target.moduleViews
+        for (mutate in listOf<(com.google.gson.JsonObject) -> Unit>(
+            { it.remove("variant") }, { it.addProperty("variant", "horizontal") },
+            { it.addProperty("width", 54) },
+        )) {
+            val bad = root.deepCopy()
+            mutate(bad.getAsJsonArray("modules").map { it.asJsonObject }
+                .single { it.get("type").asString == ModuleType.INVENTORY_CRAFTING.stableId })
+            Files.writeString(exported, bad.toString())
+            failure(store.importLayout(target, exported.fileName.toString()), LayoutTransferFailure.INVALID_DATA)
+            assertEquals(before, target.moduleViews)
+        }
+    }
+
+    @Test
     fun `unknown variant object and extension fields are ignored without poisoning installed modules`() {
         val store = store()
         val path = (store.exportLayout(open(store, "extension-source")) as LayoutTransferResult.Exported).path
@@ -83,7 +112,8 @@ class LayoutTransferTest {
             .single { it.get("type").asString == ModuleType.INVENTORY_EQUIPMENT.stableId }
         assertEquals("horizontal", record.get("variant").asString)
         assertTrue(root.getAsJsonArray("modules").map { it.asJsonObject }
-            .filter { it.get("type").asString != ModuleType.INVENTORY_EQUIPMENT.stableId }
+            .filter { it.get("type").asString !in setOf(ModuleType.INVENTORY_EQUIPMENT.stableId,
+                ModuleType.INVENTORY_CRAFTING.stableId) }
             .none { it.has("variant") })
         val target = open(store, "variant-target", ModuleType.entries)
         target.setMode(LayoutMode.EDIT)

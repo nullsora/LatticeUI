@@ -30,6 +30,8 @@
   "screen.latticeui.manage.equipment_variant.vertical": "1 × 4",
   "screen.latticeui.manage.equipment_variant.horizontal": "4 × 1",
   "screen.latticeui.manage.equipment_variant.square": "2 × 2",
+  "screen.latticeui.manage.crafting_variant.horizontal": "Inputs → Result",
+  "screen.latticeui.manage.crafting_variant.vertical": "Inputs ↓ Result",
   "screen.latticeui.manage.hide": "Hide",
   "screen.latticeui.manage.restore": "Restore",
   "screen.latticeui.manage.recover": "Recover",

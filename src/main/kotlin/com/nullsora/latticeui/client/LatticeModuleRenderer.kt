@@ -98,12 +98,9 @@ internal object LatticeModuleRenderer {
                 }
                 ModuleType.INVENTORY_OFFHAND -> renderSlotBackground(guiGraphics, InventorySlotGeometry.cell(0, 0))
                 ModuleType.INVENTORY_CRAFTING -> {
-                    for (row in 0 until 2) {
-                        for (column in 0 until 2) {
-                            renderSlotBackground(guiGraphics, InventorySlotGeometry.cell(column, row))
-                        }
-                    }
-                    renderSlotBackground(guiGraphics, InventorySlotGeometry.cell(2, 0))
+                    val variantId = requireNotNull(module.variantId)
+                    InventorySlotGeometry.craftingCells(variantId).forEach { renderSlotBackground(guiGraphics, it) }
+                    renderCraftingArrow(guiGraphics, InventorySlotGeometry.craftingArrow(variantId))
                 }
                 ModuleType.PLAYER_PREVIEW -> Unit // The live player renders in the host's background pass.
             }
@@ -123,6 +120,14 @@ internal object LatticeModuleRenderer {
         guiGraphics.fill(x, y, x + InventorySlotGeometry.CELL_SIZE, y + InventorySlotGeometry.CELL_SIZE, SLOT_EDGE)
         guiGraphics.fill(x + 1, y + 1, x + InventorySlotGeometry.CELL_SIZE - 1,
             y + InventorySlotGeometry.CELL_SIZE - 1, INVENTORY_SLOT_BACKGROUND)
+    }
+
+    private fun renderCraftingArrow(guiGraphics: GuiGraphics, arrow: CraftingArrow) {
+        val bounds = arrow.bounds
+        guiGraphics.fill(bounds.left.toInt(), bounds.top.toInt(), bounds.right.toInt(), bounds.bottom.toInt(), ARROW_BACKGROUND)
+        arrow.shape.forEach { stroke ->
+            guiGraphics.fill(stroke.left.toInt(), stroke.top.toInt(), stroke.right.toInt(), stroke.bottom.toInt(), ARROW_COLOR)
+        }
     }
 
     private fun moduleOutlineColor(module: ModuleView): Int = when {
@@ -172,6 +177,8 @@ internal object LatticeModuleRenderer {
     private val MODULE_BACKGROUND = 0xE61A2233.toInt()
     private val INVENTORY_SLOT_BACKGROUND = 0xFF303A4C.toInt()
     private val SLOT_EDGE = 0xFF8799B3.toInt()
+    private val ARROW_BACKGROUND = 0xFF202B3A.toInt()
+    private val ARROW_COLOR = 0xFFE9F2FF.toInt()
     private val CONTROL_ACTIVE = 0xFF539269.toInt()
     private val MODULE_OUTLINE = 0xFF8AA4C8.toInt()
     private val DRAG_VALID_OUTLINE = 0xFF75D88A.toInt()

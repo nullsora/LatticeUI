@@ -13,6 +13,63 @@ import org.junit.jupiter.api.Test
 
 class ManagementPanelTest {
     @Test
+    fun `crafting settings offer horizontal and vertical and switch without size controls`() {
+        val session = LayoutSession().also { it.resize(800, 600) }
+        val panel = ManagementPanel(session, {}, {})
+        val buttons = mutableListOf<Button>()
+        panel.toggleOpen()
+        fun rebuild() {
+            buttons.clear()
+            panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
+        }
+        rebuild()
+        // Crafting is on the third list page.
+        repeat(2) {
+            buttons.single { it.message == Component.translatable("screen.latticeui.manage.next") }.onPress()
+            rebuild()
+        }
+        buttons.single { it.message == Component.translatable("screen.latticeui.manage.settings") }.onPress()
+        rebuild()
+        val crafting = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
+        val variants = crafting.type.variants
+        assertEquals(listOf("horizontal", "vertical"), variants.map { it.stableId })
+        fun variant(index: Int) = buttons.single { it.message == Component.translatable(variants[index].titleTranslationKey) }
+        assertTrue(variants.none { buttons.single { button -> button.message == Component.translatable(it.titleTranslationKey) }.active })
+        assertFalse(buttons.any { it.message == Component.literal("+") || it.message == Component.literal("-") })
+        session.setMode(LayoutMode.EDIT)
+        rebuild()
+        assertFalse(variant(0).active)
+        assertTrue(variant(1).active)
+        variant(1).onPress()
+        rebuild()
+        assertEquals("vertical", session.moduleViews.single { it.instanceId == crafting.instanceId }.variantId)
+        assertFalse(variant(1).active)
+        assertTrue(variant(0).active)
+    }
+
+    @Test
+    fun `crafting variant button rejects a footprint that cannot fit without changing the selection`() {
+        val session = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CRAFTING))
+            .also { it.resize(72, 36); it.setMode(LayoutMode.EDIT) }
+        val panel = ManagementPanel(session, {}, {})
+        val buttons = mutableListOf<Button>()
+        panel.toggleOpen()
+        fun rebuild() {
+            buttons.clear()
+            panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
+        }
+        rebuild()
+        buttons.single { it.message == Component.translatable("screen.latticeui.manage.settings") }.onPress()
+        rebuild()
+        val before = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
+        val vertical = buttons.single { it.message == Component.translatable(before.type.variants[1].titleTranslationKey) }
+        assertTrue(vertical.active)
+        vertical.onPress()
+        rebuild()
+        assertEquals(before, session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING })
+        assertTrue(buttons.single { it.message == vertical.message }.active)
+    }
+    @Test
     fun `add page lists every optional type once and restores the management page`() {
         val session = LayoutSession().also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
         val panel = ManagementPanel(session, {}, {})

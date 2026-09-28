@@ -15,7 +15,7 @@ data class ModuleVariant(
     val stableId: String,
     val titleTranslationKey: String,
     val gridSize: ModuleGridSize,
-    /** Ordered local cells for the native slots owned by this module; unrelated variants may omit them. */
+    /** Ordered local slot positions; equipment uses 18px units, crafting uses 9px half-grid units. */
     val slotCells: List<ModuleSlotCell> = emptyList(),
 ) {
     val size: ModuleSize = gridSize.toPixels()
@@ -113,10 +113,18 @@ enum class ModuleType(
         titleTranslationKey = "screen.latticeui.module.inventory_crafting",
         addTranslationKey = "screen.latticeui.manage.add_inventory_crafting",
         singleton = true,
-        minGridSize = ModuleGridSize(6, 4),
-        maxGridSize = ModuleGridSize(6, 4),
+        minGridSize = ModuleGridSize(4, 4),
+        maxGridSize = ModuleGridSize(8, 8),
         stepGridSize = ModuleGridSize(1, 1),
-        defaultGridSize = ModuleGridSize(6, 4),
+        defaultGridSize = ModuleGridSize(8, 4),
+        variants = listOf(
+            ModuleVariant("horizontal", "screen.latticeui.manage.crafting_variant.horizontal", ModuleGridSize(8, 4),
+                listOf(ModuleSlotCell(6, 1), ModuleSlotCell(0, 0), ModuleSlotCell(2, 0),
+                    ModuleSlotCell(0, 2), ModuleSlotCell(2, 2))),
+            ModuleVariant("vertical", "screen.latticeui.manage.crafting_variant.vertical", ModuleGridSize(4, 8),
+                listOf(ModuleSlotCell(1, 6), ModuleSlotCell(0, 0), ModuleSlotCell(2, 0),
+                    ModuleSlotCell(0, 2), ModuleSlotCell(2, 2))),
+        ),
     ),
 
     ;

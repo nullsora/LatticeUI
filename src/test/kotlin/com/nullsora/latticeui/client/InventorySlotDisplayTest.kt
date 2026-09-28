@@ -18,11 +18,13 @@ class InventorySlotDisplayTest {
         val crafting = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
         val bounds = crafting.displayBounds!!
         val display = InventorySlotDisplay(session.visibleModuleViews)
-        for ((index, col, row) in listOf(Triple(0, 2, 0), Triple(1, 0, 0), Triple(2, 1, 0), Triple(3, 0, 1), Triple(4, 1, 1))) {
-            val expected = UiRect(bounds.left + col * 18 + 1, bounds.top + row * 18 + 1, 16.0, 16.0)
+        for ((index, x, y) in listOf(Triple(0, 54, 9), Triple(1, 0, 0), Triple(2, 18, 0), Triple(3, 0, 18), Triple(4, 18, 18))) {
+            val expected = UiRect(bounds.left + x + 1, bounds.top + y + 1, 16.0, 16.0)
             assertEquals(expected, display.rect(index), "menu slot $index")
-            assertTrue(display.hits(index, bounds.left + col * 18, bounds.top + row * 18))
+            assertTrue(display.hits(index, bounds.left + x, bounds.top + y))
         }
+        assertEquals(0.5, display.rect(0)!!.top % 1.0)
+        assertFalse(display.hits(0, bounds.left + 53.99, bounds.top + 18))
         session.setMode(LayoutMode.EDIT)
         assertTrue(session.hideModule(crafting.instanceId))
         assertTrue((0..4).all { InventorySlotDisplay(session.visibleModuleViews).rect(it) == null })
@@ -34,6 +36,34 @@ class InventorySlotDisplayTest {
         assertEquals(display.rect(4)!!.translated(9.0, 0.0), moved.rect(4))
         assertEquals(display.rect(9), moved.rect(9))
     }
+
+    @Test
+    fun `crafting variants position five native slots around a slotless arrow gap`() {
+        val session = LayoutSession().also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
+        val crafting = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
+        val expected = mapOf(
+            "horizontal" to Triple(ModuleSize(72, 36), 54 to 9, 45 to 18),
+            "vertical" to Triple(ModuleSize(36, 72), 9 to 54, 18 to 45),
+        )
+        for ((id, geometry) in expected) {
+            if (id == "vertical") assertTrue(session.setVariant(crafting.instanceId, id))
+            val view = session.moduleViews.single { it.instanceId == crafting.instanceId }
+            assertEquals(geometry.first, view.size)
+            val display = InventorySlotDisplay(session.visibleModuleViews)
+            assertEquals(0.5, display.rect(0)!!.left % 1.0)
+            assertEquals(0.5, display.rect(0)!!.top % 1.0)
+            val origin = view.displayBounds!!
+            val slots = listOf(geometry.second, 0 to 0, 18 to 0, 0 to 18, 18 to 18)
+            slots.forEachIndexed { index, (x, y) ->
+                assertEquals(UiRect(origin.left + x + 1, origin.top + y + 1, 16.0, 16.0), display.rect(index))
+                assertTrue(display.hits(index, origin.left + x, origin.top + y))
+            }
+            val (gapX, gapY) = geometry.third
+            assertTrue(session.hasVisibleModuleAt(origin.left + gapX, origin.top + gapY))
+            assertTrue((0..4).none { display.hits(it, origin.left + gapX, origin.top + gapY) })
+        }
+    }
+
     private fun inventorySession() = LayoutSession(availableTypes = listOf(
         ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR,
     )).also { it.resize(801, 601) }

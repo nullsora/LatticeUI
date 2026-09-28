@@ -30,6 +30,8 @@
   "screen.latticeui.manage.equipment_variant.vertical": "1 × 4",
   "screen.latticeui.manage.equipment_variant.horizontal": "4 × 1",
   "screen.latticeui.manage.equipment_variant.square": "2 × 2",
+  "screen.latticeui.manage.crafting_variant.horizontal": "输入 → 结果",
+  "screen.latticeui.manage.crafting_variant.vertical": "输入 ↓ 结果",
   "screen.latticeui.manage.hide": "隐藏",
   "screen.latticeui.manage.restore": "恢复",
   "screen.latticeui.manage.recover": "找回",

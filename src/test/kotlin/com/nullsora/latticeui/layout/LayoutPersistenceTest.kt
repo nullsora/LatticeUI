@@ -21,6 +21,38 @@ class LayoutPersistenceTest {
         types: List<ModuleType> = inventoryTypes): LayoutSession = open(scope, kind, types)
 
     @Test
+    fun `crafting variant and position survive save and invalid old or mismatched records recover as corrupt`() {
+        val store = LayoutStore(directory)
+        val scope = scope("crafting-variant")
+        val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
+        val crafting = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
+        assertTrue(session.setVariant(crafting.instanceId, "vertical"))
+        val changed = session.moduleViews.single { it.instanceId == crafting.instanceId }
+        assertTrue(store.saveIfChanged(session))
+        val file = store.path(scope, LayoutKind.BACKPACK)
+        val original = JsonParser.parseString(Files.readString(file)).asJsonObject
+        fun craft(root: com.google.gson.JsonObject) = root.getAsJsonArray("modules").map { it.asJsonObject }
+            .single { it.get("type").asString == ModuleType.INVENTORY_CRAFTING.stableId }
+        assertEquals("vertical", craft(original).get("variant").asString)
+        assertEquals(36, craft(original).get("width").asInt)
+        assertEquals(72, craft(original).get("height").asInt)
+        val reopened = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
+        assertEquals(changed.gridOffset, reopened.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }.gridOffset)
+        assertEquals("vertical", reopened.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }.variantId)
+        for (mutate in listOf<(com.google.gson.JsonObject) -> Unit>(
+            { it.remove("variant") }, { it.addProperty("variant", "horizontal") },
+            { it.addProperty("height", 36) }, { it.addProperty("variant", "unknown") },
+        )) {
+            val invalid = original.deepCopy()
+            mutate(craft(invalid))
+            Files.writeString(file, invalid.toString())
+            val fallback = store.open(scope, LayoutKind.BACKPACK)
+            assertEquals(LayoutWarning.CORRUPT_DEFAULTS, store.warning(fallback))
+            assertEquals("horizontal", fallback.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }.variantId)
+        }
+    }
+
+    @Test
     fun `control footprint persists in GUI pixels and legacy control bytes recover as corrupt defaults`() {
         val store = LayoutStore(directory)
         val scope = scope("control-grid-pixels")
