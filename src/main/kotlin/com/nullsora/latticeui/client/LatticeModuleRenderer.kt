@@ -75,7 +75,11 @@ internal object LatticeModuleRenderer {
             }
             when (module.type) {
                 ModuleType.INVENTORY_CONTROLS -> {
-                    if (mode == LayoutMode.EDIT) guiGraphics.fill(5, 4, 31, 31, CONTROL_ACTIVE)
+                    if (mode == LayoutMode.EDIT) {
+                        val highlight = ControlModuleGeometry(bounds).editHighlight
+                        guiGraphics.fill(highlight.left.toInt(), highlight.top.toInt(),
+                            highlight.right.toInt(), highlight.bottom.toInt(), CONTROL_ACTIVE)
+                    }
                 }
                 ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR -> {
                     val rows = if (module.type == ModuleType.INVENTORY_MAIN) 3 else 1

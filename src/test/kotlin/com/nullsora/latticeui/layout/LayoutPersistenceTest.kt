@@ -21,6 +21,49 @@ class LayoutPersistenceTest {
         types: List<ModuleType> = inventoryTypes): LayoutSession = open(scope, kind, types)
 
     @Test
+    fun `control footprint persists in GUI pixels and legacy control bytes recover as corrupt defaults`() {
+        val store = LayoutStore(directory)
+        val scope = scope("control-grid-pixels")
+        val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
+        val controls = session.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }
+        val bounds = controls.displayBounds!!
+        assertTrue(session.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
+        assertTrue(session.mouseReleased(bounds.left + 10, bounds.top + 1, 0))
+        assertTrue(store.saveIfChanged(session))
+        val file = store.path(scope, LayoutKind.BACKPACK)
+        val saved = JsonParser.parseString(Files.readString(file)).asJsonObject
+        fun com.google.gson.JsonObject.module(type: ModuleType) = getAsJsonArray("modules")
+            .map { it.asJsonObject }.single { it.get("type").asString == type.stableId }
+        assertEquals(36, saved.module(ModuleType.INVENTORY_CONTROLS).get("width").asInt)
+        assertEquals(63, saved.module(ModuleType.INVENTORY_CONTROLS).get("height").asInt)
+        assertEquals(162, saved.module(ModuleType.INVENTORY_MAIN).get("width").asInt)
+        val reopened = LayoutStore(directory).open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
+        assertEquals(GridOffset(2, 1), reopened.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }.gridOffset)
+        assertEquals(ModuleSize(36, 63), reopened.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }.size)
+
+        val legacy = saved.deepCopy()
+        legacy.module(ModuleType.INVENTORY_CONTROLS).apply { addProperty("width", 32); addProperty("height", 60) }
+        val legacyBytes = legacy.toString()
+        Files.writeString(file, legacyBytes)
+        val recoveringStore = LayoutStore(directory)
+        val defaults = recoveringStore.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
+        assertEquals(LayoutWarning.CORRUPT_DEFAULTS, recoveringStore.warning(defaults))
+        assertEquals(UiRect(9.0, 9.0, 36.0, 63.0),
+            defaults.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }.displayBounds)
+        assertEquals(legacyBytes, Files.readString(file)) // An unsuccessful read never rewrites the file.
+        assertEquals(saved.module(ModuleType.INVENTORY_MAIN), legacy.module(ModuleType.INVENTORY_MAIN))
+
+        defaults.setMode(LayoutMode.EDIT)
+        assertTrue(defaults.hideModule(defaults.moduleViews.single { it.type == ModuleType.INVENTORY_MAIN }.instanceId))
+        assertTrue(recoveringStore.saveIfChanged(defaults))
+        assertEquals(legacyBytes, Files.readString(file.resolveSibling("${file.fileName}.corrupt")))
+        val repaired = JsonParser.parseString(Files.readString(file)).asJsonObject
+        assertEquals(saved.module(ModuleType.INVENTORY_OFFHAND), repaired.module(ModuleType.INVENTORY_OFFHAND))
+        assertEquals(36, repaired.module(ModuleType.INVENTORY_CONTROLS).get("width").asInt)
+        assertEquals(63, repaired.module(ModuleType.INVENTORY_CONTROLS).get("height").asInt)
+    }
+
+    @Test
     fun `local unknown variant object and custom fields survive edits as opaque dormant records`() {
         val store = LayoutStore(directory)
         val scope = scope("unknown-variant")

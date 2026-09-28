@@ -369,17 +369,6 @@ class InventoryLayoutTest {
     }
 
     @Test
-    fun `old non-grid control footprint is not accepted as the new controls`() {
-        val session = LayoutSession().also { it.resize(800, 600) }
-        val old = SavedModule(ModuleType.INVENTORY_CONTROLS.stableId,
-            "inventory_controls-old", GridOffset(1, 1), LayoutAnchor.TOP_LEFT, ModuleSize(32, 60), false)
-        session.loadSaved(listOf(old))
-        assertEquals(ModuleSize(36, 63), session.moduleViews.single().size)
-        assertNotEquals(old.instanceId, session.moduleViews.single().instanceId)
-        assertTrue(old in session.savedModules()) // No migration or silent rewriting of the old record.
-    }
-
-    @Test
     fun `control module can be moved saved and recovered when a smaller window leaves it out of view`() {
         val store = LayoutStore(directory)
         val scope = LayoutScope.singleplayer(directory.resolve("control-module"))

@@ -33,7 +33,7 @@
 - 上一候选版 Windows `./gradlew.bat build test --rerun-tasks --offline --no-daemon --console=plain` 构建成功，JUnit XML 共 **80 项、失败 0、错误 0、跳过 2**；两项跳过均为当前 Windows 账户无法创建符号链接的文件安全测试，不能视为通过。服务器 `runGameTestServer` 通过 **12/12**。
 - 本轮外观调整先在 `InventoryLayoutTest`／`InventorySlotDisplayTest` 增加尺寸和 9px 槽位相位回归断言：Windows 定向测试 23 项有 4 项按预期失败，改用统一尺寸与留白后，定向测试 64 项通过（跳过 2）。最终 Windows `build test --rerun-tasks --offline --no-daemon --console=plain` 构建成功，JUnit XML **85 项、失败 0、错误 0、符号链接权限跳过 2**；`runGameTestServer` **12/12**。绘制外观本身仍待玩家客户端核对。
 - 随后根据玩家反馈将四个槽位模块的占位真正收紧为可见的 18px 格子，移除内部留白，并把编辑轮廓绘制到槽格之后：新的定向用例先红（主栏尺寸 `180×62`、槽 9 坐标偏差），再绿。玩家再指出人物展示纵向约半格偏差；`InventoryLayoutTest` 新增偶／奇数视口相位断言先红后绿，将人物展示高度从 `80` 改为 `72`。最终 Windows `build test --offline --no-daemon --console=plain` 构建成功，JUnit **88 项、失败 0、错误 0、符号链接权限跳过 2**；GameTest **12/12**。强制 `--rerun-tasks` 曾因玩家运行中的 `runClient` 持有 NeoForge 缓存 JAR 而报文件占用，因此最终构建未强制重跑所有上游生成任务；相关源码、测试和打包任务已按 Gradle 增量规则成功执行。玩家客户端图像和人物模型是否在缩小后完整显示仍待复验。
-- 九锚点和格数注册改动后，Windows `compileKotlin`、全量 `build --offline --no-daemon --console=plain` 通过，JUnit XML **93 项、失败 0、错误 0、跳过 2**；游戏服务端 `runGameTestServer` **12/12**。格数定义仅用于模块注册，JSON 的 `width`／`height` 未改单位；原菜单槽位语义不变。玩家客户端尚须按 E7 检查连接边、控制按钮及奇数视口缩放。独立复审以实施前的 `8bb4a2a` 为基线，结果待本轮完成后补入。
+- 九锚点和格数注册改动后，Windows `compileKotlin`、全量 `build --offline --no-daemon --console=plain` 通过；独立复审发现并修正控制模块边界问题后，最终 JUnit XML **95 项、失败 0、错误 0、符号链接权限跳过 2**，游戏服务端 `runGameTestServer` **12/12**。格数定义仅用于模块注册，JSON 的 `width`／`height` 未改单位；原菜单槽位语义不变。玩家客户端尚须按 E7 检查连接边、控制按钮及奇数视口缩放。
 
 ## 独立复审发现及裁定
 
@@ -47,5 +47,24 @@
 | F01／Standards | FOLLOW_UP | 未来增加其他装备变体定义时，可在定义层显式校验 `slotCells` 长度与越界；当前三种排列均有正确槽格及回归测试，不阻塞本次提交。 |
 
 玩家反馈视觉问题后，没有清空发现清单或另启广度复审；两位**原审查代理**对外框移除、锚点相位与尺寸调整做第二轮定向静态核验，均未发现新增 `BLOCKER`。修改后视觉效果仍须玩家亲自确认，原有 F01 保留为后续事项。
+
+### 2026-09-28：九锚点与格数注册的重新完整审核
+
+按玩家要求以 `8bb4a2a` 为固定基线，对候选提交 `f11ee66` **重新进行一次完整双轴独立审核**，随后由两位原审核代理各做一轮定向静态核验。保留旧发现 U01–U03 与 F01 的裁定，不因本轮重审抹去。
+
+**Standards 轴**
+
+| 编号 | 裁定 | 发现与处理 |
+| --- | --- | --- |
+| U04 | BLOCKER → 已修复 | 旧 `32×60` 控制模块测试只走 `LayoutSession.loadSaved`，绕过真实文件校验，无法证明载入结果。移除该用例，改用 `LayoutPersistenceTest` 中真实 `LayoutStore` 读取／写入：新 `36×63` 仍保存像素值，旧 JSON 触发损坏回退并按原行为归档。原 Standards 审核代理确认修复。 |
+| U05 | FOLLOW_UP → 随阻塞一并修复 | 控制尺寸、按钮坐标、高亮各处分散硬编码，属可能的 Shotgun Surgery。引入共用 `ControlModuleGeometry`，保持控制按钮和编辑高亮同源；原 Standards 审核代理确认。 |
+
+**Spec 轴**
+
+| 编号 | 裁定 | 发现与处理 |
+| --- | --- | --- |
+| U06 | BLOCKER → 已修复 | 奇数 GUI 视口下中心锚点的控制模块原点可有 `.5` 像素；原生按钮先取整，绘制／命中与外框偏一像素。用相同局部几何给按钮绘制增加小数位移，点击和悬停反向转换鼠标位置，单测覆盖精确边界；原 Spec 审核代理确认。 |
+
+**遗留 FOLLOW_UP：**原生按钮 tooltip 仍使用整数 widget 矩形定位，半像素锚点时提示位置可能有至多半像素差异；待玩家客户端视觉复验确认是否值得单独处理。两轴定向核验均未发现新阻塞；静态审查和服务端 GameTest 不能代替客户端实操。
 
 玩家客户端验收未完成，且 issue 06 在 tracker 上仍有未解除依赖；不标记 `Completion: completed`。
