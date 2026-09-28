@@ -171,13 +171,14 @@ class LayoutPersistenceTest {
     @Test
     fun `invalid inventory records recover on edit while unsupported versions and wrong kind stay protected`() {
         val store = LayoutStore(directory)
-        val valid = """{"version":1,"kind":"backpack","modules":[{"type":"inventory_main","instanceId":"main-1","gridX":0,"gridY":0,"anchor":"CENTER","width":180,"height":62,"hidden":false}]}"""
+        val valid = """{"version":1,"kind":"backpack","modules":[{"type":"inventory_main","instanceId":"main-1","gridX":0,"gridY":0,"anchor":"CENTER","width":162,"height":54,"hidden":false}]}"""
         val cases = listOf(
             "not json" to LayoutWarning.CORRUPT_DEFAULTS,
             valid.replace("\"version\":1", "\"version\":2") to LayoutWarning.READ_ONLY,
             valid.replace("\"backpack\"", "\"shared_overlay\"") to LayoutWarning.READ_ONLY,
-            valid.replace("\"width\":180", "\"width\":181") to LayoutWarning.CORRUPT_DEFAULTS,
-            valid.replace("\"height\":62", "\"height\":76") to LayoutWarning.CORRUPT_DEFAULTS,
+            valid.replace("\"width\":162", "\"width\":163") to LayoutWarning.CORRUPT_DEFAULTS,
+            valid.replace("\"height\":54", "\"height\":76") to LayoutWarning.CORRUPT_DEFAULTS,
+            valid.replace("\"width\":162,\"height\":54", "\"width\":180,\"height\":62") to LayoutWarning.CORRUPT_DEFAULTS,
             valid.replace("\"gridX\":0", "\"gridX\":1.5") to LayoutWarning.CORRUPT_DEFAULTS,
             valid.replace("\"anchor\":\"CENTER\"", "\"anchor\":\"NOWHERE\"") to LayoutWarning.CORRUPT_DEFAULTS,
             valid.replace("\"hidden\":false", "\"hidden\":\"false\"") to LayoutWarning.CORRUPT_DEFAULTS,

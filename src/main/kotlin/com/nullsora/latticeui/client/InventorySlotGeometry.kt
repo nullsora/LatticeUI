@@ -5,8 +5,8 @@ import com.nullsora.latticeui.layout.UiRect
 
 /** Slot backgrounds and native 16px item hit rectangles share the same 18px cells. */
 internal object InventorySlotGeometry {
-    const val CELL_X = 8
-    const val CELL_Y = 4
+    const val CELL_X = 0
+    const val CELL_Y = 0
     const val CELL_SIZE = 18
 
     fun cellLeft(column: Int): Int = CELL_X + column * CELL_SIZE

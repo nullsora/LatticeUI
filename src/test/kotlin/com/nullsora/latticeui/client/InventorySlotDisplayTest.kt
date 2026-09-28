@@ -17,33 +17,59 @@ class InventorySlotDisplayTest {
     )).also { it.resize(801, 601) }
 
     @Test
+    fun `visible cell bounds equal module footprints and padded item hits meet exactly at cell edges`() {
+        val session = LayoutSession().also { it.resize(801, 601) }
+        val display = InventorySlotDisplay(session.visibleModuleViews)
+        assertEquals(UiRect(320.5, 274.5, 16.0, 16.0), display.rect(9))
+        assertEquals(UiRect(464.5, 310.5, 16.0, 16.0), display.rect(35))
+        assertEquals(UiRect(320.5, 346.5, 16.0, 16.0), display.rect(36))
+        assertEquals(UiRect(275.5, 265.5, 16.0, 16.0), display.rect(5))
+        assertEquals(UiRect(284.5, 355.5, 16.0, 16.0), display.rect(45))
+        val main = session.visibleModuleViews.single { it.type == ModuleType.INVENTORY_MAIN }.displayBounds!!
+        assertEquals(UiRect(319.5, 273.5, 162.0, 54.0), main)
+        assertEquals(UiRect(0.0, 0.0, 18.0, 18.0), InventorySlotGeometry.cell(0, 0))
+        assertEquals(UiRect(144.0, 36.0, 18.0, 18.0), InventorySlotGeometry.cell(8, 2))
+        assertTrue(display.hits(9, main.left, main.top))
+        assertFalse(display.hits(9, main.left - 0.01, main.top))
+        assertFalse(display.hits(9, main.left + 18, main.top))
+        assertTrue(display.hits(10, main.left + 18, main.top))
+        assertTrue(session.hasVisibleModuleAt(main.left, main.top))
+        assertFalse(session.hasVisibleModuleAt(main.left - 0.01, main.top))
+        assertFalse(session.hasVisibleModuleAt(main.right, main.top))
+        val offhand = session.visibleModuleViews.single { it.type == ModuleType.INVENTORY_OFFHAND }.displayBounds!!
+        assertTrue(display.hits(45, offhand.left, offhand.top))
+        assertFalse(display.hits(45, offhand.right, offhand.top))
+        assertFalse(session.hasVisibleModuleAt(offhand.right, offhand.top))
+    }
+
+    @Test
     fun `center anchored armor and offhand slot hits share main grid phase at odd viewport widths`() {
         val session = LayoutSession().also { it.resize(801, 601) }
         val display = InventorySlotDisplay(session.visibleModuleViews)
         val main = display.rect(9)!!
-        assertEquals(UiRect(319.5, 274.5, 16.0, 16.0), main)
-        assertEquals(UiRect(274.5, 265.5, 16.0, 16.0), display.rect(5))
-        assertEquals(UiRect(274.5, 319.5, 16.0, 16.0), display.rect(8))
-        assertEquals(UiRect(283.5, 355.5, 16.0, 16.0), display.rect(45))
+        assertEquals(UiRect(320.5, 274.5, 16.0, 16.0), main)
+        assertEquals(UiRect(275.5, 265.5, 16.0, 16.0), display.rect(5))
+        assertEquals(UiRect(275.5, 319.5, 16.0, 16.0), display.rect(8))
+        assertEquals(UiRect(284.5, 355.5, 16.0, 16.0), display.rect(45))
         for (slot in listOf(5, 6, 7, 8, 45)) {
             assertEquals(0.0, kotlin.math.abs((display.rect(slot)!!.left - main.left) % 9.0), "menu slot $slot x phase")
         }
     }
 
     @Test
-    fun `native slot cells leave eight pixels left and ten right across equipment variants`() {
+    fun `native slot cells fill the entire equipment and offhand footprints`() {
         val session = LayoutSession().also { it.resize(801, 601) }
         val equipment = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
         val offhand = session.moduleViews.single { it.type == ModuleType.INVENTORY_OFFHAND }
-        assertEquals(36, offhand.size.width)
-        assertEquals(8.0, InventorySlotGeometry.cell(0, 0).left)
-        assertEquals(10.0, offhand.size.width - InventorySlotGeometry.cell(0, 0).right)
-        for ((variantId, width) in listOf("vertical" to 36, "horizontal" to 90, "square" to 54)) {
+        assertEquals(18, offhand.size.width)
+        assertEquals(0.0, InventorySlotGeometry.cell(0, 0).left)
+        assertEquals(0.0, offhand.size.width - InventorySlotGeometry.cell(0, 0).right)
+        for ((variantId, width) in listOf("vertical" to 18, "horizontal" to 72, "square" to 36)) {
             val variant = equipment.type.variants.single { it.stableId == variantId }
             assertEquals(width, variant.size.width, "$variantId width")
             val cells = (0..3).map { InventorySlotGeometry.equipmentCell(variantId, it) }
-            assertEquals(8.0, cells.minOf { it.left }, "$variantId left padding")
-            assertEquals(10.0, variant.size.width - cells.maxOf { it.right }, "$variantId right padding")
+            assertEquals(0.0, cells.minOf { it.left }, "$variantId left padding")
+            assertEquals(0.0, variant.size.width - cells.maxOf { it.right }, "$variantId right padding")
         }
     }
 
@@ -69,21 +95,21 @@ class InventorySlotDisplayTest {
     fun `equipment cells use explicit variant ID even if two views have the same footprint`() {
         val armor = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
             .single { it.type == ModuleType.INVENTORY_EQUIPMENT }
-        val horizontal = InventorySlotDisplay(listOf(armor.copy(variantId = "horizontal", size = ModuleSize(36, 80))))
-        val square = InventorySlotDisplay(listOf(armor.copy(variantId = "square", size = ModuleSize(36, 80))))
-        assertEquals(armor.size, ModuleSize(36, 80))
-        assertEquals(armor.displayBounds!!.left + 63, horizontal.rect(8)!!.left)
-        assertEquals(armor.displayBounds.left + 27, square.rect(8)!!.left)
-        assertEquals(armor.displayBounds.top + 23, square.rect(8)!!.top)
+        val horizontal = InventorySlotDisplay(listOf(armor.copy(variantId = "horizontal", size = ModuleSize(18, 72))))
+        val square = InventorySlotDisplay(listOf(armor.copy(variantId = "square", size = ModuleSize(18, 72))))
+        assertEquals(armor.size, ModuleSize(18, 72))
+        assertEquals(armor.displayBounds!!.left + 55, horizontal.rect(8)!!.left)
+        assertEquals(armor.displayBounds.left + 19, square.rect(8)!!.left)
+        assertEquals(armor.displayBounds.top + 19, square.rect(8)!!.top)
     }
 
     @Test
     fun `equipment and offhand use native menu indices while player preview has no slots`() {
         val session = LayoutSession().also { it.resize(801, 601) }
         val display = InventorySlotDisplay(session.visibleModuleViews)
-        assertEquals(UiRect(274.5, 265.5, 16.0, 16.0), display.rect(5))
-        assertEquals(UiRect(274.5, 319.5, 16.0, 16.0), display.rect(8))
-        assertEquals(UiRect(283.5, 355.5, 16.0, 16.0), display.rect(45))
+        assertEquals(UiRect(275.5, 265.5, 16.0, 16.0), display.rect(5))
+        assertEquals(UiRect(275.5, 319.5, 16.0, 16.0), display.rect(8))
+        assertEquals(UiRect(284.5, 355.5, 16.0, 16.0), display.rect(45))
         (0..4).forEach { assertNull(display.rect(it)) }
         assertTrue(display.hits(45, 288.0, 355.0))
 
@@ -92,13 +118,13 @@ class InventorySlotDisplayTest {
         assertTrue(session.setVariant(armor.instanceId, "horizontal"))
         val horizontal = InventorySlotDisplay(session.visibleModuleViews)
         val horizontalBounds = session.moduleViews.single { it.instanceId == armor.instanceId }.displayBounds!!
-        assertEquals(UiRect(horizontalBounds.left + 9, horizontalBounds.top + 5, 16.0, 16.0), horizontal.rect(5))
-        assertEquals(UiRect(horizontalBounds.left + 63, horizontalBounds.top + 5, 16.0, 16.0), horizontal.rect(8))
+        assertEquals(UiRect(horizontalBounds.left + 1, horizontalBounds.top + 1, 16.0, 16.0), horizontal.rect(5))
+        assertEquals(UiRect(horizontalBounds.left + 55, horizontalBounds.top + 1, 16.0, 16.0), horizontal.rect(8))
         assertTrue(session.setVariant(armor.instanceId, "square"))
         val square = InventorySlotDisplay(session.visibleModuleViews)
         val squareBounds = session.moduleViews.single { it.instanceId == armor.instanceId }.displayBounds!!
-        assertEquals(UiRect(squareBounds.left + 27, squareBounds.top + 5, 16.0, 16.0), square.rect(6))
-        assertEquals(UiRect(squareBounds.left + 9, squareBounds.top + 23, 16.0, 16.0), square.rect(7))
+        assertEquals(UiRect(squareBounds.left + 19, squareBounds.top + 1, 16.0, 16.0), square.rect(6))
+        assertEquals(UiRect(squareBounds.left + 1, squareBounds.top + 19, 16.0, 16.0), square.rect(7))
         assertEquals(display.rect(45), square.rect(45))
         assertTrue(session.hideModule(armor.instanceId))
         assertNull(InventorySlotDisplay(session.visibleModuleViews).rect(5))
@@ -111,12 +137,12 @@ class InventorySlotDisplayTest {
     fun `the main inventory and hotbar retain real slot indices at fractional screen positions`() {
         val session = inventorySession()
         val display = InventorySlotDisplay(session.visibleModuleViews)
-        assertEquals(UiRect(319.5, 274.5, 16.0, 16.0), display.rect(9))
-        assertEquals(UiRect(463.5, 310.5, 16.0, 16.0), display.rect(35))
-        assertEquals(UiRect(319.5, 346.5, 16.0, 16.0), display.rect(36))
-        assertEquals(UiRect(463.5, 346.5, 16.0, 16.0), display.rect(44))
-        assertEquals(UiRect(8.0, 4.0, 18.0, 18.0), InventorySlotGeometry.cell(0, 0))
-        assertEquals(UiRect(152.0, 40.0, 18.0, 18.0), InventorySlotGeometry.cell(8, 2))
+        assertEquals(UiRect(320.5, 274.5, 16.0, 16.0), display.rect(9))
+        assertEquals(UiRect(464.5, 310.5, 16.0, 16.0), display.rect(35))
+        assertEquals(UiRect(320.5, 346.5, 16.0, 16.0), display.rect(36))
+        assertEquals(UiRect(464.5, 346.5, 16.0, 16.0), display.rect(44))
+        assertEquals(UiRect(0.0, 0.0, 18.0, 18.0), InventorySlotGeometry.cell(0, 0))
+        assertEquals(UiRect(144.0, 36.0, 18.0, 18.0), InventorySlotGeometry.cell(8, 2))
         (0..8).forEach { assertNull(display.rect(it)) }
         assertNull(display.rect(45))
 
@@ -125,7 +151,7 @@ class InventorySlotDisplayTest {
         assertTrue(session.mouseClicked(main.left + 1, main.top + 1, 0))
         assertTrue(session.mouseReleased(main.left + 10, main.top + 1, 0))
         val moved = InventorySlotDisplay(session.visibleModuleViews)
-        assertEquals(UiRect(328.5, 274.5, 16.0, 16.0), moved.rect(9))
+        assertEquals(UiRect(329.5, 274.5, 16.0, 16.0), moved.rect(9))
         assertEquals(display.rect(36), moved.rect(36))
     }
 
@@ -137,9 +163,9 @@ class InventorySlotDisplayTest {
         val display = InventorySlotDisplay(session.visibleModuleViews)
         assertNull(display.rect(9))
         assertNull(display.rect(35))
-        assertTrue(display.hits(36, 318.6, 345.6)) // Vanilla's one-pixel hit padding.
-        assertFalse(display.hits(36, 318.49, 345.6))
-        assertFalse(display.hits(36, 336.5, 346.5))
-        assertFalse(display.hits(9, 319.5, 274.5))
+        assertTrue(display.hits(36, 319.6, 345.6)) // Vanilla's one-pixel hit padding reaches the visible cell edge.
+        assertFalse(display.hits(36, 319.49, 345.6))
+        assertFalse(display.hits(36, 337.5, 346.5))
+        assertFalse(display.hits(9, 320.5, 274.5))
     }
 }

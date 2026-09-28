@@ -128,7 +128,7 @@ class ManagementPanelTest {
 
     @Test
     fun `equipment variant that cannot fit leaves the old selection intact`() {
-        val session = LayoutSession().also { it.resize(90, 90); it.setMode(LayoutMode.EDIT) }
+        val session = LayoutSession().also { it.resize(70, 70); it.setMode(LayoutMode.EDIT) }
         val equipment = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
         val panel = ManagementPanel(session, {}, {})
         val buttons = mutableListOf<Button>()

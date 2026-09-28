@@ -261,7 +261,7 @@ class LayoutTransferTest {
     fun `unavailable module with invalid size is skipped without poisoning installed modules`() {
         val store = store()
         val exported = (store.exportLayout(open(store, "source")) as LayoutTransferResult.Exported).path
-        Files.writeString(exported, Files.readString(exported).replace("\"height\": 26", "\"height\": 27"))
+        Files.writeString(exported, Files.readString(exported).replace("\"height\": 18", "\"height\": 19"))
         val target = open(store, "target", listOf(ModuleType.INVENTORY_MAIN))
         target.setMode(LayoutMode.EDIT)
         assertEquals(LayoutTransferResult.Imported(1, 1, listOf("inventory_hotbar")),
@@ -278,13 +278,14 @@ class LayoutTransferTest {
         val scope = LayoutScope.singleplayer(directory.resolve("target"))
         val saved = Files.readString(store.path(scope, LayoutKind.BACKPACK))
         val original = session.moduleViews.map { listOf(it.instanceId, it.gridOffset, it.isVisible) }
-        val good = """{"version":1,"kind":"backpack","modules":[{"type":"inventory_main","instanceId":"main-1","gridX":0,"gridY":0,"anchor":"CENTER","width":180,"height":62,"hidden":false}]}"""
-        val duplicate = """{"type":"inventory_main","instanceId":"main-2","gridX":0,"gridY":0,"anchor":"CENTER","width":180,"height":62,"hidden":false}"""
+        val good = """{"version":1,"kind":"backpack","modules":[{"type":"inventory_main","instanceId":"main-1","gridX":0,"gridY":0,"anchor":"CENTER","width":162,"height":54,"hidden":false}]}"""
+        val duplicate = """{"type":"inventory_main","instanceId":"main-2","gridX":0,"gridY":0,"anchor":"CENTER","width":162,"height":54,"hidden":false}"""
         val cases = listOf(
             "not json" to LayoutTransferFailure.INVALID_DATA,
             good.replace("\"version\":1", "\"version\":2") to LayoutTransferFailure.UNSUPPORTED_FORMAT,
             good.replace("\"backpack\"", "\"shared_overlay\"") to LayoutTransferFailure.UNSUPPORTED_FORMAT,
-            good.replace("\"width\":180", "\"width\":181") to LayoutTransferFailure.INVALID_DATA,
+            good.replace("\"width\":162", "\"width\":163") to LayoutTransferFailure.INVALID_DATA,
+            good.replace("\"width\":162,\"height\":54", "\"width\":180,\"height\":62") to LayoutTransferFailure.INVALID_DATA,
             good.replace("\"gridX\":0", "\"gridX\":1.5") to LayoutTransferFailure.INVALID_DATA,
             good.replace("\"gridX\":0", "\"gridX\":1000001") to LayoutTransferFailure.INVALID_DATA,
             good.replace("\"modules\":[", "\"modules\":[${duplicate},") to LayoutTransferFailure.INVALID_DATA,

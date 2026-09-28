@@ -16,11 +16,11 @@ class LayoutSessionTest {
     fun `edit grid lines retain fractional origins across viewport changes`() {
         val layout = session(801, 601)
         val main = layout.moduleViews.first()
-        assertEquals(UiRect(310.5, 269.5, 180.0, 62.0), main.displayBounds)
-        assertEquals(EditGridGuide(310.5, 269.5, 400.5, 300.5), layout.editGridGuide())
+        assertEquals(UiRect(319.5, 273.5, 162.0, 54.0), main.displayBounds)
+        assertEquals(EditGridGuide(319.5, 273.5, 400.5, 300.5), layout.editGridGuide())
         val before = main.gridOffset
         layout.resize(803, 603)
-        assertEquals(UiRect(311.5, 270.5, 180.0, 62.0), layout.moduleViews.first().displayBounds)
+        assertEquals(UiRect(320.5, 274.5, 162.0, 54.0), layout.moduleViews.first().displayBounds)
         assertEquals(before, layout.moduleViews.first().gridOffset)
     }
 
@@ -129,11 +129,11 @@ class LayoutSessionTest {
     fun `fixed inventory sizes reject resize in both modes`() {
         val layout = session()
         val main = layout.moduleViews.first()
-        assertFalse(layout.resizeModule(main.instanceId, 180, 62))
+        assertFalse(layout.resizeModule(main.instanceId, 162, 54))
         layout.setMode(LayoutMode.EDIT)
-        assertFalse(layout.resizeModule(main.instanceId, 198, 62))
-        assertFalse(layout.resizeModule(main.instanceId, 180, 80))
-        assertEquals(ModuleSize(180, 62), layout.moduleViews.first().size)
+        assertFalse(layout.resizeModule(main.instanceId, 180, 62)) // Old padded size is no longer a valid footprint.
+        assertFalse(layout.resizeModule(main.instanceId, 162, 72))
+        assertEquals(ModuleSize(162, 54), layout.moduleViews.first().size)
     }
 
     @Test

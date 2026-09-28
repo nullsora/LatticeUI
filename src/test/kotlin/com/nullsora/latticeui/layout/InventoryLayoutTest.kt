@@ -15,15 +15,53 @@ class InventoryLayoutTest {
     private val inventoryTypes = listOf(ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR)
 
     @Test
+    fun `player preview edges share the vertical nine pixel grid phase with slot modules`() {
+        for ((width, height) in listOf(800 to 600, 801 to 601)) {
+            val session = LayoutSession().also { it.resize(width, height) }
+            val mainTop = session.visibleModuleViews.single { it.type == ModuleType.INVENTORY_MAIN }.displayBounds!!.top
+            val equipmentTop = session.visibleModuleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.displayBounds!!.top
+            val preview = session.visibleModuleViews.single { it.type == ModuleType.PLAYER_PREVIEW }.displayBounds!!
+            assertEquals(ModuleSize(72, 72), ModuleType.PLAYER_PREVIEW.defaultSize)
+            assertEquals(equipmentTop, preview.top, "preview top must meet the equipment row for $width x $height")
+            assertEquals(0.0, kotlin.math.abs((preview.top - mainTop) % GRID_SIZE))
+            assertEquals(0.0, kotlin.math.abs((preview.bottom - mainTop) % GRID_SIZE))
+            assertEquals(if (height % 2 == 0) 0.0 else 0.5, preview.top % 1.0)
+        }
+    }
+
+    @Test
+    fun `inventory slot modules occupy exactly their visible eighteen pixel cells`() {
+        val session = LayoutSession().also { it.resize(800, 600) }
+        val expected = mapOf(
+            ModuleType.INVENTORY_MAIN to UiRect(319.0, 273.0, 162.0, 54.0),
+            ModuleType.INVENTORY_HOTBAR to UiRect(319.0, 345.0, 162.0, 18.0),
+            ModuleType.INVENTORY_EQUIPMENT to UiRect(274.0, 264.0, 18.0, 72.0),
+            ModuleType.INVENTORY_OFFHAND to UiRect(283.0, 354.0, 18.0, 18.0),
+            ModuleType.PLAYER_PREVIEW to UiRect(499.0, 264.0, 72.0, 72.0),
+        )
+        expected.forEach { (type, bounds) ->
+            val module = session.visibleModuleViews.single { it.type == type }
+            assertEquals(bounds, module.displayBounds, "$type visible footprint")
+            assertEquals(0.0, kotlin.math.abs((bounds.left - expected.getValue(ModuleType.INVENTORY_MAIN).left) % GRID_SIZE))
+        }
+        val visible = session.visibleModuleViews.mapNotNull { it.displayBounds }
+        visible.forEachIndexed { index, bounds ->
+            assertTrue(visible.drop(index + 1).none(bounds::intersects), "default modules must not overlap")
+        }
+        assertEquals(mapOf("vertical" to ModuleSize(18, 72), "horizontal" to ModuleSize(72, 18),
+            "square" to ModuleSize(36, 36)), ModuleType.INVENTORY_EQUIPMENT.variants.associate { it.stableId to it.size })
+    }
+
+    @Test
     fun `slot modules and preview use center aligned nine pixel footprint widths`() {
         val session = LayoutSession().also { it.resize(800, 600) }
         val modules = session.moduleViews.associateBy { it.type }
         val expectedSizes = mapOf(
-            ModuleType.INVENTORY_MAIN to ModuleSize(180, 62),
-            ModuleType.INVENTORY_HOTBAR to ModuleSize(180, 26),
-            ModuleType.INVENTORY_EQUIPMENT to ModuleSize(36, 80),
-            ModuleType.INVENTORY_OFFHAND to ModuleSize(36, 26),
-            ModuleType.PLAYER_PREVIEW to ModuleSize(72, 80),
+            ModuleType.INVENTORY_MAIN to ModuleSize(162, 54),
+            ModuleType.INVENTORY_HOTBAR to ModuleSize(162, 18),
+            ModuleType.INVENTORY_EQUIPMENT to ModuleSize(18, 72),
+            ModuleType.INVENTORY_OFFHAND to ModuleSize(18, 18),
+            ModuleType.PLAYER_PREVIEW to ModuleSize(72, 72),
         )
         for ((type, size) in expectedSizes) {
             val view = modules.getValue(type)
@@ -32,15 +70,15 @@ class InventoryLayoutTest {
             assertEquals(0.0, kotlin.math.abs((view.displayBounds!!.left - modules.getValue(ModuleType.INVENTORY_MAIN).displayBounds!!.left) % GRID_SIZE),
                 "$type must stay in the main inventory's 9px x phase")
         }
-        assertEquals(UiRect(265.0, 260.0, 36.0, 80.0), modules.getValue(ModuleType.INVENTORY_EQUIPMENT).displayBounds)
-        assertEquals(UiRect(274.0, 350.0, 36.0, 26.0), modules.getValue(ModuleType.INVENTORY_OFFHAND).displayBounds)
-        assertEquals(UiRect(499.0, 260.0, 72.0, 80.0), modules.getValue(ModuleType.PLAYER_PREVIEW).displayBounds)
+        assertEquals(UiRect(274.0, 264.0, 18.0, 72.0), modules.getValue(ModuleType.INVENTORY_EQUIPMENT).displayBounds)
+        assertEquals(UiRect(283.0, 354.0, 18.0, 18.0), modules.getValue(ModuleType.INVENTORY_OFFHAND).displayBounds)
+        assertEquals(UiRect(499.0, 264.0, 72.0, 72.0), modules.getValue(ModuleType.PLAYER_PREVIEW).displayBounds)
     }
 
     @Test
     fun `every equipment variant footprint retains grid phase when selected`() {
-        val expected = mapOf("vertical" to ModuleSize(36, 80), "horizontal" to ModuleSize(90, 26),
-            "square" to ModuleSize(54, 44))
+        val expected = mapOf("vertical" to ModuleSize(18, 72), "horizontal" to ModuleSize(72, 18),
+            "square" to ModuleSize(36, 36))
         val equipmentType = ModuleType.INVENTORY_EQUIPMENT
         for (variant in equipmentType.variants) {
             assertEquals(expected.getValue(variant.stableId), variant.size, "${variant.stableId} footprint")
@@ -96,9 +134,9 @@ class InventoryLayoutTest {
     fun `backpack defaults include independently positioned equipment offhand and player preview`() {
         val session = LayoutSession().also { it.resize(800, 600) }
         val expected = mapOf(
-            ModuleType.INVENTORY_EQUIPMENT to UiRect(265.0, 260.0, 36.0, 80.0),
-            ModuleType.INVENTORY_OFFHAND to UiRect(274.0, 350.0, 36.0, 26.0),
-            ModuleType.PLAYER_PREVIEW to UiRect(499.0, 260.0, 72.0, 80.0),
+            ModuleType.INVENTORY_EQUIPMENT to UiRect(274.0, 264.0, 18.0, 72.0),
+            ModuleType.INVENTORY_OFFHAND to UiRect(283.0, 354.0, 18.0, 18.0),
+            ModuleType.PLAYER_PREVIEW to UiRect(499.0, 264.0, 72.0, 72.0),
         )
         expected.forEach { (type, bounds) ->
             val view = session.moduleViews.single { it.type == type }
@@ -125,11 +163,11 @@ class InventoryLayoutTest {
         assertTrue(session.setVariant(equipment.instanceId, "horizontal"))
         assertEquals(beforeRevision + 1, session.layoutRevision)
         assertFalse(session.setVariant(equipment.instanceId, "horizontal"))
-        assertEquals(ModuleSize(90, 26), session.moduleViews.single { it.instanceId == equipment.instanceId }.size)
+        assertEquals(ModuleSize(72, 18), session.moduleViews.single { it.instanceId == equipment.instanceId }.size)
         assertEquals("horizontal", session.moduleViews.single { it.instanceId == equipment.instanceId }.variantId)
         assertTrue(store.saveIfChanged(session))
         val reopened = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
-        assertEquals(ModuleSize(90, 26), reopened.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.size)
+        assertEquals(ModuleSize(72, 18), reopened.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.size)
         assertEquals("horizontal", reopened.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.variantId)
         reopened.setMode(LayoutMode.EDIT)
         assertTrue(reopened.setVariant(equipment.instanceId, "square"))
@@ -150,17 +188,21 @@ class InventoryLayoutTest {
         val session = LayoutSession().also { it.resize(800, 600) }
         session.setMode(LayoutMode.EDIT)
         val equipment = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
+        val startingBounds = equipment.displayBounds!!
+        assertTrue(session.mouseClicked(startingBounds.left + 1, startingBounds.top + 1, 0))
+        assertTrue(session.mouseReleased(startingBounds.left + 10, startingBounds.top + 1, 0))
+        val shifted = session.moduleViews.single { it.instanceId == equipment.instanceId }
         val others = session.moduleViews.filter { it.instanceId != equipment.instanceId }
             .associate { it.instanceId to it.displayBounds }
         assertTrue(session.setVariant(equipment.instanceId, "horizontal"))
         val changed = session.moduleViews.single { it.instanceId == equipment.instanceId }
         assertTrue(changed.isVisible)
-        assertNotEquals(equipment.gridOffset, changed.gridOffset)
+        assertNotEquals(shifted.gridOffset, changed.gridOffset)
         assertEquals(others, session.moduleViews.filter { it.instanceId != equipment.instanceId }
             .associate { it.instanceId to it.displayBounds })
         assertTrue(others.values.filterNotNull().none { it.intersects(changed.displayBounds!!) })
 
-        val compact = LayoutSession().also { it.resize(90, 90) }
+        val compact = LayoutSession().also { it.resize(70, 70) } // Horizontal 72px cannot fit this viewport.
         compact.setMode(LayoutMode.EDIT)
         val collapsed = compact.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
         assertFalse(compact.setVariant(collapsed.instanceId, "horizontal"))
@@ -192,7 +234,7 @@ class InventoryLayoutTest {
     @Test
     fun `inventory definitions are fixed-size singletons and overlay has no default modules`() {
         assertEquals(listOf("inventory_main", "inventory_hotbar"), inventoryTypes.map { it.stableId })
-        inventoryTypes.zip(listOf(ModuleSize(180, 62), ModuleSize(180, 26))).forEach { (type, size) ->
+        inventoryTypes.zip(listOf(ModuleSize(162, 54), ModuleSize(162, 18))).forEach { (type, size) ->
             assertTrue(type.singleton)
             assertEquals(size, type.defaultSize)
             assertEquals(size, type.minSize)
@@ -215,9 +257,9 @@ class InventoryLayoutTest {
         assertEquals(GridOffset(0, 6), hotbar.gridOffset)
         assertEquals(LayoutAnchor.CENTER, main.anchor)
         assertEquals(LayoutAnchor.CENTER, hotbar.anchor)
-        assertEquals(UiRect(310.0, 269.0, 180.0, 62.0), main.displayBounds)
-        assertEquals(UiRect(310.0, 341.0, 180.0, 26.0), hotbar.displayBounds)
-        assertEquals(6 * GRID_SIZE, hotbar.displayBounds!!.top - (600 - 26) / 2.0)
+        assertEquals(UiRect(319.0, 273.0, 162.0, 54.0), main.displayBounds)
+        assertEquals(UiRect(319.0, 345.0, 162.0, 18.0), hotbar.displayBounds)
+        assertEquals(6 * GRID_SIZE, hotbar.displayBounds!!.top - (600 - 18) / 2.0)
         assertEquals(2, session.visibleModuleViews.size)
         for (view in session.moduleViews) {
             assertFalse(session.mouseClicked(view.displayBounds!!.left + 1, view.displayBounds.top + 1, 0))
