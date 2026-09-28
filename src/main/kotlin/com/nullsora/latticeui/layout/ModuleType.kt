@@ -103,10 +103,10 @@ enum class ModuleType(
         titleTranslationKey = "screen.latticeui.module.player_preview",
         addTranslationKey = "screen.latticeui.manage.add_player_preview",
         singleton = true,
-        minGridSize = ModuleGridSize(8, 8),
-        maxGridSize = ModuleGridSize(8, 8),
+        minGridSize = ModuleGridSize(6, 8),
+        maxGridSize = ModuleGridSize(6, 8),
         stepGridSize = ModuleGridSize(1, 1),
-        defaultGridSize = ModuleGridSize(8, 8),
+        defaultGridSize = ModuleGridSize(6, 8),
     ),
 
     ;

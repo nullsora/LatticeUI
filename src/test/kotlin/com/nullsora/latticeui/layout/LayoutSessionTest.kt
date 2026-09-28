@@ -33,7 +33,7 @@ class LayoutSessionTest {
             ModuleType.INVENTORY_HOTBAR to (GridOffset(-9, 5) to UiRect(319.0, 345.0, 162.0, 18.0)),
             ModuleType.INVENTORY_EQUIPMENT to (GridOffset(-14, -4) to UiRect(274.0, 264.0, 18.0, 72.0)),
             ModuleType.INVENTORY_OFFHAND to (GridOffset(-13, 6) to UiRect(283.0, 354.0, 18.0, 18.0)),
-            ModuleType.PLAYER_PREVIEW to (GridOffset(11, -4) to UiRect(499.0, 264.0, 72.0, 72.0)),
+            ModuleType.PLAYER_PREVIEW to (GridOffset(11, -4) to UiRect(499.0, 264.0, 54.0, 72.0)),
         )
         expected.forEach { (type, position) ->
             val module = layout.visibleModuleViews.single { it.type == type }
@@ -51,7 +51,7 @@ class LayoutSessionTest {
             ModuleType.INVENTORY_HOTBAR to ModuleGridSize(18, 2),
             ModuleType.INVENTORY_EQUIPMENT to ModuleGridSize(2, 8),
             ModuleType.INVENTORY_OFFHAND to ModuleGridSize(2, 2),
-            ModuleType.PLAYER_PREVIEW to ModuleGridSize(8, 8),
+            ModuleType.PLAYER_PREVIEW to ModuleGridSize(6, 8),
             ModuleType.INVENTORY_CONTROLS to ModuleGridSize(4, 7),
         )
         sizes.forEach { (type, gridSize) ->

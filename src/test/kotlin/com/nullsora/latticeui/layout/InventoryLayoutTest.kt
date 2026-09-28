@@ -21,7 +21,7 @@ class InventoryLayoutTest {
             val mainTop = session.visibleModuleViews.single { it.type == ModuleType.INVENTORY_MAIN }.displayBounds!!.top
             val equipmentTop = session.visibleModuleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.displayBounds!!.top
             val preview = session.visibleModuleViews.single { it.type == ModuleType.PLAYER_PREVIEW }.displayBounds!!
-            assertEquals(ModuleSize(72, 72), ModuleType.PLAYER_PREVIEW.defaultSize)
+            assertEquals(ModuleSize(54, 72), ModuleType.PLAYER_PREVIEW.defaultSize)
             assertEquals(equipmentTop, preview.top, "preview top must meet the equipment row for $width x $height")
             assertEquals(0.0, kotlin.math.abs((preview.top - mainTop) % GRID_SIZE))
             assertEquals(0.0, kotlin.math.abs((preview.bottom - mainTop) % GRID_SIZE))
@@ -37,7 +37,7 @@ class InventoryLayoutTest {
             ModuleType.INVENTORY_HOTBAR to UiRect(319.0, 345.0, 162.0, 18.0),
             ModuleType.INVENTORY_EQUIPMENT to UiRect(274.0, 264.0, 18.0, 72.0),
             ModuleType.INVENTORY_OFFHAND to UiRect(283.0, 354.0, 18.0, 18.0),
-            ModuleType.PLAYER_PREVIEW to UiRect(499.0, 264.0, 72.0, 72.0),
+            ModuleType.PLAYER_PREVIEW to UiRect(499.0, 264.0, 54.0, 72.0),
         )
         expected.forEach { (type, bounds) ->
             val module = session.visibleModuleViews.single { it.type == type }
@@ -61,7 +61,7 @@ class InventoryLayoutTest {
             ModuleType.INVENTORY_HOTBAR to ModuleSize(162, 18),
             ModuleType.INVENTORY_EQUIPMENT to ModuleSize(18, 72),
             ModuleType.INVENTORY_OFFHAND to ModuleSize(18, 18),
-            ModuleType.PLAYER_PREVIEW to ModuleSize(72, 72),
+            ModuleType.PLAYER_PREVIEW to ModuleSize(54, 72),
         )
         for ((type, size) in expectedSizes) {
             val view = modules.getValue(type)
@@ -72,7 +72,7 @@ class InventoryLayoutTest {
         }
         assertEquals(UiRect(274.0, 264.0, 18.0, 72.0), modules.getValue(ModuleType.INVENTORY_EQUIPMENT).displayBounds)
         assertEquals(UiRect(283.0, 354.0, 18.0, 18.0), modules.getValue(ModuleType.INVENTORY_OFFHAND).displayBounds)
-        assertEquals(UiRect(499.0, 264.0, 72.0, 72.0), modules.getValue(ModuleType.PLAYER_PREVIEW).displayBounds)
+        assertEquals(UiRect(499.0, 264.0, 54.0, 72.0), modules.getValue(ModuleType.PLAYER_PREVIEW).displayBounds)
     }
 
     @Test
@@ -136,7 +136,7 @@ class InventoryLayoutTest {
         val expected = mapOf(
             ModuleType.INVENTORY_EQUIPMENT to UiRect(274.0, 264.0, 18.0, 72.0),
             ModuleType.INVENTORY_OFFHAND to UiRect(283.0, 354.0, 18.0, 18.0),
-            ModuleType.PLAYER_PREVIEW to UiRect(499.0, 264.0, 72.0, 72.0),
+            ModuleType.PLAYER_PREVIEW to UiRect(499.0, 264.0, 54.0, 72.0),
         )
         expected.forEach { (type, bounds) ->
             val view = session.moduleViews.single { it.type == type }
