@@ -2,6 +2,7 @@ package com.nullsora.latticeui.client
 
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.LayoutMode
+import com.nullsora.latticeui.layout.ModuleSize
 import com.nullsora.latticeui.layout.ModuleType
 import com.nullsora.latticeui.layout.UiRect
 import javax.imageio.ImageIO
@@ -104,6 +105,124 @@ class ModuleDrawingPlanTest {
     }
 
     @Test
+    fun `aligned equipment and offhand keep one continuous bottom edge without inner corners`() {
+        val modules = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
+        val equipment = modules.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
+            .copy(displayBounds = UiRect(100.5, 100.5, 18.0, 72.0))
+        val offhand = modules.single { it.type == ModuleType.INVENTORY_OFFHAND }
+            .copy(displayBounds = UiRect(118.5, 154.5, 18.0, 18.0))
+        val plan = ModuleDrawingPlan.create(listOf(equipment, offhand))
+        val joint = UiRect(109.5, 172.5, 18.0, 9.0)
+        assertEquals(listOf(UiRect(100.5, 172.5, 18.0, 9.0)), plan.edges
+            .filter { it.moduleId == equipment.instanceId && it.side == EdgeSide.BOTTOM }.map { it.rect })
+        assertEquals(listOf(UiRect(118.5, 172.5, 18.0, 9.0)), plan.edges
+            .filter { it.moduleId == offhand.instanceId && it.side == EdgeSide.BOTTOM }.map { it.rect })
+        assertFalse(plan.background.any { it.u == 0 && it.v == 18 && it.rect.intersects(joint) },
+            "offhand's inner bottom-left corner must not overlap the equipment bottom edge")
+        assertFalse(plan.background.any { it.u == 18 && it.v == 18 && it.rect.intersects(joint) },
+            "equipment's inner bottom-right corner must not overlap the offhand bottom edge")
+        assertTrue(plan.background.any { it.u == 0 && it.v == 18 &&
+            it.rect == UiRect(91.5, 172.5, 9.0, 9.0) })
+        assertTrue(plan.background.any { it.u == 18 && it.v == 18 &&
+            it.rect == UiRect(136.5, 172.5, 9.0, 9.0) })
+    }
+
+    @Test
+    fun `aligned slot geometry and decoration do not depend on synthetic saved bounds or drawing order`() {
+        val modules = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
+        val equipment = modules.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
+            .copy(displayBounds = UiRect(100.5, 100.5, 18.0, 72.0))
+        val offhand = modules.single { it.type == ModuleType.INVENTORY_OFFHAND }
+            .copy(displayBounds = UiRect(118.5, 154.5, 18.0, 18.0))
+        val plan = ModuleDrawingPlan.create(listOf(equipment, offhand))
+        assertEquals(plan.committedQuads, ModuleDrawingPlan.create(listOf(
+            offhand.copy(committedBounds = offhand.displayBounds),
+            equipment.copy(committedBounds = equipment.displayBounds),
+        )).committedQuads)
+        val corner = UiRect(109.5, 172.5, 9.0, 9.0)
+        assertTrue(plan.edges.any { it.moduleId == equipment.instanceId && it.side == EdgeSide.BOTTOM &&
+            it.rect.intersects(corner) })
+        assertEquals(5, plan.slots.size) // Four armor slots and one offhand slot are unaffected.
+    }
+
+    @Test
+    fun `aligned top edge and left or right sides have no doubled inner corners`() {
+        val modules = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
+        val armor = modules.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
+        val offhand = modules.single { it.type == ModuleType.INVENTORY_OFFHAND }
+        val tall = armor.copy(displayBounds = UiRect(100.5, 100.5, 18.0, 72.0))
+        val nextToTop = offhand.copy(displayBounds = UiRect(118.5, 100.5, 18.0, 18.0))
+        val top = ModuleDrawingPlan.create(listOf(tall, nextToTop))
+        val topJoint = UiRect(109.5, 91.5, 18.0, 9.0)
+        assertTrue(top.edges.any { it.moduleId == tall.instanceId && it.side == EdgeSide.TOP })
+        assertTrue(top.edges.any { it.moduleId == nextToTop.instanceId && it.side == EdgeSide.TOP })
+        assertTrue(top.background.none { it.v == 0 && it.u in listOf(0, 18) && it.rect.intersects(topJoint) })
+        assertTrue(top.background.any { it.u == 0 && it.v == 0 && it.rect == UiRect(91.5, 91.5, 9.0, 9.0) })
+        assertTrue(top.background.any { it.u == 18 && it.v == 0 && it.rect == UiRect(136.5, 91.5, 9.0, 9.0) })
+
+        val wide = armor.copy(variantId = "horizontal", size = ModuleSize(72, 18),
+            displayBounds = UiRect(100.5, 100.5, 72.0, 18.0))
+        for ((x, u) in listOf(100.5 to 0, 154.5 to 18)) {
+            val lower = offhand.copy(displayBounds = UiRect(x, 118.5, 18.0, 18.0))
+            val plan = ModuleDrawingPlan.create(listOf(wide, lower))
+            val column = if (u == 0) 91.5 else 172.5
+            val joint = UiRect(column, 109.5, 9.0, 18.0)
+            assertTrue(plan.edges.any { it.moduleId == wide.instanceId &&
+                it.side == if (u == 0) EdgeSide.LEFT else EdgeSide.RIGHT })
+            assertTrue(plan.edges.any { it.moduleId == lower.instanceId &&
+                it.side == if (u == 0) EdgeSide.LEFT else EdgeSide.RIGHT })
+            assertTrue(plan.background.none { it.u == u && it.v in listOf(0, 18) && it.rect.intersects(joint) },
+                "side=$u must not contain inner corner caps")
+            assertTrue(plan.background.any { it.rect == UiRect(column, 91.5, 9.0, 9.0) &&
+                it.u == u && it.v == 0 }, "upper outside corner on side=$u")
+            assertTrue(plan.background.any { it.rect == UiRect(column, 136.5, 9.0, 9.0) &&
+                it.u == u && it.v == 18 }, "lower outside corner on side=$u")
+            assertEquals(plan.committedQuads, ModuleDrawingPlan.create(listOf(lower, wide)).committedQuads)
+        }
+    }
+
+    @Test
+    fun `offset half pixel crops only the overlapping corner with its matching UV`() {
+        val modules = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
+        val equipment = modules.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
+            .copy(displayBounds = UiRect(100.5, 100.5, 18.0, 72.0))
+        val offhand = modules.single { it.type == ModuleType.INVENTORY_OFFHAND }
+            .copy(displayBounds = UiRect(118.5, 155.0, 18.0, 18.0))
+        val plan = ModuleDrawingPlan.create(listOf(equipment, offhand))
+        assertTrue(plan.background.any { it.rect == UiRect(109.5, 181.5, 9.0, 0.5) &&
+            it.u == 0 && it.v == 18 && it.vOffset == 8.5f })
+        assertTrue(plan.background.none { it.rect == UiRect(118.5, 172.5, 9.0, 9.0) &&
+            it.u == 18 && it.v == 18 })
+        assertEquals(5, plan.slots.size)
+    }
+
+    @Test
+    fun `point gap hidden and drag preview cannot suppress the committed outer corners`() {
+        val modules = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
+        val equipment = modules.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
+            .copy(displayBounds = UiRect(100.5, 100.5, 18.0, 72.0))
+        val offhand = modules.single { it.type == ModuleType.INVENTORY_OFFHAND }
+            .copy(displayBounds = UiRect(118.5, 154.5, 18.0, 18.0))
+        fun hasInnerCorner(second: com.nullsora.latticeui.layout.ModuleView): Boolean =
+            ModuleDrawingPlan.create(listOf(equipment, second)).background.any { it.rect ==
+                UiRect(118.5, 172.5, 9.0, 9.0) && it.u == 18 && it.v == 18 }
+        assertTrue(hasInnerCorner(offhand.copy(displayBounds = UiRect(118.5, 172.5, 18.0, 18.0))))
+        assertTrue(hasInnerCorner(offhand.copy(displayBounds = UiRect(118.75, 154.5, 18.0, 18.0))))
+        assertTrue(hasInnerCorner(offhand.copy(displayBounds = null, isVisible = false)))
+        assertTrue(hasInnerCorner(offhand.copy(displayBounds = null, isTemporarilyCollapsed = true)))
+        val committed = ModuleDrawingPlan.create(listOf(equipment, offhand))
+        val dragged = ModuleDrawingPlan.create(listOf(equipment,
+            offhand.copy(isDragging = true, committedBounds = offhand.displayBounds,
+                displayBounds = UiRect(200.5, 154.5, 18.0, 18.0))))
+        assertEquals(committed.edges.filter { it.moduleId == equipment.instanceId },
+            dragged.edges.filter { it.moduleId == equipment.instanceId })
+        val equipmentBottom = UiRect(91.5, 172.5, 27.0, 9.0)
+        assertEquals(committed.background.filter { equipmentBottom.intersects(it.rect) },
+            dragged.background.filter { equipmentBottom.intersects(it.rect) })
+        assertTrue(dragged.preview.isNotEmpty())
+    }
+
+    @Test
     fun `drag preview cannot change committed neighbours edges before release`() {
         val modules = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
         val main = modules.first { it.type == ModuleType.INVENTORY_MAIN }
@@ -156,8 +275,11 @@ class ModuleDrawingPlanTest {
             displayBounds = UiRect(262.5, 154.5, 54.0, 72.0)))).background.any { it.rect == corner && it.u == 18 && it.v == 18 })
         val partlyCovered = ModuleDrawingPlan.create(listOf(main, neighbour.copy(
             displayBounds = UiRect(262.5, 118.5, 54.0, 40.0)))).background
-        assertTrue(partlyCovered.any { it.rect == UiRect(262.5, 158.5, 9.0, 5.0) &&
-            it.u == 18 && it.v == 18 && it.vOffset == 4f })
+        // The neighbour occupies the first four pixels of this corner; its retained bottom
+        // strip covers the other five, so no fragment of the old cap should survive.
+        assertTrue(partlyCovered.none { it.rect.intersects(UiRect(262.5, 158.5, 9.0, 5.0)) &&
+            it.u == 18 && it.v == 18 })
+        assertTrue(partlyCovered.any { it.rect == UiRect(262.5, 158.5, 9.0, 9.0) && it.u == 9 && it.v == 18 })
     }
 
     @Test
