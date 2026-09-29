@@ -204,11 +204,13 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
             logger.warn("Invalid LatticeUI transfer {}", file, exception)
             return LayoutTransferResult.Failed(LayoutTransferFailure.INVALID_DATA)
         }
-        val selected = imported.modules.filter { record -> layout.availableTypes.any { it.stableId == record.typeId } }
+        val selected = imported.modules.filter { record -> record.typeId != ModuleType.CARRIED_SHULKER.stableId &&
+            layout.availableTypes.any { it.stableId == record.typeId } }
         val ignored = imported.modules.filterNot { it in selected }.map { it.typeId }.distinct()
         val checkpoint = session.checkpoint()
         try {
             session.loadSaved(selected, imported.nextInstanceNumber)
+            session.clearShulkerPositions()
             session.markTransferred(checkpoint.revision)
             // An explicit import must verify the destination under the store's lock even if the
             // imported layout equals our baseline: another client could have changed the file.
@@ -248,6 +250,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
                 source = readBounded(file)
                 val layout = decode(source, kind, effectiveTypes)
                 session.loadSaved(layout.modules, layout.nextInstanceNumber)
+                session.loadShulkerPositions(layout.positions)
             } catch (exception: UnsupportedLayoutException) {
                 writable = false
                 warning = LayoutWarning.READ_ONLY
@@ -266,6 +269,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
                     try {
                         val recovered = decode(readBounded(backup), kind, effectiveTypes)
                         session.loadSaved(recovered.modules, recovered.nextInstanceNumber)
+                        session.loadShulkerPositions(recovered.positions)
                         warning = if (writable) LayoutWarning.RECOVERED_BACKUP else LayoutWarning.READ_ONLY_BACKUP
                     } catch (backupException: Exception) {
                         logger.warn("LatticeUI backup {} is unavailable; editing defaults instead", backup, backupException)
@@ -275,7 +279,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
             }
         }
         opened[session] = OpenedLayout(file, kind, effectiveTypes, session.savedModules(), session.nextSavedInstanceNumber, source,
-            writable, archivePrimary, warning)
+            writable, archivePrimary, warning, session.shulkerPositions)
         return session
     }
 
@@ -285,14 +289,16 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
     private fun save(session: LayoutSession, force: Boolean): Boolean {
         val openedLayout = opened[session] ?: return false
         val modules = session.savedModules()
+        val positions = session.shulkerPositions
         if (!openedLayout.writable ||
-            (!force && modules == openedLayout.baseline && session.nextSavedInstanceNumber == openedLayout.baselineNextNumber)) return false
+            (!force && modules == openedLayout.baseline && session.nextSavedInstanceNumber == openedLayout.baselineNextNumber &&
+                positions == openedLayout.baselinePositions)) return false
         val file = openedLayout.file
         var temporary: Path? = null
         var committed = false
         try {
             Files.createDirectories(directory)
-            val bytes = gson.toJson(encode(modules, openedLayout.kind, session.nextSavedInstanceNumber)).toByteArray(Charsets.UTF_8)
+            val bytes = gson.toJson(encode(modules, openedLayout.kind, session.nextSavedInstanceNumber, positions)).toByteArray(Charsets.UTF_8)
             require(bytes.size <= MAX_FILE_BYTES) { "Layout output exceeds file limit" }
             decode(bytes, openedLayout.kind, openedLayout.availableTypes) // A writer may not produce a file its reader rejects.
 
@@ -333,6 +339,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
                     openedLayout.source = bytes
                     openedLayout.baseline = modules
                     openedLayout.baselineNextNumber = session.nextSavedInstanceNumber
+                    openedLayout.baselinePositions = positions
                     openedLayout.archivePrimary = false
                     openedLayout.warning = null
                     return true
@@ -387,7 +394,10 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
         }
     }
 
-    private fun encode(modules: List<SavedModule>, kind: LayoutKind, nextInstanceNumber: Int): JsonObject = JsonObject().apply {
+    private fun encode(
+        modules: List<SavedModule>, kind: LayoutKind, nextInstanceNumber: Int,
+        positions: List<ShulkerPosition>? = null,
+    ): JsonObject = JsonObject().apply {
         addProperty("version", VERSION)
         addProperty("kind", kind.fileId)
         addProperty("nextInstanceNumber", nextInstanceNumber)
@@ -406,6 +416,16 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
             })
         }
         add("modules", array)
+        // Only the local file includes location history; transfer files never carry it.
+        if (positions != null) add("shulkerPositions", JsonArray().also { entries ->
+            positions.forEach { position ->
+                entries.add(JsonObject().apply {
+                    addProperty("anchor", position.anchor.name)
+                    addProperty("gridX", position.gridOffset.x)
+                    addProperty("gridY", position.gridOffset.y)
+                })
+            }
+        })
     }
 
     private fun decode(
@@ -455,7 +475,18 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
         val nextNumber = root.get("nextInstanceNumber")?.let {
             root.int("nextInstanceNumber").also { number -> require(number >= minimum) { "Invalid instance allocator" } }
         }
-        return LoadedLayout(modules, nextNumber)
+        val positions = root.get("shulkerPositions")?.asJsonArray?.let { entries ->
+            require(entries.size() <= 8) { "Too many position preferences" }
+            entries.map { element ->
+                val position = element.asJsonObject
+                require(position.keySet() == POSITION_FIELDS) { "Unexpected position field" }
+                val x = position.int("gridX")
+                val y = position.int("gridY")
+                require(x in -MAX_OFFSET..MAX_OFFSET && y in -MAX_OFFSET..MAX_OFFSET) { "Invalid position" }
+                ShulkerPosition(LayoutAnchor.valueOf(position.string("anchor")), GridOffset(x, y))
+            }.also { require(it.distinct().size == it.size) { "Duplicate position preference" } }
+        } ?: emptyList()
+        return LoadedLayout(modules, nextNumber, positions)
     }
 
     /** Transfer files have no extension fields; local save files retain their older dormant raw records. */
@@ -548,9 +579,12 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
         var writable: Boolean,
         var archivePrimary: Boolean,
         var warning: LayoutWarning?,
+        var baselinePositions: List<ShulkerPosition>,
     )
 
-    private data class LoadedLayout(val modules: List<SavedModule>, val nextInstanceNumber: Int?)
+    private data class LoadedLayout(
+        val modules: List<SavedModule>, val nextInstanceNumber: Int?, val positions: List<ShulkerPosition>,
+    )
 
     private class UnsupportedLayoutException : IllegalArgumentException("Unsupported version or layout kind")
 
@@ -567,6 +601,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
         val TYPE_ID = Regex("[a-z0-9_.:-]{1,128}")
         val INSTANCE_ID = Regex("[A-Za-z0-9_.:-]{1,128}")
         val TRANSFER_ROOT_FIELDS = setOf("version", "kind", "nextInstanceNumber", "modules")
+        val POSITION_FIELDS = setOf("anchor", "gridX", "gridY")
         val TRANSFER_MODULE_FIELDS = setOf("type", "instanceId", "gridX", "gridY", "anchor", "width", "height", "hidden", "variant")
         val EXPORT_TIMESTAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd_HH-mm-ss-SSS")
     }

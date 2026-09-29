@@ -13,6 +13,32 @@ import org.junit.jupiter.api.Test
 
 class InventorySlotDisplayTest {
     @Test
+    fun `authorized shulker variants map all 27 appended menu slots without including the title`() {
+        for ((titled, top) in listOf(true to 9, false to 0)) {
+            val session = LayoutSession().also { it.resize(801, 601) }
+            val placement = session.planShulkerOpen(titled)!!
+            val view = session.activateShulker(placement)!!
+            val bounds = view.displayBounds!!
+            val display = InventorySlotDisplay(session.visibleModuleViews)
+            assertEquals(if (titled) 63 else 54, view.size.height)
+            for (i in 0 until 27) {
+                val expected = UiRect(bounds.left + i % 9 * 18 + 1, bounds.top + top + i / 9 * 18 + 1, 16.0, 16.0)
+                assertEquals(expected, display.rect(46 + i))
+                assertTrue(display.hits(46 + i, expected.left - 1, expected.top - 1))
+                assertEquals(1, ModuleDrawingPlan.create(session.visibleModuleViews).slots.count {
+                    it.rect == UiRect(expected.left - 1, expected.top - 1, 18.0, 18.0) && it.tintable
+                })
+            }
+            val plan = ModuleDrawingPlan.create(session.visibleModuleViews)
+            assertTrue(plan.slots.count { it.tintable } == 27)
+            assertTrue(plan.edges.filter { it.moduleId == view.instanceId }.isNotEmpty())
+            assertTrue(plan.background.any { it.tintable })
+            assertTrue(plan.slots.any { !it.tintable })
+            if (titled) assertFalse((46..72).any { display.hits(it, bounds.left + 3, bounds.top + 3) })
+            assertFalse(display.hits(72, bounds.right, bounds.bottom))
+        }
+    }
+    @Test
     fun `all variant slot textures coincide with fractional native item display rectangles`() {
         val session = LayoutSession().also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
         val equipmentId = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.instanceId

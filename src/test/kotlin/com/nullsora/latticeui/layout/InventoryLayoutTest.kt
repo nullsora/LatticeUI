@@ -184,7 +184,8 @@ class InventoryLayoutTest {
         shared.loadSaved(records)
         assertTrue(shared.moduleViews.isEmpty())
         assertEquals(records, shared.savedModules()) // Dormant local records must not become inventory slots.
-        assertEquals(ModuleType.entries, LayoutSession(LayoutKind.BACKPACK).moduleViews.map { it.type }.sortedBy { it.ordinal })
+        assertEquals(ModuleType.entries.filter { it != ModuleType.CARRIED_SHULKER },
+            LayoutSession(LayoutKind.BACKPACK).moduleViews.map { it.type }.sortedBy { it.ordinal })
     }
 
     @Test
@@ -297,8 +298,8 @@ class InventoryLayoutTest {
             assertEquals(size, type.minSize)
             assertEquals(size, type.maxSize)
         }
-        assertEquals(ModuleType.entries, LayoutSession().moduleViews.map { it.type }.sortedBy { it.ordinal })
-        assertEquals(ModuleType.entries,
+        assertEquals(ModuleType.entries.filter { it != ModuleType.CARRIED_SHULKER }, LayoutSession().moduleViews.map { it.type }.sortedBy { it.ordinal })
+        assertEquals(ModuleType.entries.filter { it != ModuleType.CARRIED_SHULKER },
             LayoutSession(availableTypes = ModuleType.entries).moduleViews.map { it.type }.sortedBy { it.ordinal })
         assertEquals(emptyList<ModuleView>(), LayoutSession(availableTypes = emptyList()).moduleViews)
         assertEquals(listOf(ModuleType.INVENTORY_MAIN), LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_MAIN)).moduleViews.map { it.type })

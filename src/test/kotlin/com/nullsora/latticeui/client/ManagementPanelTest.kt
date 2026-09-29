@@ -13,6 +13,52 @@ import org.junit.jupiter.api.Test
 
 class ManagementPanelTest {
     @Test
+    fun `active shulker ends in use but removal is edit only and discards position`() {
+        val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(900, 700) }
+        val box = session.activateShulker(session.planShulkerOpen(true)!!)!!
+        val buttons = mutableListOf<Button>()
+        val actions = mutableListOf<Pair<String, Boolean>>()
+        val panel = ManagementPanel(session, {}, {}, endShulker = { id, remember ->
+            actions += id to remember
+            session.endShulker(id, remember)
+        })
+        panel.toggleOpen()
+        fun rebuild() {
+            buttons.clear()
+            panel.rebuild(900, 700, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
+        }
+        fun press(key: String) = buttons.single { it.message == Component.translatable(key) }.onPress()
+        rebuild()
+        assertEquals(1, buttons.count { it.message == Component.translatable("screen.latticeui.shulker.end") })
+        assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.manage.remove") })
+        assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.manage.hide") ||
+            it.message == Component.translatable("screen.latticeui.manage.recover") ||
+            it.message == Component.translatable("screen.latticeui.manage.settings") })
+        session.setMode(LayoutMode.EDIT)
+        rebuild()
+        assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.shulker.end") })
+        assertEquals(1, buttons.count { it.message == Component.translatable("screen.latticeui.manage.remove") })
+        press("screen.latticeui.manage.settings")
+        rebuild()
+        assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.shulker.untitled") })
+        press("screen.latticeui.shulker.untitled")
+        assertEquals("untitled", session.moduleViews.single { it.instanceId == box.instanceId }.variantId)
+        press("screen.latticeui.manage.back")
+        rebuild()
+        press("screen.latticeui.manage.remove")
+        assertEquals(listOf(box.instanceId to false), actions)
+        assertTrue(session.moduleViews.none { it.type == ModuleType.CARRIED_SHULKER })
+        assertTrue(session.shulkerPositions.isEmpty())
+
+        session.setMode(LayoutMode.USE)
+        val reopened = session.activateShulker(session.planShulkerOpen(true)!!)!!
+        rebuild()
+        press("screen.latticeui.shulker.end")
+        assertEquals(listOf(box.instanceId to false, reopened.instanceId to true), actions)
+        assertTrue(session.moduleViews.none { it.type == ModuleType.CARRIED_SHULKER })
+        assertEquals(1, session.shulkerPositions.size)
+    }
+    @Test
     fun `crafting settings offer horizontal and vertical and switch without size controls`() {
         val session = LayoutSession().also { it.resize(800, 600) }
         val panel = ManagementPanel(session, {}, {})

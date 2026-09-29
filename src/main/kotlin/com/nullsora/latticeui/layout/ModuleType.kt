@@ -142,6 +142,23 @@ enum class ModuleType(
                     ModuleSlotOffset(0, 18), ModuleSlotOffset(18, 18))),
         ),
     ),
+    CARRIED_SHULKER(
+        stableId = "carried_shulker",
+        titleTranslationKey = "screen.latticeui.module.carried_shulker",
+        addTranslationKey = "screen.latticeui.module.carried_shulker",
+        singleton = false,
+        minGridSize = ModuleGridSize(18, 6),
+        maxGridSize = ModuleGridSize(18, 7),
+        stepGridSize = ModuleGridSize(1, 1),
+        defaultGridSize = ModuleGridSize(18, 7),
+        nativeSlotCount = 27,
+        variants = listOf(
+            ModuleVariant("titled", "screen.latticeui.shulker.titled", ModuleGridSize(18, 7), 27,
+                (0 until 27).map { ModuleSlotOffset(it % 9 * 18, it / 9 * 18 + 9) }),
+            ModuleVariant("untitled", "screen.latticeui.shulker.untitled", ModuleGridSize(18, 6), 27,
+                (0 until 27).map { ModuleSlotOffset(it % 9 * 18, it / 9 * 18) }),
+        ),
+    ),
 
     ;
 

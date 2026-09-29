@@ -1,0 +1,261 @@
+package com.nullsora.latticeui.layout
+
+import java.nio.file.Path
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+
+class ShulkerLayoutTest {
+    @TempDir lateinit var directory: Path
+
+    @Test
+    fun `shulker variants have twenty seven cells below their optional title and cannot be added manually`() {
+        val type = ModuleType.CARRIED_SHULKER
+        assertFalse(type.singleton)
+        assertEquals(listOf(ModuleSize(162, 63), ModuleSize(162, 54)), type.variants.map { it.size })
+        type.variants.forEachIndexed { index, variant ->
+            assertEquals(27, variant.slotOffsets.size)
+            assertEquals(ModuleSlotOffset(0, if (index == 0) 9 else 0), variant.slotOffsets.first())
+            assertEquals(ModuleSlotOffset(144, if (index == 0) 45 else 36), variant.slotOffsets.last())
+        }
+        val session = LayoutSession().also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
+        assertFalse(type in session.moduleTypes)
+        assertFalse(session.canAdd(type))
+        assertNull(session.addModule(type))
+    }
+
+    @Test
+    fun `use mode preflights but only explicit confirmation creates an editable active module`() {
+        val session = LayoutSession().also { it.resize(800, 600) }
+        val placement = session.planShulkerOpen(showTitle = true)!!
+        assertTrue(session.moduleViews.none { it.type == ModuleType.CARRIED_SHULKER })
+        val active = session.activateShulker(placement)!!
+        assertEquals("titled", active.variantId)
+        assertEquals(ModuleSize(162, 63), active.size)
+        assertNotNull(active.displayBounds)
+        assertFalse(session.hideModule(active.instanceId))
+        session.setMode(LayoutMode.EDIT)
+        assertFalse(session.hideModule(active.instanceId))
+        assertTrue(session.setVariant(active.instanceId, "untitled"))
+        assertEquals(ModuleSize(162, 54), session.moduleViews.single { it.instanceId == active.instanceId }.size)
+        assertTrue(session.endShulker(active.instanceId, rememberPosition = true))
+        assertTrue(session.moduleViews.none { it.type == ModuleType.CARRIED_SHULKER })
+        session.setMode(LayoutMode.USE)
+        assertEquals("untitled", session.activateShulker(session.planShulkerOpen(showTitle = false)!!)!!.variantId)
+    }
+
+    @Test
+    fun `no space refuses preflight and a stale confirmation cannot create an invisible module`() {
+        val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER))
+        session.resize(162, 72)
+        val first = session.planShulkerOpen(true)!!
+        assertEquals(GridOffset(-9, -4), first.position.gridOffset)
+        assertNotNull(session.activateShulker(first))
+        assertNull(session.planShulkerOpen(true))
+        assertNull(session.activateShulker(first))
+        assertEquals(1, session.moduleViews.size)
+    }
+
+    @Test
+    fun `position history is MRU bounded and reused without retaining a variant or active module`() {
+        val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(1800, 1200) }
+        val active = (0 until 9).map { session.activateShulker(session.planShulkerOpen(true)!!)!! }
+        active.forEach { assertTrue(session.endShulker(it.instanceId)) }
+        assertEquals(active.drop(1).reversed().map { ShulkerPosition(it.anchor, it.gridOffset) }, session.shulkerPositions)
+        val reused = session.planShulkerOpen(false)!!
+        assertEquals(ShulkerPosition(active.last().anchor, active.last().gridOffset), reused.position)
+        assertEquals("untitled", session.activateShulker(reused)!!.variantId)
+        assertEquals(7, session.shulkerPositions.size)
+        assertTrue(session.endShulker(session.moduleViews.single().instanceId, rememberPosition = false))
+        assertEquals(7, session.shulkerPositions.size)
+    }
+
+    @Test
+    fun `an offscreen candidate survives while an occupied candidate is evicted`() {
+        val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(900, 600) }
+        val old = session.activateShulker(session.planShulkerOpen(true)!!)!!
+        val other = session.activateShulker(session.planShulkerOpen(true)!!)!!
+        session.endShulker(old.instanceId)
+        session.endShulker(other.instanceId)
+        val oldPosition = ShulkerPosition(old.anchor, old.gridOffset)
+        val otherPosition = ShulkerPosition(other.anchor, other.gridOffset)
+        session.resize(162, 72)
+        val small = session.planShulkerOpen(true)!!
+        assertEquals(listOf(otherPosition, oldPosition), session.shulkerPositions)
+        assertNotEquals(otherPosition, small.position)
+        session.resize(900, 600)
+        assertEquals(otherPosition, session.planShulkerOpen(true)!!.position)
+        val occupied = session.activateShulker(session.planShulkerOpen(true)!!)!!
+        assertEquals(otherPosition, ShulkerPosition(occupied.anchor, occupied.gridOffset))
+        // Editing the active module into the remaining empty preference makes that preference stale.
+        session.setMode(LayoutMode.EDIT)
+        val oldBounds = LayoutGeometry.bounds(900, 600, oldPosition.gridOffset, occupied.size, oldPosition.anchor)
+        val from = occupied.displayBounds!!
+        assertTrue(session.mouseClicked(from.left + 1, from.top + 1, 0))
+        assertTrue(session.mouseReleased(oldBounds.left + 1, oldBounds.top + 1, 0))
+        session.setMode(LayoutMode.USE)
+        session.planShulkerOpen(true)
+        assertTrue(session.shulkerPositions.isEmpty())
+    }
+
+    @Test
+    fun `position preferences are local per scope and absent from layout exports`() {
+        val store = LayoutStore(directory)
+        val scope = LayoutScope.singleplayer(directory.resolve("world-a"))
+        val otherScope = LayoutScope.singleplayer(directory.resolve("world-b"))
+        val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
+        val active = session.activateShulker(session.planShulkerOpen(true)!!)!!
+        assertTrue(session.endShulker(active.instanceId))
+        val preference = session.shulkerPositions.single()
+        assertTrue(store.saveIfChanged(session))
+        assertFalse(java.nio.file.Files.readString(store.path(scope, LayoutKind.BACKPACK)).contains("carried_shulker"))
+        val local = com.google.gson.JsonParser.parseString(
+            java.nio.file.Files.readString(store.path(scope, LayoutKind.BACKPACK))).asJsonObject
+        assertEquals(setOf("anchor", "gridX", "gridY"), local.getAsJsonArray("shulkerPositions")[0].asJsonObject.keySet())
+        val reopened = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
+        assertEquals(listOf(preference), reopened.shulkerPositions)
+        assertTrue(store.open(otherScope, LayoutKind.BACKPACK).shulkerPositions.isEmpty())
+        assertTrue(store.open(scope, LayoutKind.SHARED_OVERLAY).shulkerPositions.isEmpty())
+        assertTrue(reopened.moduleViews.none { it.type == ModuleType.CARRIED_SHULKER })
+        assertEquals(preference, reopened.planShulkerOpen(false)!!.position)
+        val exported = store.exportLayout(reopened) as LayoutTransferResult.Exported
+        val text = java.nio.file.Files.readString(exported.path)
+        assertFalse(text.contains("carried_shulker"))
+        assertFalse(text.contains("shulkerPositions"))
+        reopened.setMode(LayoutMode.EDIT)
+        assertTrue(store.importLayout(reopened, exported.path.fileName.toString()) is LayoutTransferResult.Imported)
+        assertTrue(reopened.shulkerPositions.isEmpty())
+        assertTrue(store.open(scope, LayoutKind.BACKPACK).shulkerPositions.isEmpty())
+    }
+
+    @Test
+    fun `reset clears preferences and collapse is reported for server shutdown before removal`() {
+        val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(900, 600) }
+        val active = session.activateShulker(session.planShulkerOpen(true)!!)!!
+        session.resize(100, 100)
+        assertEquals(listOf(active.instanceId), session.collapsedShulkerIds)
+        assertTrue(session.endShulker(active.instanceId))
+        assertEquals(1, session.shulkerPositions.size)
+        session.resetToDefaultLayout()
+        assertTrue(session.shulkerPositions.isEmpty())
+    }
+
+    @Test
+    fun `closing a layout session removes all activities and remembers their locations`() {
+        val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(900, 600) }
+        val first = session.activateShulker(session.planShulkerOpen(true)!!)!!
+        val second = session.activateShulker(session.planShulkerOpen(false)!!)!!
+        session.close()
+        assertTrue(session.moduleViews.isEmpty())
+        assertEquals(listOf(ShulkerPosition(second.anchor, second.gridOffset),
+            ShulkerPosition(first.anchor, first.gridOffset)), session.shulkerPositions)
+    }
+
+    @Test
+    fun `explicit removal in edit mode leaves no reusable position`() {
+        val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(900, 600) }
+        val active = session.activateShulker(session.planShulkerOpen(true)!!)!!
+        session.setMode(LayoutMode.EDIT)
+        assertTrue(session.removeModule(active.instanceId))
+        assertTrue(session.shulkerPositions.isEmpty())
+        assertTrue(session.moduleViews.isEmpty())
+    }
+
+    @Test
+    fun `a layout transfer cannot revive a carried container without server confirmation`() {
+        val store = LayoutStore(directory)
+        val scope = LayoutScope.singleplayer(directory.resolve("import-world"))
+        val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
+        val exported = store.exportLayout(session) as LayoutTransferResult.Exported
+        val root = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(exported.path)).asJsonObject
+        root.getAsJsonArray("modules").add(com.google.gson.JsonObject().apply {
+            addProperty("type", "carried_shulker")
+            addProperty("instanceId", "carried_shulker-999")
+            addProperty("gridX", 0)
+            addProperty("gridY", 0)
+            addProperty("anchor", "CENTER")
+            addProperty("width", 162)
+            addProperty("height", 63)
+            addProperty("hidden", false)
+            addProperty("variant", "titled")
+        })
+        root.addProperty("nextInstanceNumber", 1000)
+        java.nio.file.Files.writeString(exported.path, root.toString())
+        session.setMode(LayoutMode.EDIT)
+        val result = store.importLayout(session, exported.path.fileName.toString()) as LayoutTransferResult.Imported
+        assertEquals(1, result.ignoredCount)
+        assertTrue(session.moduleViews.none { it.type == ModuleType.CARRIED_SHULKER })
+    }
+
+    @Test
+    fun `import commits layout and pool together without depending on a second file`() {
+        val store = LayoutStore(directory)
+        val scope = LayoutScope.singleplayer(directory.resolve("atomic-world"))
+        val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
+        val active = session.activateShulker(session.planShulkerOpen(true)!!)!!
+        session.endShulker(active.instanceId)
+        assertTrue(store.saveIfChanged(session))
+        val export = store.exportLayout(session) as LayoutTransferResult.Exported
+        val root = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(export.path)).asJsonObject
+        val modules = root.getAsJsonArray("modules")
+        modules.remove(modules.first { it.asJsonObject.get("type").asString == "inventory_hotbar" })
+        java.nio.file.Files.writeString(export.path, root.toString())
+        // A separate obsolete sidecar must not be involved in an atomic layout import.
+        val obsolete = directory.resolve(store.path(scope, LayoutKind.BACKPACK).fileName.toString()
+            .removeSuffix(".json") + "-shulker-positions.json")
+        java.nio.file.Files.deleteIfExists(obsolete)
+        java.nio.file.Files.createDirectory(obsolete)
+        session.setMode(LayoutMode.EDIT)
+        assertTrue(store.importLayout(session, export.path.fileName.toString()) is LayoutTransferResult.Imported)
+        assertTrue(session.shulkerPositions.isEmpty())
+        val reopened = store.open(scope, LayoutKind.BACKPACK)
+        assertTrue(reopened.shulkerPositions.isEmpty())
+        assertTrue(reopened.moduleViews.none { it.type == ModuleType.INVENTORY_HOTBAR })
+    }
+
+    @Test
+    fun `failed import restores both live layout and position preferences without changing disk`() {
+        val store = LayoutStore(directory)
+        val scope = LayoutScope.singleplayer(directory.resolve("rollback-world"))
+        val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
+        val active = session.activateShulker(session.planShulkerOpen(true)!!)!!
+        session.endShulker(active.instanceId)
+        assertTrue(store.saveIfChanged(session))
+        val originalFile = java.nio.file.Files.readAllBytes(store.path(scope, LayoutKind.BACKPACK))
+        val originalViews = session.moduleViews
+        val originalPositions = session.shulkerPositions
+        val export = store.exportLayout(session) as LayoutTransferResult.Exported
+        val root = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(export.path)).asJsonObject
+        val modules = root.getAsJsonArray("modules")
+        modules.remove(modules.first { it.asJsonObject.get("type").asString == "inventory_hotbar" })
+        java.nio.file.Files.writeString(export.path, root.toString())
+        // Make the destination lock unavailable before any layout or position data can be replaced.
+        val lock = store.path(scope, LayoutKind.BACKPACK).resolveSibling(
+            store.path(scope, LayoutKind.BACKPACK).fileName.toString() + ".lock")
+        java.nio.file.Files.deleteIfExists(lock)
+        java.nio.file.Files.createDirectory(lock)
+        session.setMode(LayoutMode.EDIT)
+        assertEquals(LayoutTransferResult.Failed(LayoutTransferFailure.SAVE_FAILED),
+            store.importLayout(session, export.path.fileName.toString()))
+        assertEquals(originalViews, session.moduleViews)
+        assertEquals(originalPositions, session.shulkerPositions)
+        assertArrayEquals(originalFile, java.nio.file.Files.readAllBytes(store.path(scope, LayoutKind.BACKPACK)))
+        val reopened = store.open(scope, LayoutKind.BACKPACK)
+        assertEquals(originalPositions, reopened.shulkerPositions)
+        assertTrue(reopened.moduleViews.any { it.type == ModuleType.INVENTORY_HOTBAR })
+    }
+
+    @Test
+    fun `ending access marks the session dirty so the existing revision based autosave writes the pool`() {
+        val store = LayoutStore(directory)
+        val scope = LayoutScope.singleplayer(directory.resolve("autosave-world"))
+        val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
+        val active = session.activateShulker(session.planShulkerOpen(true)!!)!!
+        store.saveIfChanged(session)
+        val previousRevision = session.layoutRevision
+        assertTrue(session.endShulker(active.instanceId))
+        assertTrue(session.layoutRevision > previousRevision)
+        assertTrue(store.saveIfChanged(session))
+        assertEquals(session.shulkerPositions, store.open(scope, LayoutKind.BACKPACK).shulkerPositions)
+    }
+}

@@ -18,6 +18,7 @@ internal class ManagementListContent(
     private val openAdd: () -> Unit,
     private val openTransfer: () -> Unit,
     private val requestRebuild: () -> Unit,
+    private val endShulker: (String, Boolean) -> Unit = { _, _ -> },
 ) : ManagementContent {
     private var page = 0
     private var entries: List<ModuleView> = emptyList()
@@ -36,7 +37,7 @@ internal class ManagementListContent(
         page = page.coerceIn(0, pageCount - 1)
         entries = all.drop(page * PAGE_SIZE).take(PAGE_SIZE)
 
-        val entryTop = PANEL_CONTROL_HEIGHT + PANEL_GAP
+        val entryTop = (PANEL_CONTROL_HEIGHT + PANEL_GAP) * 2
         val compact = surface.width < COMPACT_ACTION_WIDTH
         val entryHeight = if (compact) COMPACT_ENTRY_HEIGHT else ENTRY_HEIGHT
         val noticeTop = entryTop + entries.size * entryHeight + PANEL_GAP
@@ -49,6 +50,12 @@ internal class ManagementListContent(
         surface.button(surface.left, 0, surface.width, Component.translatable("screen.latticeui.manage.add.open")) {
             openAdd()
         }.active = session.moduleTypes.isNotEmpty()
+        surface.button(surface.left, PANEL_CONTROL_HEIGHT + PANEL_GAP, surface.width,
+            Component.translatable(if (ShulkerClientConfig.showTitle())
+                "screen.latticeui.shulker.default_title_on" else "screen.latticeui.shulker.default_title_off")) {
+            ShulkerClientConfig.toggleTitle()
+            requestRebuild()
+        }
         entries.forEachIndexed { index, module ->
             addEntry(module, layout.entryTop + index * layout.entryHeight)
         }
@@ -76,6 +83,25 @@ internal class ManagementListContent(
     private fun addEntry(module: ModuleView, relativeTop: Int) {
         val editable = session.mode == LayoutMode.EDIT
         val actionTop = relativeTop + LABEL_HEIGHT
+        if (module.type == ModuleType.CARRIED_SHULKER) {
+            val half = ((surface.width - PANEL_GAP) / 2).coerceAtLeast(1)
+            if (session.mode == LayoutMode.USE) {
+                surface.button(surface.left, actionTop, surface.width, Component.translatable("screen.latticeui.shulker.end")) {
+                    endShulker(module.instanceId, true)
+                    requestRebuild()
+                }
+            } else {
+                surface.button(surface.left, actionTop, half, Component.translatable("screen.latticeui.manage.settings")) {
+                    openSettings(module.instanceId)
+                }
+                surface.button(surface.right - half, actionTop, half, Component.translatable("screen.latticeui.manage.remove")) {
+                    // The host must revoke the server session before removing the layout instance.
+                    endShulker(module.instanceId, false)
+                    requestRebuild()
+                }
+            }
+            return
+        }
         val actionWidth = if (layout.compact) {
             ((surface.width - PANEL_GAP).coerceAtLeast(0) / 2).coerceAtLeast(1)
         } else {

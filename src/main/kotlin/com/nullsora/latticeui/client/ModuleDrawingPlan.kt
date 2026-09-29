@@ -8,6 +8,7 @@ import com.nullsora.latticeui.layout.UiRect
 internal data class TextureQuad(
     val rect: UiRect, val u: Int, val v: Int, val rotated: Boolean = false,
     val uOffset: Float = 0f, val vOffset: Float = 0f,
+    val tintable: Boolean = false,
 )
 internal enum class EdgeSide { TOP, BOTTOM, LEFT, RIGHT }
 internal data class DecorativeEdge(val moduleId: String, val side: EdgeSide, val rect: UiRect)
@@ -58,6 +59,9 @@ internal class ModuleDrawingPlan private constructor(
                     committed.filter { it.first !== module }.map { it.second })
             }
             for (module in visible) {
+                val backgroundStart = background.size
+                val slotsStart = slots.size
+                val previewStart = preview.size
                 val bounds = module.displayBounds!!
                 val base = if (module.isDragging) preview else background
                 val cells = cells(module).map { it.translated(bounds.left, bounds.top) }
@@ -123,6 +127,11 @@ internal class ModuleDrawingPlan private constructor(
                     (if (module.isDragging) preview else arrows) += TextureQuad(
                         arrow.bounds.translated(bounds.left, bounds.top), 45, 0, arrow.pointsDown)
                 }
+                if (module.type == ModuleType.CARRIED_SHULKER) {
+                    for (i in backgroundStart until background.size) background[i] = background[i].copy(tintable = true)
+                    for (i in slotsStart until slots.size) slots[i] = slots[i].copy(tintable = true)
+                    for (i in previewStart until preview.size) preview[i] = preview[i].copy(tintable = true)
+                }
             }
             return ModuleDrawingPlan(background, slots, arrows, preview, edges)
         }
@@ -135,6 +144,8 @@ internal class ModuleDrawingPlan private constructor(
             }
             ModuleType.INVENTORY_OFFHAND -> listOf(InventorySlotGeometry.cell(0, 0))
             ModuleType.INVENTORY_CRAFTING -> InventorySlotGeometry.craftingCells(requireNotNull(module.variantId))
+            ModuleType.CARRIED_SHULKER -> module.type.variants.single { it.stableId == module.variantId }
+                .slotOffsets.map { UiRect(it.x.toDouble(), it.y.toDouble(), 18.0, 18.0) }
             else -> emptyList()
         }
 

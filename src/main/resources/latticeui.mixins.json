@@ -2,7 +2,7 @@
   "required": true,
   "package": "com.nullsora.latticeui.mixin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": [],
+  "mixins": ["InventoryShulkerMixin", "MenuSlotAccess", "MenuClickGuardMixin", "InventorySourceGuardMixin"],
   "client": ["ConnectScreenTransferLayoutMixin", "InventorySlotDisplayMixin"],
   "injectors": {
     "defaultRequire": 1

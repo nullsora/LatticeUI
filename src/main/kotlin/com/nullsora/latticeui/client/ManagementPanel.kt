@@ -26,9 +26,10 @@ internal class ManagementPanel(
     private val exportLayout: () -> LayoutTransferResult = { LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION) },
     private val importLayout: (String) -> LayoutTransferResult = { LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION) },
     private val openExportDirectory: (Path) -> Boolean = { false },
+    private val endShulker: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     private val surface = ManagementSurface()
-    private val list = ManagementListContent(session, surface, ::showNotice, ::openSettings, ::openAdd, ::openTransfer, requestRebuild)
+    private val list = ManagementListContent(session, surface, ::showNotice, ::openSettings, ::openAdd, ::openTransfer, requestRebuild, endShulker)
     private val add = ManagementAddContent(session, surface, ::showNotice, ::backToList, requestRebuild)
     private val transfer = ManagementTransferContent(session, surface, ::showNotice, ::backToList,
         exportFileName, listTransferFiles, exportLayout, importLayout, openExportDirectory, requestRebuild)
