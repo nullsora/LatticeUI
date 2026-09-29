@@ -52,4 +52,18 @@ class ShulkerClientStateTest {
             assertTrue(ShulkerClientState.maySendVanillaClick)
         } finally { ShulkerClientState.reset() }
     }
+
+    @Test
+    fun `incompatible client menu closes the successful server token without stranding pending open`() {
+        ShulkerClientState.reset()
+        try {
+            assertTrue(ShulkerClientState.openRequested(124))
+            // The State has arrived: even if local slot attachment fails, this Open is answered.
+            ShulkerClientState.openResolved(124)
+            assertTrue(ShulkerClientState.beginClosing(93))
+            assertFalse(ShulkerClientState.maySendVanillaClick)
+            ShulkerClientState.closed(93)
+            assertTrue(ShulkerClientState.maySendVanillaClick)
+        } finally { ShulkerClientState.reset() }
+    }
 }

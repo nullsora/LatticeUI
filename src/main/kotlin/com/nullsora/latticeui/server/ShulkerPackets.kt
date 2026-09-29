@@ -33,6 +33,16 @@ object ShulkerPackets {
         override fun type() = TYPE
     }
 
+    /** Client confirms the slot table AND the on-screen module were created successfully. */
+    data class Ready(val token: Long) : CustomPacketPayload {
+        companion object {
+            @JvmField val TYPE = CustomPacketPayload.Type<Ready>(id("shulker_ready"))
+            @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, Ready> = StreamCodec.of(
+                { buf, value -> buf.writeLong(value.token) }, { buf -> Ready(buf.readLong()) })
+        }
+        override fun type() = TYPE
+    }
+
     /** Reply after Close is processed, not when the client's local view is merely hidden. */
     data class Closed(val token: Long, val stillActive: Long) : CustomPacketPayload {
         companion object {
@@ -89,14 +99,25 @@ object ShulkerPackets {
             ShulkerAccess.hasUnmaterializedLoot(player.inventory.getItem(request.source)) -> 6
             else -> 0
         }
-        if (status == 0 && ShulkerAccess.open(player, request.source) == 0L) status = 4
+        if (status == 0 && ShulkerAccess.prepareOpen(player, request.source) == 0L) status = 4
         return State(request.requestId, ShulkerAccess.token(player), ShulkerAccess.source(player), status)
+    }
+
+    /** Only after Ready may a full 73-slot snapshot leave the server. */
+    fun readyOnServer(player: ServerPlayer, ready: Ready): Boolean {
+        if (!ShulkerAccess.ready(player, ready.token)) return false
+        player.inventoryMenu.broadcastFullState()
+        return true
     }
 
     @JvmStatic fun register(event: RegisterPayloadHandlersEvent) {
         val registrar = event.registrar("1")
         registrar.playToServer(Open.TYPE, Open.CODEC) { request, context ->
-            context.reply(openOnServer(context.player() as ServerPlayer, request))
+            val player = context.player() as ServerPlayer
+            context.reply(openOnServer(player, request))
+        }
+        registrar.playToServer(Ready.TYPE, Ready.CODEC) { ready, context ->
+            readyOnServer(context.player() as ServerPlayer, ready)
         }
         registrar.playToServer(Close.TYPE, Close.CODEC) { request, context ->
             val player = context.player() as ServerPlayer

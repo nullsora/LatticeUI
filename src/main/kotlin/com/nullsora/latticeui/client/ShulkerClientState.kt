@@ -1,6 +1,7 @@
 package com.nullsora.latticeui.client
 
 import com.nullsora.latticeui.server.ShulkerPackets
+import com.nullsora.latticeui.server.ShulkerAccess
 import net.minecraft.client.Minecraft
 import net.neoforged.neoforge.network.PacketDistributor
 
@@ -71,10 +72,24 @@ object ShulkerClientState {
         if (state.requestId != 0L) openResolved(state.requestId)
         val screen = Minecraft.getInstance().screen as? LatticeInventoryScreen
         if (screen == null) {
+            // Without an active Lattice screen we never send Ready, so the server cannot
+            // send appended slots or contents. Leave the client's native menu untouched.
             if (state.token != 0L && beginClosing(state.token))
                 PacketDistributor.sendToServer(ShulkerPackets.Close(state.token))
             if (state.requestId == 0L) invalidated()
             return
+        }
+        // State alone never causes a full snapshot. Prepare the local menu first; only after
+        // on-screen activation may Ready authorize the server's 73-slot SetContent.
+        if (state.status == 0 && state.token != 0L) {
+            val menu = Minecraft.getInstance().player?.inventoryMenu
+            if (menu == null || !ShulkerAccess.ensureSlots(menu)) {
+                // Treat an incompatible client menu as a failed Open for both the per-screen
+                // placement and the cross-screen input barrier, then wait for the Close ack.
+                screen.acceptShulkerState(state.copy(token = 0L, source = -1, status = 4))
+                if (beginClosing(state.token)) PacketDistributor.sendToServer(ShulkerPackets.Close(state.token))
+                return
+            }
         }
         if (!screen.acceptShulkerState(state)) {
             if (state.token != 0L && token != state.token) {
@@ -87,7 +102,14 @@ object ShulkerClientState {
             }
             return
         }
-        if (state.requestId == 0L) invalidated() else opened(state)
+        if (state.requestId == 0L) {
+            invalidated()
+        } else {
+            opened(state)
+            // The server may now attach real slots and send a 73-item full snapshot. Never
+            // send Ready for a stale response, an incompatible menu, or a vanished screen.
+            PacketDistributor.sendToServer(ShulkerPackets.Ready(state.token))
+        }
     }
 
     @JvmStatic fun reset() {

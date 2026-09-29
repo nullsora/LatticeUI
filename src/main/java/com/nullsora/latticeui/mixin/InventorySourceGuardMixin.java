@@ -35,11 +35,7 @@ public abstract class InventorySourceGuardMixin {
 
     @Inject(method = "removeItem(Lnet/minecraft/world/item/ItemStack;)V", at = @At("HEAD"))
     private void latticeui$removeReference(ItemStack stack, CallbackInfo ci) {
-        if (player instanceof ServerPlayer server) {
-            int source = ShulkerAccess.source(server);
-            if (source >= 0 && stack == server.getInventory().getItem(source))
-                ShulkerAccess.beforeInventoryRemoval(server, -1);
-        }
+        if (player instanceof ServerPlayer server) ShulkerAccess.beforeInventoryReferenceRemoval(server, stack);
     }
 
     @Inject(method = "dropAll", at = @At("HEAD"))

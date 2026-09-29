@@ -478,12 +478,15 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         }
         if (ShulkerClientState.awaitingClose) { shulkerNotice("screen.latticeui.shulker.closing"); return }
         val slot = hoveredSlot ?: return
+        if (display.rect(slot.index) == null || !ShulkerAccess.isShulker(slot.item)) return
         val source = when (slot.index) {
             in 9..35 -> slot.index
             in 36..44 -> slot.index - 36
-            else -> return
+            else -> {
+                shulkerNotice("screen.latticeui.shulker.illegal_source")
+                return
+            }
         }
-        if (display.rect(slot.index) == null || !ShulkerAccess.isShulker(slot.item)) return
         if (activeShulkerId != null) {
             if (ShulkerClientState.source == source) endShulker(true)
             else shulkerNotice("screen.latticeui.shulker.already_open")

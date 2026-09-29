@@ -9,7 +9,9 @@ import net.minecraft.world.entity.player.Player
 import net.minecraft.world.SimpleContainer
 import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.inventory.ClickType
+import net.minecraft.world.inventory.ContainerSynchronizer
 import net.minecraft.world.inventory.InventoryMenu
+import net.minecraft.world.inventory.ShulkerBoxSlot
 import net.minecraft.world.item.BlockItem
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.component.ItemContainerContents
@@ -24,6 +26,28 @@ object ShulkerAccess {
 
     private fun inventory(menu: InventoryMenu) = (menu as ShulkerSlots).`latticeui$boxInventory`()
 
+    /** Only an authorized open (or its confirmed client State) may change this menu's shape.
+     * Slots survive module close so the same menu retains stable indices on later opens. */
+    @JvmStatic fun ensureSlots(menu: InventoryMenu): Boolean {
+        if (menu.slots.size == FIRST_SLOT) {
+            val contents = inventory(menu)
+            repeat(SLOT_COUNT) { index ->
+                (menu as MenuSlotAccess).`latticeui$addSlot`(ShulkerBoxSlot(contents, index,
+                    8 + index % 9 * 18, 18 + index / 9 * 18))
+            }
+        }
+        return hasAttachedSlots(menu)
+    }
+
+    @JvmStatic fun hasAttachedSlots(menu: InventoryMenu): Boolean =
+        menu.slots.size >= FIRST_SLOT + SLOT_COUNT && (0 until SLOT_COUNT).all { index ->
+            val slot = menu.getSlot(FIRST_SLOT + index)
+            slot is ShulkerBoxSlot && slot.container === inventory(menu) && slot.containerSlot == index
+        }
+
+    private fun usableWithoutSession(menu: InventoryMenu, slot: Int): Boolean =
+        !hasAttachedSlots(menu) || slot !in FIRST_SLOT until FIRST_SLOT + SLOT_COUNT
+
     @JvmStatic fun isShulker(item: ItemStack): Boolean =
         (item.item as? BlockItem)?.block is ShulkerBoxBlock
 
@@ -34,6 +58,40 @@ object ShulkerAccess {
         !player.isSpectator && player.isAlive && !player.hasDisconnected() &&
             player.containerMenu === menu && menu.stillValid(player)
 
+    /** Vanilla may send a full menu snapshot on an unrelated click or a state-id mismatch.
+     * An already-expanded menu must still expose at most its 46 original slots until Ready. */
+    private class PendingAwareSynchronizer(
+        private val delegate: ContainerSynchronizer,
+        private val contents: ShulkerInventory,
+    ) : ContainerSynchronizer {
+        override fun sendInitialData(menu: AbstractContainerMenu, items: NonNullList<ItemStack>, carried: ItemStack, data: IntArray) {
+            if (contents.clientReady) {
+                delegate.sendInitialData(menu, items, carried, data)
+            } else {
+                val native = NonNullList.create<ItemStack>()
+                for (index in 0 until minOf(FIRST_SLOT, items.size)) native.add(items[index])
+                delegate.sendInitialData(menu, native, carried, data)
+            }
+        }
+
+        override fun sendSlotChange(menu: AbstractContainerMenu, slot: Int, item: ItemStack) {
+            if (contents.clientReady || slot < FIRST_SLOT) delegate.sendSlotChange(menu, slot, item)
+        }
+
+        override fun sendCarriedChange(menu: AbstractContainerMenu, item: ItemStack) =
+            delegate.sendCarriedChange(menu, item)
+
+        override fun sendDataChange(menu: AbstractContainerMenu, id: Int, value: Int) =
+            delegate.sendDataChange(menu, id, value)
+    }
+
+    private fun ensureSyncBarrier(menu: InventoryMenu, contents: ShulkerInventory) {
+        val access = menu as MenuSlotAccess
+        val synchronizer = access.`latticeui$getSynchronizer`() ?: return
+        if (synchronizer !is PendingAwareSynchronizer)
+            access.`latticeui$setSynchronizer`(PendingAwareSynchronizer(synchronizer, contents))
+    }
+
     /** Only direct inventory indices 0..35; zero is denial, never a client-owned item snapshot. */
     @JvmStatic fun open(player: ServerPlayer, source: Int): Long {
         val menu = player.inventoryMenu
@@ -42,10 +100,46 @@ object ShulkerAccess {
             source !in 0..35 || box.session != null) return 0
         val stack = player.inventory.getItem(source)
         if (!isShulker(stack) || stack.count != 1 || hasUnmaterializedLoot(stack)) return 0
-        val session = Session(player, source, stack, nextToken.incrementAndGet())
+        if (!ensureSlots(menu)) return 0
+        val session = Session(player, source, stack, nextToken.incrementAndGet(), ready = true)
         box.load(session)
-        menu.broadcastChanges()
+        box.clientReady = true // Direct GameTest entry; network Open uses prepareOpen + Ready instead.
         return session.token
+    }
+
+    /** Network Open only reserves the source and token. Do not append slots or read its contents. */
+    fun prepareOpen(player: ServerPlayer, source: Int): Long {
+        val menu = player.inventoryMenu
+        val box = inventory(menu)
+        if (!ShulkerConfig.ENABLED.get() || !mayInteract(player, menu) ||
+            source !in 0..35 || box.session != null ||
+            menu.slots.size != FIRST_SLOT && !hasAttachedSlots(menu)) return 0
+        val stack = player.inventory.getItem(source)
+        if (!isShulker(stack) || stack.count != 1 || hasUnmaterializedLoot(stack)) return 0
+        ensureSyncBarrier(menu, box)
+        val session = Session(player, source, stack, nextToken.incrementAndGet())
+        box.prepare(session)
+        return session.token
+    }
+
+    /** A Ready is useful only for this player's current pending source and token. */
+    fun ready(player: ServerPlayer, token: Long): Boolean {
+        val menu = player.inventoryMenu
+        val box = inventory(menu)
+        val session = box.session ?: return false
+        if (token == 0L || session.token != token || session.player !== player || session.ready) return false
+        if (!valid(session)) {
+            closeMenu(menu)
+            return false
+        }
+        if (!ensureSlots(menu)) {
+            closeMenu(menu)
+            return false
+        }
+        session.ready = true
+        box.load(session)
+        box.clientReady = true
+        return true
     }
 
     @JvmStatic fun token(player: ServerPlayer): Long {
@@ -92,6 +186,11 @@ object ShulkerAccess {
         if (session != null && (source == -1 || session.source == source)) closeMenu(player.inventoryMenu)
     }
 
+    @JvmStatic fun beforeInventoryReferenceRemoval(player: ServerPlayer, stack: ItemStack) {
+        val session = inventory(player.inventoryMenu).session
+        if (session != null && session.stack === stack) closeMenu(player.inventoryMenu)
+    }
+
     private fun valid(session: Session): Boolean =
         ShulkerConfig.ENABLED.get() && session.player.inventoryMenu === session.player.containerMenu &&
             mayInteract(session.player, session.player.inventoryMenu) &&
@@ -103,15 +202,15 @@ object ShulkerAccess {
     @JvmStatic fun beforeClick(player: ServerPlayer, slot: Int, button: Int, type: ClickType): Boolean {
         val menu = player.inventoryMenu
         val box = inventory(menu)
-        val session = box.session ?: return slot < FIRST_SLOT
+        val session = box.session ?: return usableWithoutSession(menu, slot)
         if (!valid(session)) {
             closeMenu(menu)
-            return slot < FIRST_SLOT
+            return usableWithoutSession(menu, slot)
         }
         val sourceSlot = if (session.source < 9) session.source + 36 else session.source
         if (slot == sourceSlot || type == ClickType.SWAP && button == session.source) {
             closeMenu(menu)
-            return slot < FIRST_SLOT
+            return usableWithoutSession(menu, slot)
         }
         // During access no unversioned vanilla packet can touch ANY slot: double-collect and drag
         // can scan slots beyond the clicked one. The tokened payload must route the entire sequence.
@@ -119,7 +218,8 @@ object ShulkerAccess {
     }
 
     @JvmStatic fun click(player: ServerPlayer, token: Long, slot: Int, button: Int, type: ClickType?): Boolean {
-        if (token == 0L || token != token(player) || !mayInteract(player, player.inventoryMenu) ||
+        if (token == 0L || token != token(player) || inventory(player.inventoryMenu).session?.ready != true ||
+            !mayInteract(player, player.inventoryMenu) ||
             type == null || type == ClickType.CLONE ||
             slot < -999 || slot >= FIRST_SLOT + SLOT_COUNT || slot < 0 && slot != -999 ||
             slot == -999 && type != ClickType.PICKUP && type != ClickType.QUICK_CRAFT ||
@@ -145,7 +245,7 @@ object ShulkerAccess {
     @JvmStatic fun quickMoveFromBox(menu: InventoryMenu, player: Player, index: Int): ItemStack {
         val slot = menu.getSlot(index)
         if (!slot.hasItem() || player is ServerPlayer &&
-            (menu !== player.inventoryMenu || token(player) == 0L)) return ItemStack.EMPTY
+            (menu !== player.inventoryMenu || token(player) == 0L || inventory(menu).session?.ready != true)) return ItemStack.EMPTY
         val item = slot.item
         val before = item.copy()
         if (!(menu as MenuSlotAccess).`latticeui$moveItemStackTo`(item, 9, 45, true)) return ItemStack.EMPTY
@@ -157,6 +257,11 @@ object ShulkerAccess {
     class ShulkerInventory : SimpleContainer(SLOT_COUNT) {
         internal var session: Session? = null
             private set
+        internal var clientReady = false
+        internal fun prepare(next: Session) {
+            session = next
+            clientReady = false
+        }
         internal var authorized = false
         internal var lastRequestId = 0L
         private var loading = false
@@ -173,12 +278,13 @@ object ShulkerAccess {
         }
 
         override fun setChanged() {
-            if (!loading) session?.save(this)
+            if (!loading) session?.takeIf { it.ready }?.save(this)
             super.setChanged()
         }
     }
 
-    internal class Session(val player: ServerPlayer, val source: Int, val stack: ItemStack, val token: Long) {
+    internal class Session(val player: ServerPlayer, val source: Int, val stack: ItemStack, val token: Long,
+                           var ready: Boolean = false) {
         var contents: ItemContainerContents = stack.getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
             private set
 

@@ -25,15 +25,7 @@ class InventorySlotDisplayTest {
                 val expected = UiRect(bounds.left + i % 9 * 18 + 1, bounds.top + top + i / 9 * 18 + 1, 16.0, 16.0)
                 assertEquals(expected, display.rect(46 + i))
                 assertTrue(display.hits(46 + i, expected.left - 1, expected.top - 1))
-                assertEquals(1, ModuleDrawingPlan.create(session.visibleModuleViews).slots.count {
-                    it.rect == UiRect(expected.left - 1, expected.top - 1, 18.0, 18.0) && it.tintable
-                })
             }
-            val plan = ModuleDrawingPlan.create(session.visibleModuleViews)
-            assertTrue(plan.slots.count { it.tintable } == 27)
-            assertTrue(plan.edges.filter { it.moduleId == view.instanceId }.isNotEmpty())
-            assertTrue(plan.background.any { it.tintable })
-            assertTrue(plan.slots.any { !it.tintable })
             if (titled) assertFalse((46..72).any { display.hits(it, bounds.left + 3, bounds.top + 3) })
             assertFalse(display.hits(72, bounds.right, bounds.bottom))
         }

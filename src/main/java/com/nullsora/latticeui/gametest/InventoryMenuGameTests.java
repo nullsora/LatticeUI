@@ -279,7 +279,7 @@ public final class InventoryMenuGameTests {
         Player player = player(helper);
         InventoryMenu menu = player.inventoryMenu;
         check(menu == player.containerMenu, "must use the player's active InventoryMenu");
-        check(menu.slots.size() == 73, "InventoryMenu retains 46 native slots and 27 reserved shulker slots");
+        check(menu.slots.size() == 46, "InventoryMenu retains all 46 native slots without a shulker session");
         check(player.getInventory().getContainerSize() == 41, "player inventory capacity must be unchanged");
 
         for (int slotId = 9; slotId < 45; slotId++) {
