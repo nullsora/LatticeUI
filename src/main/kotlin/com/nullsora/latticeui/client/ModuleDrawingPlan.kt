@@ -44,7 +44,12 @@ internal class ModuleDrawingPlan private constructor(
             val arrows = mutableListOf<TextureQuad>()
             val preview = mutableListOf<TextureQuad>()
             val edges = mutableListOf<DecorativeEdge>()
-            for (module in modules.filter { it.displayBounds != null }) {
+            // At a T junction a retained side and the neighbour's top slice overlap outside
+            // both footprints. The supplied opaque pixels differ there: a persisted ID fixes
+            // which edge finishes the joint, independent of layout/session iteration order.
+            // Dragged geometry still goes into the separate preview pass after committed tiles.
+            val visible = modules.filter { it.displayBounds != null }.sortedBy { it.instanceId }
+            for (module in visible) {
                 val bounds = module.displayBounds!!
                 val base = if (module.isDragging) preview else background
                 val cells = cells(module).map { it.translated(bounds.left, bounds.top) }
@@ -57,7 +62,7 @@ internal class ModuleDrawingPlan private constructor(
                         base += TextureQuad(rect, 9, 9)
                     }
                 }
-                val neighbours = if (module.isDragging) emptyList() else modules.filter { it !== module }
+                val neighbours = if (module.isDragging) emptyList() else visible.filter { it !== module }
                     .mapNotNull { if (it.isDragging) it.committedBounds else it.displayBounds }
                 for (side in EdgeSide.entries) {
                     val start = if (side == EdgeSide.TOP || side == EdgeSide.BOTTOM) bounds.left else bounds.top

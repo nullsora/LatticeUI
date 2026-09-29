@@ -81,6 +81,29 @@ class ModuleDrawingPlanTest {
     }
 
     @Test
+    fun `T junction keeps identical complete atlas vertex order regardless of session list order`() {
+        val modules = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
+        val main = modules.single { it.type == ModuleType.INVENTORY_MAIN }
+            .copy(displayBounds = UiRect(100.5, 100.5, 162.0, 54.0))
+        val preview = modules.single { it.type == ModuleType.PLAYER_PREVIEW }
+            .copy(displayBounds = UiRect(262.5, 118.5, 54.0, 72.0))
+        val first = ModuleDrawingPlan.create(listOf(main, preview))
+        val reversed = ModuleDrawingPlan.create(listOf(preview, main))
+        val crossing = UiRect(262.5, 109.5, 9.0, 9.0)
+        assertTrue(first.background.any { it.rect == crossing && it.u == 18 && it.v == 9 })
+        assertTrue(first.background.any { it.rect == crossing && it.u == 9 && it.v == 0 })
+        val atlas = ImageIO.read(requireNotNull(javaClass.getResourceAsStream(
+            "/assets/latticeui/textures/gui/module_atlas.png")))
+        val sidePixel = atlas.getRGB(18, 15)
+        val topPixel = atlas.getRGB(9, 6)
+        assertEquals(255, sidePixel ushr 24)
+        assertEquals(255, topPixel ushr 24)
+        assertNotEquals(sidePixel, topPixel) // The overlapping opaque colors need a fixed paint order.
+        assertEquals(first.committedQuads, reversed.committedQuads)
+        assertEquals(first.preview, reversed.preview)
+    }
+
+    @Test
     fun `drag preview cannot change committed neighbours edges before release`() {
         val modules = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
         val main = modules.first { it.type == ModuleType.INVENTORY_MAIN }

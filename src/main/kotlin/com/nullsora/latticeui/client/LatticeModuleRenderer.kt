@@ -29,23 +29,29 @@ internal object LatticeModuleRenderer {
                 renderGrid(guiGraphics, viewportWidth, viewportHeight, editGridGuide)
                 guiGraphics.flush() // The edit guide must be behind the translucent atlas.
             }
-            // Commit all atlas quads with ordered vertices in one draw, then the drag overlay.
+            // Commit all atlas quads with ordered vertices in one draw.
             drawQuads(guiGraphics, plan.committedQuads)
-            drawQuads(guiGraphics, plan.preview)
             modules.forEach { module ->
+                if (module.isDragging) return@forEach
                 val bounds = module.displayBounds ?: return@forEach
                 if (module.type == ModuleType.INVENTORY_CONTROLS && mode == LayoutMode.EDIT) {
                     val highlight = ControlModuleGeometry(bounds).editHighlight
                     renderTranslatedFill(guiGraphics, bounds.left, bounds.top, highlight.left.toInt(), highlight.top.toInt(),
                         highlight.right.toInt(), highlight.bottom.toInt(), CONTROL_ACTIVE)
                 }
-                if (mode == LayoutMode.EDIT || module.isDragging) {
+                if (mode == LayoutMode.EDIT) {
                     renderTranslatedOutline(guiGraphics, bounds, moduleOutlineColor(module))
                 }
             }
-            // Opaque covers and edit/invalid outlines must precede the player model and native slots;
-            // keep scissoring active until all buffered outlines have been submitted.
-            if (mode == LayoutMode.EDIT || modules.any { it.isDragging }) guiGraphics.flush()
+            // Submit static edit overlays before the preview. Buffered outlines from neighbours
+            // must not cover its invalid-drop warning when it overlaps another module.
+            if (plan.preview.isNotEmpty()) guiGraphics.flush()
+            drawQuads(guiGraphics, plan.preview)
+            modules.forEach { module ->
+                if (module.isDragging) module.displayBounds?.let { bounds ->
+                    renderTranslatedOutline(guiGraphics, bounds, moduleOutlineColor(module))
+                }
+            }
         }
     }
 
@@ -105,7 +111,8 @@ internal object LatticeModuleRenderer {
                 buffer.addVertex(matrix, x1, y0, 0f).setUv(u1, v0)
             }
         }
-        // End exactly this batch before vanilla's model/item rendering; RenderType restores blend/depth.
+        // End exactly this batch before vanilla's model/item rendering. The render type resets
+        // blend, but its LEQUAL depth shard disables depth: the viewport guard flushes afterward.
         gui.bufferSource().endBatch(MODULE_ATLAS_TYPE)
     }
 
@@ -121,17 +128,22 @@ internal object LatticeModuleRenderer {
         viewportHeight: Int,
         block: () -> Unit,
     ) {
-        if (viewportWidth <= 0 || viewportHeight <= 0) {
-            return
-        }
-        // GuiGraphics takes integer GUI screen bounds. Do not derive a per-module scissor from a rounded origin.
-        // The host may already have queued its background before renderBg; never clip it here.
+        if (viewportWidth <= 0 || viewportHeight <= 0) return
+        // Submit the host's pending geometry before changing its scissor. GuiGraphics.flush
+        // ends batches and re-enables depth (unlike LEQUAL_DEPTH_TEST.clearState).
+        // These GL transitions need source inspection and real-client validation, not a
+        // simulated depth flag in a unit test.
         guiGraphics.flush()
         guiGraphics.enableScissor(0, 0, viewportWidth, viewportHeight)
         try {
             block()
         } finally {
-            guiGraphics.disableScissor()
+            try {
+                // Flush our atlas and buffered outlines while still clipped, even in USE mode.
+                guiGraphics.flush()
+            } finally {
+                guiGraphics.disableScissor()
+            }
         }
     }
 
