@@ -1,5 +1,6 @@
 package com.nullsora.latticeui.gametest
 
+import com.nullsora.latticeui.client.CreativeInventorySlotSelection
 import com.nullsora.latticeui.server.ShulkerAccess
 import com.nullsora.latticeui.server.ShulkerPackets
 import com.mojang.authlib.GameProfile
@@ -50,7 +51,9 @@ object ShulkerAccessGameTests {
     }
 
     @Suppress("removal")
-    private fun player(helper: GameTestHelper): ServerPlayer = helper.makeMockServerPlayerInLevel()
+    private fun player(helper: GameTestHelper): ServerPlayer = helper.makeMockServerPlayerInLevel().also {
+        it.setGameMode(GameType.SURVIVAL)
+    }
 
     /** Unlike GameTestHelper.makeMockServerPlayerInLevel, this has real spectator rules. */
     private fun gameModePlayer(helper: GameTestHelper): ServerPlayer {
@@ -59,6 +62,7 @@ object ShulkerAccessGameTests {
         val connection = Connection(PacketFlow.SERVERBOUND)
         EmbeddedChannel(connection)
         helper.level.server.playerList.placeNewPlayer(connection, player, cookie)
+        player.setGameMode(GameType.SURVIVAL)
         return player
     }
 
@@ -70,6 +74,58 @@ object ShulkerAccessGameTests {
 
     private fun appleCount(box: ItemStack): Int = box.getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
         .let { if (it.slots == 0) 0 else it.getStackInSlot(0).count }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun creativeInventoryTabAfterClosingCarriedBoxKeepsOneHoveredPlayerSlotPerHotbarCell(helper: GameTestHelper) {
+        val player = player(helper)
+        val menu = player.inventoryMenu
+        player.inventory.setItem(9, box(2))
+        player.inventory.setItem(5, ItemStack(Items.DIAMOND, 1))
+        check(menu.slots.size == 46 && CreativeInventorySlotSelection.slotCountForInventoryTab(menu, 46) == 46,
+            "unexpanded vanilla inventory keeps its 46 native slots")
+        val token = ShulkerAccess.open(player, 9)
+        check(token > 0L && menu.slots.size == 73, "real InventoryMenu has 27 appended slots after open")
+        check(CreativeInventorySlotSelection.slotCountForInventoryTab(menu, 73) == 46,
+            "opened authorized menu must not yield duplicate creative hotbar wrappers")
+        ShulkerAccess.close(player, token)
+        check(menu.slots.size == 73 && (46..72).all { menu.getSlot(it).item.isEmpty },
+            "closing removes contents, not stable menu slot indices")
+
+        // Vanilla CreativeModeInventoryScreen.selectTab(INVENTORY) wraps every slot up to this
+        // count, then projects k >= 36 (except offhand 45) to y=112, x=9+(k-9)%9*18.
+        val selectedCount = CreativeInventorySlotSelection.slotCountForInventoryTab(menu, menu.slots.size)
+        val hotbar = (0 until selectedCount).filter { it >= 36 && it != 45 }
+            .groupBy { 9 + (it - 9) % 9 * 18 to 112 }
+        check(hotbar.size == 9 && hotbar.values.all { it.size == 1 } &&
+            hotbar.values.flatten() == (36..44).toList(),
+            "creative hotbar must wrap exactly its nine original player slots, never empty 46..72")
+        check(hotbar.getValue(9 + (41 - 9) % 9 * 18 to 112).single() == 41 &&
+            menu.getSlot(41).item.`is`(Items.DIAMOND),
+            "item-hover candidate keeps the real stack for the vanilla name tooltip")
+        val otherMenu = ShulkerBoxMenu(2, player.inventory)
+        check(CreativeInventorySlotSelection.slotCountForInventoryTab(otherMenu, otherMenu.slots.size) == otherMenu.slots.size,
+            "the inventory-tab filter must leave non-inventory container menus unchanged")
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun switchingFromSurvivalToCreativeEndsBoxAccessWithoutChangingCursor(helper: GameTestHelper) {
+        val player = gameModePlayer(helper)
+        check(player.gameMode.isSurvival, "survival before access")
+        val source = box(3)
+        player.inventory.setItem(9, source)
+        val token = ShulkerAccess.open(player, 9)
+        check(token > 0L && player.inventoryMenu.slots.size == 73, "opened in survival")
+        player.inventoryMenu.carried = ItemStack(Items.CARROT, 2)
+        check(player.setGameMode(GameType.CREATIVE), "switched to creative")
+        ShulkerAccess.check(player)
+        check(ShulkerAccess.token(player) == 0L && !ShulkerAccess.click(player, token, 46, 0, ClickType.PICKUP),
+            "creative transition revokes the old token")
+        check(player.inventoryMenu.carried.`is`(Items.CARROT) && player.inventoryMenu.carried.count == 2 &&
+            appleCount(source) == 3, "transition leaves the cursor and the source intact")
+        check(ShulkerAccess.open(player, 9) == 0L, "creative cannot reopen carried inventory")
+        helper.succeed()
+    }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
     fun networkOpenWaitsForClientReadyBeforeAttachingAnyContents(helper: GameTestHelper) {

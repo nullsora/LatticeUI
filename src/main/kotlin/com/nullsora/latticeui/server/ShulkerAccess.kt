@@ -55,7 +55,7 @@ object ShulkerAccess {
     @JvmStatic fun hasUnmaterializedLoot(item: ItemStack): Boolean = item.has(DataComponents.CONTAINER_LOOT)
 
     private fun mayInteract(player: ServerPlayer, menu: InventoryMenu): Boolean =
-        !player.isSpectator && player.isAlive && !player.hasDisconnected() &&
+        !player.isSpectator && !player.gameMode.isCreative && player.isAlive && !player.hasDisconnected() &&
             player.containerMenu === menu && menu.stillValid(player)
 
     /** Vanilla may send a full menu snapshot on an unrelated click or a state-id mismatch.

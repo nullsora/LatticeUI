@@ -180,14 +180,11 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                     val text = item.hoverName
                     val clipped = if (font.width(text) <= width) text else Component.literal(
                         font.substrByWidth(text, width - font.width("…")).string + "…")
-                    val color = shulkerColor()
-                    val r = color shr 16 and 255; val g = color shr 8 and 255; val b = color and 255
-                    val ink = if ((r * 299 + g * 587 + b * 114) / 1000 >= 128) 0xFF181818.toInt() else -1
                     val pose = gui.pose()
                     pose.pushPose()
                     try {
                         pose.translate(bounds.left.toFloat(), bounds.top.toFloat(), 0f)
-                        ClientText.draw(gui, font, clipped, 3, 0, width, ink)
+                        ClientText.draw(gui, font, clipped, 3, 0, width, -1)
                     } finally { pose.popPose() }
                 }
             }
