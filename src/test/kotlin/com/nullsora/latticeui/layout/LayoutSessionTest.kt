@@ -159,6 +159,30 @@ class LayoutSessionTest {
     }
 
     @Test
+    fun `edit preview keeps a separate committed footprint until the drop is accepted`() {
+        val layout = session(801, 601)
+        layout.setMode(LayoutMode.EDIT)
+        val initial = layout.visibleModuleViews.first()
+        val other = layout.visibleModuleViews.last()
+        val original = initial.displayBounds!!
+        val revision = layout.layoutRevision
+        assertTrue(layout.mouseClicked(original.left + 1, original.top + 1, 0))
+        assertTrue(layout.mouseDragged(original.left + 10, original.top + 1, 0))
+        val preview = layout.visibleModuleViews.first()
+        assertEquals(original, preview.committedBounds)
+        assertEquals(original.translated(9.0, 0.0), preview.displayBounds)
+        assertTrue(preview.isDragging)
+        assertEquals(other.displayBounds, layout.visibleModuleViews.last().displayBounds)
+        assertEquals(revision, layout.layoutRevision)
+        assertTrue(layout.mouseReleased(original.left + 10, original.top + 1, 0))
+        val committed = layout.visibleModuleViews.first()
+        assertEquals(preview.displayBounds, committed.committedBounds)
+        assertEquals(committed.committedBounds, committed.displayBounds)
+        assertFalse(committed.isDragging)
+        assertEquals(revision + 1, layout.layoutRevision)
+    }
+
+    @Test
     fun `invalid overlap preview does not commit but retains last valid location`() {
         val layout = session()
         layout.setMode(LayoutMode.EDIT)

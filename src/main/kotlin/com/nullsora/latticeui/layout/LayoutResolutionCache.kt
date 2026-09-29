@@ -110,6 +110,7 @@ internal class LayoutResolutionCache {
             isDragPreviewValid = resolved?.isDragPreviewValid ?: true,
             dragPreviewOffset = resolved?.dragPreviewOffset,
             variantId = instance.variantId,
+            committedBounds = if (resolved != null) savedBounds else null,
         )
     }
 }

@@ -46,6 +46,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private var display = InventorySlotDisplay(emptyList())
     private var displayRevision = -1L
     private var displayMode: LayoutMode? = null
+    private val drawingPlanCache = ModuleDrawingPlanCache()
     private val controlButtons = mutableListOf<Button>()
     private val panelButtons = mutableListOf<Button>()
     private val controlButtonBounds = mutableListOf<UiRect>()
@@ -140,10 +141,11 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
 
     override fun renderBg(gui: GuiGraphics, partialTick: Float, mouseX: Int, mouseY: Int) {
         // The original 176x166 crafting texture does not describe this modular layout.
+        val modules = session.visibleModuleViews
         LatticeModuleRenderer.render(gui, width, height, session.mode,
             if (session.mode == LayoutMode.EDIT) session.editGridGuide(panel.gridReferenceInstanceId) else null,
-            session.visibleModuleViews)
-        val bounds = session.visibleModuleViews.firstOrNull { it.type == ModuleType.PLAYER_PREVIEW }?.displayBounds ?: return
+            modules, drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, modules))
+        val bounds = modules.firstOrNull { it.type == ModuleType.PLAYER_PREVIEW }?.displayBounds ?: return
         val player = minecraft?.player ?: return
         // Keep half-pixel layout origins in the pose; vanilla's integer scissor is inset from the frame.
         val baseX = floor(bounds.left).toInt()

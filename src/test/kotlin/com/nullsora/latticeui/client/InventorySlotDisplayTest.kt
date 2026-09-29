@@ -13,6 +13,38 @@ import org.junit.jupiter.api.Test
 
 class InventorySlotDisplayTest {
     @Test
+    fun `all variant slot textures coincide with fractional native item display rectangles`() {
+        val session = LayoutSession().also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
+        val equipmentId = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.instanceId
+        val craftingId = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }.instanceId
+        for (armor in listOf("vertical", "horizontal", "square")) {
+            if (armor != "vertical") assertTrue(session.setVariant(equipmentId, armor))
+            for (craft in listOf("horizontal", "vertical")) {
+                if (session.moduleViews.single { it.instanceId == craftingId }.variantId != craft) {
+                    assertTrue(session.setVariant(craftingId, craft))
+                }
+                val plan = ModuleDrawingPlan.create(session.visibleModuleViews)
+                val display = InventorySlotDisplay(session.visibleModuleViews)
+                val equipment = session.visibleModuleViews.single { it.instanceId == equipmentId }.displayBounds!!
+                val crafting = session.visibleModuleViews.single { it.instanceId == craftingId }.displayBounds!!
+                for ((bounds, indices) in listOf(equipment to (5..8), crafting to (0..4))) {
+                    for (index in indices) {
+                        val item = display.rect(index)!!
+                        val cell = UiRect(item.left - 1, item.top - 1, 18.0, 18.0)
+                        assertEquals(0.5, cell.left % 1.0)
+                        assertEquals(0.5, cell.top % 1.0)
+                        assertTrue(bounds.contains(cell.left, cell.top))
+                        assertEquals(1, plan.slots.count { it.rect == cell && it.u == 27 }, "$armor/$craft slot $index")
+                        assertTrue(display.hits(index, cell.left, cell.top))
+                    }
+                }
+                val arrow = plan.arrows.single().rect
+                assertTrue((0..4).none { display.hits(it, arrow.left + 9, arrow.top + 9) })
+            }
+        }
+    }
+
+    @Test
     fun `crafting result and inputs use original menu indices and visible module cells`() {
         val session = LayoutSession().also { it.resize(801, 601) }
         val crafting = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }

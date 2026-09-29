@@ -6,9 +6,13 @@ import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.ModuleType
 import com.nullsora.latticeui.layout.ModuleView
 import com.nullsora.latticeui.layout.UiRect
+import com.mojang.blaze3d.vertex.DefaultVertexFormat
+import com.mojang.blaze3d.vertex.VertexFormat
 import kotlin.math.ceil
-import kotlin.math.roundToInt
 import net.minecraft.client.gui.GuiGraphics
+import net.minecraft.client.renderer.RenderStateShard
+import net.minecraft.client.renderer.RenderType
+import net.minecraft.resources.ResourceLocation
 
 internal object LatticeModuleRenderer {
     fun render(
@@ -18,21 +22,30 @@ internal object LatticeModuleRenderer {
         mode: LayoutMode,
         editGridGuide: EditGridGuide?,
         modules: List<ModuleView>,
+        plan: ModuleDrawingPlan,
     ) {
         withViewportScissor(guiGraphics, viewportWidth, viewportHeight) {
             if (mode == LayoutMode.EDIT && editGridGuide != null) {
                 renderGrid(guiGraphics, viewportWidth, viewportHeight, editGridGuide)
+                guiGraphics.flush() // The edit guide must be behind the translucent atlas.
             }
+            // Commit all atlas quads with ordered vertices in one draw, then the drag overlay.
+            drawQuads(guiGraphics, plan.committedQuads)
+            drawQuads(guiGraphics, plan.preview)
             modules.forEach { module ->
-                if (!module.isDragging) {
-                    renderModule(guiGraphics, module, mode)
+                val bounds = module.displayBounds ?: return@forEach
+                if (module.type == ModuleType.INVENTORY_CONTROLS && mode == LayoutMode.EDIT) {
+                    val highlight = ControlModuleGeometry(bounds).editHighlight
+                    renderTranslatedFill(guiGraphics, bounds.left, bounds.top, highlight.left.toInt(), highlight.top.toInt(),
+                        highlight.right.toInt(), highlight.bottom.toInt(), CONTROL_ACTIVE)
+                }
+                if (mode == LayoutMode.EDIT || module.isDragging) {
+                    renderTranslatedOutline(guiGraphics, bounds, moduleOutlineColor(module))
                 }
             }
-            modules.forEach { module ->
-                if (module.isDragging) {
-                    renderModule(guiGraphics, module, mode)
-                }
-            }
+            // Opaque covers and edit/invalid outlines must precede the player model and native slots;
+            // keep scissoring active until all buffered outlines have been submitted.
+            if (mode == LayoutMode.EDIT || modules.any { it.isDragging }) guiGraphics.flush()
         }
     }
 
@@ -58,76 +71,42 @@ internal object LatticeModuleRenderer {
         renderTranslatedFill(guiGraphics, 0.0, guide.anchorY, 0, -1, viewportWidth, 1, GRID_ANCHOR_COLOR)
     }
 
-    private fun renderModule(guiGraphics: GuiGraphics, module: ModuleView, mode: LayoutMode) {
-        val bounds = module.displayBounds ?: return
+    private fun renderTranslatedOutline(guiGraphics: GuiGraphics, bounds: UiRect, color: Int) {
         val pose = guiGraphics.pose()
         pose.pushPose()
         try {
             pose.translate(bounds.left.toFloat(), bounds.top.toFloat(), 0.0f)
-            val width = bounds.width.roundToInt()
-            val height = bounds.height.roundToInt()
-            val slotModule = module.type == ModuleType.INVENTORY_MAIN || module.type == ModuleType.INVENTORY_HOTBAR ||
-                module.type == ModuleType.INVENTORY_EQUIPMENT || module.type == ModuleType.INVENTORY_OFFHAND ||
-                module.type == ModuleType.INVENTORY_CRAFTING
-            if (!slotModule) {
-                guiGraphics.fill(0, 0, width, height, MODULE_BACKGROUND)
-                // Keep the preview and controls' existing paint order.
-                guiGraphics.renderOutline(0, 0, width, height, moduleOutlineColor(module))
-            }
-            when (module.type) {
-                ModuleType.INVENTORY_CONTROLS -> {
-                    if (mode == LayoutMode.EDIT) {
-                        val highlight = ControlModuleGeometry(bounds).editHighlight
-                        guiGraphics.fill(highlight.left.toInt(), highlight.top.toInt(),
-                            highlight.right.toInt(), highlight.bottom.toInt(), CONTROL_ACTIVE)
-                    }
-                }
-                ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR -> {
-                    val rows = if (module.type == ModuleType.INVENTORY_MAIN) 3 else 1
-                    for (row in 0 until rows) {
-                        for (column in 0 until 9) {
-                            renderSlotBackground(guiGraphics, InventorySlotGeometry.cell(column, row))
-                        }
-                    }
-                }
-                ModuleType.INVENTORY_EQUIPMENT -> {
-                    val variantId = requireNotNull(module.variantId)
-                    for (index in 0 until 4) {
-                        renderSlotBackground(guiGraphics, InventorySlotGeometry.equipmentCell(variantId, index))
-                    }
-                }
-                ModuleType.INVENTORY_OFFHAND -> renderSlotBackground(guiGraphics, InventorySlotGeometry.cell(0, 0))
-                ModuleType.INVENTORY_CRAFTING -> {
-                    val variantId = requireNotNull(module.variantId)
-                    InventorySlotGeometry.craftingCells(variantId).forEach { renderSlotBackground(guiGraphics, it) }
-                    renderCraftingArrow(guiGraphics, InventorySlotGeometry.craftingArrow(variantId))
-                }
-                ModuleType.PLAYER_PREVIEW -> Unit // The live player renders in the host's background pass.
-            }
-            // With no outer padding, each cell reaches the edge. Draw the edit/drag outline last
-            // so slot backgrounds cannot cover its invalid-placement color.
-            if (slotModule && mode == LayoutMode.EDIT) {
-                guiGraphics.renderOutline(0, 0, width, height, moduleOutlineColor(module))
-            }
+            guiGraphics.renderOutline(0, 0, bounds.width.toInt(), bounds.height.toInt(), color)
         } finally {
             pose.popPose()
         }
     }
 
-    private fun renderSlotBackground(guiGraphics: GuiGraphics, cell: UiRect) {
-        val x = cell.left.toInt()
-        val y = cell.top.toInt()
-        guiGraphics.fill(x, y, x + InventorySlotGeometry.CELL_SIZE, y + InventorySlotGeometry.CELL_SIZE, SLOT_EDGE)
-        guiGraphics.fill(x + 1, y + 1, x + InventorySlotGeometry.CELL_SIZE - 1,
-            y + InventorySlotGeometry.CELL_SIZE - 1, INVENTORY_SLOT_BACKGROUND)
-    }
-
-    private fun renderCraftingArrow(guiGraphics: GuiGraphics, arrow: CraftingArrow) {
-        val bounds = arrow.bounds
-        guiGraphics.fill(bounds.left.toInt(), bounds.top.toInt(), bounds.right.toInt(), bounds.bottom.toInt(), ARROW_BACKGROUND)
-        arrow.shape.forEach { stroke ->
-            guiGraphics.fill(stroke.left.toInt(), stroke.top.toInt(), stroke.right.toInt(), stroke.bottom.toInt(), ARROW_COLOR)
+    private fun drawQuads(gui: GuiGraphics, quads: List<TextureQuad>) {
+        if (quads.isEmpty()) return
+        val matrix = gui.pose().last().pose()
+        val buffer = gui.bufferSource().getBuffer(MODULE_ATLAS_TYPE)
+        for (quad in quads) {
+            val r = quad.rect
+            val x0 = r.left.toFloat(); val x1 = r.right.toFloat()
+            val y0 = r.top.toFloat(); val y1 = r.bottom.toFloat()
+            val u0 = (quad.u + quad.uOffset) / 63f; val u1 = (quad.u + quad.uOffset + r.width.toFloat()) / 63f
+            val v0 = (quad.v + quad.vOffset) / 27f; val v1 = (quad.v + quad.vOffset + r.height.toFloat()) / 27f
+            // Clockwise UV rotation maps the source right-facing arrow to down-facing.
+            if (quad.rotated) {
+                buffer.addVertex(matrix, x0, y0, 0f).setUv(u0, v1)
+                buffer.addVertex(matrix, x0, y1, 0f).setUv(u1, v1)
+                buffer.addVertex(matrix, x1, y1, 0f).setUv(u1, v0)
+                buffer.addVertex(matrix, x1, y0, 0f).setUv(u0, v0)
+            } else {
+                buffer.addVertex(matrix, x0, y0, 0f).setUv(u0, v0)
+                buffer.addVertex(matrix, x0, y1, 0f).setUv(u0, v1)
+                buffer.addVertex(matrix, x1, y1, 0f).setUv(u1, v1)
+                buffer.addVertex(matrix, x1, y0, 0f).setUv(u1, v0)
+            }
         }
+        // End exactly this batch before vanilla's model/item rendering; RenderType restores blend/depth.
+        gui.bufferSource().endBatch(MODULE_ATLAS_TYPE)
     }
 
     private fun moduleOutlineColor(module: ModuleView): Int = when {
@@ -146,6 +125,8 @@ internal object LatticeModuleRenderer {
             return
         }
         // GuiGraphics takes integer GUI screen bounds. Do not derive a per-module scissor from a rounded origin.
+        // The host may already have queued its background before renderBg; never clip it here.
+        guiGraphics.flush()
         guiGraphics.enableScissor(0, 0, viewportWidth, viewportHeight)
         try {
             block()
@@ -174,11 +155,15 @@ internal object LatticeModuleRenderer {
         }
     }
 
-    private val MODULE_BACKGROUND = 0xE61A2233.toInt()
-    private val INVENTORY_SLOT_BACKGROUND = 0xFF303A4C.toInt()
-    private val SLOT_EDGE = 0xFF8799B3.toInt()
-    private val ARROW_BACKGROUND = 0xFF202B3A.toInt()
-    private val ARROW_COLOR = 0xFFE9F2FF.toInt()
+    private val MODULE_ATLAS = ResourceLocation.fromNamespaceAndPath("latticeui", "textures/gui/module_atlas.png")
+    // Matches GUI's translucent blending and depth semantics while using a textured vertex format.
+    private val MODULE_ATLAS_TYPE: RenderType = RenderType.create("latticeui_gui_tiles", DefaultVertexFormat.POSITION_TEX,
+        VertexFormat.Mode.QUADS, 786432, RenderType.CompositeState.builder()
+            .setShaderState(RenderStateShard.POSITION_TEX_SHADER)
+            .setTextureState(RenderStateShard.TextureStateShard(MODULE_ATLAS, false, false))
+            .setTransparencyState(RenderStateShard.TRANSLUCENT_TRANSPARENCY)
+            .setDepthTestState(RenderStateShard.LEQUAL_DEPTH_TEST)
+            .createCompositeState(false))
     private val CONTROL_ACTIVE = 0xFF539269.toInt()
     private val MODULE_OUTLINE = 0xFF8AA4C8.toInt()
     private val DRAG_VALID_OUTLINE = 0xFF75D88A.toInt()

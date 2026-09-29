@@ -96,4 +96,6 @@ data class ModuleView(
     val isDragPreviewValid: Boolean,
     val dragPreviewOffset: GridOffset?,
     val variantId: String? = null,
+    /** Committed footprint retained while a drag preview moves elsewhere. */
+    val committedBounds: UiRect? = displayBounds,
 )

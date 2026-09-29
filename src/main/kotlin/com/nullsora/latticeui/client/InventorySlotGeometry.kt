@@ -4,7 +4,7 @@ import com.nullsora.latticeui.layout.ModuleType
 import com.nullsora.latticeui.layout.MODULE_SLOT_SIZE
 import com.nullsora.latticeui.layout.UiRect
 
-internal data class CraftingArrow(val bounds: UiRect, val shape: List<UiRect>)
+internal data class CraftingArrow(val bounds: UiRect, val pointsDown: Boolean)
 
 /** Slot backgrounds and native 16px item hit rectangles share the same 18px cells. */
 internal object InventorySlotGeometry {
@@ -38,17 +38,7 @@ internal object InventorySlotGeometry {
         val pointsRight = result.left >= cells.drop(1).maxOf { it.right }
         val left = result.left - if (pointsRight) CELL_SIZE else 0
         val top = result.top - if (pointsRight) 0 else CELL_SIZE
-        val strokes = listOf(
-            UiRect(2.0, 7.0, 9.0, 4.0),
-            UiRect(9.0, 4.0, 3.0, 10.0),
-            UiRect(12.0, 6.0, 3.0, 6.0),
-            UiRect(15.0, 8.0, 2.0, 2.0),
-        )
-        val shape = strokes.map { stroke ->
-            if (pointsRight) stroke.translated(left, top)
-            else UiRect(left + stroke.top, top + stroke.left, stroke.height, stroke.width)
-        }
-        return CraftingArrow(UiRect(left, top, CELL_SIZE.toDouble(), CELL_SIZE.toDouble()), shape)
+        return CraftingArrow(UiRect(left, top, CELL_SIZE.toDouble(), CELL_SIZE.toDouble()), !pointsRight)
     }
 
     fun cell(column: Int, row: Int): UiRect = UiRect(
