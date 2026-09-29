@@ -1,5 +1,7 @@
 package com.nullsora.latticeui.layout
 
+internal const val MODULE_SLOT_SIZE = 18
+
 /** Registration-time footprint in layout-grid units; persisted and rendered sizes remain GUI pixels. */
 data class ModuleGridSize(val widthUnits: Int, val heightUnits: Int) {
     init {
@@ -15,16 +17,24 @@ data class ModuleVariant(
     val stableId: String,
     val titleTranslationKey: String,
     val gridSize: ModuleGridSize,
-    /** Ordered local slot positions; equipment uses 18px units, crafting uses 9px half-grid units. */
-    val slotCells: List<ModuleSlotCell> = emptyList(),
+    val expectedSlotCount: Int,
+    /** Ordered 18x18 slot positions in module-local GUI logical pixels. */
+    val slotOffsets: List<ModuleSlotOffset>,
 ) {
     val size: ModuleSize = gridSize.toPixels()
+
+    init {
+        require(expectedSlotCount > 0 && slotOffsets.size == expectedSlotCount) {
+            "Variant $stableId needs $expectedSlotCount slot offsets"
+        }
+        require(slotOffsets.all { it.x >= 0 && it.y >= 0 &&
+            it.x.toLong() + MODULE_SLOT_SIZE <= size.width && it.y.toLong() + MODULE_SLOT_SIZE <= size.height }) {
+            "Variant $stableId has a slot outside its footprint"
+        }
+    }
 }
 
-data class ModuleSlotCell(val column: Int, val row: Int)
-
-private fun equipmentCells(columns: Int): List<ModuleSlotCell> =
-    List(4) { index -> ModuleSlotCell(index % columns, index / columns) }
+data class ModuleSlotOffset(val x: Int, val y: Int)
 
 /**
  * Module definitions are deliberately separate from layout instances. A singleton definition may
@@ -40,6 +50,7 @@ enum class ModuleType(
     val stepGridSize: ModuleGridSize,
     val defaultGridSize: ModuleGridSize,
     val variants: List<ModuleVariant> = emptyList(),
+    private val nativeSlotCount: Int = 0,
     /** Explicit layout contexts; this release has only backpack module definitions. */
     val allowedKinds: Set<LayoutKind> = setOf(LayoutKind.BACKPACK),
 ) {
@@ -82,10 +93,14 @@ enum class ModuleType(
         maxGridSize = ModuleGridSize(8, 8),
         stepGridSize = ModuleGridSize(1, 1),
         defaultGridSize = ModuleGridSize(2, 8),
+        nativeSlotCount = 4,
         variants = listOf(
-            ModuleVariant("vertical", "screen.latticeui.manage.equipment_variant.vertical", ModuleGridSize(2, 8), equipmentCells(1)),
-            ModuleVariant("horizontal", "screen.latticeui.manage.equipment_variant.horizontal", ModuleGridSize(8, 2), equipmentCells(4)),
-            ModuleVariant("square", "screen.latticeui.manage.equipment_variant.square", ModuleGridSize(4, 4), equipmentCells(2)),
+            ModuleVariant("vertical", "screen.latticeui.manage.equipment_variant.vertical", ModuleGridSize(2, 8), 4,
+                listOf(ModuleSlotOffset(0, 0), ModuleSlotOffset(0, 18), ModuleSlotOffset(0, 36), ModuleSlotOffset(0, 54))),
+            ModuleVariant("horizontal", "screen.latticeui.manage.equipment_variant.horizontal", ModuleGridSize(8, 2), 4,
+                listOf(ModuleSlotOffset(0, 0), ModuleSlotOffset(18, 0), ModuleSlotOffset(36, 0), ModuleSlotOffset(54, 0))),
+            ModuleVariant("square", "screen.latticeui.manage.equipment_variant.square", ModuleGridSize(4, 4), 4,
+                listOf(ModuleSlotOffset(0, 0), ModuleSlotOffset(18, 0), ModuleSlotOffset(0, 18), ModuleSlotOffset(18, 18))),
         ),
     ),
     INVENTORY_OFFHAND(
@@ -117,17 +132,24 @@ enum class ModuleType(
         maxGridSize = ModuleGridSize(8, 8),
         stepGridSize = ModuleGridSize(1, 1),
         defaultGridSize = ModuleGridSize(8, 4),
+        nativeSlotCount = 5,
         variants = listOf(
-            ModuleVariant("horizontal", "screen.latticeui.manage.crafting_variant.horizontal", ModuleGridSize(8, 4),
-                listOf(ModuleSlotCell(6, 1), ModuleSlotCell(0, 0), ModuleSlotCell(2, 0),
-                    ModuleSlotCell(0, 2), ModuleSlotCell(2, 2))),
-            ModuleVariant("vertical", "screen.latticeui.manage.crafting_variant.vertical", ModuleGridSize(4, 8),
-                listOf(ModuleSlotCell(1, 6), ModuleSlotCell(0, 0), ModuleSlotCell(2, 0),
-                    ModuleSlotCell(0, 2), ModuleSlotCell(2, 2))),
+            ModuleVariant("horizontal", "screen.latticeui.manage.crafting_variant.horizontal", ModuleGridSize(8, 4), 5,
+                listOf(ModuleSlotOffset(54, 9), ModuleSlotOffset(0, 0), ModuleSlotOffset(18, 0),
+                    ModuleSlotOffset(0, 18), ModuleSlotOffset(18, 18))),
+            ModuleVariant("vertical", "screen.latticeui.manage.crafting_variant.vertical", ModuleGridSize(4, 8), 5,
+                listOf(ModuleSlotOffset(9, 54), ModuleSlotOffset(0, 0), ModuleSlotOffset(18, 0),
+                    ModuleSlotOffset(0, 18), ModuleSlotOffset(18, 18))),
         ),
     ),
 
     ;
+
+    init {
+        require(variants.all { it.expectedSlotCount == nativeSlotCount }) {
+            "Variants for $stableId must declare $nativeSlotCount native slots"
+        }
+    }
 
     val minSize: ModuleSize = minGridSize.toPixels()
     val maxSize: ModuleSize = maxGridSize.toPixels()

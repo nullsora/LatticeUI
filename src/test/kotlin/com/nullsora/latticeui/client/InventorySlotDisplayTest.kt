@@ -54,13 +54,21 @@ class InventorySlotDisplayTest {
             assertEquals(0.5, display.rect(0)!!.top % 1.0)
             val origin = view.displayBounds!!
             val slots = listOf(geometry.second, 0 to 0, 18 to 0, 0 to 18, 18 to 18)
+            assertEquals(slots, view.type.variants.single { it.stableId == id }
+                .slotOffsets.map { it.x to it.y })
             slots.forEachIndexed { index, (x, y) ->
                 assertEquals(UiRect(origin.left + x + 1, origin.top + y + 1, 16.0, 16.0), display.rect(index))
                 assertTrue(display.hits(index, origin.left + x, origin.top + y))
             }
             val (gapX, gapY) = geometry.third
+            assertEquals(if (id == "horizontal") UiRect(36.0, 9.0, 18.0, 18.0)
+                else UiRect(9.0, 36.0, 18.0, 18.0),
+                InventorySlotGeometry.craftingArrow(id).bounds)
             assertTrue(session.hasVisibleModuleAt(origin.left + gapX, origin.top + gapY))
             assertTrue((0..4).none { display.hits(it, origin.left + gapX, origin.top + gapY) })
+            if (id == "vertical") {
+                assertFalse(display.hits(0, origin.left + 54, origin.top + 9))
+            }
         }
     }
 
@@ -128,16 +136,15 @@ class InventorySlotDisplayTest {
     @Test
     fun `equipment variant definitions own the ordered four native slot cells`() {
         val expected = mapOf(
-            "vertical" to listOf(0 to 0, 0 to 1, 0 to 2, 0 to 3),
-            "horizontal" to listOf(0 to 0, 1 to 0, 2 to 0, 3 to 0),
-            "square" to listOf(0 to 0, 1 to 0, 0 to 1, 1 to 1),
+            "vertical" to listOf(0 to 0, 0 to 18, 0 to 36, 0 to 54),
+            "horizontal" to listOf(0 to 0, 18 to 0, 36 to 0, 54 to 0),
+            "square" to listOf(0 to 0, 18 to 0, 0 to 18, 18 to 18),
         )
         for (variant in ModuleType.INVENTORY_EQUIPMENT.variants) {
             val positions = expected.getValue(variant.stableId)
-            assertEquals(positions.map { (column, row) -> InventorySlotGeometry.cell(column, row) },
-                variant.slotCells.map { InventorySlotGeometry.cell(it.column, it.row) })
-            positions.forEachIndexed { index, (column, row) ->
-                assertEquals(InventorySlotGeometry.cell(column, row),
+            assertEquals(positions, variant.slotOffsets.map { it.x to it.y })
+            positions.forEachIndexed { index, (x, y) ->
+                assertEquals(UiRect(x.toDouble(), y.toDouble(), 18.0, 18.0),
                     InventorySlotGeometry.equipmentCell(variant.stableId, index))
             }
         }
@@ -172,11 +179,13 @@ class InventorySlotDisplayTest {
         val horizontalBounds = session.moduleViews.single { it.instanceId == armor.instanceId }.displayBounds!!
         assertEquals(UiRect(horizontalBounds.left + 1, horizontalBounds.top + 1, 16.0, 16.0), horizontal.rect(5))
         assertEquals(UiRect(horizontalBounds.left + 55, horizontalBounds.top + 1, 16.0, 16.0), horizontal.rect(8))
+        assertFalse(horizontal.hits(8, horizontalBounds.left, horizontalBounds.top + 54))
         assertTrue(session.setVariant(armor.instanceId, "square"))
         val square = InventorySlotDisplay(session.visibleModuleViews)
         val squareBounds = session.moduleViews.single { it.instanceId == armor.instanceId }.displayBounds!!
         assertEquals(UiRect(squareBounds.left + 19, squareBounds.top + 1, 16.0, 16.0), square.rect(6))
         assertEquals(UiRect(squareBounds.left + 1, squareBounds.top + 19, 16.0, 16.0), square.rect(7))
+        assertFalse(square.hits(8, squareBounds.left + 54, squareBounds.top))
         assertEquals(display.rect(45), square.rect(45))
         assertTrue(session.hideModule(armor.instanceId))
         assertNull(InventorySlotDisplay(session.visibleModuleViews).rect(5))

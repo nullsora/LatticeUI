@@ -5,9 +5,37 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 
 class LayoutSessionTest {
+    @Test
+    fun `variant definitions require the native slot count and complete cells inside their footprint`() {
+        fun define(grid: ModuleGridSize, offsets: List<ModuleSlotOffset>) =
+            ModuleVariant("example", "example", grid, 4, offsets)
+        val horizontal = listOf(ModuleSlotOffset(0, 0), ModuleSlotOffset(18, 0),
+            ModuleSlotOffset(36, 0), ModuleSlotOffset(54, 0))
+        assertEquals(horizontal, define(ModuleGridSize(8, 2), horizontal).slotOffsets)
+        assertThrows(IllegalArgumentException::class.java) {
+            define(ModuleGridSize(8, 2), horizontal.dropLast(1))
+        }
+        for (invalid in listOf(ModuleSlotOffset(-1, 0), ModuleSlotOffset(0, -1),
+            ModuleSlotOffset(55, 0), ModuleSlotOffset(0, 1))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                define(ModuleGridSize(8, 2), horizontal.dropLast(1) + invalid)
+            }
+        }
+        val crafting = ModuleType.INVENTORY_CRAFTING.variants.single { it.stableId == "horizontal" }
+        assertEquals(5, crafting.slotOffsets.size)
+        assertThrows(IllegalArgumentException::class.java) {
+            ModuleVariant("missing-result", "example", crafting.gridSize, 5, crafting.slotOffsets.drop(1))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ModuleVariant("outside-result", "example", crafting.gridSize, 5,
+                listOf(ModuleSlotOffset(55, 9)) + crafting.slotOffsets.drop(1))
+        }
+    }
+
     private fun session(width: Int = 800, height: Int = 600) = LayoutSession(
         availableTypes = listOf(ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR),
     ).also { it.resize(width, height) }

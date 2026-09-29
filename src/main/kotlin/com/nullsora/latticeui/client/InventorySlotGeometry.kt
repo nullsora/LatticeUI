@@ -1,7 +1,7 @@
 package com.nullsora.latticeui.client
 
-import com.nullsora.latticeui.layout.GRID_SIZE
 import com.nullsora.latticeui.layout.ModuleType
+import com.nullsora.latticeui.layout.MODULE_SLOT_SIZE
 import com.nullsora.latticeui.layout.UiRect
 
 internal data class CraftingArrow(val bounds: UiRect, val shape: List<UiRect>)
@@ -10,7 +10,7 @@ internal data class CraftingArrow(val bounds: UiRect, val shape: List<UiRect>)
 internal object InventorySlotGeometry {
     const val CELL_X = 0
     const val CELL_Y = 0
-    const val CELL_SIZE = 18
+    const val CELL_SIZE = MODULE_SLOT_SIZE
 
     fun cellLeft(column: Int): Int = CELL_X + column * CELL_SIZE
     fun cellTop(row: Int): Int = CELL_Y + row * CELL_SIZE
@@ -19,18 +19,16 @@ internal object InventorySlotGeometry {
     fun equipmentCell(variantId: String, index: Int): UiRect {
         val variant = ModuleType.INVENTORY_EQUIPMENT.variants.firstOrNull { it.stableId == variantId }
             ?: error("Unknown equipment variant: $variantId")
-        val position = variant.slotCells.getOrNull(index)
+        val position = variant.slotOffsets.getOrNull(index)
             ?: error("Missing equipment cell $index for $variantId")
-        return cell(position.column, position.row)
+        return slotCell(position.x, position.y)
     }
 
     /** Menu order: result slot 0, followed by the four input slots 1–4. */
     fun craftingCells(variantId: String): List<UiRect> {
         val variant = ModuleType.INVENTORY_CRAFTING.variants.firstOrNull { it.stableId == variantId }
             ?: error("Unknown crafting variant: $variantId")
-        return variant.slotCells.map { position ->
-            UiRect(position.column * GRID_SIZE, position.row * GRID_SIZE, CELL_SIZE.toDouble(), CELL_SIZE.toDouble())
-        }
+        return variant.slotOffsets.map { position -> slotCell(position.x, position.y) }
     }
 
     /** The arrow occupies the gap immediately before the result cell, never a native slot. */
@@ -56,6 +54,10 @@ internal object InventorySlotGeometry {
     fun cell(column: Int, row: Int): UiRect = UiRect(
         cellLeft(column).toDouble(), cellTop(row).toDouble(),
         CELL_SIZE.toDouble(), CELL_SIZE.toDouble(),
+    )
+
+    private fun slotCell(x: Int, y: Int): UiRect = UiRect(
+        x.toDouble(), y.toDouble(), CELL_SIZE.toDouble(), CELL_SIZE.toDouble(),
     )
 
     fun slot(origin: UiRect, column: Int, row: Int): UiRect = UiRect(

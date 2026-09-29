@@ -39,10 +39,13 @@ class LayoutTransferTest {
         val record = root.getAsJsonArray("modules").map { it.asJsonObject }
             .single { it.get("type").asString == ModuleType.INVENTORY_CRAFTING.stableId }
         assertEquals("vertical", record.get("variant").asString)
+        assertEquals(36, record.get("width").asInt)
+        assertEquals(72, record.get("height").asInt)
         val target = open(store, "craft-target", ModuleType.entries).also { it.setMode(LayoutMode.EDIT) }
         assertEquals(LayoutTransferResult.Imported(7, 0, emptyList<String>()),
             store.importLayout(target, exported.fileName.toString()))
         assertEquals("vertical", target.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }.variantId)
+        assertEquals(ModuleSize(36, 72), target.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }.size)
         val before = target.moduleViews
         for (mutate in listOf<(com.google.gson.JsonObject) -> Unit>(
             { it.remove("variant") }, { it.addProperty("variant", "horizontal") },
@@ -111,6 +114,8 @@ class LayoutTransferTest {
         val record = root.getAsJsonArray("modules").map { it.asJsonObject }
             .single { it.get("type").asString == ModuleType.INVENTORY_EQUIPMENT.stableId }
         assertEquals("horizontal", record.get("variant").asString)
+        assertEquals(72, record.get("width").asInt)
+        assertEquals(18, record.get("height").asInt)
         assertTrue(root.getAsJsonArray("modules").map { it.asJsonObject }
             .filter { it.get("type").asString !in setOf(ModuleType.INVENTORY_EQUIPMENT.stableId,
                 ModuleType.INVENTORY_CRAFTING.stableId) }
@@ -120,6 +125,7 @@ class LayoutTransferTest {
         assertEquals(LayoutTransferResult.Imported(7, 0, emptyList<String>()),
             store.importLayout(target, exported.fileName.toString()))
         assertEquals("horizontal", target.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.variantId)
+        assertEquals(ModuleSize(72, 18), target.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.size)
         val saved = target.moduleViews
         for (mutate in listOf<(com.google.gson.JsonObject) -> Unit>(
             { it.remove("variant") },
