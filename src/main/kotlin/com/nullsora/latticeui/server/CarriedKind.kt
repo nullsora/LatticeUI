@@ -8,14 +8,14 @@ enum class CarriedKind {
     SHULKER, ENDER;
 
     fun enabled(): Boolean = when (this) {
-        SHULKER -> ShulkerConfig.ENABLED.get()
-        ENDER -> ShulkerConfig.ENDER_ENABLED.get()
+        SHULKER -> CarriedContainerConfig.SHULKER_ACCESS_ENABLED.get()
+        ENDER -> CarriedContainerConfig.ENDER_ACCESS_ENABLED.get()
     }
 
     companion object {
         fun of(stack: ItemStack): CarriedKind? = when {
             stack.isEmpty -> null
-            ShulkerAccess.isShulker(stack) -> SHULKER
+            CarriedContainerAccess.isShulker(stack) -> SHULKER
             stack.`is`(Items.ENDER_CHEST) -> ENDER
             else -> null
         }

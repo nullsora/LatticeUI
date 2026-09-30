@@ -1,10 +1,10 @@
 package com.nullsora.latticeui.layout
 
 /** A location preference only; neither this nor a preflight grants inventory access. */
-data class ShulkerPosition(val anchor: LayoutAnchor, val gridOffset: GridOffset)
+data class CarriedContainerPosition(val anchor: LayoutAnchor, val gridOffset: GridOffset)
 
-class ShulkerPlacement internal constructor(
-    val position: ShulkerPosition,
+class CarriedContainerPlacement internal constructor(
+    val position: CarriedContainerPosition,
     val variantId: String,
     internal val session: LayoutSession,
     val type: ModuleType = ModuleType.CARRIED_SHULKER,
@@ -36,11 +36,11 @@ class LayoutSession(
     private val moduleInstances = mutableListOf<ModuleInstance>()
     private val savedOrder = mutableListOf<String>()
     private val dormantModules = mutableMapOf<String, SavedModule>()
-    private val positions = mutableListOf<ShulkerPosition>() // newest first
-    val shulkerPositions: List<ShulkerPosition> get() = positions.toList()
-    private val enderPositions = mutableListOf<ShulkerPosition>() // at most the last location
-    val enderPosition: ShulkerPosition? get() = enderPositions.singleOrNull()
-    private fun positionPool(type: ModuleType) = if (type == ModuleType.CARRIED_ENDER) enderPositions else positions
+    private val shulkerPositionHistory = mutableListOf<CarriedContainerPosition>() // newest first
+    val shulkerPositions: List<CarriedContainerPosition> get() = shulkerPositionHistory.toList()
+    private val enderPositionHistory = mutableListOf<CarriedContainerPosition>() // at most the last location
+    val enderPosition: CarriedContainerPosition? get() = enderPositionHistory.singleOrNull()
+    private fun positionPool(type: ModuleType) = if (type == ModuleType.CARRIED_ENDER) enderPositionHistory else shulkerPositionHistory
     private var viewportWidth = 0
     private var viewportHeight = 0
     private var nextInstanceNumber = 1
@@ -133,7 +133,7 @@ class LayoutSession(
     }
 
     /** Call in USE before requesting server access. No module, inventory, or authorization is created. */
-    fun planShulkerOpen(showTitle: Boolean, type: ModuleType = ModuleType.CARRIED_SHULKER): ShulkerPlacement? {
+    fun planCarriedContainerOpen(showTitle: Boolean, type: ModuleType = ModuleType.CARRIED_SHULKER): CarriedContainerPlacement? {
         if (mode != LayoutMode.USE || kind != LayoutKind.BACKPACK || !type.isCarried || type !in availableTypes ||
             type.singleton && moduleInstances.any { it.type == type }) return null
         val variant = type.variants[if (showTitle) 0 else 1]
@@ -143,8 +143,8 @@ class LayoutSession(
         }
         // An occupied preference is stale; a merely offscreen one can work again at another GUI scale.
         val blockers = layoutCache.committedResolution.accepted
-        val positions = positionPool(type)
-        val iterator = positions.iterator()
+        val positionHistory = positionPool(type)
+        val iterator = positionHistory.iterator()
         while (iterator.hasNext()) {
             val position = iterator.next()
             val candidate = preview.toLayoutParticipant().copy(anchor = position.anchor, gridOffset = position.gridOffset)
@@ -154,17 +154,17 @@ class LayoutSession(
                     iterator.remove()
                     layoutRevision++
                 } else if (evaluatePlacement { isStablePlacement(preview, candidate, isNew = true) }) {
-                    return ShulkerPlacement(position, variant.stableId, this, type)
+                    return CarriedContainerPlacement(position, variant.stableId, this, type)
                 }
             }
         }
         val offset = evaluatePlacement { findAvailablePlacement(preview, preview.toLayoutParticipant(), isNew = true) }
             ?: return null
-        return ShulkerPlacement(ShulkerPosition(LayoutAnchor.CENTER, offset), variant.stableId, this, type)
+        return CarriedContainerPlacement(CarriedContainerPosition(LayoutAnchor.CENTER, offset), variant.stableId, this, type)
     }
 
     /** Invoke only on a matching server success. A stale/invalid placement fails closed: end the server access. */
-    fun activateShulker(placement: ShulkerPlacement): ModuleView? {
+    fun activateCarriedContainer(placement: CarriedContainerPlacement): ModuleView? {
         val type = placement.type
         if (placement.session !== this || mode != LayoutMode.USE || kind != LayoutKind.BACKPACK ||
             !type.isCarried || type !in availableTypes || type.singleton && moduleInstances.any { it.type == type }) return null
@@ -186,18 +186,18 @@ class LayoutSession(
     }
 
     /** Normal close/invalidity/collapse remembers a location; explicit removal does not. */
-    fun endShulker(instanceId: String, rememberPosition: Boolean = true): Boolean {
+    fun endCarriedContainer(instanceId: String, rememberPosition: Boolean = true): Boolean {
         val instance = instanceById(instanceId)?.takeIf { it.type.isCarried } ?: return false
         clearInput()
         moduleInstances.remove(instance)
         savedOrder.remove(instanceId)
         if (rememberPosition) {
-            val positions = positionPool(instance.type)
-            val position = ShulkerPosition(instance.anchor, instance.gridOffset)
-            positions.remove(position)
-            positions.add(0, position)
+            val positionHistory = positionPool(instance.type)
+            val position = CarriedContainerPosition(instance.anchor, instance.gridOffset)
+            positionHistory.remove(position)
+            positionHistory.add(0, position)
             val capacity = if (instance.type == ModuleType.CARRIED_ENDER) 1 else 8
-            while (positions.size > capacity) positions.removeAt(capacity)
+            while (positionHistory.size > capacity) positionHistory.removeAt(capacity)
         }
         layoutRevision++
         recalculateLayout()
@@ -205,20 +205,20 @@ class LayoutSession(
     }
 
     /** Host must end corresponding server access before removing each collapsed activity. */
-    val collapsedShulkerIds: List<String>
+    val collapsedCarriedContainerIds: List<String>
         get() = moduleViews.filter { it.type.isCarried && it.isTemporarilyCollapsed }.map { it.instanceId }
 
-    internal fun loadShulkerPositions(saved: List<ShulkerPosition>) {
-        positions.clear()
-        positions.addAll(saved.distinct().take(8))
+    internal fun loadShulkerPositions(saved: List<CarriedContainerPosition>) {
+        shulkerPositionHistory.clear()
+        shulkerPositionHistory.addAll(saved.distinct().take(8))
     }
 
-    internal fun loadEnderPosition(saved: ShulkerPosition?) {
-        enderPositions.clear()
-        if (saved != null) enderPositions.add(saved)
+    internal fun loadEnderPosition(saved: CarriedContainerPosition?) {
+        enderPositionHistory.clear()
+        if (saved != null) enderPositionHistory.add(saved)
     }
 
-    internal fun clearShulkerPositions() { positions.clear(); enderPositions.clear() }
+    internal fun clearCarriedContainerPositionHistory() { shulkerPositionHistory.clear(); enderPositionHistory.clear() }
 
     /** Adds a new instance at the first stable grid location, if the type permits it. */
     fun addModule(type: ModuleType): ModuleView? {
@@ -418,7 +418,7 @@ class LayoutSession(
         val hadDragPreview = clearInput()
         val instance = instanceById(instanceId) ?: return failedMutation(hadDragPreview)
         if (isRequiredControl(instance)) return failedMutation(hadDragPreview)
-        if (instance.type.isCarried) return endShulker(instanceId, rememberPosition = false)
+        if (instance.type.isCarried) return endCarriedContainer(instanceId, rememberPosition = false)
         moduleInstances.remove(instance)
         savedOrder.remove(instanceId)
         layoutRevision++
@@ -430,7 +430,7 @@ class LayoutSession(
     fun resetToDefaultLayout(): Boolean {
         clearInput()
         installDefaultModules()
-        clearShulkerPositions()
+        clearCarriedContainerPositionHistory()
         layoutRevision++
         lastEditedInstanceId = null
         recalculateLayout()
@@ -514,7 +514,7 @@ class LayoutSession(
     fun close() {
         cancelInput()
         moduleInstances.filter { it.type.isCarried }.map { it.instanceId }
-            .forEach { endShulker(it) }
+            .forEach { endCarriedContainer(it) }
     }
 
     /** Only committed layout fields cross the persistence boundary. Dormant types keep their original record. */
@@ -539,7 +539,7 @@ class LayoutSession(
     /** A transfer can stage new instances for save, then restore these exact instances on failure. */
     internal fun checkpoint(): TransferCheckpoint = TransferCheckpoint(
         moduleInstances.toList(), savedOrder.toList(), dormantModules.toMap(),
-        nextInstanceNumber, layoutRevision, lastEditedInstanceId, positions.toList(), enderPosition,
+        nextInstanceNumber, layoutRevision, lastEditedInstanceId, shulkerPositionHistory.toList(), enderPosition,
     )
 
     internal class TransferCheckpoint internal constructor(
@@ -549,8 +549,8 @@ class LayoutSession(
         internal val nextNumber: Int,
         internal val revision: Long,
         internal val lastEdited: String?,
-        internal val positions: List<ShulkerPosition>,
-        internal val enderPosition: ShulkerPosition?,
+        internal val shulkerPositionHistory: List<CarriedContainerPosition>,
+        internal val enderPosition: CarriedContainerPosition?,
     )
 
     internal fun restore(checkpoint: TransferCheckpoint) {
@@ -564,7 +564,7 @@ class LayoutSession(
         nextInstanceNumber = checkpoint.nextNumber
         layoutRevision = checkpoint.revision
         lastEditedInstanceId = checkpoint.lastEdited
-        loadShulkerPositions(checkpoint.positions)
+        loadShulkerPositions(checkpoint.shulkerPositionHistory)
         loadEnderPosition(checkpoint.enderPosition)
         recalculateLayout()
     }

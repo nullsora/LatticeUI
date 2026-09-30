@@ -10,7 +10,7 @@ import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent
 import org.lwjgl.glfw.GLFW
 
 @EventBusSubscriber(modid = LatticeUI.MODID, value = [Dist.CLIENT], bus = EventBusSubscriber.Bus.MOD)
-object ShulkerClientOptions {
+object CarriedContainerKeyMappings {
     @JvmField val OPEN_KEY = KeyMapping("key.latticeui.shulker", InputConstants.Type.KEYSYM,
         GLFW.GLFW_KEY_V, "key.categories.latticeui")
 

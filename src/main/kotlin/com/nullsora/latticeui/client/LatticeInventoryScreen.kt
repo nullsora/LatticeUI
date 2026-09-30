@@ -9,10 +9,10 @@ import com.nullsora.latticeui.layout.LayoutStore
 import com.nullsora.latticeui.layout.LayoutTransferFailure
 import com.nullsora.latticeui.layout.LayoutTransferResult
 import com.nullsora.latticeui.layout.ModuleType
-import com.nullsora.latticeui.layout.ShulkerPlacement
+import com.nullsora.latticeui.layout.CarriedContainerPlacement
 import com.nullsora.latticeui.layout.UiRect
-import com.nullsora.latticeui.server.ShulkerPackets
-import com.nullsora.latticeui.server.ShulkerAccess
+import com.nullsora.latticeui.server.CarriedContainerPackets
+import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.CarriedKind
 import java.nio.file.Path
 import net.minecraft.Util
@@ -49,10 +49,10 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private var renderingSlots = false
     private var renderPartialTick = 0f
     private var editWarningUntil = 0L
-    private var shulkerNotice: Component? = null
-    private var shulkerNoticeUntil = 0L
-    private var pendingShulker: Pair<Long, ShulkerPlacement>? = null
-    private var activeShulkerId: String? = null
+    private var carriedContainerNotice: Component? = null
+    private var carriedContainerNoticeUntil = 0L
+    private var pendingCarriedContainerOpen: Pair<Long, CarriedContainerPlacement>? = null
+    private var activeCarriedContainerInstanceId: String? = null
     private val performance = UiPerformanceMeasurement()
     private var performanceToggleHeld = false
     private var pointerX = 0.0
@@ -73,11 +73,11 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         listTransferFiles = { store?.listTransferFiles() ?: emptyList() },
         exportLayout = { store?.exportLayout(session) ?: LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION) },
         importLayout = { name ->
-            if (activeShulkerId != null) endShulker(false)
+            if (activeCarriedContainerInstanceId != null) endCarriedContainer(false)
             store?.importLayout(session, name) ?: LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION)
         },
         openExportDirectory = ::openExportDirectory,
-        endShulker = { id, remember -> if (id == activeShulkerId) endShulker(remember) },
+        endCarriedContainer = { id, remember -> if (id == activeCarriedContainerInstanceId) endCarriedContainer(remember) },
     ) }
 
     private fun openExportDirectory(path: Path): Boolean = try {
@@ -110,7 +110,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         }
         panel.cancelInput()
         session.resize(width, height)
-        if (activeShulkerId != null && activeShulkerId in session.collapsedShulkerIds) endShulker(true)
+        if (activeCarriedContainerInstanceId != null && activeCarriedContainerInstanceId in session.collapsedCarriedContainerIds) endCarriedContainer(true)
         refreshDisplay()
         rebuildInventoryWidgets()
     }
@@ -133,8 +133,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             return
         }
         super.containerTick()
-        if (activeShulkerId != null && (ShulkerClientState.token == 0L ||
-            session.collapsedShulkerIds.contains(activeShulkerId))) endShulker(true)
+        if (activeCarriedContainerInstanceId != null && (CarriedContainerClientState.token == 0L ||
+            session.collapsedCarriedContainerIds.contains(activeCarriedContainerInstanceId))) endCarriedContainer(true)
         if (editWarningUntil != 0L && Util.getMillis() >= editWarningUntil) {
             editWarningUntil = 0L
             rebuildInventoryWidgets()
@@ -156,11 +156,11 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             renderingSlots = false
         }
         renderTooltip(gui, mouseX, mouseY)
-        val title = activeShulkerId?.let { id -> session.visibleModuleViews.firstOrNull {
+        val title = activeCarriedContainerInstanceId?.let { id -> session.visibleModuleViews.firstOrNull {
             it.instanceId == id && it.variantId == "titled" }?.displayBounds }
         if (title != null && pointerX >= title.left && pointerX < title.right &&
             pointerY >= title.top && pointerY < title.top + 9 && !isOverlayAt(pointerX, pointerY)) {
-            carriedTitle()?.let { gui.renderTooltip(font, it, mouseX, mouseY) }
+            carriedContainerTitle()?.let { gui.renderTooltip(font, it, mouseX, mouseY) }
         }
         if (drawStartedAt != 0L) performance.recordFrame(System.nanoTime() - drawStartedAt,
             measurementDimensions(), session.visibleModuleViews.size, session.mode)
@@ -172,9 +172,9 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         LatticeModuleRenderer.render(gui, width, height, session.mode,
             if (session.mode == LayoutMode.EDIT) session.editGridGuide(panel.gridReferenceInstanceId) else null,
             modules, drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, modules), shulkerColor())
-        activeShulkerId?.let { id ->
+        activeCarriedContainerInstanceId?.let { id ->
             modules.firstOrNull { it.instanceId == id && it.variantId == "titled" }?.displayBounds?.let { bounds ->
-                val text = carriedTitle()
+                val text = carriedContainerTitle()
                 if (text != null) {
                     val width = 156
                     val clipped = if (font.width(text) <= width) text else Component.literal(
@@ -188,9 +188,9 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                 }
             }
         }
-        if (ShulkerClientState.token != 0L) {
-            val source = ShulkerClientState.source
-            val index = if (source < 9) source + 36 else source
+        if (CarriedContainerClientState.token != 0L) {
+            val sourceInventoryIndex = CarriedContainerClientState.sourceInventoryIndex
+            val index = if (sourceInventoryIndex < 9) sourceInventoryIndex + 36 else sourceInventoryIndex
             display.rect(index)?.let { rect ->
                 val pose = gui.pose()
                 pose.pushPose()
@@ -250,8 +250,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                 gui.fill(warning.left.toInt(), warning.top.toInt(), warning.right.toInt(), warning.bottom.toInt(), 0xE0982929.toInt())
                 ClientText.draw(gui, font, message, 6, warning.top.toInt() + 3, (width - 12).coerceAtLeast(0), -1)
             }
-            if (Util.getMillis() < shulkerNoticeUntil) {
-                shulkerNotice?.let { message ->
+            if (Util.getMillis() < carriedContainerNoticeUntil) {
+                carriedContainerNotice?.let { message ->
                     val top = (height - 38).coerceAtLeast(0)
                     gui.fill(0, top, width, top + 19, 0xE0982929.toInt())
                     ClientText.draw(gui, font, message, 6, top + 4, (width - 12).coerceAtLeast(0), -1)
@@ -327,7 +327,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         panel.blocksPointer(x, y) || controlButtonBounds.any { it.contains(x, y) }
 
     override fun mouseClicked(mouseX: Double, mouseY: Double, button: Int): Boolean {
-        if (pendingShulker != null || ShulkerClientState.awaitingOpen || ShulkerClientState.awaitingClose) return true
+        if (pendingCarriedContainerOpen != null || CarriedContainerClientState.awaitingOpen || CarriedContainerClientState.awaitingClose) return true
         if (session.hasInputConsumption || panel.hasPointerCapture || overlayCapturedButton != null) return true
         if (isWarningAt(mouseX, mouseY)) {
             overlayCapturedButton = button
@@ -368,7 +368,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     }
 
     override fun mouseDragged(mouseX: Double, mouseY: Double, button: Int, dragX: Double, dragY: Double): Boolean {
-        if (pendingShulker != null || ShulkerClientState.awaitingOpen || ShulkerClientState.awaitingClose) return true
+        if (pendingCarriedContainerOpen != null || CarriedContainerClientState.awaitingOpen || CarriedContainerClientState.awaitingClose) return true
         if (session.mode == LayoutMode.EDIT || session.hasInputConsumption) {
             session.mouseDragged(mouseX, mouseY, button)
             refreshDisplay()
@@ -380,15 +380,15 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         if (overlayCapturedButton != null || panel.hasPointerCapture || isOverlayAt(mouseX, mouseY)) return true
         // Vanilla enrolls its drag preview here, before emitting the batched protocol on release.
         // Cancel before enrollment, so the entire cursor survives and no selected slot is written.
-        val source = ShulkerClientState.source
-        val sourceSlot = if (source < 9) source + 36 else source
-        if (ShulkerClientState.token != 0L && ShulkerClientState.kind == CarriedKind.ENDER && isQuickCrafting &&
-            source in 0..35 && display.hits(sourceSlot, mouseX, mouseY) && !menu.carried.isEmpty &&
+        val sourceInventoryIndex = CarriedContainerClientState.sourceInventoryIndex
+        val sourceMenuSlot = if (sourceInventoryIndex < 9) sourceInventoryIndex + 36 else sourceInventoryIndex
+        if (CarriedContainerClientState.token != 0L && CarriedContainerClientState.kind == CarriedKind.ENDER && isQuickCrafting &&
+            sourceInventoryIndex in 0..35 && display.hits(sourceMenuSlot, mouseX, mouseY) && !menu.carried.isEmpty &&
             menu.carried.count > quickCraftSlots.size &&
-            AbstractContainerMenu.canItemQuickReplace(menu.getSlot(sourceSlot), menu.carried, true) &&
-            menu.getSlot(sourceSlot).mayPlace(menu.carried) && menu.canDragTo(menu.getSlot(sourceSlot))) {
-            endShulker(true)
-            shulkerNotice("screen.latticeui.ender.redrag")
+            AbstractContainerMenu.canItemQuickReplace(menu.getSlot(sourceMenuSlot), menu.carried, true) &&
+            menu.getSlot(sourceMenuSlot).mayPlace(menu.carried) && menu.canDragTo(menu.getSlot(sourceMenuSlot))) {
+            endCarriedContainer(true)
+            showCarriedContainerNotice("screen.latticeui.ender.redrag")
             return true
         }
         return super.mouseDragged(mouseX, mouseY, button, dragX, dragY)
@@ -400,19 +400,19 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     }
 
     override fun mouseReleased(mouseX: Double, mouseY: Double, button: Int): Boolean {
-        if (ShulkerClientState.token != 0L && ShulkerClientState.kind == CarriedKind.ENDER && isQuickCrafting) {
-            val source = ShulkerClientState.source
-            val sourceSlot = if (source < 9) source + 36 else source
-            if (quickCraftSlots.any { it.index == sourceSlot }) {
-                endShulker(true)
-                shulkerNotice("screen.latticeui.ender.redrag")
+        if (CarriedContainerClientState.token != 0L && CarriedContainerClientState.kind == CarriedKind.ENDER && isQuickCrafting) {
+            val sourceInventoryIndex = CarriedContainerClientState.sourceInventoryIndex
+            val sourceMenuSlot = if (sourceInventoryIndex < 9) sourceInventoryIndex + 36 else sourceInventoryIndex
+            if (quickCraftSlots.any { it.index == sourceMenuSlot }) {
+                endCarriedContainer(true)
+                showCarriedContainerNotice("screen.latticeui.ender.redrag")
             }
         }
         if (cancelledInventoryDragButton == button) {
             cancelledInventoryDragButton = null
             return true
         }
-        if (pendingShulker != null || ShulkerClientState.awaitingOpen || ShulkerClientState.awaitingClose) {
+        if (pendingCarriedContainerOpen != null || CarriedContainerClientState.awaitingOpen || CarriedContainerClientState.awaitingClose) {
             if (overlayCapturedButton == button) overlayCapturedButton = null
             panel.releasePointerCapture(button)
             if (inventoryDragButton == button) inventoryDragButton = null
@@ -479,145 +479,145 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             onClose()
             return true
         }
-        if (ShulkerClientOptions.OPEN_KEY.isActiveAndMatches(InputConstants.getKey(keyCode, scanCode))) {
-            if (session.mode == LayoutMode.USE) toggleShulkerAtHover()
+        if (CarriedContainerKeyMappings.OPEN_KEY.isActiveAndMatches(InputConstants.getKey(keyCode, scanCode))) {
+            if (session.mode == LayoutMode.USE) toggleCarriedContainerAtHover()
             return true
         }
         if (session.mode == LayoutMode.EDIT) return true
-        if (pendingShulker != null || !ShulkerClientState.maySendVanillaClick && ShulkerClientState.token == 0L) return true
+        if (pendingCarriedContainerOpen != null || !CarriedContainerClientState.maySendVanillaClick && CarriedContainerClientState.token == 0L) return true
         return super.keyPressed(keyCode, scanCode, modifiers)
     }
 
-    private fun toggleShulkerAtHover() {
+    private fun toggleCarriedContainerAtHover() {
         if (isQuickCrafting || inventoryDragButton != null || overlayCapturedButton != null || panel.hasPointerCapture) {
-            shulkerNotice("screen.latticeui.shulker.finish_drag")
+            showCarriedContainerNotice("screen.latticeui.carried_container.finish_drag")
             return
         }
-        if (ShulkerClientState.awaitingClose) { shulkerNotice("screen.latticeui.shulker.closing"); return }
+        if (CarriedContainerClientState.awaitingClose) { showCarriedContainerNotice("screen.latticeui.carried_container.closing"); return }
         val slot = hoveredSlot ?: return
         if (display.rect(slot.index) == null) return
         val kind = CarriedKind.of(slot.item) ?: return
-        val source = when (slot.index) {
+        val sourceInventoryIndex = when (slot.index) {
             in 9..35 -> slot.index
             in 36..44 -> slot.index - 36
             else -> {
-                shulkerNotice("screen.latticeui.shulker.illegal_source")
+                showCarriedContainerNotice("screen.latticeui.carried_container.illegal_source")
                 return
             }
         }
-        if (activeShulkerId != null) {
-            if (ShulkerClientState.source == source) endShulker(true)
-            else shulkerNotice("screen.latticeui.shulker.already_open")
+        if (activeCarriedContainerInstanceId != null) {
+            if (CarriedContainerClientState.sourceInventoryIndex == sourceInventoryIndex) endCarriedContainer(true)
+            else showCarriedContainerNotice("screen.latticeui.carried_container.already_open")
             return
         }
-        if (pendingShulker != null || ShulkerClientState.awaitingOpen) {
-            shulkerNotice("screen.latticeui.shulker.pending"); return
+        if (pendingCarriedContainerOpen != null || CarriedContainerClientState.awaitingOpen) {
+            showCarriedContainerNotice("screen.latticeui.carried_container.pending"); return
         }
         val type = if (kind == CarriedKind.ENDER) ModuleType.CARRIED_ENDER else ModuleType.CARRIED_SHULKER
-        val placement = session.planShulkerOpen(ShulkerClientConfig.showTitle(kind), type)
-        if (placement == null) { shulkerNotice("screen.latticeui.shulker.no_room"); return }
-        val request = nextShulkerRequest.incrementAndGet()
-        if (!ShulkerClientState.openRequested(request)) return
-        pendingShulker = request to placement
-        PacketDistributor.sendToServer(ShulkerPackets.Open(source, request))
+        val placement = session.planCarriedContainerOpen(CarriedContainerClientConfig.showTitleByDefault(kind), type)
+        if (placement == null) { showCarriedContainerNotice("screen.latticeui.carried_container.no_room"); return }
+        val request = nextCarriedContainerRequest.incrementAndGet()
+        if (!CarriedContainerClientState.openRequested(request)) return
+        pendingCarriedContainerOpen = request to placement
+        PacketDistributor.sendToServer(CarriedContainerPackets.Open(sourceInventoryIndex, request))
     }
 
     /** Called on the client network handler thread's main-thread task; a stale success is explicitly closed. */
-    fun acceptShulkerState(state: ShulkerPackets.State): Boolean {
+    fun acceptCarriedContainerState(state: CarriedContainerPackets.State): Boolean {
         if (state.requestId == 0L) {
-            if (activeShulkerId != null) endShulker(true, notifyServer = false)
-            if (state.status == 7) shulkerNotice("screen.latticeui.ender.redrag")
+            if (activeCarriedContainerInstanceId != null) endCarriedContainer(true, notifyServer = false)
+            if (state.status == 7) showCarriedContainerNotice("screen.latticeui.ender.redrag")
             return true
         }
-        val pending = pendingShulker
+        val pending = pendingCarriedContainerOpen
         if (pending == null || state.requestId != pending.first) {
             return false
         }
-        pendingShulker = null
+        pendingCarriedContainerOpen = null
         if (state.status != 0 || state.token == 0L) {
-            shulkerNotice(when (state.status) {
+            showCarriedContainerNotice(when (state.status) {
                 1 -> if (state.kind == CarriedKind.ENDER) "screen.latticeui.ender.disabled" else "screen.latticeui.shulker.disabled"
-                2 -> "screen.latticeui.shulker.illegal_source"
-                3 -> "screen.latticeui.shulker.already_open"
+                2 -> "screen.latticeui.carried_container.illegal_source"
+                3 -> "screen.latticeui.carried_container.already_open"
                 6 -> "screen.latticeui.shulker.unmaterialized_loot"
-                else -> "screen.latticeui.shulker.unavailable"
+                else -> "screen.latticeui.carried_container.unavailable"
             })
             return false
         }
         if ((state.kind == CarriedKind.ENDER) != (pending.second.type == ModuleType.CARRIED_ENDER)) {
-            shulkerNotice("screen.latticeui.shulker.unavailable")
+            showCarriedContainerNotice("screen.latticeui.carried_container.unavailable")
             return false
         }
-        val view = session.activateShulker(pending.second)
+        val view = session.activateCarriedContainer(pending.second)
         if (view == null) {
-            shulkerNotice("screen.latticeui.shulker.no_room")
+            showCarriedContainerNotice("screen.latticeui.carried_container.no_room")
             return false
         }
-        activeShulkerId = view.instanceId
+        activeCarriedContainerInstanceId = view.instanceId
         refreshDisplay()
         rebuildInventoryWidgets()
         return true
     }
 
-    private fun shulkerNotice(key: String) {
-        shulkerNotice = Component.translatable(key)
-        shulkerNoticeUntil = Util.getMillis() + 3000L
+    private fun showCarriedContainerNotice(key: String) {
+        carriedContainerNotice = Component.translatable(key)
+        carriedContainerNoticeUntil = Util.getMillis() + 3000L
     }
 
-    private fun endShulker(rememberPosition: Boolean, notifyServer: Boolean = true) {
-        val token = ShulkerClientState.token
-        if (notifyServer && ShulkerClientState.beginClosing(token))
-            PacketDistributor.sendToServer(ShulkerPackets.Close(token))
+    private fun endCarriedContainer(rememberPosition: Boolean, notifyServer: Boolean = true) {
+        val token = CarriedContainerClientState.token
+        if (notifyServer && CarriedContainerClientState.beginClosing(token))
+            PacketDistributor.sendToServer(CarriedContainerPackets.Close(token))
         if (isQuickCrafting) {
             cancelledInventoryDragButton = inventoryDragButton
             isQuickCrafting = false
             quickCraftSlots.clear()
             inventoryDragButton = null
         }
-        activeShulkerId?.let { session.endShulker(it, rememberPosition) }
-        activeShulkerId = null
-        ShulkerClientState.invalidated()
+        activeCarriedContainerInstanceId?.let { session.endCarriedContainer(it, rememberPosition) }
+        activeCarriedContainerInstanceId = null
+        CarriedContainerClientState.invalidated()
         refreshDisplay()
         rebuildInventoryWidgets()
         store?.saveIfChanged(session)
     }
 
     private fun shulkerColor(): Int {
-        val source = ShulkerClientState.source
-        val item = if (source in 0..35) minecraft?.player?.inventory?.getItem(source) else null
+        val sourceInventoryIndex = CarriedContainerClientState.sourceInventoryIndex
+        val item = if (sourceInventoryIndex in 0..35) minecraft?.player?.inventory?.getItem(sourceInventoryIndex) else null
         return (item?.let { ShulkerBoxBlock.getColorFromItem(it.item) }?.textureDiffuseColor ?: 0x9966B3) or 0xFF000000.toInt()
     }
 
-    private fun carriedTitle(): Component? = if (ShulkerClientState.kind == CarriedKind.ENDER)
+    private fun carriedContainerTitle(): Component? = if (CarriedContainerClientState.kind == CarriedKind.ENDER)
         Component.translatable("container.enderchest") else
-        minecraft?.player?.inventory?.getItem(ShulkerClientState.source)?.takeUnless { it.isEmpty }?.hoverName
+        minecraft?.player?.inventory?.getItem(CarriedContainerClientState.sourceInventoryIndex)?.takeUnless { it.isEmpty }?.hoverName
 
     override fun slotClicked(slot: Slot?, slotId: Int, mouseButton: Int, type: ClickType) {
-        if (session.mode == LayoutMode.EDIT || pendingShulker != null ||
-            ShulkerClientState.awaitingOpen || ShulkerClientState.awaitingClose) return
-        val token = ShulkerClientState.token
+        if (session.mode == LayoutMode.EDIT || pendingCarriedContainerOpen != null ||
+            CarriedContainerClientState.awaitingOpen || CarriedContainerClientState.awaitingClose) return
+        val token = CarriedContainerClientState.token
         if (token == 0L) {
-            if (!ShulkerClientState.maySendVanillaClick || slotId >= 46) return
+            if (!CarriedContainerClientState.maySendVanillaClick || slotId >= 46) return
             super.slotClicked(slot, slotId, mouseButton, type)
             return
         }
         val index = slot?.index ?: slotId
         if (type == ClickType.CLONE) return
-        val source = ShulkerClientState.source
-        val sourceSlot = if (source < 9) source + 36 else source
-        if (type == ClickType.QUICK_CRAFT && index == sourceSlot &&
-            AbstractContainerMenu.getQuickcraftHeader(mouseButton) == 1 && ShulkerClientState.kind == CarriedKind.SHULKER) {
+        val sourceInventoryIndex = CarriedContainerClientState.sourceInventoryIndex
+        val sourceMenuSlot = if (sourceInventoryIndex < 9) sourceInventoryIndex + 36 else sourceInventoryIndex
+        if (type == ClickType.QUICK_CRAFT && index == sourceMenuSlot &&
+            AbstractContainerMenu.getQuickcraftHeader(mouseButton) == 1 && CarriedContainerClientState.kind == CarriedKind.SHULKER) {
             // The source is full (a shulker cannot stack); omit it from both drag previews.
             // Sending its stage-1 enrollment would make the server invalidate mid-batch.
             return
         }
         // Predict through the same InventoryMenu; only the outbound packet differs from vanilla.
         menu.clicked(index, mouseButton, type, minecraft!!.player!!)
-        PacketDistributor.sendToServer(ShulkerPackets.Click(token, index, mouseButton, type))
-        if (index == sourceSlot || type == ClickType.SWAP && mouseButton == source) endShulker(true)
+        PacketDistributor.sendToServer(CarriedContainerPackets.Click(token, index, mouseButton, type))
+        if (index == sourceMenuSlot || type == ClickType.SWAP && mouseButton == sourceInventoryIndex) endCarriedContainer(true)
     }
 
-    private companion object { val nextShulkerRequest = AtomicLong(System.currentTimeMillis() * 1000) }
+    private companion object { val nextCarriedContainerRequest = AtomicLong(System.currentTimeMillis() * 1000) }
 
     override fun charTyped(codePoint: Char, modifiers: Int): Boolean =
         if (session.mode == LayoutMode.EDIT) true else super.charTyped(codePoint, modifiers)
@@ -645,8 +645,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         if (!removedOnce && this::session.isInitialized) {
             removedOnce = true
             stopPerformance("inventory screen removed")
-            if (activeShulkerId != null) endShulker(true)
-            pendingShulker = null
+            if (activeCarriedContainerInstanceId != null) endCarriedContainer(true)
+            pendingCarriedContainerOpen = null
             session.close()
             store?.saveIfChanged(session)
             warningKey()?.let { minecraft?.gui?.setOverlayMessage(Component.translatable(it), false) }
@@ -672,7 +672,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             panel.showNotice(Component.translatable("screen.latticeui.reset.finish_drag"))
             return false
         }
-        if (activeShulkerId != null) endShulker(false)
+        if (activeCarriedContainerInstanceId != null) endCarriedContainer(false)
         session.resetToDefaultLayout()
         refreshDisplay()
         return true

@@ -8,12 +8,12 @@ import net.neoforged.neoforge.event.entity.player.PlayerEvent
 import net.neoforged.neoforge.event.tick.PlayerTickEvent
 
 @EventBusSubscriber(modid = LatticeUI.MODID)
-object ShulkerLifecycle {
+object CarriedContainerLifecycle {
     @SubscribeEvent fun tick(event: PlayerTickEvent.Post) {
-        (event.entity as? ServerPlayer)?.let(ShulkerAccess::check)
+        (event.entity as? ServerPlayer)?.let(CarriedContainerAccess::check)
     }
 
     @SubscribeEvent fun logout(event: PlayerEvent.PlayerLoggedOutEvent) {
-        (event.entity as? ServerPlayer)?.let { ShulkerAccess.closeMenu(it.inventoryMenu) }
+        (event.entity as? ServerPlayer)?.let { CarriedContainerAccess.closeMenu(it.inventoryMenu) }
     }
 }

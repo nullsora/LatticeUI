@@ -13,41 +13,41 @@ class EnderLayoutTest {
     @Test
     fun `ender confirmation creates one editable activity not a manual or hidden module`() {
         val session = LayoutSession().also { it.resize(800, 600) }
-        val placement = session.planShulkerOpen(true, ModuleType.CARRIED_ENDER)!!
+        val placement = session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!
         assertTrue(session.moduleViews.none { it.type.isCarried })
-        val active = session.activateShulker(placement)!!
+        val active = session.activateCarriedContainer(placement)!!
         assertEquals(ModuleType.CARRIED_ENDER, active.type)
         assertEquals(ModuleSize(162, 63), active.size)
-        assertNull(session.planShulkerOpen(false, ModuleType.CARRIED_ENDER))
+        assertNull(session.planCarriedContainerOpen(false, ModuleType.CARRIED_ENDER))
         session.setMode(LayoutMode.EDIT)
         assertFalse(ModuleType.CARRIED_ENDER in session.moduleTypes)
         assertFalse(session.hideModule(active.instanceId))
         assertNull(session.addModule(ModuleType.CARRIED_ENDER))
         assertTrue(session.setVariant(active.instanceId, "untitled"))
         assertEquals(ModuleSize(162, 54), session.moduleViews.single { it.type.isCarried }.size)
-        assertTrue(session.endShulker(active.instanceId))
+        assertTrue(session.endCarriedContainer(active.instanceId))
         session.setMode(LayoutMode.USE)
-        assertEquals("titled", session.activateShulker(session.planShulkerOpen(true, ModuleType.CARRIED_ENDER)!!)!!.variantId)
+        assertEquals("titled", session.activateCarriedContainer(session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!)!!.variantId)
     }
     @Test
     fun `ender remembers only its last location independently of the shulker MRU`() {
         val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER))
             .also { it.resize(900, 600) }
-        val shulker = session.activateShulker(session.planShulkerOpen(true)!!)!!
-        session.endShulker(shulker.instanceId)
+        val shulker = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
+        session.endCarriedContainer(shulker.instanceId)
         val pool = session.shulkerPositions
         repeat(3) { index ->
-            val active = session.activateShulker(session.planShulkerOpen(false, ModuleType.CARRIED_ENDER)!!)!!
+            val active = session.activateCarriedContainer(session.planCarriedContainerOpen(false, ModuleType.CARRIED_ENDER)!!)!!
             val bounds = active.displayBounds!!
             session.setMode(LayoutMode.EDIT)
             session.mouseClicked(bounds.left + 1, bounds.top + 1, 0)
             session.mouseReleased(bounds.left + 1 + (index + 1) * 18, bounds.top + 1, 0)
             val moved = session.moduleViews.single()
-            assertTrue(session.endShulker(active.instanceId))
+            assertTrue(session.endCarriedContainer(active.instanceId))
             session.setMode(LayoutMode.USE)
-            assertEquals(ShulkerPosition(moved.anchor, moved.gridOffset), session.enderPosition)
+            assertEquals(CarriedContainerPosition(moved.anchor, moved.gridOffset), session.enderPosition)
             assertEquals(pool, session.shulkerPositions)
-            assertEquals(session.enderPosition, session.planShulkerOpen(true, ModuleType.CARRIED_ENDER)!!.position)
+            assertEquals(session.enderPosition, session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!.position)
         }
         session.resetToDefaultLayout()
         assertNull(session.enderPosition)
@@ -58,14 +58,14 @@ class EnderLayoutTest {
         val store = LayoutStore(directory)
         val scope = LayoutScope.singleplayer(directory.resolve("world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
-        val active = session.activateShulker(session.planShulkerOpen(false, ModuleType.CARRIED_ENDER)!!)!!
+        val active = session.activateCarriedContainer(session.planCarriedContainerOpen(false, ModuleType.CARRIED_ENDER)!!)!!
         assertTrue(store.saveIfChanged(session))
         assertFalse(Files.readString(store.path(scope, LayoutKind.BACKPACK)).contains("carried_ender"))
         session.close()
         val preference = session.enderPosition!!
         assertTrue(store.saveIfChanged(session))
         val reopened = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
-        assertEquals(preference, reopened.planShulkerOpen(true, ModuleType.CARRIED_ENDER)!!.position)
+        assertEquals(preference, reopened.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!.position)
         assertEquals(preference, reopened.enderPosition)
         assertTrue(reopened.moduleViews.none { it.type.isCarried })
         val local = JsonParser.parseString(Files.readString(store.path(scope, LayoutKind.BACKPACK))).asJsonObject
@@ -81,24 +81,24 @@ class EnderLayoutTest {
     @Test
     fun `no space and stale confirmation never create an invisible ender activity while collapse ends it`() {
         val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_ENDER)).also { it.resize(900, 600) }
-        val active = session.activateShulker(session.planShulkerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
-        session.endShulker(active.instanceId)
+        val active = session.activateCarriedContainer(session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
+        session.endCarriedContainer(active.instanceId)
         val last = session.enderPosition
         session.resize(100, 100)
-        assertNull(session.planShulkerOpen(true, ModuleType.CARRIED_ENDER))
+        assertNull(session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER))
         assertEquals(last, session.enderPosition)
         session.resize(162, 72)
-        val small = session.planShulkerOpen(true, ModuleType.CARRIED_ENDER)!!
+        val small = session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!
         assertEquals(last, session.enderPosition) // offscreen preference survives preflight
         session.resize(100, 100)
-        assertNull(session.activateShulker(small))
+        assertNull(session.activateCarriedContainer(small))
         assertTrue(session.moduleViews.isEmpty())
         session.resize(900, 600)
-        assertEquals(last, session.planShulkerOpen(true, ModuleType.CARRIED_ENDER)!!.position)
-        val reopened = session.activateShulker(session.planShulkerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
+        assertEquals(last, session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!.position)
+        val reopened = session.activateCarriedContainer(session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
         session.resize(100, 100)
-        assertEquals(listOf(reopened.instanceId), session.collapsedShulkerIds)
-        session.endShulker(reopened.instanceId)
+        assertEquals(listOf(reopened.instanceId), session.collapsedCarriedContainerIds)
+        session.endCarriedContainer(reopened.instanceId)
         session.resize(900, 600)
         assertTrue(session.moduleViews.isEmpty()) // expanding does not restore authorization
     }
@@ -108,10 +108,10 @@ class EnderLayoutTest {
         val store = LayoutStore(directory)
         val scope = LayoutScope.singleplayer(directory.resolve("import-world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
-        val shulker = session.activateShulker(session.planShulkerOpen(true)!!)!!
-        session.endShulker(shulker.instanceId)
-        val ender = session.activateShulker(session.planShulkerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
-        session.endShulker(ender.instanceId)
+        val shulker = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
+        session.endCarriedContainer(shulker.instanceId)
+        val ender = session.activateCarriedContainer(session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
+        session.endCarriedContainer(ender.instanceId)
         assertFalse(session.shulkerPositions.isEmpty())
         assertNotNull(session.enderPosition)
         assertTrue(store.saveIfChanged(session))
@@ -137,10 +137,10 @@ class EnderLayoutTest {
         val store = LayoutStore(directory)
         val scope = LayoutScope.singleplayer(directory.resolve("rollback-world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
-        val shulker = session.activateShulker(session.planShulkerOpen(true)!!)!!
-        session.endShulker(shulker.instanceId)
-        val ender = session.activateShulker(session.planShulkerOpen(false, ModuleType.CARRIED_ENDER)!!)!!
-        session.endShulker(ender.instanceId)
+        val shulker = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
+        session.endCarriedContainer(shulker.instanceId)
+        val ender = session.activateCarriedContainer(session.planCarriedContainerOpen(false, ModuleType.CARRIED_ENDER)!!)!!
+        session.endCarriedContainer(ender.instanceId)
         assertTrue(store.saveIfChanged(session))
         val file = store.path(scope, LayoutKind.BACKPACK)
         val originalFile = Files.readAllBytes(file)
@@ -177,7 +177,7 @@ class EnderLayoutTest {
         val store = LayoutStore(directory)
         val scope = LayoutScope.singleplayer(directory.resolve("filter-world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
-        val active = session.activateShulker(session.planShulkerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
+        val active = session.activateCarriedContainer(session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
         val export = store.exportLayout(session) as LayoutTransferResult.Exported
         val root = JsonParser.parseString(Files.readString(export.path)).asJsonObject
         val modules = root.getAsJsonArray("modules")

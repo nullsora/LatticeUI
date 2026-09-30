@@ -1,6 +1,6 @@
 package com.nullsora.latticeui.mixin;
 
-import com.nullsora.latticeui.server.ShulkerAccess;
+import com.nullsora.latticeui.server.CarriedContainerAccess;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
@@ -20,26 +20,26 @@ public abstract class InventorySourceGuardMixin {
 
     @Inject(method = "setItem", at = @At("HEAD"))
     private void latticeui$set(int index, ItemStack stack, CallbackInfo ci) {
-        if (player instanceof ServerPlayer server) ShulkerAccess.beforeInventoryWrite(server, index, stack);
+        if (player instanceof ServerPlayer server) CarriedContainerAccess.beforeInventoryWrite(server, index, stack);
     }
 
     @Inject(method = "removeItem(II)Lnet/minecraft/world/item/ItemStack;", at = @At("HEAD"))
     private void latticeui$remove(int index, int amount, CallbackInfoReturnable<ItemStack> cir) {
-        if (amount > 0 && player instanceof ServerPlayer server) ShulkerAccess.beforeInventoryRemoval(server, index);
+        if (amount > 0 && player instanceof ServerPlayer server) CarriedContainerAccess.beforeInventoryRemoval(server, index);
     }
 
     @Inject(method = "removeItemNoUpdate", at = @At("HEAD"))
     private void latticeui$removeNoUpdate(int index, CallbackInfoReturnable<ItemStack> cir) {
-        if (player instanceof ServerPlayer server) ShulkerAccess.beforeInventoryRemoval(server, index);
+        if (player instanceof ServerPlayer server) CarriedContainerAccess.beforeInventoryRemoval(server, index);
     }
 
     @Inject(method = "removeItem(Lnet/minecraft/world/item/ItemStack;)V", at = @At("HEAD"))
     private void latticeui$removeReference(ItemStack stack, CallbackInfo ci) {
-        if (player instanceof ServerPlayer server) ShulkerAccess.beforeInventoryReferenceRemoval(server, stack);
+        if (player instanceof ServerPlayer server) CarriedContainerAccess.beforeInventoryReferenceRemoval(server, stack);
     }
 
     @Inject(method = "dropAll", at = @At("HEAD"))
     private void latticeui$dropAll(CallbackInfo ci) {
-        if (player instanceof ServerPlayer server) ShulkerAccess.beforeInventoryRemoval(server, -1);
+        if (player instanceof ServerPlayer server) CarriedContainerAccess.beforeInventoryRemoval(server, -1);
     }
 }

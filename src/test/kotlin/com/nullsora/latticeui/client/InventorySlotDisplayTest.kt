@@ -17,8 +17,8 @@ class InventorySlotDisplayTest {
         for (type in listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)) {
         for ((titled, top) in listOf(true to 9, false to 0)) {
             val session = LayoutSession().also { it.resize(801, 601) }
-            val placement = session.planShulkerOpen(titled, type)!!
-            val view = session.activateShulker(placement)!!
+            val placement = session.planCarriedContainerOpen(titled, type)!!
+            val view = session.activateCarriedContainer(placement)!!
             val bounds = view.displayBounds!!
             val display = InventorySlotDisplay(session.visibleModuleViews)
             assertEquals(if (titled) 63 else 54, view.size.height)

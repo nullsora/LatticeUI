@@ -19,7 +19,7 @@ internal class ManagementListContent(
     private val openAdd: () -> Unit,
     private val openTransfer: () -> Unit,
     private val requestRebuild: () -> Unit,
-    private val endShulker: (String, Boolean) -> Unit = { _, _ -> },
+    private val endCarriedContainer: (String, Boolean) -> Unit = { _, _ -> },
 ) : ManagementContent {
     private var page = 0
     private var entries: List<ModuleView> = emptyList()
@@ -52,15 +52,15 @@ internal class ManagementListContent(
             openAdd()
         }.active = session.moduleTypes.isNotEmpty()
         surface.button(surface.left, PANEL_CONTROL_HEIGHT + PANEL_GAP, surface.width,
-            Component.translatable(if (ShulkerClientConfig.showTitle())
+            Component.translatable(if (CarriedContainerClientConfig.showTitleByDefault())
                 "screen.latticeui.shulker.default_title_on" else "screen.latticeui.shulker.default_title_off")) {
-            ShulkerClientConfig.toggleTitle()
+            CarriedContainerClientConfig.toggleDefaultTitle()
             requestRebuild()
         }
         surface.button(surface.left, (PANEL_CONTROL_HEIGHT + PANEL_GAP) * 2, surface.width,
-            Component.translatable(if (ShulkerClientConfig.showTitle(CarriedKind.ENDER))
+            Component.translatable(if (CarriedContainerClientConfig.showTitleByDefault(CarriedKind.ENDER))
                 "screen.latticeui.ender.default_title_on" else "screen.latticeui.ender.default_title_off")) {
-            ShulkerClientConfig.toggleTitle(CarriedKind.ENDER)
+            CarriedContainerClientConfig.toggleDefaultTitle(CarriedKind.ENDER)
             requestRebuild()
         }
         entries.forEachIndexed { index, module ->
@@ -93,8 +93,8 @@ internal class ManagementListContent(
         if (module.type.isCarried) {
             val half = ((surface.width - PANEL_GAP) / 2).coerceAtLeast(1)
             if (session.mode == LayoutMode.USE) {
-                surface.button(surface.left, actionTop, surface.width, Component.translatable("screen.latticeui.shulker.end")) {
-                    endShulker(module.instanceId, true)
+                surface.button(surface.left, actionTop, surface.width, Component.translatable("screen.latticeui.carried_container.end")) {
+                    endCarriedContainer(module.instanceId, true)
                     requestRebuild()
                 }
             } else {
@@ -103,7 +103,7 @@ internal class ManagementListContent(
                 }
                 surface.button(surface.right - half, actionTop, half, Component.translatable("screen.latticeui.manage.remove")) {
                     // The host must revoke the server session before removing the layout instance.
-                    endShulker(module.instanceId, false)
+                    endCarriedContainer(module.instanceId, false)
                     requestRebuild()
                 }
             }

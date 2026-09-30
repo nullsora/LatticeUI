@@ -16,12 +16,12 @@ class ManagementPanelTest {
     fun `active carried container ends in use but removal is edit only and discards position`() {
         for (type in listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)) {
         val session = LayoutSession(availableTypes = listOf(type)).also { it.resize(900, 700) }
-        val box = session.activateShulker(session.planShulkerOpen(true, type)!!)!!
+        val container = session.activateCarriedContainer(session.planCarriedContainerOpen(true, type)!!)!!
         val buttons = mutableListOf<Button>()
         val actions = mutableListOf<Pair<String, Boolean>>()
-        val panel = ManagementPanel(session, {}, {}, endShulker = { id, remember ->
+        val panel = ManagementPanel(session, {}, {}, endCarriedContainer = { id, remember ->
             actions += id to remember
-            session.endShulker(id, remember)
+            session.endCarriedContainer(id, remember)
         })
         panel.toggleOpen()
         fun rebuild() {
@@ -30,33 +30,33 @@ class ManagementPanelTest {
         }
         fun press(key: String) = buttons.single { it.message == Component.translatable(key) }.onPress()
         rebuild()
-        assertEquals(1, buttons.count { it.message == Component.translatable("screen.latticeui.shulker.end") })
+        assertEquals(1, buttons.count { it.message == Component.translatable("screen.latticeui.carried_container.end") })
         assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.manage.remove") })
         assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.manage.hide") ||
             it.message == Component.translatable("screen.latticeui.manage.recover") ||
             it.message == Component.translatable("screen.latticeui.manage.settings") })
         session.setMode(LayoutMode.EDIT)
         rebuild()
-        assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.shulker.end") })
+        assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.carried_container.end") })
         assertEquals(1, buttons.count { it.message == Component.translatable("screen.latticeui.manage.remove") })
         press("screen.latticeui.manage.settings")
         rebuild()
-        assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.shulker.untitled") })
-        press("screen.latticeui.shulker.untitled")
-        assertEquals("untitled", session.moduleViews.single { it.instanceId == box.instanceId }.variantId)
+        assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.carried_container.untitled") })
+        press("screen.latticeui.carried_container.untitled")
+        assertEquals("untitled", session.moduleViews.single { it.instanceId == container.instanceId }.variantId)
         press("screen.latticeui.manage.back")
         rebuild()
         press("screen.latticeui.manage.remove")
-        assertEquals(listOf(box.instanceId to false), actions)
+        assertEquals(listOf(container.instanceId to false), actions)
         assertTrue(session.moduleViews.none { it.type.isCarried })
         assertTrue(session.shulkerPositions.isEmpty())
         assertEquals(null, session.enderPosition)
 
         session.setMode(LayoutMode.USE)
-        val reopened = session.activateShulker(session.planShulkerOpen(true, type)!!)!!
+        val reopened = session.activateCarriedContainer(session.planCarriedContainerOpen(true, type)!!)!!
         rebuild()
-        press("screen.latticeui.shulker.end")
-        assertEquals(listOf(box.instanceId to false, reopened.instanceId to true), actions)
+        press("screen.latticeui.carried_container.end")
+        assertEquals(listOf(container.instanceId to false, reopened.instanceId to true), actions)
         assertTrue(session.moduleViews.none { it.type.isCarried })
         if (type == ModuleType.CARRIED_SHULKER) assertEquals(1, session.shulkerPositions.size)
         else assertTrue(session.enderPosition != null && session.shulkerPositions.isEmpty())

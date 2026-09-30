@@ -18,13 +18,13 @@ public final class LatticeUIClientEvents {
     @SubscribeEvent
     public static void loggedIn(ClientPlayerNetworkEvent.LoggingIn event) {
         ClientTransferLayoutScope.loggedIn(event.getConnection());
-        ShulkerClientState.reset();
+        CarriedContainerClientState.reset();
     }
 
     @SubscribeEvent
     public static void loggedOut(ClientPlayerNetworkEvent.LoggingOut event) {
         ClientTransferLayoutScope.loggedOut(event.getConnection());
-        ShulkerClientState.reset();
+        CarriedContainerClientState.reset();
     }
 
     @SubscribeEvent

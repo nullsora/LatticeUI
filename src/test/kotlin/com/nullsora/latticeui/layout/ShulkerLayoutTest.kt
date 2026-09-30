@@ -27,9 +27,9 @@ class ShulkerLayoutTest {
     @Test
     fun `use mode preflights but only explicit confirmation creates an editable active module`() {
         val session = LayoutSession().also { it.resize(800, 600) }
-        val placement = session.planShulkerOpen(showTitle = true)!!
+        val placement = session.planCarriedContainerOpen(showTitle = true)!!
         assertTrue(session.moduleViews.none { it.type == ModuleType.CARRIED_SHULKER })
-        val active = session.activateShulker(placement)!!
+        val active = session.activateCarriedContainer(placement)!!
         assertEquals("titled", active.variantId)
         assertEquals(ModuleSize(162, 63), active.size)
         assertNotNull(active.displayBounds)
@@ -38,55 +38,55 @@ class ShulkerLayoutTest {
         assertFalse(session.hideModule(active.instanceId))
         assertTrue(session.setVariant(active.instanceId, "untitled"))
         assertEquals(ModuleSize(162, 54), session.moduleViews.single { it.instanceId == active.instanceId }.size)
-        assertTrue(session.endShulker(active.instanceId, rememberPosition = true))
+        assertTrue(session.endCarriedContainer(active.instanceId, rememberPosition = true))
         assertTrue(session.moduleViews.none { it.type == ModuleType.CARRIED_SHULKER })
         session.setMode(LayoutMode.USE)
-        assertEquals("untitled", session.activateShulker(session.planShulkerOpen(showTitle = false)!!)!!.variantId)
+        assertEquals("untitled", session.activateCarriedContainer(session.planCarriedContainerOpen(showTitle = false)!!)!!.variantId)
     }
 
     @Test
     fun `no space refuses preflight and a stale confirmation cannot create an invisible module`() {
         val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER))
         session.resize(162, 72)
-        val first = session.planShulkerOpen(true)!!
+        val first = session.planCarriedContainerOpen(true)!!
         assertEquals(GridOffset(-9, -4), first.position.gridOffset)
-        assertNotNull(session.activateShulker(first))
-        assertNull(session.planShulkerOpen(true))
-        assertNull(session.activateShulker(first))
+        assertNotNull(session.activateCarriedContainer(first))
+        assertNull(session.planCarriedContainerOpen(true))
+        assertNull(session.activateCarriedContainer(first))
         assertEquals(1, session.moduleViews.size)
     }
 
     @Test
     fun `position history is MRU bounded and reused without retaining a variant or active module`() {
         val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(1800, 1200) }
-        val active = (0 until 9).map { session.activateShulker(session.planShulkerOpen(true)!!)!! }
-        active.forEach { assertTrue(session.endShulker(it.instanceId)) }
-        assertEquals(active.drop(1).reversed().map { ShulkerPosition(it.anchor, it.gridOffset) }, session.shulkerPositions)
-        val reused = session.planShulkerOpen(false)!!
-        assertEquals(ShulkerPosition(active.last().anchor, active.last().gridOffset), reused.position)
-        assertEquals("untitled", session.activateShulker(reused)!!.variantId)
+        val active = (0 until 9).map { session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!! }
+        active.forEach { assertTrue(session.endCarriedContainer(it.instanceId)) }
+        assertEquals(active.drop(1).reversed().map { CarriedContainerPosition(it.anchor, it.gridOffset) }, session.shulkerPositions)
+        val reused = session.planCarriedContainerOpen(false)!!
+        assertEquals(CarriedContainerPosition(active.last().anchor, active.last().gridOffset), reused.position)
+        assertEquals("untitled", session.activateCarriedContainer(reused)!!.variantId)
         assertEquals(7, session.shulkerPositions.size)
-        assertTrue(session.endShulker(session.moduleViews.single().instanceId, rememberPosition = false))
+        assertTrue(session.endCarriedContainer(session.moduleViews.single().instanceId, rememberPosition = false))
         assertEquals(7, session.shulkerPositions.size)
     }
 
     @Test
     fun `an offscreen candidate survives while an occupied candidate is evicted`() {
         val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(900, 600) }
-        val old = session.activateShulker(session.planShulkerOpen(true)!!)!!
-        val other = session.activateShulker(session.planShulkerOpen(true)!!)!!
-        session.endShulker(old.instanceId)
-        session.endShulker(other.instanceId)
-        val oldPosition = ShulkerPosition(old.anchor, old.gridOffset)
-        val otherPosition = ShulkerPosition(other.anchor, other.gridOffset)
+        val old = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
+        val other = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
+        session.endCarriedContainer(old.instanceId)
+        session.endCarriedContainer(other.instanceId)
+        val oldPosition = CarriedContainerPosition(old.anchor, old.gridOffset)
+        val otherPosition = CarriedContainerPosition(other.anchor, other.gridOffset)
         session.resize(162, 72)
-        val small = session.planShulkerOpen(true)!!
+        val small = session.planCarriedContainerOpen(true)!!
         assertEquals(listOf(otherPosition, oldPosition), session.shulkerPositions)
         assertNotEquals(otherPosition, small.position)
         session.resize(900, 600)
-        assertEquals(otherPosition, session.planShulkerOpen(true)!!.position)
-        val occupied = session.activateShulker(session.planShulkerOpen(true)!!)!!
-        assertEquals(otherPosition, ShulkerPosition(occupied.anchor, occupied.gridOffset))
+        assertEquals(otherPosition, session.planCarriedContainerOpen(true)!!.position)
+        val occupied = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
+        assertEquals(otherPosition, CarriedContainerPosition(occupied.anchor, occupied.gridOffset))
         // Editing the active module into the remaining empty preference makes that preference stale.
         session.setMode(LayoutMode.EDIT)
         val oldBounds = LayoutGeometry.bounds(900, 600, oldPosition.gridOffset, occupied.size, oldPosition.anchor)
@@ -94,7 +94,7 @@ class ShulkerLayoutTest {
         assertTrue(session.mouseClicked(from.left + 1, from.top + 1, 0))
         assertTrue(session.mouseReleased(oldBounds.left + 1, oldBounds.top + 1, 0))
         session.setMode(LayoutMode.USE)
-        session.planShulkerOpen(true)
+        session.planCarriedContainerOpen(true)
         assertTrue(session.shulkerPositions.isEmpty())
     }
 
@@ -104,8 +104,8 @@ class ShulkerLayoutTest {
         val scope = LayoutScope.singleplayer(directory.resolve("world-a"))
         val otherScope = LayoutScope.singleplayer(directory.resolve("world-b"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
-        val active = session.activateShulker(session.planShulkerOpen(true)!!)!!
-        assertTrue(session.endShulker(active.instanceId))
+        val active = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
+        assertTrue(session.endCarriedContainer(active.instanceId))
         val preference = session.shulkerPositions.single()
         assertTrue(store.saveIfChanged(session))
         assertFalse(java.nio.file.Files.readString(store.path(scope, LayoutKind.BACKPACK)).contains("carried_shulker"))
@@ -117,7 +117,7 @@ class ShulkerLayoutTest {
         assertTrue(store.open(otherScope, LayoutKind.BACKPACK).shulkerPositions.isEmpty())
         assertTrue(store.open(scope, LayoutKind.SHARED_OVERLAY).shulkerPositions.isEmpty())
         assertTrue(reopened.moduleViews.none { it.type == ModuleType.CARRIED_SHULKER })
-        assertEquals(preference, reopened.planShulkerOpen(false)!!.position)
+        assertEquals(preference, reopened.planCarriedContainerOpen(false)!!.position)
         val exported = store.exportLayout(reopened) as LayoutTransferResult.Exported
         val text = java.nio.file.Files.readString(exported.path)
         assertFalse(text.contains("carried_shulker"))
@@ -131,10 +131,10 @@ class ShulkerLayoutTest {
     @Test
     fun `reset clears preferences and collapse is reported for server shutdown before removal`() {
         val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(900, 600) }
-        val active = session.activateShulker(session.planShulkerOpen(true)!!)!!
+        val active = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
         session.resize(100, 100)
-        assertEquals(listOf(active.instanceId), session.collapsedShulkerIds)
-        assertTrue(session.endShulker(active.instanceId))
+        assertEquals(listOf(active.instanceId), session.collapsedCarriedContainerIds)
+        assertTrue(session.endCarriedContainer(active.instanceId))
         assertEquals(1, session.shulkerPositions.size)
         session.resetToDefaultLayout()
         assertTrue(session.shulkerPositions.isEmpty())
@@ -143,18 +143,18 @@ class ShulkerLayoutTest {
     @Test
     fun `closing a layout session removes all activities and remembers their locations`() {
         val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(900, 600) }
-        val first = session.activateShulker(session.planShulkerOpen(true)!!)!!
-        val second = session.activateShulker(session.planShulkerOpen(false)!!)!!
+        val first = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
+        val second = session.activateCarriedContainer(session.planCarriedContainerOpen(false)!!)!!
         session.close()
         assertTrue(session.moduleViews.isEmpty())
-        assertEquals(listOf(ShulkerPosition(second.anchor, second.gridOffset),
-            ShulkerPosition(first.anchor, first.gridOffset)), session.shulkerPositions)
+        assertEquals(listOf(CarriedContainerPosition(second.anchor, second.gridOffset),
+            CarriedContainerPosition(first.anchor, first.gridOffset)), session.shulkerPositions)
     }
 
     @Test
     fun `explicit removal in edit mode leaves no reusable position`() {
         val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(900, 600) }
-        val active = session.activateShulker(session.planShulkerOpen(true)!!)!!
+        val active = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
         session.setMode(LayoutMode.EDIT)
         assertTrue(session.removeModule(active.instanceId))
         assertTrue(session.shulkerPositions.isEmpty())
@@ -192,8 +192,8 @@ class ShulkerLayoutTest {
         val store = LayoutStore(directory)
         val scope = LayoutScope.singleplayer(directory.resolve("atomic-world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
-        val active = session.activateShulker(session.planShulkerOpen(true)!!)!!
-        session.endShulker(active.instanceId)
+        val active = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
+        session.endCarriedContainer(active.instanceId)
         assertTrue(store.saveIfChanged(session))
         val export = store.exportLayout(session) as LayoutTransferResult.Exported
         val root = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(export.path)).asJsonObject
@@ -218,8 +218,8 @@ class ShulkerLayoutTest {
         val store = LayoutStore(directory)
         val scope = LayoutScope.singleplayer(directory.resolve("rollback-world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
-        val active = session.activateShulker(session.planShulkerOpen(true)!!)!!
-        session.endShulker(active.instanceId)
+        val active = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
+        session.endCarriedContainer(active.instanceId)
         assertTrue(store.saveIfChanged(session))
         val originalFile = java.nio.file.Files.readAllBytes(store.path(scope, LayoutKind.BACKPACK))
         val originalViews = session.moduleViews
@@ -250,10 +250,10 @@ class ShulkerLayoutTest {
         val store = LayoutStore(directory)
         val scope = LayoutScope.singleplayer(directory.resolve("autosave-world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
-        val active = session.activateShulker(session.planShulkerOpen(true)!!)!!
+        val active = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
         store.saveIfChanged(session)
         val previousRevision = session.layoutRevision
-        assertTrue(session.endShulker(active.instanceId))
+        assertTrue(session.endCarriedContainer(active.instanceId))
         assertTrue(session.layoutRevision > previousRevision)
         assertTrue(store.saveIfChanged(session))
         assertEquals(session.shulkerPositions, store.open(scope, LayoutKind.BACKPACK).shulkerPositions)

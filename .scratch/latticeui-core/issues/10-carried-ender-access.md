@@ -52,3 +52,11 @@ Phase: P3
 - 首次全量发现两项旧默认模块测试期望误包含末影活动模块；仅修测试为独立七基础模块清单，单类 RED→21/21 GREEN；第 2 轮复用原 Spec 审查代理确认未掩盖产品错误／削弱 shared 边界，生产代码未再修改。
 - 最终 Windows 离线完整 `build runGameTestServer --rerun --offline --no-daemon --console=plain` **BUILD SUCCESSFUL**；JUnit **150 项、失败／错误 0、跳过 2**（既有 Windows 符号链接权限用例），专用 GameTest **52/52**。日志 `/tmp/opencode/issue10-final-build-green-2026-09-30.log`，产物 `build/libs/latticeui-1.0.0.jar`。
 - 主代理接受代码候选，人工待验收项仍未完成，按 [验证记录 E1～E10](../../../docs/verification/issue-10-carried-ender-access.md) 由玩家验证真实客户端、实际方块入口及专用服务器双玩家实操；本票暂不结案，不填 `Completion: completed`。
+
+### 2026-09-30：用户授权命名整理
+
+- 用户确认独立纯命名任务及固定比较基线 `1fa3e50563c6d3042a9c11935b1daac74c95bf81`；共享文件／类型／函数／变量／Java bridge 全部采用随身容器语义，按键映射明确为 `CarriedContainerKeyMappings`，来源索引／来源引用与两类默认设置明确命名。仅通用临时翻译键换前缀，显示内容与协议／键位／配置／布局稳定标识和行为不变，无旧内部 alias。
+- STD-2 的清两类位置操作改为 `clearCarriedContainerPositionHistory` 并同步调用，按此次授权已修；STD-1 不处理。保留此前全部复审与用户确认历史，未改 Issue 09 或人工待验收项。
+- Windows 指定五类定向 JUnit **44/44**（失败／错误／跳过 0），编译／资源与 diff 检查通过；受影响 33 文件仅名称映射的可执行内容自检通过。按用户最新要求此次**不复审**；前台实施子代理未再委派，主代理最终验证并交付，不推送，本票不结案。
+- 改名后主代理重新执行完整 Windows 离线 `build runGameTestServer --rerun`，**BUILD SUCCESSFUL**；全量 JUnit **150 项、失败／错误 0、跳过 2**（既有符号链接权限用例），专用 GameTest **52/52**。日志 `/tmp/opencode/carried-container-naming-final-2026-09-30.log`，产物无旧共享类残留，真实客户端待验收项不变。
+- 映射与证据：[随身容器命名整理](../../../docs/verification/carried-container-naming.md)；checkpoint `/tmp/opencode/carried-container-naming-implementation-2026-09-30.md`。

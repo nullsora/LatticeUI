@@ -153,9 +153,9 @@ enum class ModuleType(
         defaultGridSize = ModuleGridSize(18, 7),
         nativeSlotCount = 27,
         variants = listOf(
-            ModuleVariant("titled", "screen.latticeui.shulker.titled", ModuleGridSize(18, 7), 27,
+            ModuleVariant("titled", "screen.latticeui.carried_container.titled", ModuleGridSize(18, 7), 27,
                 (0 until 27).map { ModuleSlotOffset(it % 9 * 18, it / 9 * 18 + 9) }),
-            ModuleVariant("untitled", "screen.latticeui.shulker.untitled", ModuleGridSize(18, 6), 27,
+            ModuleVariant("untitled", "screen.latticeui.carried_container.untitled", ModuleGridSize(18, 6), 27,
                 (0 until 27).map { ModuleSlotOffset(it % 9 * 18, it / 9 * 18) }),
         ),
     ),

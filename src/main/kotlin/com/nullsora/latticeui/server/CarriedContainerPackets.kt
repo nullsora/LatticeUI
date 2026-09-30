@@ -1,7 +1,7 @@
 package com.nullsora.latticeui.server
 
 import com.nullsora.latticeui.LatticeUI
-import com.nullsora.latticeui.client.ShulkerClientState
+import com.nullsora.latticeui.client.CarriedContainerClientState
 import net.minecraft.network.RegistryFriendlyByteBuf
 import net.minecraft.network.codec.StreamCodec
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload
@@ -11,14 +11,15 @@ import net.minecraft.world.inventory.ClickType
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent
 
 /** All requests execute on the server thread; no payload includes a client-supplied inventory stack. */
-object ShulkerPackets {
+object CarriedContainerPackets {
+    // Wire IDs and the user key ID retain their original names; internal APIs are container-generic.
     private fun id(name: String) = ResourceLocation.fromNamespaceAndPath(LatticeUI.MODID, name)
 
-    data class Open(val source: Int, val requestId: Long) : CustomPacketPayload {
+    data class Open(val sourceInventoryIndex: Int, val requestId: Long) : CustomPacketPayload {
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<Open>(id("shulker_open"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, Open> = StreamCodec.of(
-                { buf, value -> buf.writeVarInt(value.source); buf.writeLong(value.requestId) },
+                { buf, value -> buf.writeVarInt(value.sourceInventoryIndex); buf.writeLong(value.requestId) },
                 { buf -> Open(buf.readVarInt(), buf.readLong()) })
         }
         override fun type() = TYPE
@@ -72,14 +73,14 @@ object ShulkerPackets {
      * 3=already open, 4=unavailable/stale (also spectator), 5=closed,
      * 6=unmaterialized container loot: must be placed and opened normally first,
      * 7=ender source enrolled in a cancelled drag: retain cursor and drag again. */
-    data class State(val requestId: Long, val token: Long, val source: Int, val status: Int,
+    data class State(val requestId: Long, val token: Long, val sourceInventoryIndex: Int, val status: Int,
                      val kind: CarriedKind = CarriedKind.SHULKER) : CustomPacketPayload {
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<State>(id("shulker_state"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, State> = StreamCodec.of(
                 { buf, value ->
                     buf.writeLong(value.requestId); buf.writeLong(value.token)
-                    buf.writeVarInt(value.source); buf.writeVarInt(value.status)
+                    buf.writeVarInt(value.sourceInventoryIndex); buf.writeVarInt(value.status)
                     buf.writeEnum(value.kind)
                 },
                 { buf -> State(buf.readLong(), buf.readLong(), buf.readVarInt(), buf.readVarInt(), buf.readEnum(CarriedKind::class.java)) })
@@ -89,28 +90,28 @@ object ShulkerPackets {
 
     /** Same server operation for a network Open and for real-player GameTests; no client inventory input. */
     fun openOnServer(player: ServerPlayer, request: Open): State {
-        val box = (player.inventoryMenu as ShulkerSlots).`latticeui$boxInventory`()
-        val fresh = request.requestId > box.lastRequestId
-        if (fresh) box.lastRequestId = request.requestId
-        val kind = if (request.source in 0..35) CarriedKind.of(player.inventory.getItem(request.source)) else null
+        val bank = (player.inventoryMenu as CarriedContainerSlots).`latticeui$carriedInventory`()
+        val fresh = request.requestId > bank.lastRequestId
+        if (fresh) bank.lastRequestId = request.requestId
+        val kind = if (request.sourceInventoryIndex in 0..35) CarriedKind.of(player.inventory.getItem(request.sourceInventoryIndex)) else null
         var status = when {
             !fresh -> 4
             kind != null && !kind.enabled() -> 1
             player.isSpectator -> 4
-            ShulkerAccess.token(player) != 0L -> 3
+            CarriedContainerAccess.token(player) != 0L -> 3
             player.containerMenu !== player.inventoryMenu || !player.inventoryMenu.stillValid(player) -> 4
             kind == null -> 2
-            kind == CarriedKind.SHULKER && ShulkerAccess.hasUnmaterializedLoot(player.inventory.getItem(request.source)) -> 6
+            kind == CarriedKind.SHULKER && CarriedContainerAccess.hasUnmaterializedLoot(player.inventory.getItem(request.sourceInventoryIndex)) -> 6
             else -> 0
         }
-        if (status == 0 && ShulkerAccess.prepareOpen(player, request.source) == 0L) status = 4
-        return State(request.requestId, ShulkerAccess.token(player), ShulkerAccess.source(player), status,
-            ShulkerAccess.kind(player) ?: kind ?: CarriedKind.SHULKER)
+        if (status == 0 && CarriedContainerAccess.prepareOpen(player, request.sourceInventoryIndex) == 0L) status = 4
+        return State(request.requestId, CarriedContainerAccess.token(player), CarriedContainerAccess.sourceInventoryIndex(player), status,
+            CarriedContainerAccess.kind(player) ?: kind ?: CarriedKind.SHULKER)
     }
 
     /** Only after Ready may a full 73-slot snapshot leave the server. */
     fun readyOnServer(player: ServerPlayer, ready: Ready): Boolean {
-        if (!ShulkerAccess.ready(player, ready.token)) return false
+        if (!CarriedContainerAccess.ready(player, ready.token)) return false
         player.inventoryMenu.broadcastFullState()
         return true
     }
@@ -126,15 +127,15 @@ object ShulkerPackets {
         }
         registrar.playToServer(Close.TYPE, Close.CODEC) { request, context ->
             val player = context.player() as ServerPlayer
-            ShulkerAccess.close(player, request.token)
-            context.reply(Closed(request.token, ShulkerAccess.token(player)))
+            CarriedContainerAccess.close(player, request.token)
+            context.reply(Closed(request.token, CarriedContainerAccess.token(player)))
         }
         registrar.playToServer(Click.TYPE, Click.CODEC) { request, context ->
             val player = context.player() as ServerPlayer
-            if (!ShulkerAccess.click(player, request.token, request.slot, request.button, request.action))
+            if (!CarriedContainerAccess.click(player, request.token, request.slot, request.button, request.action))
                 player.inventoryMenu.broadcastFullState()
         }
-        registrar.playToClient(State.TYPE, State.CODEC) { state, _ -> ShulkerClientState.accept(state) }
-        registrar.playToClient(Closed.TYPE, Closed.CODEC) { state, _ -> ShulkerClientState.acceptClosed(state) }
+        registrar.playToClient(State.TYPE, State.CODEC) { state, _ -> CarriedContainerClientState.accept(state) }
+        registrar.playToClient(Closed.TYPE, Closed.CODEC) { state, _ -> CarriedContainerClientState.acceptClosed(state) }
     }
 }

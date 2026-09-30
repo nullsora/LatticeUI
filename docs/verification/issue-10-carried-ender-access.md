@@ -6,7 +6,7 @@
 
 ## 实现证据
 
-- 小范围泛化既有 `ShulkerAccess`／`ShulkerPackets`／`ShulkerClientState`，以 `CarriedKind` 区分两种来源，保留一份玩家 `InventoryMenu`、一份 cursor、一组稳定的 `46..72` 槽。潜影盒与末影箱二选一，多个末影箱来源不能增加模块或容量；不实现 Issue 11 并行或 Issue 13 自动恢复。
+- 共享访问当前命名为 `CarriedContainerAccess`／`CarriedContainerPackets`／`CarriedContainerClientState`，以 `CarriedKind` 区分两种来源，保留一份玩家 `InventoryMenu`、一份 cursor、一组稳定的 `46..72` 槽。潜影盒与末影箱二选一，多个末影箱来源不能增加模块或容量；不实现 Issue 11 并行或 Issue 13 自动恢复。
 - 服务端末影箱槽 bank 的读、写、移除及变更直接委托请求发送者的 `player.enderChestInventory`，不复制后写回，不读取或写回末影箱来源的 `CONTAINER`。关闭仅撤权并解绑视图，真实末影库不清空；潜影盒继续即时组件写回、禁止套娃，末影箱遵循普通槽放入规则，允许潜影盒。
 - Open 仅预留原槽／原引用／原数量及 token。客户端补槽、成功激活可见模块后才 Ready；Ready 前原生完整快照最多 46 槽，包含已经扩展过的菜单。迟到 Ready、旧／伪造／跨玩家 token 不授权。
 - 仅登记活动或 pending 的服务端末影箱来源引用；薄 `ItemStack.setCount` Mixin 在实际数量变更前转发撤权规则，关闭时注销引用。菜单内撤权立即取消后续授权，但已通过验证的原版操作在同一 backing 上稳定完成，退出操作后才解绑和重置 quick-craft；不递归调用 `menu.clicked`。真实菜单验证覆盖直接拆分、间接 Shift 合入、双击扫描、原版自动拾取及 `ContainerHelper` 部分清除。
@@ -75,7 +75,7 @@ winpwsh -NoProfile -Command './gradlew.bat compileKotlin compileJava compileTest
 | ID／轴 | 发现 | 主代理裁定及处理 |
 | --- | --- | --- |
 | STD-1／Standards | 末影 bank 继承 `SimpleContainer.removeAllItems()`；该辅助方法读取空的本地列表再调用已委托的 `clearContent()`，若未来调用会返回空列表却清真实末影库。当前仓库无调用。 | **FOLLOW_UP**：潜在继承契约问题有效，但不在当前可达取放路径；后续整理 bank 的 `Container` 边界时处理，不扩展本票。 |
-| STD-2／Standards | `clearShulkerPositions()` 实际同时清潜影池和末影最后位置，名称不能体现破坏性操作的完整语义。 | **FOLLOW_UP**：有效的通用命名改进，当前所有调用均是要求清两类历史的导入／重置路径，未违反本票行为；不为命名整理扩大修复。 |
+| STD-2／Standards | `clearShulkerPositions()` 实际同时清潜影池和末影最后位置，名称不能体现破坏性操作的完整语义。 | **FOLLOW_UP → 用户授权此次任务已修**：原裁定为有效的通用命名改进，所有调用均要求清两类历史，未违反当时行为，故当时不扩大修复。2026-09-30 独立命名任务改为 `clearCarriedContainerPositionHistory()` 并同步全部调用；本次用户明确不复审，定向 44/44，改名后完整构建成功、全量 JUnit 150 项 0 失败 2 跳过、GameTest 52/52。 |
 | SPEC-1／Spec | 来源在快捷栏时，用数字键交换到末影模块空格／有物格：服务端在稳定操作前结束并解绑，随后拒绝附加槽操作；客户端已预测移动而服务端返回成功，仅差量同步可能残留来源显示错误。 | **BLOCKER → 已修、定向核验通过**：round1 将已通过 token／Ready 校验的 click 稳定区前移到 HEAD 守卫之前；只允许末影来源交换入当前附加槽在撤权后完成本次操作，再解绑并发送最终完整快照。真实菜单 RED→GREEN、拒绝路径与既有回归 52/52；原 Spec 审查代理确认已解决且未发现新阻塞／权限扩大，主代理解除阻塞。 |
 | TEST-1／最终验证 | 全量 JUnit 的两项旧默认模块期望只排除潜影盒，误把新增末影活动模块当作默认基础模块。 | **BLOCKER → 已修、定向核验通过**：仅将测试期望改为规格独立七基础模块清单，保留 shared 全类型拒绝断言；单类 21/21，原 Spec 审查代理第 2 轮确认未掩盖产品错误或削弱边界，生产代码未再变更。 |
 
@@ -150,3 +150,13 @@ winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --rerun --off
 - 专用 GameTest Server：**52/52 required tests passed**，包含原有潜影盒／原生背包回归、末影真实库、来源变化、独立配置、多人 token 隔离及数字键交换完整同步。
 - 构建产物：`build/libs/latticeui-1.0.0.jar`。本轮之后仅更新验收记录，不修改已验证生产代码。
 - 主代理接受代码候选：当前无未解决阻塞，保留两项 Standards FOLLOW_UP；仍需玩家按 E1～E10 验收真实客户端、实际方块入口及两位真实客户端的专用服务器场景，不填 `Completion: completed`。
+
+## 用户授权命名整理（2026-09-30）
+
+在用户确认的新固定基线 `1fa3e50563c6d3042a9c11935b1daac74c95bf81` 后，独立完成随身容器共享文件、类型、函数、变量、bridge 及通用翻译键语义改名，未改变库存／授权／交互／持久化行为或外部稳定标识。STD-2 按此次授权改名已修，STD-1 保留不处理；前述 Issue 10 复审、旧名称、行号和日志均为历史证据，不回写旧结果。
+
+指定五类定向 JUnit **44/44**、编译／资源检查及 diff 检查通过；基线可执行内容的显式名称映射自检 **33/33**，旧共享名称／通用翻译键在 src 无匹配。按用户最新明确要求，**此次不复审**。
+
+主代理随后在改名后的当前目录重新运行完整 Windows 离线 `build runGameTestServer --rerun --offline --no-daemon --console=plain`：**BUILD SUCCESSFUL**；全量 JUnit **150 项、失败／错误 0、跳过 2**（既有 Windows 符号链接权限用例），专用 GameTest **52/52**。日志 `/tmp/opencode/carried-container-naming-final-2026-09-30.log`；确认 KFF 新生命周期类已订阅，产物 `build/libs/latticeui-1.0.0.jar` 不残留旧共享类。并非复用改名前结果，人工待验收项仍保留，不结案。
+
+完整映射、稳定标识及剩余 Shulker 的专用含义见 [命名整理验证记录](carried-container-naming.md)；执行结果与日志索引 `/tmp/opencode/carried-container-naming-implementation-2026-09-30.md`。
