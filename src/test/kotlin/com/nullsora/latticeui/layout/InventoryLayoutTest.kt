@@ -12,6 +12,17 @@ import org.junit.jupiter.api.io.TempDir
 class InventoryLayoutTest {
     @TempDir lateinit var directory: Path
 
+    // The known seven base modules, independent of newly registered activity types.
+    private val defaultBackpackTypes = listOf(
+        ModuleType.INVENTORY_MAIN,
+        ModuleType.INVENTORY_HOTBAR,
+        ModuleType.INVENTORY_CONTROLS,
+        ModuleType.INVENTORY_EQUIPMENT,
+        ModuleType.INVENTORY_OFFHAND,
+        ModuleType.PLAYER_PREVIEW,
+        ModuleType.INVENTORY_CRAFTING,
+    )
+
     @Test
     fun `crafting is a variant singleton with a nonoverlapping default and survives hide restore and move`() {
         val session = LayoutSession().also { it.resize(800, 600) }
@@ -184,7 +195,7 @@ class InventoryLayoutTest {
         shared.loadSaved(records)
         assertTrue(shared.moduleViews.isEmpty())
         assertEquals(records, shared.savedModules()) // Dormant local records must not become inventory slots.
-        assertEquals(ModuleType.entries.filter { it != ModuleType.CARRIED_SHULKER },
+        assertEquals(defaultBackpackTypes,
             LayoutSession(LayoutKind.BACKPACK).moduleViews.map { it.type }.sortedBy { it.ordinal })
     }
 
@@ -298,8 +309,8 @@ class InventoryLayoutTest {
             assertEquals(size, type.minSize)
             assertEquals(size, type.maxSize)
         }
-        assertEquals(ModuleType.entries.filter { it != ModuleType.CARRIED_SHULKER }, LayoutSession().moduleViews.map { it.type }.sortedBy { it.ordinal })
-        assertEquals(ModuleType.entries.filter { it != ModuleType.CARRIED_SHULKER },
+        assertEquals(defaultBackpackTypes, LayoutSession().moduleViews.map { it.type }.sortedBy { it.ordinal })
+        assertEquals(defaultBackpackTypes,
             LayoutSession(availableTypes = ModuleType.entries).moduleViews.map { it.type }.sortedBy { it.ordinal })
         assertEquals(emptyList<ModuleView>(), LayoutSession(availableTypes = emptyList()).moduleViews)
         assertEquals(listOf(ModuleType.INVENTORY_MAIN), LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_MAIN)).moduleViews.map { it.type })

@@ -34,3 +34,21 @@ Phase: P3
 - 已完成单访问 bank 的末影箱纵向切片：真实库直接委托、数量修改前撤权及当前原版操作稳定完成、独立开关、客户端复用入口／固定标题／活动管理、独立最后位置及导入回滚过滤；未扩展 Issue 11／13。
 - 真实菜单入口和数量守卫均有行为 RED→GREEN；阶段最后一次 GameTest 50/50，包含既有 38 项。收尾定向五类 JUnit 44 项全部通过，编译／资源检查通过；未在收尾重跑全量 build、JUnit 或 GameTest。
 - 详见 [Issue 10 验证记录](../../../docs/verification/issue-10-carried-ender-access.md)。主代理独立复审及最终完整构建／GameTest 尚待执行；真实客户端画面／输入／延迟、实际方块入口和双玩家实操仍待验收。本票不标 `Completion: completed`。
+
+### 2026-09-30：一次广度复审裁定
+
+- 对 `0d5159d` 完成独立 Standards／Spec 广度复审；STD-1 继承辅助方法的潜在库存丢失风险（当前无调用）、STD-2 清历史通用命名均记 `FOLLOW_UP`。
+- SPEC-1 数字键将快捷栏来源交换入末影模块时提前解绑、取消合法交换并可能造成客户端显示不同步，裁定 `BLOCKER`；待批量修复后由同一原审查代理定向核验。历史发现及裁定保留于验证记录，不重新广度审查。
+
+### 2026-09-30：SPEC-1 round1 修复，待定向核验
+
+- 将通过 token／Ready 等全部校验的 click 稳定区前移至来源 HEAD 守卫之前；仅末影来源交换入当前附加槽可在先撤权后完成当前原版操作，随后解绑并完整同步预测镜像。未扩大原版未授权入口，未修改潜影盒禁套娃或 Standards FOLLOW_UP。
+- 新增空格／有物格交换及公开同步边界、未授权／pending／迟到／旧／伪造／跨玩家拒绝等两项 GameTest。行为 RED 已复现 SPEC-1；修复后 51/51，补回归后 52/52，Windows 编译检查通过；未跑完整 build 或全量 JUnit。
+- 验证记录的 SPEC-1 处理更新为“已修，待定向核验”，不代表原审查代理已核验。详细命令／日志与关键行见 `/tmp/opencode/issue10-fix-round1-2026-09-30.md`；主代理复用原审查代理继续定向核验，人工待验收项不变。
+
+### 2026-09-30：主代理候选验收与最终全量结果
+
+- 原 Spec 审查代理第 1 轮定向核验确认 SPEC-1 已解决、未发现修复引入的新阻塞或权限扩大；主代理解除该阻塞。Standards 两项 FOLLOW_UP 保留，不扩大本票。
+- 首次全量发现两项旧默认模块测试期望误包含末影活动模块；仅修测试为独立七基础模块清单，单类 RED→21/21 GREEN；第 2 轮复用原 Spec 审查代理确认未掩盖产品错误／削弱 shared 边界，生产代码未再修改。
+- 最终 Windows 离线完整 `build runGameTestServer --rerun --offline --no-daemon --console=plain` **BUILD SUCCESSFUL**；JUnit **150 项、失败／错误 0、跳过 2**（既有 Windows 符号链接权限用例），专用 GameTest **52/52**。日志 `/tmp/opencode/issue10-final-build-green-2026-09-30.log`，产物 `build/libs/latticeui-1.0.0.jar`。
+- 主代理接受代码候选，人工待验收项仍未完成，按 [验证记录 E1～E10](../../../docs/verification/issue-10-carried-ender-access.md) 由玩家验证真实客户端、实际方块入口及专用服务器双玩家实操；本票暂不结案，不填 `Completion: completed`。

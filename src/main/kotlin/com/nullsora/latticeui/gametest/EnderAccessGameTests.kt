@@ -50,6 +50,130 @@ object EnderAccessGameTests {
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun tokenedHotbarEnderSourceSwapCompletesThenSynchronizesEmptyAndOccupiedAccessedCells(helper: GameTestHelper) {
+        for (occupied in listOf(false, true)) {
+            val player = player(helper)
+            val source = ItemStack(Items.ENDER_CHEST, 4)
+            val embedded = NonNullList.withSize(27, ItemStack.EMPTY)
+            embedded[0] = ItemStack(Items.DIAMOND, 3)
+            val sourceContents = ItemContainerContents.fromItems(embedded)
+            source.set(DataComponents.CONTAINER, sourceContents)
+            player.inventory.setItem(0, source)
+            if (occupied) player.enderChestInventory.setItem(0, ItemStack(Items.APPLE, 5))
+            player.inventoryMenu.carried = ItemStack(Items.CARROT, 2)
+
+            // A real vanilla prediction menu with local mirror slots. The synchronizer is
+            // the outward packet seam; no private access state or callback order is asserted.
+            val predictionPlayer = helper.makeMockPlayer(GameType.SURVIVAL)
+            val prediction = predictionPlayer.inventoryMenu
+            check(ShulkerAccess.ensureSlots(prediction), "prediction has the confirmed slot table")
+            ShulkerAccess.setClientKind(prediction, CarriedKind.ENDER)
+            player.inventoryMenu.setSynchronizer(object : ContainerSynchronizer {
+                override fun sendInitialData(menu: AbstractContainerMenu, items: NonNullList<ItemStack>, carried: ItemStack, data: IntArray) {
+                    // The predictor lives in a ServerLevel, not a client world. Do not
+                    // rewrite unchanged empty crafting slots and invoke server recipe callbacks.
+                    items.forEachIndexed { index, item ->
+                        if (!ItemStack.matches(prediction.getSlot(index).item, item))
+                            prediction.setItem(index, menu.stateId, item.copy())
+                    }
+                    prediction.carried = carried.copy()
+                }
+                override fun sendSlotChange(menu: AbstractContainerMenu, slot: Int, item: ItemStack) {
+                    prediction.setItem(slot, menu.stateId, item.copy())
+                }
+                override fun sendCarriedChange(menu: AbstractContainerMenu, item: ItemStack) { prediction.carried = item.copy() }
+                override fun sendDataChange(menu: AbstractContainerMenu, id: Int, value: Int) = Unit
+            })
+            val opened = ShulkerPackets.openOnServer(player, ShulkerPackets.Open(0, 1))
+            check(opened.status == 0 && ShulkerPackets.readyOnServer(player, ShulkerPackets.Ready(opened.token)),
+                "real network handshake authorizes the ender bank")
+            prediction.clicked(46, 0, ClickType.SWAP, predictionPlayer)
+            check(prediction.getSlot(46).item.count == 4 &&
+                if (occupied) predictionPlayer.inventory.getItem(0).count == 5 else predictionPlayer.inventory.getItem(0).isEmpty,
+                "vanilla prediction moves the source into the accessed cell")
+
+            check(ShulkerAccess.click(player, opened.token, 46, 0, ClickType.SWAP), "tokened swap is processed")
+            check(player.enderChestInventory.getItem(0) === source &&
+                (if (occupied) player.inventory.getItem(0).`is`(Items.APPLE) && player.inventory.getItem(0).count == 5
+                 else player.inventory.getItem(0).isEmpty),
+                "tokened hotbar source swap must complete against the real ender backing before detach")
+            check(ShulkerAccess.token(player) == 0L &&
+                !ShulkerAccess.click(player, opened.token, 46, 0, ClickType.SWAP) &&
+                !ShulkerPackets.readyOnServer(player, ShulkerPackets.Ready(opened.token)) &&
+                source.count == 4 && source.get(DataComponents.CONTAINER) == sourceContents,
+                "swap revokes the old token without source-component writeback")
+            check(player.inventoryMenu.carried.`is`(Items.CARROT) && player.inventoryMenu.carried.count == 2 &&
+                prediction.carried.`is`(Items.CARROT) && prediction.carried.count == 2,
+                "both sides retain the unchanged shared cursor")
+            check((0 until 73).all { index -> ItemStack.matches(prediction.getSlot(index).item, player.inventoryMenu.getSlot(index).item) },
+                "outward synchronization corrects the predicted native slots and clears the detached mirror bank")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun sourceSwapStillRejectsUnversionedPendingStaleForgedAndForeignAccessAndShulkerSelfInsertion(helper: GameTestHelper) {
+        val first = player(helper)
+        val source = ItemStack(Items.ENDER_CHEST, 4)
+        first.inventory.setItem(0, source)
+        first.enderChestInventory.setItem(0, ItemStack(Items.APPLE, 5))
+        first.inventoryMenu.carried = ItemStack(Items.CARROT, 2)
+        val pending = ShulkerPackets.openOnServer(first, ShulkerPackets.Open(0, 1))
+        check(!ShulkerAccess.click(first, pending.token, 46, 0, ClickType.SWAP) &&
+            !ShulkerPackets.readyOnServer(first, ShulkerPackets.Ready(pending.token + 1)) &&
+            first.inventoryMenu.slots.size == 46 && first.inventory.getItem(0) === source,
+            "pending or forged Ready cannot enable a source swap")
+        check(ShulkerPackets.readyOnServer(first, ShulkerPackets.Ready(pending.token)), "first matching Ready")
+
+        val second = player(helper)
+        val otherSource = ItemStack(Items.ENDER_CHEST, 7)
+        second.inventory.setItem(0, otherSource)
+        second.enderChestInventory.setItem(0, ItemStack(Items.DIAMOND, 3))
+        second.inventoryMenu.carried = ItemStack(Items.CARROT, 2)
+        val other = ShulkerPackets.openOnServer(second, ShulkerPackets.Open(0, 1))
+        check(ShulkerPackets.readyOnServer(second, ShulkerPackets.Ready(other.token)), "second matching Ready")
+        check(!ShulkerAccess.click(first, other.token, 46, 0, ClickType.SWAP) &&
+            !ShulkerAccess.click(second, pending.token, 46, 0, ClickType.SWAP) &&
+            !ShulkerAccess.click(first, Long.MAX_VALUE, 46, 0, ClickType.SWAP) &&
+            ShulkerAccess.token(first) == pending.token && ShulkerAccess.token(second) == other.token,
+            "foreign and forged Click cannot exchange or revoke the authorized sources")
+
+        first.inventoryMenu.clicked(46, 0, ClickType.SWAP, first)
+        check(first.inventory.getItem(0) === source && first.enderChestInventory.getItem(0).count == 5 &&
+            first.inventoryMenu.carried.count == 2 &&
+            !ShulkerAccess.click(first, pending.token, 46, 0, ClickType.SWAP) &&
+            !ShulkerPackets.readyOnServer(first, ShulkerPackets.Ready(pending.token)),
+            "unversioned appended-slot swap cannot move the source, and its invalidated token stays stale")
+        val late = ShulkerPackets.openOnServer(first, ShulkerPackets.Open(0, 2))
+        check(late.token > pending.token && !ShulkerAccess.click(first, late.token, 46, 0, ClickType.SWAP),
+            "reopened pending bank cannot exchange before Ready")
+        ShulkerAccess.close(first, late.token)
+        check(!ShulkerPackets.readyOnServer(first, ShulkerPackets.Ready(late.token)) &&
+            !ShulkerAccess.click(first, late.token, 46, 0, ClickType.SWAP) && first.inventory.getItem(0) === source &&
+            first.enderChestInventory.getItem(0).count == 5 && first.inventoryMenu.carried.count == 2,
+            "late requests after Close cannot revive a stable operation")
+
+        check(ShulkerAccess.click(second, other.token, 9, 0, ClickType.SWAP) &&
+            ShulkerAccess.token(second) == 0L && second.inventory.getItem(9) === otherSource &&
+            second.inventory.getItem(0).isEmpty && second.enderChestInventory.getItem(0).count == 3 &&
+            second.inventoryMenu.carried.count == 2, "ordinary player-slot source swaps still move normally")
+
+        val shulkerPlayer = player(helper)
+        val items = NonNullList.withSize(27, ItemStack.EMPTY)
+        items[0] = ItemStack(Items.APPLE, 6)
+        val contents = ItemContainerContents.fromItems(items)
+        val shulker = ItemStack(Items.SHULKER_BOX).apply { set(DataComponents.CONTAINER, contents) }
+        shulkerPlayer.inventory.setItem(0, shulker)
+        val box = ShulkerPackets.openOnServer(shulkerPlayer, ShulkerPackets.Open(0, 1))
+        check(ShulkerPackets.readyOnServer(shulkerPlayer, ShulkerPackets.Ready(box.token)), "shulker matching Ready")
+        check(ShulkerAccess.click(shulkerPlayer, box.token, 46, 0, ClickType.SWAP) &&
+            ShulkerAccess.token(shulkerPlayer) == 0L && shulkerPlayer.inventory.getItem(0) === shulker &&
+            shulker.get(DataComponents.CONTAINER) == contents && shulkerPlayer.inventoryMenu.carried.isEmpty,
+            "shulker source exchange into itself remains cancelled without component or cursor mutation")
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
     fun readyOpensRealEnderInventoryBidirectionallyWithoutSourceWriteback(helper: GameTestHelper) {
         val player = player(helper)
         val source = ItemStack(Items.ENDER_CHEST, 4)

@@ -2,7 +2,7 @@
 
 任务：[10 随身末影箱访问](../../.scratch/latticeui-core/issues/10-carried-ender-access.md)；依据：[本体规格](../../.scratch/latticeui-core/spec.md)、[ADR 0004](../adr/0004-separate-carried-container-position-history-from-access.md)。固定基线：`c934ce00c59b195f1cbce4ae676683d081247662`。
 
-**2026-09-30：候选实现及定向自动化已完成；主代理独立复审、最终完整构建／GameTest 和玩家验收仍待执行，不作为结案记录。**
+**2026-09-30：候选实现、阻塞修复、原审查代理定向核验及最终完整构建／自动化均已通过；仅真实客户端、实际方块入口及专用服务器双玩家实操待玩家验收。本票尚未结案。**
 
 ## 实现证据
 
@@ -17,7 +17,7 @@
 
 ## 已执行自动化
 
-以下均在 Windows 环境前台执行，使用已有离线 Gradle 缓存。日志保存在 `/tmp/opencode/`；最终主代理完整构建结果**尚未执行，不预填**。
+以下阶段记录均在 Windows 环境前台执行，使用已有离线 Gradle 缓存。日志保存在 `/tmp/opencode/`；最终主代理完整构建结果见本文末节，阶段记录不替代最终结果。
 
 ### 真实菜单行为 RED → GREEN
 
@@ -68,6 +68,35 @@ winpwsh -NoProfile -Command './gradlew.bat compileKotlin compileJava compileTest
 
 `issue10-targeted-final.log`：BUILD SUCCESSFUL；编译／资源任务为 UP-TO-DATE（生产代码先前已编译），test 重新执行。读取本轮 `build/test-results/test/TEST-*.xml`：**44 项，失败 0、错误 0、跳过 0**；EnderLayout 7、ShulkerLayout 13、ClientState 5、SlotDisplay 12、ManagementPanel 7。不是全量 JUnit。`git diff --check` 通过。
 
+## 固定基线复审发现及裁定
+
+比较命令：`git diff c934ce00c59b195f1cbce4ae676683d081247662...HEAD`；广度复审候选提交 `0d5159d`。2026-09-30 前台独立 Standards／Spec 各完成一次广度复审；后续仅复用同一审查代理定向核验，不清除历史发现。
+
+| ID／轴 | 发现 | 主代理裁定及处理 |
+| --- | --- | --- |
+| STD-1／Standards | 末影 bank 继承 `SimpleContainer.removeAllItems()`；该辅助方法读取空的本地列表再调用已委托的 `clearContent()`，若未来调用会返回空列表却清真实末影库。当前仓库无调用。 | **FOLLOW_UP**：潜在继承契约问题有效，但不在当前可达取放路径；后续整理 bank 的 `Container` 边界时处理，不扩展本票。 |
+| STD-2／Standards | `clearShulkerPositions()` 实际同时清潜影池和末影最后位置，名称不能体现破坏性操作的完整语义。 | **FOLLOW_UP**：有效的通用命名改进，当前所有调用均是要求清两类历史的导入／重置路径，未违反本票行为；不为命名整理扩大修复。 |
+| SPEC-1／Spec | 来源在快捷栏时，用数字键交换到末影模块空格／有物格：服务端在稳定操作前结束并解绑，随后拒绝附加槽操作；客户端已预测移动而服务端返回成功，仅差量同步可能残留来源显示错误。 | **BLOCKER → 已修、定向核验通过**：round1 将已通过 token／Ready 校验的 click 稳定区前移到 HEAD 守卫之前；只允许末影来源交换入当前附加槽在撤权后完成本次操作，再解绑并发送最终完整快照。真实菜单 RED→GREEN、拒绝路径与既有回归 52/52；原 Spec 审查代理确认已解决且未发现新阻塞／权限扩大，主代理解除阻塞。 |
+| TEST-1／最终验证 | 全量 JUnit 的两项旧默认模块期望只排除潜影盒，误把新增末影活动模块当作默认基础模块。 | **BLOCKER → 已修、定向核验通过**：仅将测试期望改为规格独立七基础模块清单，保留 shared 全类型拒绝断言；单类 21/21，原 Spec 审查代理第 2 轮确认未掩盖产品错误或削弱边界，生产代码未再变更。 |
+
+本轮 Standards 未发现硬标准违规，两项判断项均为非阻塞；Spec 的一项阻塞及最终验证的测试期望阻塞均已解除。玩家尚未执行真实验收，不据此结案。
+
+### SPEC-1 round1 定向修复证据
+
+- 仅修改 `ShulkerAccess.kt` 的当前操作稳定区、末影来源交换例外及最终完整同步，未修改客户端预测路径或两个 Standards FOLLOW_UP。
+- `click` 在全部 token／Ready／玩家／动作校验成功后才建立外层稳定区；原版 HEAD 来源守卫先撤权，随后仅允许已授权的末影来源 `SWAP` 到 `46..72` 继续原版操作。原有 doClick 包装和外部／原版入口守卫保留，try/finally 在整个操作结束后解绑。
+- 此例外结束时发送完整最终快照，既修正玩家栏，也清空预测镜像的附加 bank；不能只依赖原本为空的槽在解绑后的差量。潜影盒换入自身盒仍取消，普通玩家格来源交换和取消来源拖拽规则不变。
+- 新增两个 GameTest：一个表驱动空格／有物格的交换、真实库与来源组件／cursor 守恒，以及真实原版预测菜单经公开同步边界更新后全部 73 槽的一致性；另一个验证未授权原版附加槽、pending／迟到／旧／伪造／跨玩家请求仍拒绝，并保留潜影盒禁套娃与普通玩家槽交换。预测菜单不是真实客户端 Screen，实际客户端时序仍待玩家验收。
+- 首次测试夹具运行 `issue10-fix-round1-red.log` 因预测菜单在 ServerLevel 写入空合成槽触发非 ServerPlayer 类型转换失败，**不是行为 RED**。仅修正同步夹具为应用变化值后，`issue10-fix-round1-red-behavior.log` 编译成功，51 项中唯一失败为 `tokened hotbar source swap must complete against the real ender backing before detach`，明确复现 SPEC-1。
+- 修复后 `issue10-fix-round1-green-swap.log` **51/51**；补拒绝路径回归后 `issue10-fix-round1-green-regression.log` **52/52**（比候选新增 2 项，含既有 50 项）。两轮绿色均同时完成 Windows 离线编译检查；没有运行完整 build 或全量 JUnit。命令、关键行及全部日志见 `/tmp/opencode/issue10-fix-round1-2026-09-30.md`。
+- 命令（行为 RED 轮只运行 `runGameTestServer`，其余轮包含下面编译任务）：
+
+```sh
+winpwsh -NoProfile -Command './gradlew.bat compileKotlin compileJava compileTestKotlin compileTestJava processResources runGameTestServer --rerun --offline --no-daemon --console=plain; exit $LASTEXITCODE'
+```
+
+本节为实现者修复及自动化证据。主代理随后复用原 Spec 审查代理做第 1 轮定向核验：授权与稳定区正确收束、空／有物交换实际完成、完整最终快照修正预测、cursor／来源组件守恒；旧／未授权／跨玩家及潜影盒规则未扩大。审查代理确认 SPEC-1 已解决、无新的可证实阻塞，主代理采纳并解除。
+
 ## 玩家验收步骤（全部待验收）
 
 由玩家自行操作真实 Minecraft 客户端；不通过脚本操作或截图代替验收。准备一堆末影箱、另一个末影箱来源、普通／染色潜影盒、可核对数量的物品，以及实际放置的末影箱。
@@ -75,7 +104,7 @@ winpwsh -NoProfile -Command './gradlew.bat compileKotlin compileJava compileTest
 | 编号 | 操作 | 预期 |
 | --- | --- | --- |
 | E1 | 生存主栏／快捷栏悬停末影箱按可改绑 V；副手、cursor、容器内部来源尝试；同时再开另一个来源或潜影盒 | 有效来源展开一份 27 格；非法来源拒绝；第二访问明确拒绝，不增加容量。 |
-| E2 | 随身取放、左右键、Shift、数字键、丢弃、普通跨格拖拽与双击；放入潜影盒；持有物结束访问／关闭 GUI | 真实库与 cursor 守恒；Shift 只回玩家栏；末影库可放潜影盒；潜影盒仍不能套娃。 |
+| E2 | 随身取放、左右键、Shift、数字键、丢弃、普通跨格拖拽与双击；特别核对快捷栏末影来源数字键交换入末影空格／有物格；放入潜影盒；持有物结束访问／关闭 GUI | 真实库与 cursor 守恒；来源交换先结束访问再正常完成，玩家栏显示与服务器一致；Shift 只回玩家栏；末影库可放潜影盒；潜影盒仍不能套娃。 |
 | E3 | 随身关闭后打开实际放置的末影箱取放，再回随身入口 | 两条入口内容一致，关闭不清库；末影箱来源物品不承担库存写回。 |
 | E4 | 移动来源；拆分、合并、单个丢弃、自动拾取合入、指令部分 clear；替换同类同数量来源 | 每次数量或引用变化先结束访问，正常操作不锁死；须显式重开，旧来源不续绑。 |
 | E5 | cursor 持有末影箱，拖拽先经过普通／末影格，再将来源纳入；结束后重新拖拽 | 原分配取消，cursor 全部保留，提示重拖；后续首个普通点击正常，无未提交操作残留。 |
@@ -87,7 +116,37 @@ winpwsh -NoProfile -Command './gradlew.bat compileKotlin compileJava compileTest
 
 ## 剩余验收与风险边界
 
-- 主代理尚需一次独立广度复审及最终完整 `build + runGameTestServer`；不在此记录预填结果。
+- 一次独立广度复审与同一原 Spec 审查代理两轮有限定向核验已完成，当前无未解决阻塞；STD-1／STD-2 保留为非阻塞 `FOLLOW_UP`，未擅自展开后续整理工作。
 - 客户端实际绘制、鼠标拖拽取消、提示、开关反馈、缩放与延迟时序未运行；既有客户端状态 seam 和几何测试不能替代这些验收。
 - GameTest 使用真实 ServerPlayer／InventoryMenu／ChestMenu，但尚无实际方块入口及两位真实客户端玩家实操反馈。
 - 双端需使用本次相同实现；开发阶段按当前协议实现，不提供旧协议迁移。并行访问及 GUI 自动恢复明确不属于本票。
+
+## 第二轮有限收尾：默认模块测试期望修正（2026-09-30）
+
+- 保留前述实现、复审及修复历史。本轮只修改 `InventoryLayoutTest.kt` 和记录，不修改生产代码，也不重新处理 SPEC-1 或 FOLLOW_UP。
+- 主代理首次完整 `build runGameTestServer --rerun --offline --no-daemon --console=plain` 日志 `/tmp/opencode/issue10-final-build-2026-09-30.log`：GameTest **52/52**，JUnit **150 项、失败 2、跳过 2**，整体 BUILD FAILED。两项失败均在 `InventoryLayoutTest` 原 187／301 行：旧期望 `ModuleType.entries.filter { it != CARRIED_SHULKER }` 把新增 `CARRIED_ENDER` 算入默认模块，实际只有规格要求的七基础模块。该次全量失败不是最终通过结果。
+- 最小反馈命令：
+
+```sh
+winpwsh -NoProfile -Command './gradlew.bat test --tests com.nullsora.latticeui.layout.InventoryLayoutTest --rerun --offline --no-daemon --console=plain; exit $LASTEXITCODE'
+```
+
+- `/tmp/opencode/issue10-defaults-red.log`：退出 1，XML **21 项、失败 2、错误 0、跳过 0**，复现同两处旧期望；shared overlay 遍历全部类型并拒绝实例化的前置断言已经通过。
+- 按证据排序诊断：①旧期望过时；②默认创建错误（明确规格清单后仍会失败）；③shared overlay 边界回归（其拒绝／空集合断言会失败）。仅把三处默认类型期望改为独立列举的七基础模块：主物品栏、快捷栏、控制、装备、副手、玩家预览、合成。未用 `entries.filter { !it.isCarried }` 重算生产定义；因此仍能捕获错误创建任何活动模块。shared 全类型遍历、空集合及其余断言不变。
+- `/tmp/opencode/issue10-defaults-green.log`：同一命令退出 0，**21/21**；XML 时间 `2026-09-30T05:10:24.870Z`，失败／错误／跳过均 0。`compileTestKotlin` 实际执行成功，生产编译任务 UP-TO-DATE，`compileTestJava` NO-SOURCE；无需改产品，确认假说①。
+- 实现者本轮没有重新运行全量 JUnit、build 或 GameTest；详细 checkpoint 为 `/tmp/opencode/issue10-defaults-fix-2026-09-30.md`。主代理随后复用原 Spec 审查代理第 2 轮仅核验测试修正：确认独立七模块清单仍能捕获误创建／缺失／重复，shared 全类型拒绝及空集合断言保留，未掩盖产品错误或削弱验收；SPEC-1 生产修复未再改变。真实客户端及双玩家待验收项保持不变。
+
+## 主代理最终全量验证（2026-09-30）
+
+修复和定向核验后，在当前主目录 `main` 重新执行完整命令：
+
+```sh
+winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --rerun --offline --no-daemon --console=plain; exit $LASTEXITCODE'
+```
+
+- 日志：`/tmp/opencode/issue10-final-build-green-2026-09-30.log`，退出 0，**BUILD SUCCESSFUL**。`--rerun` 使全量 `test` 和 GameTest 实际重新执行，未使用上轮定向结果冒充全量。
+- 读取本轮 `build/test-results/test/TEST-*.xml`：14 个测试套件，**150 项，失败 0、错误 0、跳过 2**；XML 时间 `2026-09-30T05:14:32.047Z`～`05:14:35.429Z`。
+- 两项跳过为既有 Windows 符号链接权限用例：`LayoutPersistenceTest.reader rejects symbolic layout path without touching target`、`LayoutTransferTest.mode missing file and symlink protections do not mutate layout`；不宣称这两项已通过。
+- 专用 GameTest Server：**52/52 required tests passed**，包含原有潜影盒／原生背包回归、末影真实库、来源变化、独立配置、多人 token 隔离及数字键交换完整同步。
+- 构建产物：`build/libs/latticeui-1.0.0.jar`。本轮之后仅更新验收记录，不修改已验证生产代码。
+- 主代理接受代码候选：当前无未解决阻塞，保留两项 Standards FOLLOW_UP；仍需玩家按 E1～E10 验收真实客户端、实际方块入口及两位真实客户端的专用服务器场景，不填 `Completion: completed`。

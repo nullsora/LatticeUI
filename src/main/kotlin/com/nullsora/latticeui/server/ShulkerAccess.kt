@@ -210,7 +210,7 @@ object ShulkerAccess {
         // without touching the cursor or a slot. Otherwise the first later vanilla click
         // merely resets the server drag while the client predicts a real inventory action.
         (menu as MenuSlotAccess).`latticeui$resetQuickCraft`()
-        menu.broadcastChanges()
+        if (session.resyncOnClose) menu.broadcastFullState() else menu.broadcastChanges()
         if (!session.player.hasDisconnected() && session.player.connection.hasChannel(State.TYPE))
             session.player.connection.send(State(0, 0, -1, session.closeStatus, session.kind))
     }
@@ -255,9 +255,15 @@ object ShulkerAccess {
         val sourceSlot = if (session.source < 9) session.source + 36 else session.source
         if (slot == sourceSlot || type == ClickType.SWAP && button == session.source) {
             val cancelDrag = session.kind == CarriedKind.ENDER && type == ClickType.QUICK_CRAFT
+            val sourceSwapIntoEnder = session.kind == CarriedKind.ENDER && session.ready && box.authorized &&
+                box.operationDepth > 0 && type == ClickType.SWAP && button == session.source &&
+                slot in FIRST_SLOT until FIRST_SLOT + SLOT_COUNT
+            // Only this already-token-validated exchange may use the backing after revocation.
+            // A full final snapshot also clears a client-predicted item in a formerly empty cell.
+            session.resyncOnClose = sourceSwapIntoEnder
             closeMenu(menu, if (cancelDrag) 7 else 5)
             if (cancelDrag) return false
-            return usableWithoutSession(menu, slot)
+            return sourceSwapIntoEnder || usableWithoutSession(menu, slot)
         }
         // During access no unversioned vanilla packet can touch ANY slot: double-collect and drag
         // can scan slots beyond the clicked one. The tokened payload must route the entire sequence.
@@ -279,13 +285,17 @@ object ShulkerAccess {
         val menu = player.inventoryMenu
         val box = inventory(menu)
         box.authorized = true
+        // The HEAD source guard runs before the doClick wrapper. Keep its revocation
+        // inside the same stable operation, but only after all token/Ready checks passed.
+        beginOperation(menu)
         try {
             menu.clicked(slot, button, type, player)
-            menu.broadcastChanges()
-            return true
         } finally {
             box.authorized = false
+            endOperation(menu)
         }
+        menu.broadcastChanges()
+        return true
     }
 
     /** InventoryMenu's normal shift rules auto-equip and do not cover appended slots. Box -> inventory only. */
@@ -373,6 +383,7 @@ object ShulkerAccess {
                             var ready: Boolean = false) {
         val count = stack.count
         var closeStatus = 5
+        var resyncOnClose = false
         var contents: ItemContainerContents = if (kind == CarriedKind.SHULKER)
             stack.getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY) else ItemContainerContents.EMPTY
             private set
