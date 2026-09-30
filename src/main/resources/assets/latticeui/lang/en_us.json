@@ -21,7 +21,6 @@
   "screen.latticeui.carried_container.illegal_source": "This container is not a valid direct inventory source.",
   "screen.latticeui.shulker.unmaterialized_loot": "Place and open this loot-filled shulker before accessing it from your inventory.",
   "screen.latticeui.carried_container.already_open": "This source is already open, or an ender chest is already active.",
-  "screen.latticeui.carried_container.limit": "Parallel carried container limit reached (3). End one access first.",
   "screen.latticeui.carried_container.unavailable": "Carried container access unavailable; try again.",
   "screen.latticeui.mode.switch_to_edit": "Edit",
   "screen.latticeui.mode.switch_to_use": "Use",

@@ -183,7 +183,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                 }
             }
             performance.recordInventory(visibleSlots, nonEmptyStacks, if (menu.carried.isEmpty) 0 else 1,
-                session.visibleModuleViews.count { it.instanceId in carriedBindings }, CarriedContainerAccess.MAX_CONTAINERS)
+                session.visibleModuleViews.count { it.instanceId in carriedBindings })
             performance.recordFrame(drawNanos, measurementDimensions(), session.visibleModuleViews.size, session.mode)
         }
     }
@@ -523,7 +523,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         if (display.rect(slot.index) == null) return
         val kind = CarriedKind.of(slot.item) ?: return
         val sourceInventoryIndex = when (slot.index) {
-            in 9..35 -> slot.index
+            in 9 until CarriedContainerAccess.SOURCE_SLOT_COUNT -> slot.index
             in 36..44 -> slot.index - 36
             else -> {
                 showCarriedContainerNotice("screen.latticeui.carried_container.illegal_source")
@@ -539,9 +539,6 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         }
         if (kind == CarriedKind.ENDER && carriedBindings.values.any { it.kind == kind }) {
             showCarriedContainerNotice("screen.latticeui.carried_container.already_open"); return
-        }
-        if (carriedBindings.size >= CarriedContainerAccess.MAX_CONTAINERS) {
-            showCarriedContainerNotice("screen.latticeui.carried_container.limit"); return
         }
         val type = if (kind == CarriedKind.ENDER) ModuleType.CARRIED_ENDER else ModuleType.CARRIED_SHULKER
         val placement = session.planCarriedContainerOpen(CarriedContainerClientConfig.showTitleByDefault(kind), type)
@@ -571,7 +568,6 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                 2 -> "screen.latticeui.carried_container.illegal_source"
                 3 -> "screen.latticeui.carried_container.already_open"
                 6 -> "screen.latticeui.shulker.unmaterialized_loot"
-                8 -> "screen.latticeui.carried_container.limit"
                 else -> "screen.latticeui.carried_container.unavailable"
             })
             return false

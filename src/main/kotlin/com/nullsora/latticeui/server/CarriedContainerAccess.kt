@@ -6,6 +6,7 @@ import net.minecraft.core.NonNullList
 import net.minecraft.core.component.DataComponents
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.entity.player.Player
+import net.minecraft.world.entity.player.Inventory
 import net.minecraft.world.SimpleContainer
 import net.minecraft.world.Container
 import net.minecraft.world.inventory.AbstractContainerMenu
@@ -25,8 +26,9 @@ import java.util.Collections
 object CarriedContainerAccess {
     const val FIRST_SLOT = 46
     const val SLOT_COUNT = 27
-    const val MAX_CONTAINERS = 3
-    const val TOTAL_SLOTS = FIRST_SLOT + SLOT_COUNT * MAX_CONTAINERS
+    // Every direct main/hotbar source can own a bank; this is not a product parallel cap.
+    const val SOURCE_SLOT_COUNT = Inventory.INVENTORY_SIZE
+    const val TOTAL_SLOTS = FIRST_SLOT + SLOT_COUNT * SOURCE_SLOT_COUNT
     private val nextToken = AtomicLong()
     // Server-thread registrations only, removed at revocation (including pending/quit).
     private val enderSources = Collections.synchronizedMap(IdentityHashMap<ItemStack, BankSession>())
@@ -61,7 +63,7 @@ object CarriedContainerAccess {
     }
 
     @JvmStatic fun hasAttachedSlots(menu: InventoryMenu): Boolean =
-        menu.slots.size == TOTAL_SLOTS && (0 until SLOT_COUNT * MAX_CONTAINERS).all { index ->
+        menu.slots.size == TOTAL_SLOTS && (0 until SLOT_COUNT * SOURCE_SLOT_COUNT).all { index ->
             val slot = menu.getSlot(FIRST_SLOT + index)
             slot is CarriedSlot && slot.container === controller(menu).banks[index / SLOT_COUNT] && slot.containerSlot == index % SLOT_COUNT
         }
@@ -128,7 +130,7 @@ object CarriedContainerAccess {
         val access = controller(menu)
         check(player)
         if (!mayInteract(player, menu) ||
-            sourceInventoryIndex !in 0..35 ||
+            sourceInventoryIndex !in 0 until SOURCE_SLOT_COUNT ||
             menu.slots.size != FIRST_SLOT && !hasAttachedSlots(menu)) return 0
         val sourceStack = player.inventory.getItem(sourceInventoryIndex)
         val kind = CarriedKind.of(sourceStack) ?: return 0
@@ -178,7 +180,7 @@ object CarriedContainerAccess {
 
     /** Client slots are a synchronized mirror, never the client's ender inventory. */
     fun setClientBank(menu: InventoryMenu, bankId: Int, kind: CarriedKind?) {
-        if (bankId !in 0 until MAX_CONTAINERS) return
+        if (bankId !in 0 until SOURCE_SLOT_COUNT) return
         val bank = controller(menu).banks[bankId]
         bank.clientKind = kind
         if (kind == null) bank.bindSession(null)
@@ -276,7 +278,7 @@ object CarriedContainerAccess {
 
     @JvmStatic fun click(player: ServerPlayer, tokens: List<Long>, slot: Int, button: Int, type: ClickType?): Boolean {
         val readyTokens = accesses(player).filter { it.ready }.map { it.token }.toSet()
-        if (tokens.isEmpty() || tokens.size > MAX_CONTAINERS || tokens.any { it == 0L } || tokens.toSet().size != tokens.size || tokens.toSet() != readyTokens ||
+        if (tokens.isEmpty() || tokens.size > SOURCE_SLOT_COUNT || tokens.any { it == 0L } || tokens.toSet().size != tokens.size || tokens.toSet() != readyTokens ||
             !mayInteract(player, player.inventoryMenu) ||
             type == null || type == ClickType.CLONE ||
             slot < -999 || slot >= TOTAL_SLOTS || slot < 0 && slot != -999 ||
@@ -325,7 +327,7 @@ object CarriedContainerAccess {
     }
 
     class MenuAccessController {
-        internal val banks = List(MAX_CONTAINERS) { CarriedContainerInventory(this, it) }
+        internal val banks = List(SOURCE_SLOT_COUNT) { CarriedContainerInventory(this, it) }
         internal var tableConfirmed = false
         internal var operationDepth = 0
         internal var authorized = false

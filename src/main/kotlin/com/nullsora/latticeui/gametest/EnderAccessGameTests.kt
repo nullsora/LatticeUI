@@ -7,12 +7,16 @@ import com.nullsora.latticeui.server.CarriedKind
 import com.nullsora.latticeui.client.CreativeInventorySlotSelection
 import com.mojang.authlib.GameProfile
 import io.netty.channel.embedded.EmbeddedChannel
+import io.netty.buffer.Unpooled
 import net.minecraft.core.NonNullList
 import net.minecraft.core.component.DataComponents
 import net.minecraft.gametest.framework.GameTest
 import net.minecraft.gametest.framework.GameTestAssertException
 import net.minecraft.gametest.framework.GameTestHelper
 import net.minecraft.network.Connection
+import net.minecraft.network.RegistryFriendlyByteBuf
+import net.minecraft.network.protocol.game.ClientboundContainerSetContentPacket
+import net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket
 import net.minecraft.network.protocol.PacketFlow
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.server.network.CommonListenerCookie
@@ -34,6 +38,7 @@ import java.util.UUID
 import java.util.function.Consumer
 import net.neoforged.neoforge.common.NeoForge
 import net.neoforged.neoforge.event.entity.player.PlayerEvent
+import net.neoforged.neoforge.network.connection.ConnectionType
 
 @GameTestHolder("latticeui")
 @PrefixGameTestTemplate(false)
@@ -69,6 +74,239 @@ object EnderAccessGameTests {
                 check(it.status == 0 && CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(it.token)), "each trio member authorizes")
             }
         }
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun allDirectSourcesAuthorizeThirtySixShulkersOrThirtyFivePlusEnderWithIndependentRealContents(helper: GameTestHelper) {
+        val players = listOf(player(helper), player(helper))
+        val openedByPlayer = players.mapIndexed { playerIndex, player ->
+            for (source in 0..35) {
+                val contents = NonNullList.withSize(27, ItemStack.EMPTY)
+                contents[0] = ItemStack(Items.APPLE, source + 1)
+                contents[26] = ItemStack(Items.CARROT, 2)
+                val stack = if (playerIndex == 1 && source == 35) {
+                    player.enderChestInventory.setItem(0, contents[0].copy())
+                    player.enderChestInventory.setItem(26, contents[26].copy())
+                    ItemStack(Items.ENDER_CHEST, 4)
+                } else ItemStack(Items.SHULKER_BOX).apply {
+                    set(DataComponents.CONTAINER, ItemContainerContents.fromItems(contents))
+                }
+                player.inventory.setItem(source, stack)
+            }
+            (0..35).map { source ->
+                CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(source, source.toLong() + 1)).also {
+                    check(it.status == 0 && it.token > 0,
+                        "every direct source must authorize without an artificial cap: player $playerIndex source $source status ${it.status}")
+                    check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(it.token)), "each full-source Ready succeeds")
+                }
+            }
+        }
+        for ((playerIndex, player) in players.withIndex()) {
+            val opened = openedByPlayer[playerIndex]
+            val tokens = opened.map { it.token }
+            val menu = player.inventoryMenu
+            val lastSourceBefore = player.inventory.getItem(35).copy()
+            check(menu.slots.size == 1018 && CarriedContainerAccess.accesses(player).size == 36 &&
+                CarriedContainerAccess.accesses(player).all { it.ready } && opened.last().bankId == 35 &&
+                menu.getSlot(991).item.count == 36 && menu.getSlot(1017).item.`is`(Items.CARROT) && menu.getSlot(1017).item.count == 2,
+                "all sources have stable 27-cell inventories including the final bank at 991..1017")
+            check(!CarriedContainerAccess.click(player, openedByPlayer[1 - playerIndex].map { it.token }, 991, 0, ClickType.PICKUP),
+                "another real player's complete 36-token set cannot authorize this inventory")
+            for (bank in 0..35) {
+                val first = 46 + bank * 27
+                check(menu.slots.subList(first, first + 27).count { !it.item.isEmpty } == 2,
+                    "each source exposes only its own two initial stacks")
+                check(CarriedContainerAccess.click(player, tokens.reversed(), first, 0, ClickType.PICKUP) &&
+                    menu.carried.`is`(Items.APPLE) && menu.carried.count == bank + 1 &&
+                    CarriedContainerAccess.click(player, tokens, first + 1, 0, ClickType.PICKUP) && menu.carried.isEmpty,
+                    "the complete 36-token set permits real pickup and placement in bank $bank with one cursor")
+                check(menu.getSlot(first).item.isEmpty && menu.getSlot(first + 1).item.count == bank + 1 && menu.getSlot(first + 26).item.count == 2,
+                    "all 27 cells preserve independent contents after transfer")
+                if (playerIndex == 1 && bank == 35) {
+                    check(player.enderChestInventory.getItem(0).isEmpty && player.enderChestInventory.getItem(1).count == 36 &&
+                        player.enderChestInventory.getItem(26).count == 2 && ItemStack.matches(player.inventory.getItem(35), lastSourceBefore),
+                        "last bank delegates to the real ender inventory and leaves its source stack including default components unchanged")
+                } else {
+                    val saved = player.inventory.getItem(bank).get(DataComponents.CONTAINER)!!
+                    check(saved.getStackInSlot(0).isEmpty && saved.getStackInSlot(1).count == bank + 1 && saved.getStackInSlot(26).count == 2,
+                        "each shulker commits only to its own direct source")
+                }
+            }
+            check(CarriedContainerAccess.accesses(player).map { it.token } == tokens, "all 36 bindings survive ordinary internal transfers")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun fullSourceWireClicksCloseMoveAndReusePreserveOtherBindingsSlotsCursorAndContents(helper: GameTestHelper) {
+        val player = player(helper)
+        val menu = player.inventoryMenu
+        val sources = (0..35).map { source ->
+            val contents = NonNullList.withSize(27, ItemStack.EMPTY)
+            contents[0] = ItemStack(Items.APPLE, source + 1)
+            ItemStack(Items.SHULKER_BOX).apply {
+                set(DataComponents.CONTAINER, ItemContainerContents.fromItems(contents))
+                player.inventory.setItem(source, this)
+            }
+        }
+        val opened = (0..35).map { source ->
+            CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(source, source.toLong() + 1)).also {
+                check(it.status == 0 && CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(it.token)), "all direct sources ready for wire/lifecycle test")
+            }
+        }
+        val tokens = opened.map { it.token }
+        val slots = menu.slots.toList()
+        val saved = sources.map { it.get(DataComponents.CONTAINER) }
+        val buf = RegistryFriendlyByteBuf(Unpooled.buffer(), player.registryAccess(), ConnectionType.NEOFORGE)
+        try {
+            CarriedContainerPackets.State.CODEC.encode(buf, opened.last())
+            check(CarriedContainerPackets.State.CODEC.decode(buf) == opened.last() && opened.last().bankId == 35, "bank 35 survives the actual State wire format")
+            buf.clear()
+            val request = CarriedContainerPackets.Click(tokens, 991, 1, ClickType.PICKUP)
+            CarriedContainerPackets.Click.CODEC.encode(buf, request)
+            val decoded = CarriedContainerPackets.Click.CODEC.decode(buf)
+            check(decoded == request && CarriedContainerAccess.click(player, decoded.tokens, decoded.slot, decoded.button, decoded.action) &&
+                menu.getSlot(991).item.count == 18 && menu.carried.count == 18, "a complete wire-decoded 36-token click operates the last real bank")
+            check(CarriedContainerAccess.click(player, tokens, 991, 0, ClickType.PICKUP) && menu.carried.isEmpty,
+                "the shared cursor returns all contents to the last source")
+            for (denied in listOf(tokens + Long.MAX_VALUE, tokens.dropLast(1), tokens.dropLast(1) + tokens.first(),
+                tokens.dropLast(1) + Long.MAX_VALUE, tokens.dropLast(1) + 0L)) {
+                check(!CarriedContainerAccess.click(player, denied, 991, 0, ClickType.PICKUP) && menu.carried.isEmpty && menu.getSlot(991).item.count == 36,
+                    "beyond-source, partial, duplicate, forged and zero token sets cannot mutate inventory")
+            }
+            buf.clear()
+            check(runCatching { CarriedContainerPackets.Click.CODEC.encode(buf, request.copy(tokens = tokens + Long.MAX_VALUE)) }.exceptionOrNull() is IllegalArgumentException,
+                "Click encoder refuses more tokens than direct sources")
+            buf.clear()
+            buf.writeVarInt(37)
+            check(runCatching { CarriedContainerPackets.Click.CODEC.decode(buf) }.exceptionOrNull() is IllegalArgumentException,
+                "Click decoder rejects a count beyond the natural source domain before reading token bodies")
+
+            // Exercise native outward codecs too: 1018 items and slot 1017 fit vanilla
+            // SetContent's VarInt list length and SetSlot's signed-short address.
+            val items = NonNullList.withSize(1018, ItemStack.EMPTY)
+            menu.slots.forEachIndexed { index, slot -> items[index] = slot.item.copy() }
+            items[1017] = ItemStack(Items.EMERALD, 7)
+            buf.clear()
+            ClientboundContainerSetContentPacket.STREAM_CODEC.encode(buf, ClientboundContainerSetContentPacket(menu.containerId, menu.stateId, items, menu.carried))
+            val full = ClientboundContainerSetContentPacket.STREAM_CODEC.decode(buf)
+            check(full.items.size == 1018 && items.indices.all { ItemStack.matches(items[it], full.items[it]) } &&
+                full.carriedItem.isEmpty, "native full-content codec round-trips the entire expanded slot table")
+            buf.clear()
+            ClientboundContainerSetSlotPacket.STREAM_CODEC.encode(buf, ClientboundContainerSetSlotPacket(menu.containerId, menu.stateId, 1017, items[1017]))
+            val delta = ClientboundContainerSetSlotPacket.STREAM_CODEC.decode(buf)
+            check(delta.slot == 1017 && ItemStack.matches(delta.item, items[1017]), "native delta codec preserves the final address and item")
+        } finally { buf.release() }
+
+        menu.carried = ItemStack(Items.DIAMOND, 2)
+        CarriedContainerAccess.close(player, opened.last().token)
+        check(CarriedContainerAccess.accesses(player).map { it.token } == tokens.dropLast(1) &&
+            slots.indices.all { menu.getSlot(it) === slots[it] } && menu.carried.count == 2 &&
+            sources.indices.all { sources[it].get(DataComponents.CONTAINER) == saved[it] } && (991..1017).all { menu.getSlot(it).item.isEmpty },
+            "closing the last bank preserves 35 bindings, every slot object, cursor and all committed sources")
+        check(!CarriedContainerAccess.click(player, tokens, 46, 0, ClickType.PICKUP), "the old complete set cannot authorize remaining sources")
+        menu.carried = ItemStack.EMPTY
+        val moved = player.inventory.removeItemNoUpdate(35)
+        check(moved === sources.last() && player.inventory.getItem(35).isEmpty, "only the closed source is moved to make a real free player cell")
+        check(CarriedContainerAccess.click(player, tokens.dropLast(1), 46, 0, ClickType.QUICK_MOVE) &&
+            player.inventory.getItem(35).`is`(Items.APPLE) && player.inventory.getItem(35).count == 1 && menu.getSlot(46).item.isEmpty &&
+            (1..34).all { sources[it].get(DataComponents.CONTAINER) == saved[it] },
+            "Shift uses the freed original player cell, never a brother's inventory")
+        val transferred = player.inventory.removeItemNoUpdate(35)
+        check(transferred.`is`(Items.APPLE) && transferred.count == 1, "the Shift output is retained separately while returning the closed source")
+        player.inventory.setItem(35, moved)
+        val reused = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(35, 37))
+        check(reused.bankId == 35 && reused.token != opened.last().token &&
+            CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(reused.token)), "only the free last bank is reused")
+        CarriedContainerAccess.close(player, opened.last().token)
+        check(!CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(opened.last().token)) &&
+            !CarriedContainerAccess.click(player, tokens, 991, 0, ClickType.PICKUP) &&
+            CarriedContainerAccess.accesses(player).map { it.token } == tokens.dropLast(1) + reused.token &&
+            slots.indices.all { menu.getSlot(it) === slots[it] } && menu.getSlot(991).item.count == 36,
+            "late Close/Ready and the old complete set cannot touch the replacement or any sibling")
+        menu.carried = ItemStack(Items.DIAMOND, 2)
+        val replacement = sources.last().copy()
+        player.inventory.setItem(35, replacement)
+        check(CarriedContainerAccess.accesses(player).map { it.token } == tokens.dropLast(1) &&
+            menu.carried.count == 2 && menu.getSlot(991).item.isEmpty &&
+            replacement.get(DataComponents.CONTAINER) == saved.last() && sources.last().get(DataComponents.CONTAINER) == saved.last() &&
+            slots.indices.all { menu.getSlot(it) === slots[it] } && (1..34).all { sources[it].get(DataComponents.CONTAINER) == saved[it] },
+            "reference replacement revokes only the last bank without cross-write, cursor loss or slot renumbering")
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun finalSourcePendingAndRevokedBanksNeverLeakOrStoreWhileThirtyFiveReadySiblingsStayVisible(helper: GameTestHelper) {
+        val player = player(helper)
+        val menu = player.inventoryMenu
+        for (source in 0..35) {
+            val contents = NonNullList.withSize(27, ItemStack.EMPTY)
+            contents[0] = ItemStack(Items.APPLE, if (source == 0) 6 else source + 1)
+            player.inventory.setItem(source, ItemStack(Items.SHULKER_BOX).apply {
+                set(DataComponents.CONTAINER, ItemContainerContents.fromItems(contents))
+            })
+        }
+        val snapshots = mutableListOf<List<ItemStack>>()
+        val deltas = mutableMapOf<Int, ItemStack>()
+        menu.setSynchronizer(object : ContainerSynchronizer {
+            override fun sendInitialData(menu: AbstractContainerMenu, items: NonNullList<ItemStack>, carried: ItemStack, data: IntArray) {
+                snapshots.add(items.map { it.copy() })
+            }
+            override fun sendSlotChange(menu: AbstractContainerMenu, slot: Int, item: ItemStack) { deltas[slot] = item.copy() }
+            override fun sendCarriedChange(menu: AbstractContainerMenu, item: ItemStack) = Unit
+            override fun sendDataChange(menu: AbstractContainerMenu, id: Int, value: Int) = Unit
+        })
+        val opened = (0..35).map { source ->
+            CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(source, source.toLong() + 1)).also {
+                check(it.status == 0 && it.token > 0, "all 36 pending reservations are legal")
+            }
+        }
+        menu.broadcastFullState()
+        check(menu.slots.size == 46 && snapshots.last().size == 46 &&
+            CarriedContainerAccess.accesses(player).size == 36 && CarriedContainerAccess.accesses(player).none { it.ready },
+            "even a full set of pending sources cannot send a missing-slot full snapshot before first Ready")
+        check(!CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(Long.MAX_VALUE)) &&
+            !CarriedContainerAccess.click(player, opened.map { it.token }, 9, 0, ClickType.PICKUP),
+            "forged Ready and pre-Ready complete tokens do not bypass the native table barrier")
+        check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(opened.first().token)) &&
+            menu.slots.size == 1018 && snapshots.last().size == 1018 && snapshots.last()[46].count == 6 && snapshots.last().drop(73).all { it.isEmpty },
+            "first Ready confirms all addresses while every other pending bank stays hidden")
+        for (state in opened.drop(1).dropLast(1)) {
+            check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(state.token)), "other 34 siblings become Ready")
+        }
+        val readyTokens = opened.dropLast(1).map { it.token }
+        val last = opened.last()
+        val savedLast = player.inventory.getItem(35).get(DataComponents.CONTAINER)
+        menu.broadcastFullState()
+        check((0..34).all { snapshots.last()[46 + it * 27].count == if (it == 0) 6 else it + 1 } &&
+            snapshots.last().drop(991).all { it.isEmpty } && (991..1017).all {
+                menu.getSlot(it).item.isEmpty && !menu.getSlot(it).mayPickup(player) && !menu.getSlot(it).mayPlace(ItemStack(Items.CARROT))
+            }, "last bank 35 pending is neither visible inventory nor extra storage while all ready siblings remain visible")
+        menu.carried = ItemStack(Items.CARROT, 3)
+        for (tokens in listOf(readyTokens, readyTokens + last.token)) for (slot in listOf(991, 1017)) {
+            check(!CarriedContainerAccess.click(player, tokens, slot, 0, ClickType.PICKUP) &&
+                !CarriedContainerAccess.click(player, tokens, slot, 0, ClickType.SWAP) &&
+                !CarriedContainerAccess.click(player, tokens, slot, AbstractContainerMenu.getQuickcraftMask(1, 0), ClickType.QUICK_CRAFT),
+                "pending final cells reject pickup, swap and drag regardless of supplied token set")
+            menu.broadcastFullState()
+            check(snapshots.last().size == 1018 && snapshots.last().drop(991).all { it.isEmpty } &&
+                snapshots.last()[46].count == 6 && menu.carried.count == 3, "rejected-click outward resync never reveals final pending backing or loses cursor")
+        }
+        menu.carried = ItemStack.EMPTY
+        check(CarriedContainerAccess.click(player, readyTokens, 46, 1, ClickType.PICKUP) && menu.carried.count == 3 &&
+            deltas[46]?.count == 3 && deltas.filterKeys { it >= 991 }.values.all { it.isEmpty },
+            "differential synchronization preserves the same pending barrier and usable siblings")
+        player.inventory.setItem(35, player.inventory.getItem(35).copy())
+        check(!CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(last.token)) &&
+            CarriedContainerAccess.accesses(player).map { it.token } == readyTokens &&
+            player.inventory.getItem(35).get(DataComponents.CONTAINER) == savedLast,
+            "a replaced pending final source never revives on late Ready or writes back to another source")
+        menu.broadcastFullState()
+        check(snapshots.last().size == 1018 && snapshots.last().drop(991).all { it.isEmpty } &&
+            snapshots.last()[46].count == 3 && menu.carried.count == 3 &&
+            (1..34).all { snapshots.last()[46 + it * 27].count == it + 1 },
+            "the empty revoked last bank and all 35 ready siblings retain independent outward state")
+        helper.succeed()
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
@@ -172,9 +410,9 @@ object EnderAccessGameTests {
         check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(a.token)), "A Ready")
         val b = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(10, 2))
         menu.broadcastFullState()
-        check(snapshots.last().size == 127 && snapshots.last()[46].count == 6 && snapshots.last().drop(73).all { it.isEmpty },
+        check(snapshots.last().size == 1018 && snapshots.last()[46].count == 6 && snapshots.last().drop(73).all { it.isEmpty },
             "B pending neither truncates A nor reveals pending or empty bank contents")
-        check((73..126).all { !menu.getSlot(it).mayPlace(ItemStack(Items.APPLE)) && !menu.getSlot(it).mayPickup(player) },
+        check((73..1017).all { !menu.getSlot(it).mayPlace(ItemStack(Items.APPLE)) && !menu.getSlot(it).mayPickup(player) },
             "pending and empty cells are never extra storage, including implicit vanilla paths")
         menu.carried = ItemStack(Items.CARROT, 3)
         for (tokens in listOf(listOf(a.token), listOf(a.token, b.token))) for (slot in listOf(73, 100)) {
@@ -200,25 +438,27 @@ object EnderAccessGameTests {
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun exactBoundedTokenSetsAndClearLimitsKeepTwoRealPlayersThreeAccessesIsolated(helper: GameTestHelper) {
+    fun exactReadyTokenSetsAndDuplicateSourcesKeepTwoRealPlayersIndependent(helper: GameTestHelper) {
         val first = player(helper)
         val second = player(helper)
         first.enderChestInventory.setItem(0, ItemStack(Items.DIAMOND, 6))
         second.enderChestInventory.setItem(0, ItemStack(Items.EMERALD, 8))
-        val a = openTrio(first).map { it.token }
+        val trio = openTrio(first).map { it.token }
         val b = openTrio(second).map { it.token }
         first.inventory.setItem(12, ItemStack(Items.SHULKER_BOX))
         first.inventory.setItem(13, ItemStack(Items.ENDER_CHEST, 2))
         val duplicateBox = CarriedContainerPackets.openOnServer(first, CarriedContainerPackets.Open(9, 12))
         val duplicateEnder = CarriedContainerPackets.openOnServer(first, CarriedContainerPackets.Open(13, 13))
-        val limited = CarriedContainerPackets.openOnServer(first, CarriedContainerPackets.Open(12, 14))
-        check(duplicateBox.status == 3 && duplicateEnder.status == 3 && limited.status == 8 &&
-            listOf(duplicateBox, duplicateEnder, limited).all { it.token == 0L && it.bankId == -1 } && CarriedContainerAccess.accesses(first).size == 3,
-            "duplicate sources and singleton ender differ from capacity denial; failures contain no sibling token")
+        val fourth = CarriedContainerPackets.openOnServer(first, CarriedContainerPackets.Open(12, 14))
+        check(duplicateBox.status == 3 && duplicateEnder.status == 3 &&
+            listOf(duplicateBox, duplicateEnder).all { it.token == 0L && it.bankId == -1 } && fourth.status == 0 &&
+            CarriedContainerPackets.readyOnServer(first, CarriedContainerPackets.Ready(fourth.token)) && CarriedContainerAccess.accesses(first).size == 4,
+            "duplicate sources and singleton ender are denied without sibling tokens, but a fourth distinct source succeeds")
+        val a = trio + fourth.token
         val rejected = listOf(emptyList(), a.take(1), a.drop(1), listOf(a[0], a[0], a[2]), a + Long.MAX_VALUE,
             listOf(a[0], a[1], Long.MAX_VALUE), b, listOf(a[0], b[1], a[2]))
-        for (tokens in rejected) for (slot in listOf(12, 46, 73, 100, -999)) {
-            check(!CarriedContainerAccess.click(first, tokens, slot, 0, ClickType.PICKUP), "partial, repeated, oversized, forged or foreign set cannot authorize any menu slot")
+        for (tokens in rejected) for (slot in listOf(12, 46, 73, 100, 127, -999)) {
+            check(!CarriedContainerAccess.click(first, tokens, slot, 0, ClickType.PICKUP), "partial, repeated, extra, forged or foreign set cannot authorize any menu slot")
         }
         check(!CarriedContainerAccess.click(second, a, 100, 0, ClickType.PICKUP), "foreign whole set rejected for second player")
         CarriedContainerAccess.close(second, a[0])
@@ -465,8 +705,8 @@ object EnderAccessGameTests {
                 menu.slots.drop(46).take(27).all { it.item.isEmpty } && menu.getSlot(73).item.count == 5 &&
                 sourceB.get(DataComponents.CONTAINER) == committedB && player.inventory.getItem(11).count == 3 &&
                 serverSlots.indices.all { menu.getSlot(it) === serverSlots[it] }, "only A ends; B and ender keep their tokens, contents and stable slots")
-            check(fullSnapshots.size > snapshotsBeforeSwap && fullSnapshots.last() == 127 &&
-                (0 until 127).all { ItemStack.matches(prediction.getSlot(it).item, menu.getSlot(it).item) } &&
+            check(fullSnapshots.size > snapshotsBeforeSwap && fullSnapshots.last() == 1018 &&
+                (0 until 1018).all { ItemStack.matches(prediction.getSlot(it).item, menu.getSlot(it).item) } &&
                 ItemStack.matches(prediction.carried, menu.carried) && menu.carried.`is`(Items.APPLE) && menu.carried.count == 2,
                 "a final complete outward snapshot corrects all predicted slots and retains the independent shared cursor")
             check(!CarriedContainerAccess.click(player, tokens, 100, 0, ClickType.PICKUP), "old set cannot touch remaining siblings")
@@ -535,7 +775,7 @@ object EnderAccessGameTests {
             check(player.inventoryMenu.carried.`is`(Items.CARROT) && player.inventoryMenu.carried.count == 2 &&
                 prediction.carried.`is`(Items.CARROT) && prediction.carried.count == 2,
                 "both sides retain the unchanged shared cursor")
-            check((0 until 127).all { index -> ItemStack.matches(prediction.getSlot(index).item, player.inventoryMenu.getSlot(index).item) },
+            check((0 until 1018).all { index -> ItemStack.matches(prediction.getSlot(index).item, player.inventoryMenu.getSlot(index).item) },
                 "outward synchronization corrects the predicted native slots and clears the detached mirror bank")
         }
         helper.succeed()
@@ -618,7 +858,7 @@ object EnderAccessGameTests {
         check(player.inventoryMenu.slots.size == 46 &&
             !clickWithOnlyToken(player, reply.token, 46, 0, ClickType.PICKUP), "Ready barrier keeps native menu")
         check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(reply.token)), "matching Ready activates ender access")
-        check(player.inventoryMenu.slots.size == 127 && player.inventoryMenu.getSlot(46).item.count == 5,
+        check(player.inventoryMenu.slots.size == 1018 && player.inventoryMenu.getSlot(46).item.count == 5,
             "exactly 27 slots show the player's real ender inventory, not source contents")
         clickWithOnlyToken(player, reply.token, 46, 1, ClickType.PICKUP)
         check(player.inventoryMenu.carried.count == 3 && player.enderChestInventory.getItem(0).count == 2,
@@ -848,14 +1088,14 @@ object EnderAccessGameTests {
         })
         val ender = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 2))
         player.inventoryMenu.broadcastFullState()
-        check(ender.kind == CarriedKind.ENDER && snapshots.last() == 127 && player.inventoryMenu.getSlot(46).item.isEmpty &&
+        check(ender.kind == CarriedKind.ENDER && snapshots.last() == 1018 && player.inventoryMenu.getSlot(46).item.isEmpty &&
             !clickWithOnlyToken(player, box.token, 46, 0, ClickType.PICKUP),
             "confirmed table keeps empty pending slots and rejects old authorization")
         val duplicate = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(11, 3))
-        check(duplicate.status == 3 && duplicate.token == 0L && player.inventoryMenu.slots.size == 127,
+        check(duplicate.status == 3 && duplicate.token == 0L && player.inventoryMenu.slots.size == 1018,
             "a second ender source cannot add a module, bank or capacity")
         check(!CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(box.token)) &&
-            CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(ender.token)) && snapshots.last() == 127,
+            CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(ender.token)) && snapshots.last() == 1018,
             "only this ender Ready reveals its existing slot bank")
         player.inventoryMenu.carried = ItemStack(Items.SHULKER_BOX)
         clickWithOnlyToken(player, ender.token, 47, 0, ClickType.PICKUP)
@@ -890,7 +1130,7 @@ object EnderAccessGameTests {
         val finalBox = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(10, 5))
         check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(finalBox.token)) &&
             player.inventoryMenu.getSlot(46).item.count == 2 && player.inventoryMenu.getSlot(47).item.count == 3 &&
-            !player.inventoryMenu.getSlot(48).mayPlace(ItemStack(Items.SHULKER_BOX)) && player.inventoryMenu.slots.size == 127,
+            !player.inventoryMenu.getSlot(48).mayPlace(ItemStack(Items.SHULKER_BOX)) && player.inventoryMenu.slots.size == 1018,
             "alternating back to shulker restores only its committed components and restriction")
         helper.succeed()
     }
@@ -993,11 +1233,11 @@ object EnderAccessGameTests {
             player.inventoryMenu.slots.size == 46, "a replacement cannot revive pending access even with identical contents")
         val next = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(0, 9))
         check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(next.token)) &&
-            player.inventoryMenu.slots.size == 127, "explicit new hotbar authorization activates one bank")
+            player.inventoryMenu.slots.size == 1018, "explicit new hotbar authorization activates one bank")
         player.setGameMode(GameType.CREATIVE)
         CarriedContainerAccess.check(player)
         check(CarriedContainerAccess.accesses(player).isEmpty() &&
-            CreativeInventorySlotSelection.slotCountForInventoryTab(player.inventoryMenu, 127) == 46 &&
+            CreativeInventorySlotSelection.slotCountForInventoryTab(player.inventoryMenu, 1018) == 46 &&
             player.inventoryMenu.carried.count == 4 && player.enderChestInventory.getItem(0).count == 3,
             "creative transition ends ender access and still wraps only original inventory slots")
         helper.succeed()

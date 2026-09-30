@@ -19,13 +19,12 @@ internal class UiPerformanceMeasurement {
         sample?.recordFrame(drawNanos, dimensions, visibleCount, mode)
     }
 
-    fun recordInventory(visibleSlots: Int, nonEmptyStacks: Int, cursorStacks: Int, containers: Int, candidateLimit: Int) {
+    fun recordInventory(visibleSlots: Int, nonEmptyStacks: Int, cursorStacks: Int, containers: Int) {
         sample?.let {
             it.visibleSlots.observe(visibleSlots)
             it.nonEmptyStacks.observe(nonEmptyStacks)
             it.cursorStacks.observe(cursorStacks)
             it.containers.observe(containers)
-            it.candidateLimit = candidateLimit
         }
     }
 
@@ -57,8 +56,7 @@ internal class UiPerformanceMeasurement {
                 "GUI range=${finished.guiRangeDescription()}, window range=${finished.windowRangeDescription()}, " +
                 "visible range=${finished.minVisibleCount}..${finished.maxVisibleCount}, " +
                 "visible real slots=${finished.visibleSlots}, non-empty item stacks=${finished.nonEmptyStacks}, " +
-                "cursor stacks (separate)=${finished.cursorStacks}, carried containers=${finished.containers}, " +
-                "parallel candidate limit=${finished.candidateLimit}; " +
+                "cursor stacks (separate)=${finished.cursorStacks}, carried containers=${finished.containers}; " +
                 "modes=${finished.modesDescription()} (CPU submission only; not GPU time or FPS)",
         )
         return true
@@ -74,7 +72,6 @@ internal class UiPerformanceMeasurement {
         val nonEmptyStacks = CountRange()
         val cursorStacks = CountRange()
         val containers = CountRange()
-        var candidateLimit = 0
         var frameCount = 0L
             private set
         var totalDrawNanos = 0L

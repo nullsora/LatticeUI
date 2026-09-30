@@ -14,6 +14,58 @@ import org.junit.jupiter.api.Test
 
 class InventorySlotDisplayTest {
     @Test
+    fun `all direct source modules map explicit high addresses independently of order and collapse only for real viewport space`() {
+        val session = LayoutSession().also { it.resize(2401, 1801) }
+        val views = (0..35).map { index ->
+            val type = if (index == 35) ModuleType.CARRIED_ENDER else ModuleType.CARRIED_SHULKER
+            val placement = session.planCarriedContainerOpen(index % 2 == 0, type)
+            assertTrue(placement != null, "sufficient geometry must allow source module $index")
+            session.activateCarriedContainer(placement!!)!!
+        }
+        // Reverse bank assignments as well as view iteration: neither can infer a source.
+        val firstSlots = views.mapIndexed { index, view -> view.instanceId to 46 + (35 - index) * 27 }.toMap()
+        val display = InventorySlotDisplay(session.visibleModuleViews, firstSlots)
+        val reversed = InventorySlotDisplay(session.visibleModuleViews.reversed(), firstSlots)
+        assertEquals((0..1017).toSet(), display.visibleSlotIndices)
+        for (index in 0..1017) assertEquals(display.rect(index), reversed.rect(index))
+        for ((index, view) in views.withIndex()) {
+            val bounds = view.displayBounds!!
+            val titleHeight = if (index % 2 == 0) 9 else 0
+            val firstSlot = firstSlots.getValue(view.instanceId)
+            for (cell in 0 until 27) {
+                val rect = UiRect(bounds.left + cell % 9 * 18 + 1, bounds.top + titleHeight + cell / 9 * 18 + 1, 16.0, 16.0)
+                assertEquals(rect, display.rect(firstSlot + cell))
+                assertTrue(display.hits(firstSlot + cell, rect.left + 7, rect.top + 7))
+                assertEquals(1, (46..1017).count { display.hits(it, rect.left + 7, rect.top + 7) })
+            }
+            if (titleHeight != 0) assertFalse((46..1017).any { display.hits(it, bounds.left + 3, bounds.top + 3) })
+        }
+        val high = views.first().displayBounds!!
+        assertEquals(UiRect(high.left + 1, high.top + 10, 16.0, 16.0), display.rect(991))
+        assertEquals(UiRect(high.left + 145, high.top + 46, 16.0, 16.0), display.rect(1017))
+        assertNull(session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)) // still a singleton
+        val ended = views[17]
+        assertTrue(session.endCarriedContainer(ended.instanceId))
+        val afterClose = InventorySlotDisplay(session.visibleModuleViews, firstSlots - ended.instanceId)
+        for (index in 46..1017) {
+            if (index in firstSlots.getValue(ended.instanceId) until firstSlots.getValue(ended.instanceId) + 27) assertNull(afterClose.rect(index))
+            else assertEquals(display.rect(index), afterClose.rect(index))
+        }
+        val persistedGeometry = session.moduleViews.filter { it.type.isCarried }.map { Triple(it.instanceId, it.anchor, it.gridOffset) }
+        session.resize(100, 100)
+        assertEquals(views.filter { it.instanceId != ended.instanceId }.map { it.instanceId }.toSet(), session.collapsedCarriedContainerIds.toSet())
+        assertEquals(persistedGeometry, session.moduleViews.filter { it.type.isCarried }.map { Triple(it.instanceId, it.anchor, it.gridOffset) })
+        assertNull(session.planCarriedContainerOpen(true)) // no_room, not a quantity cap
+        assertTrue(InventorySlotDisplay(session.visibleModuleViews, firstSlots).visibleSlotIndices.none { it >= 46 })
+        // Use the existing Screen-facing collapse result to end invisible accesses.
+        for (id in session.collapsedCarriedContainerIds.toList()) assertTrue(session.endCarriedContainer(id))
+        assertTrue(session.moduleViews.none { it.type.isCarried })
+        session.resize(2401, 1801)
+        assertTrue(session.planCarriedContainerOpen(true) != null)
+        assertTrue(session.moduleViews.none { it.type.isCarried }) // geometry restoration is not authorization restoration
+    }
+
+    @Test
     fun `two shulkers and ender retain explicit twenty seven slot bindings through reorder drag variant and selected close`() {
         val session = LayoutSession().also { it.resize(1201, 901) }
         val a = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!

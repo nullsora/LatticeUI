@@ -61,13 +61,13 @@ object CarriedContainerPackets {
             @JvmField val TYPE = CustomPacketPayload.Type<Click>(id("shulker_click"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, Click> = StreamCodec.of(
                 { buf, value ->
-                    require(value.tokens.size <= CarriedContainerAccess.MAX_CONTAINERS)
+                    require(value.tokens.size <= CarriedContainerAccess.SOURCE_SLOT_COUNT)
                     buf.writeVarInt(value.tokens.size); value.tokens.forEach(buf::writeLong); buf.writeVarInt(value.slot)
                     buf.writeVarInt(value.button); buf.writeEnum(value.action)
                 },
                 { buf ->
                     val count = buf.readVarInt()
-                    require(count in 0..CarriedContainerAccess.MAX_CONTAINERS)
+                    require(count in 0..CarriedContainerAccess.SOURCE_SLOT_COUNT)
                     Click(List(count) { buf.readLong() }, buf.readVarInt(), buf.readVarInt(), buf.readEnum(ClickType::class.java))
                 })
         }
@@ -77,8 +77,8 @@ object CarriedContainerPackets {
     /** requestId=0 is server invalidation; status 0=opened, 1=disabled, 2=illegal source,
      * 3=duplicate source/already-open ender, 4=unavailable/stale (also spectator), 5=closed,
      * 6=unmaterialized container loot: must be placed and opened normally first,
-     * 7=ender source enrolled in a cancelled drag: retain cursor and drag again,
-     * 8=parallel limit. Invalidation carries the revoked token, never a sibling token. */
+     * 7=ender source enrolled in a cancelled drag: retain cursor and drag again.
+     * Invalidation carries the revoked token, never a sibling token. */
     data class State(val requestId: Long, val token: Long, val sourceInventoryIndex: Int, val status: Int,
                       val kind: CarriedKind = CarriedKind.SHULKER, val bankId: Int = -1) : CustomPacketPayload {
         companion object {
@@ -100,7 +100,8 @@ object CarriedContainerPackets {
         val fresh = request.requestId > controller.lastRequestId
         if (fresh) controller.lastRequestId = request.requestId
         val accesses = CarriedContainerAccess.accesses(player)
-        val kind = if (request.sourceInventoryIndex in 0..35) CarriedKind.of(player.inventory.getItem(request.sourceInventoryIndex)) else null
+        val kind = if (request.sourceInventoryIndex in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT)
+            CarriedKind.of(player.inventory.getItem(request.sourceInventoryIndex)) else null
         var status = when {
             !fresh -> 4
             kind != null && !kind.enabled() -> 1
@@ -109,7 +110,6 @@ object CarriedContainerPackets {
             kind == null -> 2
             kind == CarriedKind.SHULKER && CarriedContainerAccess.hasUnmaterializedLoot(player.inventory.getItem(request.sourceInventoryIndex)) -> 6
             accesses.any { it.sourceInventoryIndex == request.sourceInventoryIndex || kind == CarriedKind.ENDER && it.kind == kind } -> 3
-            accesses.size >= CarriedContainerAccess.MAX_CONTAINERS -> 8
             else -> 0
         }
         val token = if (status == 0) CarriedContainerAccess.prepareOpen(player, request.sourceInventoryIndex) else 0L
@@ -127,7 +127,7 @@ object CarriedContainerPackets {
     }
 
     @JvmStatic fun register(event: RegisterPayloadHandlersEvent) {
-        val registrar = event.registrar("2")
+        val registrar = event.registrar("3")
         registrar.playToServer(Open.TYPE, Open.CODEC) { request, context ->
             val player = context.player() as ServerPlayer
             context.reply(openOnServer(player, request))

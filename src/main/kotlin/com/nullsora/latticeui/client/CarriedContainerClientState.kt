@@ -35,7 +35,7 @@ object CarriedContainerClientState {
     }
 
     fun opened(state: CarriedContainerPackets.State) {
-        check(state.status == 0 && state.token != 0L && state.bankId in 0 until CarriedContainerAccess.MAX_CONTAINERS)
+        check(state.status == 0 && state.token != 0L && state.bankId in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT)
         check(state.token !in closingTokens && active.values.none { it.bankId == state.bankId })
         active[state.token] = state
     }
@@ -68,10 +68,10 @@ object CarriedContainerClientState {
             return
         }
         // State alone never causes a full snapshot. Prepare the local menu first; only after
-        // on-screen activation may Ready confirm the 127-slot table and this bank's contents.
+        // on-screen activation may Ready confirm the full source-sized table and this bank's contents.
         if (state.status == 0 && state.token != 0L) {
             val menu = Minecraft.getInstance().player?.inventoryMenu
-            if (menu == null || state.bankId !in 0 until CarriedContainerAccess.MAX_CONTAINERS ||
+            if (menu == null || state.bankId !in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT ||
                 active.values.any { it.bankId == state.bankId } || !CarriedContainerAccess.ensureSlots(menu)) {
                 // Treat an incompatible client menu as a failed Open for both the per-screen
                 // placement and the cross-screen input barrier, then wait for the Close ack.

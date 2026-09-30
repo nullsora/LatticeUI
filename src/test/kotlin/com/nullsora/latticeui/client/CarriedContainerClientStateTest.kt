@@ -5,9 +5,58 @@ import com.nullsora.latticeui.server.CarriedKind
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 
 class CarriedContainerClientStateTest {
+    @Test
+    fun `all direct source states include bank thirty five and exact Close receipts cannot remove its reused token or siblings`() {
+        CarriedContainerClientState.reset()
+        try {
+            val states = (0..35).map { bank ->
+                CarriedContainerPackets.State(bank.toLong() + 500, bank.toLong() + 600, bank, 0,
+                    if (bank == 35) CarriedKind.ENDER else CarriedKind.SHULKER, bank)
+            }
+            for (state in states) {
+                assertTrue(CarriedContainerClientState.openRequested(state.requestId))
+                CarriedContainerClientState.openResolved(state.requestId)
+                CarriedContainerClientState.opened(state)
+            }
+            assertEquals(states, CarriedContainerClientState.accesses)
+            assertEquals(states.map { it.token }, CarriedContainerClientState.readyTokens)
+            assertThrows(IllegalStateException::class.java) {
+                CarriedContainerClientState.opened(CarriedContainerPackets.State(536, 999, 35, 0, bankId = 36))
+            }
+            val oldLast = states.last()
+            assertTrue(CarriedContainerClientState.beginClosing(oldLast.token))
+            assertEquals(states.dropLast(1), CarriedContainerClientState.accesses)
+            assertFalse(CarriedContainerClientState.openRequested(536))
+            CarriedContainerClientState.invalidated(oldLast.token)
+            CarriedContainerClientState.acceptClosed(CarriedContainerPackets.Closed(states.first().token))
+            assertTrue(CarriedContainerClientState.awaitingClose)
+            assertEquals(states.dropLast(1), CarriedContainerClientState.accesses)
+            CarriedContainerClientState.acceptClosed(CarriedContainerPackets.Closed(oldLast.token))
+            val reused = oldLast.copy(requestId = 536, token = 636)
+            assertTrue(CarriedContainerClientState.openRequested(reused.requestId))
+            CarriedContainerClientState.openResolved(reused.requestId)
+            CarriedContainerClientState.opened(reused)
+            CarriedContainerClientState.invalidated(oldLast.token)
+            CarriedContainerClientState.acceptClosed(CarriedContainerPackets.Closed(oldLast.token))
+            assertEquals(states.dropLast(1) + reused, CarriedContainerClientState.accesses)
+            assertEquals(states.dropLast(1).map { it.token } + reused.token, CarriedContainerClientState.readyTokens)
+            assertTrue(CarriedContainerClientState.beginClosing(states.first().token))
+            assertTrue(CarriedContainerClientState.beginClosing(reused.token))
+            CarriedContainerClientState.acceptClosed(CarriedContainerPackets.Closed(reused.token))
+            CarriedContainerClientState.acceptClosed(CarriedContainerPackets.Closed(oldLast.token))
+            assertTrue(CarriedContainerClientState.awaitingClose)
+            assertEquals(states.drop(1).dropLast(1), CarriedContainerClientState.accesses)
+            CarriedContainerClientState.acceptClosed(CarriedContainerPackets.Closed(states.first().token))
+            assertFalse(CarriedContainerClientState.awaitingClose)
+            assertFalse(CarriedContainerClientState.maySendVanillaClick) // all 34 siblings still authorize the menu
+            assertEquals(states.drop(1).dropLast(1).map { it.token }, CarriedContainerClientState.readyTokens)
+        } finally { CarriedContainerClientState.reset() }
+    }
+
     @Test
     fun `parallel accesses keep siblings through exact multiple Close receipts and stale invalidation after bank reuse`() {
         CarriedContainerClientState.reset()
