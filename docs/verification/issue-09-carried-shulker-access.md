@@ -1,6 +1,6 @@
-# Issue 09：单个随身潜影盒闭环——候选验证记录
+# Issue 09：单个随身潜影盒闭环——验收记录
 
-任务：[09 单个随身潜影盒闭环](../../.scratch/latticeui-core/issues/09-carried-shulker-access.md)；设计依据：[本体规格](../../.scratch/latticeui-core/spec.md)、[ADR 0004](../adr/0004-separate-carried-container-position-history-from-access.md)。**既定客户端验收项经玩家反馈无问题；新增创造模式回归修复尚待复验，本票仍未结案。**
+任务：[09 单个随身潜影盒闭环](../../.scratch/latticeui-core/issues/09-carried-shulker-access.md)；设计依据：[本体规格](../../.scratch/latticeui-core/spec.md)、[ADR 0004](../adr/0004-separate-carried-container-position-history-from-access.md)。**2026-09-30 玩家确认客户端验收及创造模式回归修复均无问题，Issue 09 已结案。**
 
 ## 实现与原型证据
 
@@ -13,8 +13,8 @@
 
 - Windows `winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --offline --no-daemon --console=plain; exit $LASTEXITCODE'`：构建成功；JUnit XML **142 项，失败 0，错误 0，跳过 2**（既有 Windows 符号链接权限用例）；服务端 GameTest **38/38**。包括已有原生背包／合成测试和新增的盒内容取放、Shift 返回、来源移动与旧请求、鼠标持有物、拖拽中失效、旁观者拒绝、特殊 loot 来源拒绝后原版生成行为、默认／拒绝访问 46 槽、Ready 握手前拒绝物品操作／隐藏扩展槽同步、关闭／失效后的迟到 Ready 与多人隔离。GameTest 不执行客户端侧的协议包到达时序。
 - 布局行为测试覆盖两种占位、活动模块授权前不创建、位置池容量与次序、占用／越界、按世界隔离持久化、不随导出传播、导入失败恢复与成功导入清理。客户端状态测试覆盖关闭过渡；这些测试不执行 Minecraft 客户端绘制，也不代替真实鼠标、键盘及网络延迟观察。
-- 原版兼容接入仍由限定的 Java Mixin 桥接；本体会话、网络载荷、布局、绘制、配置和新增 GameTest 的业务逻辑均采用 Kotlin。编译器针对 Java `slotClicked(Slot)` 的可空覆盖发出签名警告：原版方法实际允许界面外点击传入 `null`，保留可空处理以避免运行时崩溃；尚待客户端验证。
-- 玩家原验收反馈后补充的创造模式回归：原版 `CreativeModeInventoryScreen.selectTab(INVENTORY)` 按玩家 `InventoryMenu.slots.size` 顺次包装槽位；随身盒访问过后多出的 `46..72` 槽被投影到已有的 9 个快捷栏格，重复半透明白色悬停层，末尾命中的空槽使物品 tooltip 缺失。真实菜单 GameTest **修复前红**（“creative hotbar must wrap exactly its nine original player slots”）、修复后 **38/38 绿**，限定该私有循环只包装原生 `0..45` 槽。静态检查编译后的原版类确认循环调用的是 `NonNullList.size()I`；GameTest 不加载客户端 Mixin，也不证明实际画面已恢复。玩家仍须复验创造模式标签页。
+- 原版兼容接入仍由限定的 Java Mixin 桥接；本体会话、网络载荷、布局、绘制、配置和新增 GameTest 的业务逻辑均采用 Kotlin。编译器针对 Java `slotClicked(Slot)` 的可空覆盖发出签名警告：原版方法实际允许界面外点击传入 `null`，保留可空处理以避免运行时崩溃；客户端操作已由玩家验收。
+- 玩家原验收反馈后补充的创造模式回归：原版 `CreativeModeInventoryScreen.selectTab(INVENTORY)` 按玩家 `InventoryMenu.slots.size` 顺次包装槽位；随身盒访问过后多出的 `46..72` 槽被投影到已有的 9 个快捷栏格，重复半透明白色悬停层，末尾命中的空槽使物品 tooltip 缺失。真实菜单 GameTest **修复前红**（“creative hotbar must wrap exactly its nine original player slots”）、修复后 **38/38 绿**，限定该私有循环只包装原生 `0..45` 槽。静态检查编译后的原版类确认循环调用的是 `NonNullList.size()I`；GameTest 本身不加载客户端 Mixin，实际画面由玩家在 2026-09-30 确认正常。
 
 ## 固定基线复审发现及裁定
 
@@ -27,15 +27,15 @@
 | Standards | 新测试锁定绘制计划 `tintable` 内部字段而非可见行为 | **BLOCKER → 已修**：去除内部断言，保留 27 格布局与命中行为断言；颜色效果由玩家客户端验收。 |
 | Standards | 整数状态码跨网络、服务器与客户端（可能的 Primitive Obsession） | **FOLLOW_UP**：候选协议已有明确对应值与单侧解释；进一步类型化属于协议整理，当前不影响授权或交互。 |
 | Standards | 网络请求与实际服务端 Open 均检查来源（可能的 Duplicated Code） | **REJECTED**：网络层要返回明确拒绝原因，实际 `open` 须对直接调用和竞态独立保持服务端权限检查；两层不能相互替代。 |
-| Spec | Kotlin `object` 方法未 `@JvmStatic` 导致 V 键注册可能失效 | **REJECTED**：本项目 `modLoader="kotlinforforge"`；KFF 5.12.0 的 `AutoKotlinEventBusSubscriber` 专门注册 `object` 的实例处理器。客户端实际按键仍待玩家验收。 |
+| Spec | Kotlin `object` 方法未 `@JvmStatic` 导致 V 键注册可能失效 | **REJECTED**：本项目 `modLoader="kotlinforforge"`；KFF 5.12.0 的 `AutoKotlinEventBusSubscriber` 专门注册 `object` 的实例处理器；客户端按键已获玩家验收。 |
 | Spec | `ShulkerLifecycle` 两个非静态方法不被 NeoForge 订阅 | **REJECTED**：同一 KFF 机制；专用 GameTest Server 日志明确出现 `Auto-subscribing kotlin object ...ShulkerLifecycle... to GAME`。 |
 | Spec | 副手悬停潜影盒按 V 无非法来源原因提示 | **BLOCKER → 已修**：有可见潜影盒却不是主栏／快捷栏来源时显示本地化非法来源提示；玩家按 C1 核验。 |
 
 第一次定向核验额外发现修复引入的失败路径：客户端补槽失败时 pending Open 不结清，且服务端仍抢先同步 73 槽可能触发原版 `initializeContents` 越界。裁定 **BLOCKER → 已修**：答复先清 pending；新增 `Ready(token)` 握手，服务端在 Ready 前保持 46 槽、不加载盒内容，也把重复打开期间的原生同步限制为 46 槽。下轮只复核该握手和既有阻塞，不重新广搜。
 
-第二轮仅定向复核：两位原审查者均确认既有规范／规格阻塞已修、握手未发现新增高危问题；再次核对 KFF 自动订阅证据。后续只需玩家完成真实客户端操作反馈，不据此将当前候选标记为结案。
+第二轮仅定向复核：两位原审查者均确认既有规范／规格阻塞已修、握手未发现新增高危问题；再次核对 KFF 自动订阅证据。此时尚待玩家客户端反馈；玩家于 2026-09-30 确认最终回归修复后结案。
 
-## 玩家客户端验收（既定项目已反馈通过；创造模式回归待复验）
+## 玩家客户端验收（已反馈通过）
 
 请在 Minecraft 1.21.1 双端安装环境用可丢弃物品测试，并记录每一步的实际结果。客户端由玩家自行操作；代理不操作客户端或截图。优先准备一个未染色盒、一个染色／重命名盒和一组可核对数量的物品。
 
@@ -51,4 +51,4 @@
 | C8 | 手持物品或拖拽中尝试按 `V`；打开时进入编辑、关闭背包、断线；在专用服务器模拟较高延迟连续操作 | 拖拽需先结束；编辑不操作库存；关闭／断线不残留旧访问或复制、丢失物品；来源失效与按钮状态同步。 |
 | C9 | 若可取得带 `CONTAINER_LOOT` 的测试盒，尝试随身打开，再放置按原版打开 | 随身访问被服务端拒绝并提示先放置；放置后的原版战利品仅生成一次，不被当空盒覆写。 |
 
-玩家报告此前的 C1–C9 验收项均无问题（标题改白之前）。**新增待复验**：在生存模式随身打开再结束一次潜影盒访问后切换创造模式，进入“物品栏”标签页，悬停快捷栏中有物品的位置（含相邻空槽）；每格只应有原版一次悬停高亮，有物品时应显示真实物品名称。再切回生存背包，检查标题在不同染色盒上均固定白色且盒体染色不变。该创造模式修复尚未取得玩家复验结果，不得据自动化测试标记 `Completion: completed`。
+玩家在修复前报告 C1–C9 均无问题。2026-09-30 再次反馈“没问题了，可以完成”：固定白色标题符合要求；生存模式打开／结束访问后切换创造模式“物品栏”标签页，快捷栏悬停不再出现多层白色高亮，物品名称提示恢复。自动化记录与玩家实际操作分别承担服务端行为和客户端视觉／输入验收，故据此关闭本票。
