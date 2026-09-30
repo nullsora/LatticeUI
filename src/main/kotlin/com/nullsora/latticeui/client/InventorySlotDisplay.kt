@@ -5,7 +5,7 @@ import com.nullsora.latticeui.layout.ModuleView
 import com.nullsora.latticeui.layout.UiRect
 
 /** Per-screen display coordinates; never mutates the menu's Slots or their inventory indices. */
-internal class InventorySlotDisplay(modules: List<ModuleView>) {
+internal class InventorySlotDisplay(modules: List<ModuleView>, firstSlots: Map<String, Int> = emptyMap()) {
     private val slots: Map<Int, UiRect> = buildMap {
         modules.forEach { module ->
             val origin = module.displayBounds ?: return@forEach
@@ -30,9 +30,10 @@ internal class InventorySlotDisplay(modules: List<ModuleView>) {
                     }
                 }
                 ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER -> {
+                    val firstSlot = firstSlots[module.instanceId] ?: return@forEach
                     val variant = module.type.variants.single { it.stableId == module.variantId }
                     variant.slotOffsets.forEachIndexed { index, offset ->
-                        put(46 + index, InventorySlotGeometry.slot(origin,
+                        put(firstSlot + index, InventorySlotGeometry.slot(origin,
                             UiRect(offset.x.toDouble(), offset.y.toDouble(), 18.0, 18.0)))
                     }
                 }
@@ -42,6 +43,7 @@ internal class InventorySlotDisplay(modules: List<ModuleView>) {
     }
 
     fun rect(index: Int): UiRect? = slots[index]
+    val visibleSlotIndices: Set<Int> get() = slots.keys
 
     /** Match vanilla's one-pixel padded slot hover region, using the same fractional origin as drawing. */
     fun hits(index: Int, mouseX: Double, mouseY: Double): Boolean = slots[index]?.let { rect ->

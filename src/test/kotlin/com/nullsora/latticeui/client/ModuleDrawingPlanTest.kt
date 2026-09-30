@@ -11,6 +11,51 @@ import org.junit.jupiter.api.Test
 
 class ModuleDrawingPlanTest {
     @Test
+    fun `parallel shulker titles cells borders and drag preview carry their own tint identity while ender stays neutral`() {
+        val session = LayoutSession().also { it.resize(1201, 901) }
+        val a = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
+        val b = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
+        val ender = session.activateCarriedContainer(session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
+        val cache = ModuleDrawingPlanCache()
+        val plan = cache.forLayout(session.layoutMetrics.calculationCount, session.visibleModuleViews)
+        assertEquals(setOf(a.instanceId, b.instanceId), plan.committedQuads.mapNotNull { it.tintInstanceId }.toSet())
+        for (view in listOf(a, b, ender)) {
+            val bounds = view.displayBounds!!
+            val expectedTint = if (view.type == ModuleType.CARRIED_ENDER) null else view.instanceId
+            val cells = plan.slots.filter { it.rect.intersects(bounds) }
+            assertEquals(27, cells.size)
+            assertTrue(cells.all { it.tintInstanceId == expectedTint })
+            val title = plan.background.filter { it.rect.top == bounds.top && it.rect.intersects(bounds) }
+            assertEquals(18, title.size)
+            assertTrue(title.all { it.tintInstanceId == expectedTint })
+            // An attached neighbour's side slice can occupy the same band. Only the
+            // retained top slices belong to this module; shared edges are intentionally absent.
+            val topBorder = plan.background.filter { it.u == 9 && it.v == 0 && it.rect.top == bounds.top - 9 &&
+                it.rect.left >= bounds.left && it.rect.right <= bounds.right }
+            assertTrue(topBorder.all { it.tintInstanceId == expectedTint })
+        }
+        // Geometry has only per-instance color sources; changing source colors does not
+        // bake a global tint into cached tiles or create a second item-icon drawing pass.
+        assertSame(plan, cache.forLayout(session.layoutMetrics.calculationCount, session.visibleModuleViews.reversed()))
+        assertEquals(plan.committedQuads, ModuleDrawingPlan.create(session.visibleModuleViews.reversed()).committedQuads)
+        session.setMode(LayoutMode.EDIT)
+        val from = a.displayBounds!!
+        assertTrue(session.mouseClicked(from.left + 3, from.top + 3, 0))
+        assertTrue(session.mouseDragged(21.5, 21.5, 0))
+        val dragged = ModuleDrawingPlan.create(session.visibleModuleViews)
+        assertTrue(dragged.preview.isNotEmpty())
+        assertTrue(dragged.preview.all { it.tintInstanceId == a.instanceId })
+        assertEquals(27, dragged.slots.count { it.tintInstanceId == b.instanceId })
+        assertEquals(27, dragged.slots.count { it.tintInstanceId == null && it.rect.intersects(ender.displayBounds!!) })
+        assertTrue(session.mouseReleased(21.5, 21.5, 0))
+        assertTrue(session.endCarriedContainer(b.instanceId))
+        val afterClose = ModuleDrawingPlan.create(session.visibleModuleViews)
+        assertEquals(setOf(a.instanceId), afterClose.committedQuads.mapNotNull { it.tintInstanceId }.toSet())
+        assertEquals(27, afterClose.slots.count { it.tintInstanceId == a.instanceId })
+        assertEquals(27, afterClose.slots.count { it.tintInstanceId == null && it.rect.intersects(ender.displayBounds!!) })
+    }
+
+    @Test
     fun `single slot and filled inventory omit covered center without adding hit padding`() {
         val modules = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
         val plan = ModuleDrawingPlan.create(modules)

@@ -15,9 +15,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(InventoryMenu.class)
 public abstract class InventoryCarriedContainerMixin implements CarriedContainerSlots {
-    @Unique private final CarriedContainerAccess.CarriedContainerInventory latticeui$carriedInventory = new CarriedContainerAccess.CarriedContainerInventory();
+    @Unique private final CarriedContainerAccess.MenuAccessController latticeui$carriedAccess = new CarriedContainerAccess.MenuAccessController();
 
-    @Override public CarriedContainerAccess.CarriedContainerInventory latticeui$carriedInventory() { return latticeui$carriedInventory; }
+    @Override public CarriedContainerAccess.MenuAccessController latticeui$carriedAccess() { return latticeui$carriedAccess; }
 
     @Inject(method = "removed", at = @At("HEAD"))
     private void latticeui$closeCarriedContainer(Player player, CallbackInfo ci) {
@@ -27,7 +27,7 @@ public abstract class InventoryCarriedContainerMixin implements CarriedContainer
     @Inject(method = "quickMoveStack", at = @At("HEAD"), cancellable = true)
     private void latticeui$quickMoveFromCarriedContainer(Player player, int index, CallbackInfoReturnable<ItemStack> cir) {
         InventoryMenu menu = (InventoryMenu)(Object)this;
-        if (index >= CarriedContainerAccess.FIRST_SLOT && index < CarriedContainerAccess.FIRST_SLOT + CarriedContainerAccess.SLOT_COUNT
+        if (index >= CarriedContainerAccess.FIRST_SLOT && index < CarriedContainerAccess.TOTAL_SLOTS
                 && CarriedContainerAccess.hasAttachedSlots(menu)) {
             cir.setReturnValue(CarriedContainerAccess.quickMoveFromContainer(menu, player, index));
         }

@@ -45,6 +45,11 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate
 @GameTestHolder("latticeui")
 @PrefixGameTestTemplate(false)
 object ShulkerAccessGameTests {
+    private fun onlyAccessToken(player: ServerPlayer): Long = CarriedContainerAccess.accesses(player).singleOrNull()?.token ?: 0L
+
+    private fun clickWithOnlyToken(player: ServerPlayer, token: Long, slot: Int, button: Int, type: ClickType): Boolean =
+        CarriedContainerAccess.click(player, listOf(token), slot, button, type)
+
     private fun check(condition: Boolean, message: String) {
         if (!condition) throw GameTestAssertException(message)
     }
@@ -83,11 +88,11 @@ object ShulkerAccessGameTests {
         check(menu.slots.size == 46 && CreativeInventorySlotSelection.slotCountForInventoryTab(menu, 46) == 46,
             "unexpanded vanilla inventory keeps its 46 native slots")
         val token = CarriedContainerAccess.open(player, 9)
-        check(token > 0L && menu.slots.size == 73, "real InventoryMenu has 27 appended slots after open")
-        check(CreativeInventorySlotSelection.slotCountForInventoryTab(menu, 73) == 46,
+        check(token > 0L && menu.slots.size == 127, "real InventoryMenu has a stable three-bank table after open")
+        check(CreativeInventorySlotSelection.slotCountForInventoryTab(menu, 127) == 46,
             "opened authorized menu must not yield duplicate creative hotbar wrappers")
         CarriedContainerAccess.close(player, token)
-        check(menu.slots.size == 73 && (46..72).all { menu.getSlot(it).item.isEmpty },
+        check(menu.slots.size == 127 && (46..126).all { menu.getSlot(it).item.isEmpty },
             "closing removes contents, not stable menu slot indices")
 
         // Vanilla CreativeModeInventoryScreen.selectTab(INVENTORY) wraps every slot up to this
@@ -97,7 +102,7 @@ object ShulkerAccessGameTests {
             .groupBy { 9 + (it - 9) % 9 * 18 to 112 }
         check(hotbar.size == 9 && hotbar.values.all { it.size == 1 } &&
             hotbar.values.flatten() == (36..44).toList(),
-            "creative hotbar must wrap exactly its nine original player slots, never empty 46..72")
+            "creative hotbar must wrap exactly its nine original player slots, never the empty bank pool")
         check(hotbar.getValue(9 + (41 - 9) % 9 * 18 to 112).single() == 41 &&
             menu.getSlot(41).item.`is`(Items.DIAMOND),
             "item-hover candidate keeps the real stack for the vanilla name tooltip")
@@ -114,11 +119,11 @@ object ShulkerAccessGameTests {
         val source = box(3)
         player.inventory.setItem(9, source)
         val token = CarriedContainerAccess.open(player, 9)
-        check(token > 0L && player.inventoryMenu.slots.size == 73, "opened in survival")
+        check(token > 0L && player.inventoryMenu.slots.size == 127, "opened in survival")
         player.inventoryMenu.carried = ItemStack(Items.CARROT, 2)
         check(player.setGameMode(GameType.CREATIVE), "switched to creative")
         CarriedContainerAccess.check(player)
-        check(CarriedContainerAccess.token(player) == 0L && !CarriedContainerAccess.click(player, token, 46, 0, ClickType.PICKUP),
+        check(onlyAccessToken(player) == 0L && !clickWithOnlyToken(player, token, 46, 0, ClickType.PICKUP),
             "creative transition revokes the old token")
         check(player.inventoryMenu.carried.`is`(Items.CARROT) && player.inventoryMenu.carried.count == 2 &&
             appleCount(source) == 3, "transition leaves the cursor and the source intact")
@@ -134,14 +139,14 @@ object ShulkerAccessGameTests {
         val response = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1))
         check(response.status == 0 && response.token > 0, "server prepares a pending authorization")
         check(player.inventoryMenu.slots.size == 46, "no extended menu snapshot can exist before Ready")
-        check(!CarriedContainerAccess.click(player, response.token, 9, 0, ClickType.PICKUP),
+        check(!clickWithOnlyToken(player, response.token, 9, 0, ClickType.PICKUP),
             "even base slot tokened clicks must wait for Ready")
         check(player.inventoryMenu.carried.isEmpty && player.inventory.getItem(9) === box && appleCount(box) == 5,
             "pending authorization does not touch cursor or item contents")
         check(!CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(response.token + 1)),
             "forged Ready cannot extend menu or load contents")
         check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(response.token)) &&
-            player.inventoryMenu.slots.size == 73 && player.inventoryMenu.getSlot(46).item.count == 5,
+            player.inventoryMenu.slots.size == 127 && player.inventoryMenu.getSlot(46).item.count == 5,
             "matching Ready activates real contents before full sync")
         check(!CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(response.token)),
             "duplicate Ready cannot replay the snapshot")
@@ -178,31 +183,33 @@ object ShulkerAccessGameTests {
         val opened = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1))
         check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(opened.token)), "first authorized Ready")
         CarriedContainerAccess.close(player, opened.token)
-        check(player.inventoryMenu.slots.size == 73, "expanded slot table remains stable")
+        check(player.inventoryMenu.slots.size == 127, "expanded slot table remains stable")
 
         // Observe real menu synchronization at its outward vanilla boundary without mocking a player or inventory.
         val sentSnapshots = mutableListOf<Int>()
+        val extraContents = mutableListOf<Boolean>()
         player.inventoryMenu.setSynchronizer(object : ContainerSynchronizer {
             override fun sendInitialData(menu: AbstractContainerMenu, items: NonNullList<ItemStack>, carried: ItemStack, data: IntArray) {
                 sentSnapshots.add(items.size)
+                extraContents.add(items.drop(46).any { !it.isEmpty })
             }
             override fun sendSlotChange(menu: AbstractContainerMenu, slot: Int, item: ItemStack) = Unit
             override fun sendCarriedChange(menu: AbstractContainerMenu, item: ItemStack) = Unit
             override fun sendDataChange(menu: AbstractContainerMenu, id: Int, value: Int) = Unit
         })
-        check(sentSnapshots.last() == 73, "ready menu may send the full slot table")
+        check(sentSnapshots.last() == 127 && !extraContents.last(), "confirmed table may send empty bank placeholders")
         val pending = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 2))
         check(pending.token > opened.token && player.inventoryMenu.getSlot(46).item.isEmpty, "reopen is pending")
         player.inventoryMenu.broadcastFullState() // e.g. forged vanilla click with old state-id
-        check(sentSnapshots.last() == 46, "pending wrapper truncates even a vanilla full snapshot")
-        check(!CarriedContainerAccess.click(player, opened.token, 46, 0, ClickType.PICKUP), "old Click denied")
+        check(sentSnapshots.last() == 127 && !extraContents.last(), "pending wrapper redacts contents without changing confirmed table")
+        check(!clickWithOnlyToken(player, opened.token, 46, 0, ClickType.PICKUP), "old Click denied")
         player.inventoryMenu.broadcastFullState() // rejected Click resync must also be safe
-        check(sentSnapshots.last() == 46, "old Click resync cannot emit 73 slots")
+        check(sentSnapshots.last() == 127 && !extraContents.last(), "old Click resync cannot emit pending contents")
         CarriedContainerAccess.close(player, pending.token)
         player.inventoryMenu.broadcastFullState()
-        check(sentSnapshots.last() == 46, "failed pending Close continues hiding appended slots")
+        check(sentSnapshots.last() == 127 && !extraContents.last(), "failed pending Close continues hiding contents")
         check(!CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(pending.token)) &&
-            sentSnapshots.last() == 46, "late Ready does not reveal contents")
+            sentSnapshots.last() == 127 && !extraContents.last(), "late Ready does not reveal contents")
         helper.succeed()
     }
 
@@ -240,7 +247,7 @@ object ShulkerAccessGameTests {
             menu.slots.size == 46 && second.inventoryMenu.slots.size == 46,
             "pending access changes neither player's slot table")
         check(CarriedContainerPackets.readyOnServer(first, CarriedContainerPackets.Ready(response.token)) &&
-            menu.slots.size == 73 && second.inventoryMenu.slots.size == 46,
+            menu.slots.size == 127 && second.inventoryMenu.slots.size == 46,
             "only ready player's existing menu grows")
         check((46..72).all { !menu.getSlot(it).mayPlace(ItemStack(Items.SHULKER_BOX)) &&
             menu.getSlot(it).mayPlace(ItemStack(Items.APPLE)) }, "appended slots retain vanilla shulker placement rules")
@@ -248,26 +255,26 @@ object ShulkerAccessGameTests {
             menu.getSlot(0) is net.minecraft.world.inventory.ResultSlot,
             "box and native crafting/player slots remain on one menu")
         menu.carried = ItemStack(Items.CARROT, 3)
-        check(CarriedContainerAccess.click(first, response.token, 47, 0, ClickType.PICKUP) &&
+        check(clickWithOnlyToken(first, response.token, 47, 0, ClickType.PICKUP) &&
             menu.getSlot(47).item.count == 3 && menu.carried.isEmpty &&
             firstBox.getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY).getStackInSlot(1).count == 3 &&
             appleCount(secondBox) == 7, "only authorized source is written")
         val secondPending = CarriedContainerPackets.openOnServer(second, CarriedContainerPackets.Open(9, 1))
         check(secondPending.token > 0 && second.inventoryMenu.slots.size == 46 &&
-            first.inventoryMenu.slots.size == 73, "second player's pending state does not alter first player's ready menu")
+            first.inventoryMenu.slots.size == 127, "second player's pending state does not alter first player's ready menu")
         check(!CarriedContainerPackets.readyOnServer(second, CarriedContainerPackets.Ready(response.token)) &&
             CarriedContainerPackets.readyOnServer(second, CarriedContainerPackets.Ready(secondPending.token)) &&
-            second.inventoryMenu.slots.size == 73, "second player independently opens their own box")
+            second.inventoryMenu.slots.size == 127, "second player independently opens their own box")
         CarriedContainerAccess.close(first, response.token)
-        check(menu.slots.size == 73 && (46..72).all { menu.getSlot(it).item.isEmpty } &&
+        check(menu.slots.size == 127 && (46..126).all { menu.getSlot(it).item.isEmpty } &&
             second.inventoryMenu.getSlot(46).item.count == 7,
             "closed menu keeps stable indices but no live contents; other player unaffected")
-        check(!CarriedContainerAccess.click(first, response.token, 46, 0, ClickType.PICKUP), "old click cannot access closed slots")
+        check(!clickWithOnlyToken(first, response.token, 46, 0, ClickType.PICKUP), "old click cannot access closed slots")
         val reopened = CarriedContainerPackets.openOnServer(first, CarriedContainerPackets.Open(9, 2))
-        check(reopened.token > response.token && menu.slots.size == 73 && menu.getSlot(47).item.isEmpty,
+        check(reopened.token > response.token && menu.slots.size == 127 && menu.getSlot(47).item.isEmpty,
             "reopening is pending without exposing old contents")
         check(CarriedContainerPackets.readyOnServer(first, CarriedContainerPackets.Ready(reopened.token)) &&
-            menu.slots.size == 73 && menu.getSlot(47).item.count == 3,
+            menu.slots.size == 127 && menu.getSlot(47).item.count == 3,
             "Ready is idempotent and reads committed contents")
         helper.succeed()
     }
@@ -278,13 +285,15 @@ object ShulkerAccessGameTests {
         // GameTest is server-side; packet ordering is verified by the State -> broadcastFullState call site.
         val menu = gameModePlayer(helper).inventoryMenu
         check(menu.slots.size == 46, "a fresh menu has native slots only")
-        check(CarriedContainerAccess.ensureSlots(menu) && CarriedContainerAccess.ensureSlots(menu) && menu.slots.size == 73,
-            "confirmed State prepares exactly one shulker slot group")
-        val contents = MutableList(73) { ItemStack.EMPTY }
+        check(CarriedContainerAccess.ensureSlots(menu) && CarriedContainerAccess.ensureSlots(menu) && menu.slots.size == 127,
+            "confirmed State prepares the fixed three-bank slot table once")
+        val contents = MutableList(127) { ItemStack.EMPTY }
         contents[46] = ItemStack(Items.APPLE, 2)
+        contents[73] = ItemStack(Items.DIAMOND, 4)
+        contents[126] = ItemStack(Items.EMERALD, 5)
         menu.initializeContents(1, contents, ItemStack(Items.CARROT, 3))
-        check(menu.getSlot(46).item.count == 2 && menu.carried.count == 3,
-            "vanilla full snapshot writes appended slots without losing the cursor")
+        check(menu.getSlot(46).item.count == 2 && menu.getSlot(73).item.count == 4 && menu.getSlot(126).item.count == 5 && menu.carried.count == 3,
+            "vanilla full snapshot writes every bank's stable addresses without losing the cursor")
         helper.succeed()
     }
 
@@ -296,13 +305,13 @@ object ShulkerAccessGameTests {
         val token = CarriedContainerAccess.open(player, 9)
         check(token > 0, "direct main inventory shulker accepted")
         check(CarriedContainerAccess.open(player, 9) == 0L, "second access rejected")
-        check(CarriedContainerAccess.click(player, token, 46, 0, ClickType.PICKUP), "box pickup accepted")
+        check(clickWithOnlyToken(player, token, 46, 0, ClickType.PICKUP), "box pickup accepted")
         check(player.inventoryMenu.carried.isEmpty.not() && player.inventoryMenu.carried.count == 5, "shared menu cursor")
         CarriedContainerAccess.close(player, token)
         check(player.inventoryMenu.carried.count == 5, "module close must not return cursor")
         val second = CarriedContainerAccess.open(player, 9)
         check(second > token, "reopen has a new generation")
-        check(!CarriedContainerAccess.click(player, token, 46, 0, ClickType.PICKUP), "old request rejected")
+        check(!clickWithOnlyToken(player, token, 46, 0, ClickType.PICKUP), "old request rejected")
         check(player.inventoryMenu.getSlot(46).item.isEmpty, "real source was emptied on pickup")
         check(appleCount(player.inventory.getItem(9)) == 0, "written back to source component")
         helper.succeed()
@@ -323,8 +332,8 @@ object ShulkerAccessGameTests {
                 2 -> player.inventoryMenu.clicked(9, 0, ClickType.SWAP, player)
                 else -> player.inventoryMenu.clicked(slot, 1, ClickType.THROW, player)
             }
-            check(CarriedContainerAccess.token(player) == 0L, "access ended before source moves")
-            check(!CarriedContainerAccess.click(player, token, 46, 0, ClickType.PICKUP), "stale box click rejected")
+            check(onlyAccessToken(player) == 0L, "access ended before source moves")
+            check(!clickWithOnlyToken(player, token, 46, 0, ClickType.PICKUP), "stale box click rejected")
             when (action) {
                 0 -> check(appleCount(player.inventoryMenu.carried) == 7, "mouse cursor contains intact box")
                 1 -> check((0..35).sumOf { i -> if (CarriedContainerAccess.isShulker(player.inventory.getItem(i)))
@@ -345,14 +354,14 @@ object ShulkerAccessGameTests {
         player.inventory.setItem(9, box(2))
         val token = CarriedContainerAccess.open(player, 9)
         player.inventoryMenu.carried = ItemStack(Items.SHULKER_BOX)
-        check(CarriedContainerAccess.click(player, token, 47, 0, ClickType.PICKUP), "invalid placement processed")
+        check(clickWithOnlyToken(player, token, 47, 0, ClickType.PICKUP), "invalid placement processed")
         check(player.inventoryMenu.getSlot(47).item.isEmpty && player.inventoryMenu.carried.`is`(Items.SHULKER_BOX),
             "cannot put shulker inside shulker")
         player.inventoryMenu.carried = ItemStack(Items.CARROT, 3)
-        check(CarriedContainerAccess.click(player, token, 47, 0, ClickType.PICKUP), "ordinary placement")
+        check(clickWithOnlyToken(player, token, 47, 0, ClickType.PICKUP), "ordinary placement")
         check(player.inventory.getItem(9).getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY).getStackInSlot(1).count == 3,
             "placement written to real source immediately")
-        check(CarriedContainerAccess.click(player, token, 47, 0, ClickType.QUICK_MOVE), "shift out")
+        check(clickWithOnlyToken(player, token, 47, 0, ClickType.QUICK_MOVE), "shift out")
         check((0..35).sumOf { i -> if (player.inventory.getItem(i).`is`(Items.CARROT))
             player.inventory.getItem(i).count else 0 } == 3, "shift returns only to player inventory")
         check(player.inventoryMenu.getSlot(47).item.isEmpty && player.inventoryMenu.carried.isEmpty,
@@ -371,7 +380,7 @@ object ShulkerAccessGameTests {
         val token = CarriedContainerAccess.open(player, 9)
         player.inventoryMenu.carried = ItemStack(Items.CARROT, 2)
         player.inventory.setItem(9, box(6))
-        check(CarriedContainerAccess.token(player) == 0L && !CarriedContainerAccess.click(player, token, 46, 0, ClickType.PICKUP),
+        check(onlyAccessToken(player) == 0L && !clickWithOnlyToken(player, token, 46, 0, ClickType.PICKUP),
             "external replacement invalidated old request")
         check(appleCount(original) == 4 && appleCount(player.inventory.getItem(9)) == 6, "no stale writeback")
         player.doCloseContainer()
@@ -381,7 +390,7 @@ object ShulkerAccessGameTests {
         val next = CarriedContainerAccess.open(player, 9)
         check(next > token, "explicit reopen after replacement")
         val extracted = player.inventory.removeItem(9, 1)
-        check(CarriedContainerAccess.token(player) == 0L && !CarriedContainerAccess.click(player, next, 46, 0, ClickType.PICKUP),
+        check(onlyAccessToken(player) == 0L && !clickWithOnlyToken(player, next, 46, 0, ClickType.PICKUP),
             "external extraction closes access before removal")
         check(appleCount(extracted) == 4, "removed box contents intact")
         helper.succeed()
@@ -396,9 +405,9 @@ object ShulkerAccessGameTests {
         player.inventoryMenu.clicked(47, 0, ClickType.PICKUP, player)
         check(player.inventoryMenu.getSlot(47).item.isEmpty && player.inventoryMenu.carried.count == 8,
             "unversioned click cannot manipulate box")
-        check(!CarriedContainerAccess.click(player, token - 1, 47, 0, ClickType.PICKUP) &&
-            !CarriedContainerAccess.click(player, token, -999, 0, ClickType.SWAP), "stale or malformed requests denied")
-        fun drag(slot: Int, phase: Int) = CarriedContainerAccess.click(player, token, slot,
+        check(!clickWithOnlyToken(player, token - 1, 47, 0, ClickType.PICKUP) &&
+            !clickWithOnlyToken(player, token, -999, 0, ClickType.SWAP), "stale or malformed requests denied")
+        fun drag(slot: Int, phase: Int) = clickWithOnlyToken(player, token, slot,
             AbstractContainerMenu.getQuickcraftMask(phase, 0), ClickType.QUICK_CRAFT)
         check(drag(-999, 0) && drag(47, 1) && drag(48, 1) && drag(-999, 2), "native drag protocol")
         check(player.inventoryMenu.getSlot(47).item.count == 4 && player.inventoryMenu.getSlot(48).item.count == 4 &&
@@ -416,9 +425,9 @@ object ShulkerAccessGameTests {
         player.inventory.setItem(10, ItemStack(Items.APPLE, 4))
         val token = CarriedContainerAccess.open(player, 9)
         player.inventoryMenu.carried = ItemStack(Items.CARROT, 8)
-        check(CarriedContainerAccess.click(player, token, -999, AbstractContainerMenu.getQuickcraftMask(0, 0), ClickType.QUICK_CRAFT),
+        check(clickWithOnlyToken(player, token, -999, AbstractContainerMenu.getQuickcraftMask(0, 0), ClickType.QUICK_CRAFT),
             "drag begun through token")
-        check(CarriedContainerAccess.click(player, token, 47, AbstractContainerMenu.getQuickcraftMask(1, 0), ClickType.QUICK_CRAFT),
+        check(clickWithOnlyToken(player, token, 47, AbstractContainerMenu.getQuickcraftMask(1, 0), ClickType.QUICK_CRAFT),
             "one box slot enrolled")
         CarriedContainerAccess.close(player, token)
         player.inventoryMenu.clicked(10, 0, ClickType.PICKUP, player)
@@ -435,10 +444,10 @@ object ShulkerAccessGameTests {
         player.inventory.setItem(9, box(3))
         val token = CarriedContainerAccess.open(player, 9)
         player.inventoryMenu.carried = ItemStack(Items.CARROT, 2)
-        check(CarriedContainerAccess.click(player, token, 47, 1, ClickType.PICKUP), "right-click deposits one carrot")
+        check(clickWithOnlyToken(player, token, 47, 1, ClickType.PICKUP), "right-click deposits one carrot")
         check(player.inventoryMenu.carried.count == 1, "single cursor remainder")
         player.doCloseContainer()
-        check(CarriedContainerAccess.token(player) == 0L && !CarriedContainerAccess.click(player, token, 47, 0, ClickType.PICKUP),
+        check(onlyAccessToken(player) == 0L && !clickWithOnlyToken(player, token, 47, 0, ClickType.PICKUP),
             "closing entire menu invalidates old session")
         check(player.inventory.getItem(9).getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
             .getStackInSlot(1).count == 1, "box contains exactly one deposited carrot")
@@ -464,9 +473,9 @@ object ShulkerAccessGameTests {
         val token = CarriedContainerAccess.open(player, 9)
         check(token != 0L, "survival player can open")
         check(player.setGameMode(GameType.SPECTATOR), "game mode switched while access active")
-        check(!CarriedContainerAccess.click(player, token, 46, 0, ClickType.PICKUP), "spectator cannot use old token")
-        check(!CarriedContainerAccess.click(player, token + 1, 46, 0, ClickType.PICKUP), "forged token cannot manipulate menu")
-        check(CarriedContainerAccess.token(player) == 0L && player.inventoryMenu.carried.isEmpty && appleCount(source) == 4,
+        check(!clickWithOnlyToken(player, token, 46, 0, ClickType.PICKUP), "spectator cannot use old token")
+        check(!clickWithOnlyToken(player, token + 1, 46, 0, ClickType.PICKUP), "forged token cannot manipulate menu")
+        check(onlyAccessToken(player) == 0L && player.inventoryMenu.carried.isEmpty && appleCount(source) == 4,
             "spectator invalidation preserves box and cursor")
         helper.succeed()
     }
@@ -484,7 +493,7 @@ object ShulkerAccessGameTests {
             source.getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY).nonEmptyStream().count() == 0L,
             "unmaterialized loot must have an explicit refusal, not be treated as an empty box")
         check(player.inventoryMenu.slots.size == 46, "loot denial leaves native menu untouched")
-        check(!CarriedContainerAccess.click(player, 1L, 46, 0, ClickType.PICKUP), "no tokened click on denied source")
+        check(!clickWithOnlyToken(player, 1L, 46, 0, ClickType.PICKUP), "no tokened click on denied source")
         val mixed = box(2).apply { set(DataComponents.CONTAINER_LOOT, SeededContainerLoot(BuiltInLootTables.SIMPLE_DUNGEON, 19L)) }
         player.inventory.setItem(9, mixed)
         val mixedResponse = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 2))
@@ -515,8 +524,8 @@ object ShulkerAccessGameTests {
         check(token != 0L, "open in owning inventory menu")
         player.inventoryMenu.carried = ItemStack(Items.CARROT, 2)
         player.containerMenu = ShulkerBoxMenu(1, player.inventory, SimpleContainer(27))
-        check(!CarriedContainerAccess.click(player, token, 46, 0, ClickType.PICKUP), "other active menu denies old request")
-        check(CarriedContainerAccess.token(player) == 0L && appleCount(box) == 3 &&
+        check(!clickWithOnlyToken(player, token, 46, 0, ClickType.PICKUP), "other active menu denies old request")
+        check(onlyAccessToken(player) == 0L && appleCount(box) == 3 &&
             player.inventoryMenu.carried.`is`(Items.CARROT) && player.inventoryMenu.carried.count == 2,
             "menu switch invalidation preserves source and cursor")
         player.containerMenu = player.inventoryMenu

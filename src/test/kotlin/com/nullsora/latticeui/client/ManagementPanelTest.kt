@@ -13,6 +13,46 @@ import org.junit.jupiter.api.Test
 
 class ManagementPanelTest {
     @Test
+    fun `parallel carried management ends and removes only the selected module while its siblings remain usable`() {
+        val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER))
+            .also { it.resize(900, 700) }
+        val a = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
+        val b = session.activateCarriedContainer(session.planCarriedContainerOpen(false)!!)!!
+        val ender = session.activateCarriedContainer(session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
+        val actions = mutableListOf<Pair<String, Boolean>>()
+        val buttons = mutableListOf<Button>()
+        val panel = ManagementPanel(session, {}, {}, endCarriedContainer = { id, remember ->
+            actions += id to remember
+            session.endCarriedContainer(id, remember)
+        })
+        panel.toggleOpen()
+        fun rebuild() {
+            buttons.clear()
+            panel.rebuild(900, 700, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
+        }
+        rebuild()
+        val ends = buttons.filter { it.message == Component.translatable("screen.latticeui.carried_container.end") }
+        assertEquals(3, ends.size)
+        ends[1].onPress()
+        assertEquals(listOf(b.instanceId to true), actions)
+        assertEquals(listOf(a.instanceId, ender.instanceId), session.moduleViews.map { it.instanceId })
+        assertEquals(a.displayBounds, session.moduleViews.first().displayBounds)
+        assertEquals(ender.displayBounds, session.moduleViews.last().displayBounds)
+        assertEquals(1, session.shulkerPositions.size)
+        assertEquals(null, session.enderPosition)
+        session.setMode(LayoutMode.EDIT)
+        rebuild()
+        val removes = buttons.filter { it.message == Component.translatable("screen.latticeui.manage.remove") }
+        assertEquals(2, removes.size)
+        removes[0].onPress()
+        assertEquals(listOf(b.instanceId to true, a.instanceId to false), actions)
+        assertEquals(listOf(ender.instanceId), session.moduleViews.map { it.instanceId })
+        assertEquals(ender.displayBounds, session.moduleViews.single().displayBounds)
+        assertEquals(1, session.shulkerPositions.size) // explicit removal does not add A's preference
+        assertEquals(null, session.enderPosition)
+    }
+
+    @Test
     fun `active carried container ends in use but removal is edit only and discards position`() {
         for (type in listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)) {
         val session = LayoutSession(availableTypes = listOf(type)).also { it.resize(900, 700) }

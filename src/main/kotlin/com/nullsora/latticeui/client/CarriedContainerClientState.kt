@@ -2,30 +2,22 @@ package com.nullsora.latticeui.client
 
 import com.nullsora.latticeui.server.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedContainerAccess
-import com.nullsora.latticeui.server.CarriedKind
 import net.minecraft.client.Minecraft
 import net.neoforged.neoforge.network.PacketDistributor
 
 /** Receipt/authorization mirror only; client ItemStack copies are never authoritative. */
 object CarriedContainerClientState {
-    @JvmStatic var token = 0L
-        private set
-    @JvmStatic var sourceInventoryIndex = -1
-        private set
-    @JvmStatic var requestId = 0L
-        private set
-    @JvmStatic var status = 5
-        private set
-    var kind = CarriedKind.SHULKER
-        private set
-    private var closingToken = 0L
+    private val active = linkedMapOf<Long, CarriedContainerPackets.State>()
+    val accesses: List<CarriedContainerPackets.State> get() = active.values.toList()
+    val readyTokens: List<Long> get() = active.keys.toList()
+    private val closingTokens = mutableSetOf<Long>()
     private var pendingRequestId = 0L
-    val maySendVanillaClick: Boolean get() = token == 0L && closingToken == 0L && pendingRequestId == 0L
-    val awaitingClose: Boolean get() = closingToken != 0L
+    val maySendVanillaClick: Boolean get() = active.isEmpty() && !awaitingClose && !awaitingOpen
+    val awaitingClose: Boolean get() = closingTokens.isNotEmpty()
     val awaitingOpen: Boolean get() = pendingRequestId != 0L
 
     fun openRequested(id: Long): Boolean {
-        if (!maySendVanillaClick || id == 0L) return false
+        if (awaitingOpen || awaitingClose || id == 0L) return false
         pendingRequestId = id
         return true
     }
@@ -37,57 +29,50 @@ object CarriedContainerClientState {
     /** Shared by successive inventory screens: a server State(0) is not the Close acknowledgement.
      * The ordered Closed reply follows any earlier tokened click and the actual Close handler. */
     fun beginClosing(closeToken: Long): Boolean {
-        if (closeToken == 0L || closingToken == closeToken) return false
-        closingToken = closeToken
-        invalidated()
+        if (closeToken == 0L || !closingTokens.add(closeToken)) return false
+        invalidated(closeToken)
         return true
     }
 
     fun opened(state: CarriedContainerPackets.State) {
-        check(!awaitingClose && state.status == 0 && state.token != 0L)
-        requestId = state.requestId
-        token = state.token
-        sourceInventoryIndex = state.sourceInventoryIndex
-        status = state.status
-        kind = state.kind
+        check(state.status == 0 && state.token != 0L && state.bankId in 0 until CarriedContainerAccess.MAX_CONTAINERS)
+        check(state.token !in closingTokens && active.values.none { it.bankId == state.bankId })
+        active[state.token] = state
     }
 
-    fun invalidated() {
-        token = 0L
-        sourceInventoryIndex = -1
-        status = 5
-    }
+    fun invalidated(token: Long) { active.remove(token) }
 
     /** Only a reply for this exact Close can release a closing barrier. */
     fun closed(closeToken: Long) {
-        if (closingToken == closeToken) closingToken = 0L
+        closingTokens.remove(closeToken)
     }
 
     @JvmStatic fun acceptClosed(state: CarriedContainerPackets.Closed) {
-        if (!awaitingClose || closingToken != state.token) return
-        if (state.stillActive == 0L) {
-            closed(state.token)
-        } else if (beginClosing(state.stillActive)) {
-            PacketDistributor.sendToServer(CarriedContainerPackets.Close(state.stillActive))
-        }
+        closed(state.token)
     }
 
     @JvmStatic fun accept(state: CarriedContainerPackets.State) {
-        if (state.requestId != 0L) openResolved(state.requestId)
+        if (state.requestId == 0L) {
+            (Minecraft.getInstance().screen as? LatticeInventoryScreen)?.acceptCarriedContainerState(state)
+            invalidated(state.token)
+            return
+        }
+        val expected = state.requestId == pendingRequestId
+        if (expected) openResolved(state.requestId)
         val screen = Minecraft.getInstance().screen as? LatticeInventoryScreen
-        if (screen == null) {
+        if (screen == null || !expected) {
             // Without an active Lattice screen we never send Ready, so the server cannot
             // send appended slots or contents. Leave the client's native menu untouched.
-            if (state.token != 0L && beginClosing(state.token))
+            if (state.status == 0 && state.token != 0L && state.token !in active && beginClosing(state.token))
                 PacketDistributor.sendToServer(CarriedContainerPackets.Close(state.token))
-            if (state.requestId == 0L) invalidated()
             return
         }
         // State alone never causes a full snapshot. Prepare the local menu first; only after
-        // on-screen activation may Ready authorize the server's 73-slot SetContent.
+        // on-screen activation may Ready confirm the 127-slot table and this bank's contents.
         if (state.status == 0 && state.token != 0L) {
             val menu = Minecraft.getInstance().player?.inventoryMenu
-            if (menu == null || !CarriedContainerAccess.ensureSlots(menu)) {
+            if (menu == null || state.bankId !in 0 until CarriedContainerAccess.MAX_CONTAINERS ||
+                active.values.any { it.bankId == state.bankId } || !CarriedContainerAccess.ensureSlots(menu)) {
                 // Treat an incompatible client menu as a failed Open for both the per-screen
                 // placement and the cross-screen input barrier, then wait for the Close ack.
                 screen.acceptCarriedContainerState(state.copy(token = 0L, sourceInventoryIndex = -1, status = 4))
@@ -96,31 +81,20 @@ object CarriedContainerClientState {
             }
         }
         if (!screen.acceptCarriedContainerState(state)) {
-            if (state.token != 0L && token != state.token) {
-                if (token == 0L) {
-                    if (beginClosing(state.token)) PacketDistributor.sendToServer(CarriedContainerPackets.Close(state.token))
-                } else {
-                    // A different, already-authorized screen must not be invalidated by a late reply.
-                    PacketDistributor.sendToServer(CarriedContainerPackets.Close(state.token))
-                }
-            }
+            if (state.status == 0 && state.token != 0L && state.token !in active && beginClosing(state.token))
+                PacketDistributor.sendToServer(CarriedContainerPackets.Close(state.token))
             return
         }
-        if (state.requestId == 0L) {
-            invalidated()
-        } else {
-            Minecraft.getInstance().player?.inventoryMenu?.let { CarriedContainerAccess.setClientKind(it, state.kind) }
-            opened(state)
-            // The server may now attach real slots and send a 73-item full snapshot. Never
-            // send Ready for a stale response, an incompatible menu, or a vanished screen.
-            PacketDistributor.sendToServer(CarriedContainerPackets.Ready(state.token))
-        }
+        Minecraft.getInstance().player?.inventoryMenu?.let { CarriedContainerAccess.setClientBank(it, state.bankId, state.kind) }
+        opened(state)
+        // The first Ready permits the full table; subsequent Ready packets authorize only
+        // their bank. Never send one for a stale response, incompatible menu or vanished screen.
+        PacketDistributor.sendToServer(CarriedContainerPackets.Ready(state.token))
     }
 
     @JvmStatic fun reset() {
-        invalidated()
-        closingToken = 0L
+        active.clear()
+        closingTokens.clear()
         pendingRequestId = 0L
-        requestId = 0
     }
 }

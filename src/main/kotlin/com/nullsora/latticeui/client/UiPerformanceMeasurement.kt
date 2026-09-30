@@ -19,6 +19,16 @@ internal class UiPerformanceMeasurement {
         sample?.recordFrame(drawNanos, dimensions, visibleCount, mode)
     }
 
+    fun recordInventory(visibleSlots: Int, nonEmptyStacks: Int, cursorStacks: Int, containers: Int, candidateLimit: Int) {
+        sample?.let {
+            it.visibleSlots.observe(visibleSlots)
+            it.nonEmptyStacks.observe(nonEmptyStacks)
+            it.cursorStacks.observe(cursorStacks)
+            it.containers.observe(containers)
+            it.candidateLimit = candidateLimit
+        }
+    }
+
     fun stop(
         reason: String,
         endDimensions: UiMeasurementDimensions,
@@ -46,6 +56,9 @@ internal class UiPerformanceMeasurement {
                 "start=${finished.startDimensions.describe()}, end=${endDimensions.describe()}, " +
                 "GUI range=${finished.guiRangeDescription()}, window range=${finished.windowRangeDescription()}, " +
                 "visible range=${finished.minVisibleCount}..${finished.maxVisibleCount}, " +
+                "visible real slots=${finished.visibleSlots}, non-empty item stacks=${finished.nonEmptyStacks}, " +
+                "cursor stacks (separate)=${finished.cursorStacks}, carried containers=${finished.containers}, " +
+                "parallel candidate limit=${finished.candidateLimit}; " +
                 "modes=${finished.modesDescription()} (CPU submission only; not GPU time or FPS)",
         )
         return true
@@ -57,6 +70,11 @@ internal class UiPerformanceMeasurement {
         visibleCount: Int,
         mode: LayoutMode,
     ) {
+        val visibleSlots = CountRange()
+        val nonEmptyStacks = CountRange()
+        val cursorStacks = CountRange()
+        val containers = CountRange()
+        var candidateLimit = 0
         var frameCount = 0L
             private set
         var totalDrawNanos = 0L
@@ -107,6 +125,16 @@ internal class UiPerformanceMeasurement {
             maxVisibleCount = maxOf(maxVisibleCount, visibleCount)
             modes += mode
         }
+    }
+
+    private class CountRange {
+        private var min: Int? = null
+        private var max = 0
+        fun observe(count: Int) {
+            min = minOf(min ?: count, count)
+            max = maxOf(max, count)
+        }
+        override fun toString(): String = min?.let { "$it..$max" } ?: "not sampled"
     }
 
     private companion object {

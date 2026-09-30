@@ -7,31 +7,86 @@ import com.nullsora.latticeui.layout.ModuleType
 import com.nullsora.latticeui.layout.UiRect
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class InventorySlotDisplayTest {
     @Test
+    fun `two shulkers and ender retain explicit twenty seven slot bindings through reorder drag variant and selected close`() {
+        val session = LayoutSession().also { it.resize(1201, 901) }
+        val a = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
+        val b = session.activateCarriedContainer(session.planCarriedContainerOpen(false)!!)!!
+        val ender = session.activateCarriedContainer(session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
+        // Deliberately not instance creation order: bank assignment is independent of geometry.
+        val firstSlots = mapOf(a.instanceId to 100, b.instanceId to 46, ender.instanceId to 73)
+        val before = InventorySlotDisplay(session.visibleModuleViews, firstSlots)
+        val reversed = InventorySlotDisplay(session.visibleModuleViews.reversed(), firstSlots)
+        assertEquals(127, before.visibleSlotIndices.size)
+        for (index in 0 until 127) assertEquals(before.rect(index), reversed.rect(index))
+        for ((view, firstSlot, titleHeight) in listOf(Triple(a, 100, 9), Triple(b, 46, 0), Triple(ender, 73, 9))) {
+            val bounds = view.displayBounds!!
+            for (index in 0 until 27) {
+                val rect = UiRect(bounds.left + index % 9 * 18 + 1, bounds.top + titleHeight + index / 9 * 18 + 1, 16.0, 16.0)
+                assertEquals(rect, before.rect(firstSlot + index))
+                assertTrue(before.hits(firstSlot + index, rect.left + 7, rect.top + 7))
+                assertEquals(1, (46..126).count { before.hits(it, rect.left + 7, rect.top + 7) })
+            }
+            if (titleHeight != 0) assertFalse((46..126).any { before.hits(it, bounds.left + 3, bounds.top + 3) })
+        }
+        assertTrue((46..126).all { InventorySlotDisplay(session.visibleModuleViews).rect(it) == null },
+            "a layout view without an access binding cannot invent an interactive inventory")
+        session.setMode(LayoutMode.EDIT)
+        val from = a.displayBounds!!
+        assertTrue(session.mouseClicked(from.left + 3, from.top + 3, 0))
+        assertTrue(session.mouseReleased(21.5, 21.5, 0))
+        assertTrue(session.setVariant(a.instanceId, "untitled"))
+        val movedA = session.moduleViews.single { it.instanceId == a.instanceId }
+        assertNotEquals(a.displayBounds, movedA.displayBounds)
+        val moved = InventorySlotDisplay(session.visibleModuleViews.reversed(), firstSlots)
+        val bounds = movedA.displayBounds!!
+        for (index in 0 until 27) {
+            assertEquals(UiRect(bounds.left + index % 9 * 18 + 1, bounds.top + index / 9 * 18 + 1, 16.0, 16.0), moved.rect(100 + index))
+            assertEquals(before.rect(46 + index), moved.rect(46 + index))
+            assertEquals(before.rect(73 + index), moved.rect(73 + index))
+        }
+        session.setMode(LayoutMode.USE)
+        assertTrue(session.endCarriedContainer(a.instanceId))
+        val afterClose = InventorySlotDisplay(session.visibleModuleViews, firstSlots - a.instanceId)
+        for (index in 0 until 27) {
+            assertNull(afterClose.rect(100 + index))
+            assertEquals(before.rect(46 + index), afterClose.rect(46 + index))
+            assertEquals(before.rect(73 + index), afterClose.rect(73 + index))
+        }
+        assertEquals(setOf(b.instanceId, ender.instanceId), session.moduleViews.filter { it.type.isCarried }.map { it.instanceId }.toSet())
+        val reused = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
+        val afterReuse = InventorySlotDisplay(session.visibleModuleViews, (firstSlots - a.instanceId) + (reused.instanceId to 100))
+        assertNotEquals(a.instanceId, reused.instanceId)
+        assertEquals(UiRect(reused.displayBounds!!.left + 1, reused.displayBounds.top + 10, 16.0, 16.0), afterReuse.rect(100))
+        for (index in 46..99) assertEquals(before.rect(index), afterReuse.rect(index))
+    }
+
+    @Test
     fun `authorized carried variants map all 27 appended menu slots without including the title`() {
         for (type in listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)) {
-        for ((titled, top) in listOf(true to 9, false to 0)) {
-            val session = LayoutSession().also { it.resize(801, 601) }
-            val placement = session.planCarriedContainerOpen(titled, type)!!
-            val view = session.activateCarriedContainer(placement)!!
-            val bounds = view.displayBounds!!
-            val display = InventorySlotDisplay(session.visibleModuleViews)
-            assertEquals(if (titled) 63 else 54, view.size.height)
-            for (i in 0 until 27) {
-                val expected = UiRect(bounds.left + i % 9 * 18 + 1, bounds.top + top + i / 9 * 18 + 1, 16.0, 16.0)
-                assertEquals(expected, display.rect(46 + i))
-                assertTrue(display.hits(46 + i, expected.left - 1, expected.top - 1))
-                val cell = UiRect(expected.left - 1, expected.top - 1, 18.0, 18.0)
-                assertEquals(1, ModuleDrawingPlan.create(session.visibleModuleViews).slots.count { it.rect == cell })
+            for ((titled, top) in listOf(true to 9, false to 0)) {
+                val session = LayoutSession().also { it.resize(801, 601) }
+                val placement = session.planCarriedContainerOpen(titled, type)!!
+                val view = session.activateCarriedContainer(placement)!!
+                val bounds = view.displayBounds!!
+                val display = InventorySlotDisplay(session.visibleModuleViews, mapOf(view.instanceId to 46))
+                assertEquals(if (titled) 63 else 54, view.size.height)
+                for (i in 0 until 27) {
+                    val expected = UiRect(bounds.left + i % 9 * 18 + 1, bounds.top + top + i / 9 * 18 + 1, 16.0, 16.0)
+                    assertEquals(expected, display.rect(46 + i))
+                    assertTrue(display.hits(46 + i, expected.left - 1, expected.top - 1))
+                    val cell = UiRect(expected.left - 1, expected.top - 1, 18.0, 18.0)
+                    assertEquals(1, ModuleDrawingPlan.create(session.visibleModuleViews).slots.count { it.rect == cell })
+                }
+                if (titled) assertFalse((46..72).any { display.hits(it, bounds.left + 3, bounds.top + 3) })
+                assertFalse(display.hits(72, bounds.right, bounds.bottom))
             }
-            if (titled) assertFalse((46..72).any { display.hits(it, bounds.left + 3, bounds.top + 3) })
-            assertFalse(display.hits(72, bounds.right, bounds.bottom))
-        }
         }
     }
     @Test

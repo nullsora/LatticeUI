@@ -1,0 +1,99 @@
+# Issue 11：多个容器并行整理——候选验收草稿
+
+任务：[11 多个容器并行整理](../../.scratch/latticeui-core/issues/11-parallel-container-management.md)；依据：[本体规格](../../.scratch/latticeui-core/spec.md)、ADR 0001～0004。固定基线：`2bd352ca00001ab6f356df4e63fcf8c8fbdd22bf`。
+
+**2026-09-30：代码及定向自动化达到待复审候选；尚未执行独立复审、最终完整 build／全 JUnit 或玩家真实客户端验收。当前并行 cap=3 是候选，未收到真实客户端测量，最终上限尚未确认。不据此标记 Issue 完成。**
+
+## 当前候选行为
+
+- 复用同一个真实 `InventoryMenu`／鼠标持有物。固定三组 27 槽 bank（首槽 46／73／100，总表 127），与模块排列和几何独立；关闭／复用不删除或重编号兄弟槽。
+- 两个不同潜影盒和一个末影箱可同时 Ready；末影仍单实例，直接访问当前服务端玩家真实末影库。潜影各自写回绑定来源，潜影盒禁套娃规则及特殊 loot 来源拒绝不变。
+- 菜单级 `MenuAccessController` 与逐 bank `BankSession` 分工。首次槽表确认独立于逐 bank Ready；pending、空及撤权 bank 不能取放，完整／差量／拒绝 resync 不泄露其内容，也不截断 Ready 兄弟。
+- 每次 Click 使用有界、无重复、精确匹配全部 Ready 会话的完整 token 集合，涵盖原生槽、拖拽及扫描。Ready／Close 单 token；State 携带被撤旧 token，Closed 仅 ack 指定 token。协议 registrar 为破坏式版本 `2`，双端必须使用相同实现，无旧协议兼容层。
+- 来源按原槽／引用／数量核验；移动、替换或数量变化只撤相关访问，整体关闭／死亡／断线／资格失效撤全部。已授权原版操作在稳定 backing 上完成再解绑；一次操作可同时撤两个来源，不错误写回另一盒。
+- 任一附加 bank 的 Shift 只回玩家 `9..<45` 原槽；原玩家 Shift／自动装备／合成回调保持，不猜测随身容器目标。
+- 客户端保留全部活动 token及准确 pending／closing 屏障，一次一个 Open in-flight。Screen 用 `instanceId -> token／bank／kind／source` 显式绑定；重排不重建库存，结束／移除／收起只关闭所选模块，reset／import／removed 关闭全部。不自动恢复来源。
+- 逐实例潜影标题／颜色／tooltip／绿来源标记；末影固定本地化标题和中性材质，物品图标仍由原版绘制，不染色。绘制几何只缓存实例色源，不缓存唯一全局颜色。
+- 当前 cap 拒绝有中英文提示；重复来源／已有末影与达到 cap 区分，Open 拒绝不携带兄弟 token。空闲位置池仍只记录本地几何，不含库存或授权。
+
+## 实际自动化证据
+
+全程前台 Windows 离线 Gradle，不建 worktree、不提交／推送。日志在 `/tmp/opencode/`，实施记录为 `/tmp/opencode/issue11-implementation-2026-09-30.md`。
+
+### 真实服务端物品交互会话
+
+```sh
+winpwsh -NoProfile -Command './gradlew.bat runGameTestServer --offline --no-daemon --console=plain; exit $LASTEXITCODE'
+```
+
+| 日志（前缀 `issue11-`） | 实际结果及覆盖 |
+| --- | --- |
+| `gametest-red-open.log` | 编译成功后的行为 RED：第二潜影来源 10 被拒绝。 |
+| `gametest-green-open-regression.log` | 53/53；双潜影＋末影打开及原有安全／交互回归。 |
+| `gametest-transfer-reuse-green.log` | 跨 bank 左右键、各来源组件及 cursor 守恒；关闭／复用第一 bank、兄弟 token／槽对象／内容保持；无 token 扫描拒绝。 |
+| `gametest-pending-sync.log` | A Ready B pending 的完整／差量／拒绝 resync、空 bank 不可存储、替换 pending B／迟到 Ready 不影响 A。 |
+| `gametest-token-isolation.log` | 两个真实 ServerPlayer 各开三访问；旧／部分／伪造／重复／过界／跨玩家集合拒绝，cap 与重复来源反馈不同。 |
+| `gametest-shift-craft.log` | 各附加 Shift 只回玩家；原主栏／快捷栏 Shift、自动装备、真实合成材料／产物／回调保持。 |
+| `gametest-source-isolation-green.log` | 58/58；来源拿取／Shift／数字／丢弃、同内容引用替换、末影数量变化及独立配置只撤相关。 |
+| `gametest-two-source-swap.log` | 59/59；同次数字交换两个活动来源，两个撤权完成，第三 bank／cursor／槽对象及各组件保持。新增回归直接通过，不伪称 RED。 |
+| `gametest-sibling-ender-swap.log` | 60/60；潜影来源数字交换入兄弟末影 bank 空格／有物格，真实物品守恒、兄弟 token 保持、最终 127 槽完整出站快照与原版预测菜单一致。新增回归直接通过。 |
+| `gametest-candidate.log` | **60/60，BUILD SUCCESSFUL**；语义命名、注释／槽表测试机械收尾之后重新执行，包含既有 52 项。 |
+
+两次早期测试夹具失败（EMPTY 组件访问不存在的槽、把原版拿取误写为保留原引用）已按真实物品语义修正，不计行为 RED；日志及说明保留在实施记录。预测菜单为真实原版 `InventoryMenu` 的本地镜像，不是实际客户端 Screen；GameTest 也不替代两位真实客户端专服验收。
+
+### 已确认布局／客户端衔接回归
+
+```sh
+winpwsh -NoProfile -Command './gradlew.bat compileKotlin compileJava compileTestKotlin compileTestJava processResources test --tests com.nullsora.latticeui.client.CarriedContainerClientStateTest --tests com.nullsora.latticeui.client.InventorySlotDisplayTest --tests com.nullsora.latticeui.client.ModuleDrawingPlanTest --tests com.nullsora.latticeui.layout.ShulkerLayoutTest --tests com.nullsora.latticeui.layout.EnderLayoutTest --tests com.nullsora.latticeui.client.ManagementPanelTest --rerun --offline --no-daemon --console=plain; exit $LASTEXITCODE'
+```
+
+`issue11-targeted-candidate.log`：BUILD SUCCESSFUL，生产 Kotlin／Java、测试 Kotlin 实际编译；资源 UP-TO-DATE、测试 Java NO-SOURCE、指定 test 实际重新执行。读取本轮 XML：**65 项，失败 0、错误 0、跳过 0**，时间 `2026-09-30T10:09:17.899Z`～`2026-09-30T10:09:18.986Z`。
+
+| 测试类 | 数量 | 重点 |
+| --- | ---: | --- |
+| CarriedContainerClientStateTest | 6 | 全部活动 token，多个 closing 准确 ack、失效不是 ack、旧 token 不删除新复用 bank、兄弟活动时不回无 token 点击。 |
+| InventorySlotDisplayTest | 13 | 三模块显式首槽绑定全部 27 格，反序／拖动／变体／指定关闭／复用不串地址，标题不命中，未绑定视图不能发明库存。 |
+| ModuleDrawingPlanTest | 18 | 两潜影 title／cell／border／drag preview 各自实例色源，末影中性，几何缓存与色源分离，原装饰边回归。 |
+| ShulkerLayoutTest | 13 | 活动管理、本地位置池／持久化／无空间／导入授权边界。 |
+| EnderLayoutTest | 7 | 单实例、独立最后位置／导入／reset／collapse 边界。 |
+| ManagementPanelTest | 8 | 指定模块结束／编辑移除不关闭或移动兄弟，位置记忆规则保持。 |
+
+新增绘制测试曾错误把相邻模块的中性侧边切片归入当前潜影顶边，`issue11-client-parallel-tint{,-diagnostic}.log` 保留诊断；只将断言筛选修正为真正的顶边 atlas 切片。`issue11-client-parallel-tint-green.log` 通过，未以修改产品代码掩盖失败。真实色彩、图标、tooltip、Screen 时序仍待玩家验收。`git diff --check` 已通过；本轮不是完整 build 或全 JUnit。
+
+## 玩家检查步骤（尚未执行，均由玩家自行操作）
+
+准备生存玩家，携带分别重命名的红／蓝潜影盒及一堆末影箱；两个盒内放不同可核对数量的物品，真实末影库也放已知内容。准备第四个潜影来源、第二堆末影箱、可自动装备的装备和可合成材料。记录开始／结束的玩家物品、两盒组件内容、真实末影库和鼠标持有物；切勿只凭模块画面判断守恒。
+
+| 编号 | 操作 | 预期／需要记录 |
+| --- | --- | --- |
+| P1 | 悬停直接主栏／快捷栏来源，逐次按可改绑 V 打开两盒＋末影；再尝试第四盒及第二末影来源 | 三访问分别显示正确 27 格与内容；末影不复制，第四盒 cap 提示明确，第二末影提示已有访问，兄弟保持。 |
+| P2 | 左／右键在 A、B、末影及玩家栏往返，含半堆拿起、单个放置；持有物时结束一个模块 | 始终只有一个 cursor，总量守恒；各盒写回自身，结束 A 不归还／复制 cursor，也不影响 B／末影。 |
+| P3 | 分别从三个附加模块 Shift；原主栏↔快捷栏 Shift、装备 Shift、合成 Shift | 附加 Shift 只回玩家，兄弟不接收；原路线、装备限制、材料消费／产物／余物保持。 |
+| P4 | 将 A 移到快捷栏显式重新打开；数字键交换 A 来源与 B 来源；另一次交换 A 来源入末影空格／有物格 | 第一场景只撤 A／B，末影保持；第二场景只撤 A，末影及 B 保持，来源与交换出物品均守恒，预测画面最终正确，无串组件。 |
+| P5 | A／B 来源分别拿取、Shift、数字交换、丢弃，换入同内容同类型物品；拆分／合并末影来源数量，或自动拾取合入 | 每次只撤相关访问，物品操作正常；不自动改绑或复活旧 token，兄弟可继续整理。保留末影来源拖拽取消／cursor 全保留并提示重拖的既有行为。 |
+| P6 | 编辑拖动、变体切换、改变模块顺序，反复使用不同 GUI 缩放／奇数窗口；管理结束 B、编辑移除 A，再显式打开复用 | 源绑定不随顺序改变；全部 27 格绘制／悬停／点击／键盘目标一致，标题行不当槽；选定关闭／收起不扫兄弟，复用旧位置／bank 不操作旧来源。 |
+| P7 | 红／蓝盒长名称 tooltip、带／不带标题；隐藏来源所属基础模块，再恢复 | 两盒标题／槽线／外沿各自原色，文字白色、物品图标不染色；末影中性固定标题；各来源绿背景绑定真实槽，隐藏来源无旧坐标标记。 |
+| P8 | 高延迟下快速 Open／Close，关闭两个模块后开新盒；reset／import／整个 GUI 关闭，断线／死亡／切创造；缩窗使一个模块收起 | pending／closing 时输入屏障准确；迟到回执不关闭兄弟或新复用访问，无隐形可操作库存；整体生命周期结束全部；重开 GUI 仍须显式打开，不自动恢复。 |
+| P9 | 独立开关两种服务端访问；两个真实客户端玩家在专用服务器各开两盒＋末影并同时整理 | 只撤对应类型；六访问、两份真实末影库、两份 cursor 和各来源完全隔离。提供客户端／服务端日志及实际操作结果。 |
+
+上述手工场景不扩展为 Issue 12 的完整跨库存高级操作矩阵或 Issue 14 原 GUI 共存验收；保留已存在的拖拽／双击／非法来源／loot／未 Ready／预测同步回归。
+
+## F8 实际客户端采样步骤与提交材料
+
+尚无本票真实性能样本。F8 记录完整宿主绘制 **CPU submission** 平均／最大值，以及已提交布局解析与位置候选评估各自次数／耗时及不重叠总和；不是 GPU 时间、FPS 或输入总延迟。
+
+1. 固定设备、Java／模组构建、资源包／shader、GUI scale、帧率限制及物理窗口／GUI 尺寸；记录这些条件。管理面板状态、pointer／tooltip、玩家预览及物品内容也尽量保持一致。
+2. 预热至少约 10 秒，先采基础背包稳定使用模式：F8 开始，保持窗口和布局不变约 20～30 秒，再 F8 停止。保存整行 `LatticeUI UI measurement [F8]`。
+3. 打开两盒＋末影，确认三模块全部展开并真正可取放。两盒分别不同颜色／内容；注明每个容器非空堆数量和玩家栏内容。相同条件预热后，再采三容器**稳定使用**约 20～30 秒，cursor 尽量为空，不编辑／缩窗。
+4. 单独采三容器**连续普通整理**约 20～30 秒：在模块间左右键拿取／放置及附加 Shift，记录大致操作序列及守恒结果。cursor 可有物，切勿把 cursor 图标并入库存堆数；不混入布局编辑或来源失效。
+5. 如需评估重排，另录编辑模式拖动／变体样本，明确模式与操作；发生关闭／收起、窗口改变或面板打开的样本另记，不能冒充稳定画面。
+6. 保存各段日志中的 `visible real slots`、`non-empty item stacks`、`cursor stacks (separate)`、`carried containers`、`parallel candidate limit` 范围。三容器样本应确认 `carried containers=3..3`、候选 cap=3；库存槽数与非空物品堆数不同，cursor 单独记录。这些统计只在录制时执行一次可见槽扫描，不是默认多次全表扫描。
+7. 对每段提供：客户端 `logs/latest.log` 的原始 measurement 行、采样时长／场景、硬件与上述显示条件、模块排列／物品堆数、是否打开面板／tooltip及是否存在卡顿／错误；必要时由玩家自行提供截图或录屏。多人验收另提供两客户端与服务器日志的相关时段。
+
+稳定场景通常应复用布局几何，普通整理不应仅因物品变化不断重算布局；若布局 delta 增加，结合窗口／收起／编辑事件解释。不得把旧 Issue 06／材质票样本当作三容器性能，也不由 CPU 平均值推算 FPS。**最终 cap 是否维持 3，须主代理结合玩家真实采样及验收裁定；本记录未确认上限性能可接受。**
+
+## 待主代理／玩家完成
+
+- 一次固定基线独立广度复审；有阻塞时按现有协议有限定向修复，不重审已结案 Issue 10 或擅自处理旧 STD-1。
+- 修复／定向核验后，主代理末尾一次完整 build／全 JUnit，记录全量结果；本实施者未运行。
+- 玩家 P1～P9 与真实 F8 样本、专服双客户端隔离确认；不勾选玩家项，不填写 Completion。

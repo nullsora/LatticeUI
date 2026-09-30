@@ -8,7 +8,7 @@ import com.nullsora.latticeui.layout.UiRect
 internal data class TextureQuad(
     val rect: UiRect, val u: Int, val v: Int, val rotated: Boolean = false,
     val uOffset: Float = 0f, val vOffset: Float = 0f,
-    val tintable: Boolean = false,
+    val tintInstanceId: String? = null,
 )
 internal enum class EdgeSide { TOP, BOTTOM, LEFT, RIGHT }
 internal data class DecorativeEdge(val moduleId: String, val side: EdgeSide, val rect: UiRect)
@@ -128,9 +128,9 @@ internal class ModuleDrawingPlan private constructor(
                         arrow.bounds.translated(bounds.left, bounds.top), 45, 0, arrow.pointsDown)
                 }
                 if (module.type == ModuleType.CARRIED_SHULKER) {
-                    for (i in backgroundStart until background.size) background[i] = background[i].copy(tintable = true)
-                    for (i in slotsStart until slots.size) slots[i] = slots[i].copy(tintable = true)
-                    for (i in previewStart until preview.size) preview[i] = preview[i].copy(tintable = true)
+                    for (i in backgroundStart until background.size) background[i] = background[i].copy(tintInstanceId = module.instanceId)
+                    for (i in slotsStart until slots.size) slots[i] = slots[i].copy(tintInstanceId = module.instanceId)
+                    for (i in previewStart until preview.size) preview[i] = preview[i].copy(tintInstanceId = module.instanceId)
                 }
             }
             return ModuleDrawingPlan(background, slots, arrows, preview, edges)

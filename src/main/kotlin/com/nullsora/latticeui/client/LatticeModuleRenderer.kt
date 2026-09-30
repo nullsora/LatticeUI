@@ -24,7 +24,7 @@ internal object LatticeModuleRenderer {
         editGridGuide: EditGridGuide?,
         modules: List<ModuleView>,
         plan: ModuleDrawingPlan,
-        shulkerColor: Int = -1,
+        shulkerColors: Map<String, Int> = emptyMap(),
     ) {
         withViewportScissor(guiGraphics, viewportWidth, viewportHeight) {
             if (mode == LayoutMode.EDIT && editGridGuide != null) {
@@ -32,7 +32,7 @@ internal object LatticeModuleRenderer {
                 guiGraphics.flush() // The edit guide must be behind the translucent atlas.
             }
             // Commit all atlas quads with ordered vertices in one draw.
-            drawQuads(guiGraphics, plan.committedQuads, shulkerColor)
+            drawQuads(guiGraphics, plan.committedQuads, shulkerColors)
             modules.forEach { module ->
                 if (module.isDragging) return@forEach
                 val bounds = module.displayBounds ?: return@forEach
@@ -48,7 +48,7 @@ internal object LatticeModuleRenderer {
             // Submit static edit overlays before the preview. Buffered outlines from neighbours
             // must not cover its invalid-drop warning when it overlaps another module.
             if (plan.preview.isNotEmpty()) guiGraphics.flush()
-            drawQuads(guiGraphics, plan.preview, shulkerColor)
+            drawQuads(guiGraphics, plan.preview, shulkerColors)
             modules.forEach { module ->
                 if (module.isDragging) module.displayBounds?.let { bounds ->
                     renderTranslatedOutline(guiGraphics, bounds, moduleOutlineColor(module))
@@ -90,12 +90,12 @@ internal object LatticeModuleRenderer {
         }
     }
 
-    private fun drawQuads(gui: GuiGraphics, quads: List<TextureQuad>, shulkerColor: Int) {
+    private fun drawQuads(gui: GuiGraphics, quads: List<TextureQuad>, shulkerColors: Map<String, Int>) {
         if (quads.isEmpty()) return
         val matrix = gui.pose().last().pose()
         val buffer = gui.bufferSource().getBuffer(MODULE_ATLAS_TYPE)
         for (quad in quads) {
-            val color = if (quad.tintable) shulkerColor else -1
+            val color = quad.tintInstanceId?.let { shulkerColors[it] } ?: -1
             val red = color shr 16 and 255; val green = color shr 8 and 255; val blue = color and 255
             val r = quad.rect
             val x0 = r.left.toFloat(); val x1 = r.right.toFloat()
