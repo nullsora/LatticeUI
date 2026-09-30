@@ -7,6 +7,7 @@ import net.minecraft.core.component.DataComponents
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.SimpleContainer
+import net.minecraft.world.Container
 import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.inventory.ClickType
 import net.minecraft.world.inventory.ContainerSynchronizer
@@ -17,12 +18,29 @@ import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.component.ItemContainerContents
 import net.minecraft.world.level.block.ShulkerBoxBlock
 import java.util.concurrent.atomic.AtomicLong
+import java.util.IdentityHashMap
+import java.util.Collections
 
 /** Server-authoritative access lives on each player's existing InventoryMenu, including its cursor. */
 object ShulkerAccess {
     const val FIRST_SLOT = 46
     const val SLOT_COUNT = 27
     private val nextToken = AtomicLong()
+    // Server-thread registrations only, removed at revocation (including pending/quit).
+    private val enderSources = Collections.synchronizedMap(IdentityHashMap<ItemStack, Session>())
+
+    @JvmStatic fun beforeSourceCountChange(stack: ItemStack, count: Int) {
+        val session = enderSources[stack] ?: return
+        if (count != stack.count) closeMenu(session.player.inventoryMenu)
+    }
+
+    @JvmStatic fun beginOperation(menu: InventoryMenu) { inventory(menu).operationDepth++ }
+    @JvmStatic fun endOperation(menu: InventoryMenu) {
+        val bank = inventory(menu)
+        check(bank.operationDepth > 0)
+        bank.operationDepth--
+        if (bank.operationDepth == 0) bank.finishing?.let { finishClose(menu, it) }
+    }
 
     private fun inventory(menu: InventoryMenu) = (menu as ShulkerSlots).`latticeui$boxInventory`()
 
@@ -32,7 +50,7 @@ object ShulkerAccess {
         if (menu.slots.size == FIRST_SLOT) {
             val contents = inventory(menu)
             repeat(SLOT_COUNT) { index ->
-                (menu as MenuSlotAccess).`latticeui$addSlot`(ShulkerBoxSlot(contents, index,
+                (menu as MenuSlotAccess).`latticeui$addSlot`(CarriedSlot(contents, index,
                     8 + index % 9 * 18, 18 + index / 9 * 18))
             }
         }
@@ -53,6 +71,10 @@ object ShulkerAccess {
 
     /** Placed shulkers unpack CONTAINER_LOOT on first use. Never overwrite it with a partial CONTAINER. */
     @JvmStatic fun hasUnmaterializedLoot(item: ItemStack): Boolean = item.has(DataComponents.CONTAINER_LOOT)
+
+    private fun legalSource(stack: ItemStack, kind: CarriedKind): Boolean =
+        CarriedKind.of(stack) == kind && stack.count > 0 &&
+            (kind == CarriedKind.ENDER || stack.count == 1 && !hasUnmaterializedLoot(stack))
 
     private fun mayInteract(player: ServerPlayer, menu: InventoryMenu): Boolean =
         !player.isSpectator && !player.gameMode.isCreative && player.isAlive && !player.hasDisconnected() &&
@@ -96,13 +118,15 @@ object ShulkerAccess {
     @JvmStatic fun open(player: ServerPlayer, source: Int): Long {
         val menu = player.inventoryMenu
         val box = inventory(menu)
-        if (!ShulkerConfig.ENABLED.get() || !mayInteract(player, menu) ||
-            source !in 0..35 || box.session != null) return 0
+        if (!mayInteract(player, menu) ||
+            source !in 0..35 || box.session != null || box.finishing != null) return 0
         val stack = player.inventory.getItem(source)
-        if (!isShulker(stack) || stack.count != 1 || hasUnmaterializedLoot(stack)) return 0
+        val kind = CarriedKind.of(stack) ?: return 0
+        if (!kind.enabled() || !legalSource(stack, kind)) return 0
         if (!ensureSlots(menu)) return 0
-        val session = Session(player, source, stack, nextToken.incrementAndGet(), ready = true)
+        val session = Session(player, source, stack, nextToken.incrementAndGet(), kind, ready = true)
         box.load(session)
+        if (kind == CarriedKind.ENDER) enderSources[stack] = session
         box.clientReady = true // Direct GameTest entry; network Open uses prepareOpen + Ready instead.
         return session.token
     }
@@ -111,14 +135,16 @@ object ShulkerAccess {
     fun prepareOpen(player: ServerPlayer, source: Int): Long {
         val menu = player.inventoryMenu
         val box = inventory(menu)
-        if (!ShulkerConfig.ENABLED.get() || !mayInteract(player, menu) ||
-            source !in 0..35 || box.session != null ||
+        if (!mayInteract(player, menu) ||
+            source !in 0..35 || box.session != null || box.finishing != null ||
             menu.slots.size != FIRST_SLOT && !hasAttachedSlots(menu)) return 0
         val stack = player.inventory.getItem(source)
-        if (!isShulker(stack) || stack.count != 1 || hasUnmaterializedLoot(stack)) return 0
+        val kind = CarriedKind.of(stack) ?: return 0
+        if (!kind.enabled() || !legalSource(stack, kind)) return 0
         ensureSyncBarrier(menu, box)
-        val session = Session(player, source, stack, nextToken.incrementAndGet())
+        val session = Session(player, source, stack, nextToken.incrementAndGet(), kind)
         box.prepare(session)
+        if (kind == CarriedKind.ENDER) enderSources[stack] = session
         return session.token
     }
 
@@ -154,21 +180,39 @@ object ShulkerAccess {
     @JvmStatic fun source(player: ServerPlayer): Int =
         if (token(player) == 0L) -1 else inventory(player.inventoryMenu).session!!.source
 
+    fun kind(player: ServerPlayer): CarriedKind? =
+        if (token(player) == 0L) null else inventory(player.inventoryMenu).session?.kind
+
+    /** Client slots are a synchronized mirror, never the client's ender inventory. */
+    fun setClientKind(menu: InventoryMenu, kind: CarriedKind) { inventory(menu).clientKind = kind }
+
     @JvmStatic fun close(player: ServerPlayer, token: Long) {
         if (token != 0L && token == token(player)) closeMenu(player.inventoryMenu)
     }
 
-    @JvmStatic fun closeMenu(menu: InventoryMenu) {
+    @JvmStatic fun closeMenu(menu: InventoryMenu) = closeMenu(menu, 5)
+
+    private fun closeMenu(menu: InventoryMenu, status: Int) {
         val box = inventory(menu)
         val session = box.session ?: return
+        enderSources.remove(session.stack)
+        session.closeStatus = status
+        box.revoke(session)
+        // Revoke authority now, but an already-authorized native click must finish against
+        // the same backing. Do not reset a quick-craft set while vanilla is iterating it.
+        if (box.operationDepth == 0) finishClose(menu, session)
+    }
+
+    private fun finishClose(menu: InventoryMenu, session: Session) {
+        val box = inventory(menu)
         box.load(null)
         // If invalidation interrupts a native drag, reset its private quick-craft phase
         // without touching the cursor or a slot. Otherwise the first later vanilla click
         // merely resets the server drag while the client predicts a real inventory action.
-        menu.clicked(-1, 0, ClickType.PICKUP, session.player)
+        (menu as MenuSlotAccess).`latticeui$resetQuickCraft`()
         menu.broadcastChanges()
         if (!session.player.hasDisconnected() && session.player.connection.hasChannel(State.TYPE))
-            session.player.connection.send(State(0, 0, -1, 5))
+            session.player.connection.send(State(0, 0, -1, session.closeStatus, session.kind))
     }
 
     @JvmStatic fun check(player: ServerPlayer) {
@@ -192,11 +236,12 @@ object ShulkerAccess {
     }
 
     private fun valid(session: Session): Boolean =
-        ShulkerConfig.ENABLED.get() && session.player.inventoryMenu === session.player.containerMenu &&
+        session.kind.enabled() && session.player.inventoryMenu === session.player.containerMenu &&
             mayInteract(session.player, session.player.inventoryMenu) &&
             session.player.inventory.getItem(session.source) === session.stack &&
-            session.stack.count == 1 && isShulker(session.stack) && !hasUnmaterializedLoot(session.stack) &&
-            session.stack.getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY) == session.contents
+            session.stack.count == session.count && legalSource(session.stack, session.kind) &&
+            (session.kind == CarriedKind.ENDER ||
+                session.stack.getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY) == session.contents)
 
     /** At the vanilla click boundary; source movement closes before pickup/shift/swap/throw executes. */
     @JvmStatic fun beforeClick(player: ServerPlayer, slot: Int, button: Int, type: ClickType): Boolean {
@@ -209,7 +254,9 @@ object ShulkerAccess {
         }
         val sourceSlot = if (session.source < 9) session.source + 36 else session.source
         if (slot == sourceSlot || type == ClickType.SWAP && button == session.source) {
-            closeMenu(menu)
+            val cancelDrag = session.kind == CarriedKind.ENDER && type == ClickType.QUICK_CRAFT
+            closeMenu(menu, if (cancelDrag) 7 else 5)
+            if (cancelDrag) return false
             return usableWithoutSession(menu, slot)
         }
         // During access no unversioned vanilla packet can touch ANY slot: double-collect and drag
@@ -245,7 +292,9 @@ object ShulkerAccess {
     @JvmStatic fun quickMoveFromBox(menu: InventoryMenu, player: Player, index: Int): ItemStack {
         val slot = menu.getSlot(index)
         if (!slot.hasItem() || player is ServerPlayer &&
-            (menu !== player.inventoryMenu || token(player) == 0L || inventory(menu).session?.ready != true)) return ItemStack.EMPTY
+            (menu !== player.inventoryMenu ||
+                !(inventory(menu).authorized && inventory(menu).operationDepth > 0 && inventory(menu).finishing?.ready == true) &&
+                (token(player) == 0L || inventory(menu).session?.ready != true))) return ItemStack.EMPTY
         val item = slot.item
         val before = item.copy()
         if (!(menu as MenuSlotAccess).`latticeui$moveItemStackTo`(item, 9, 45, true)) return ItemStack.EMPTY
@@ -254,10 +303,23 @@ object ShulkerAccess {
         return before
     }
 
+    private class CarriedSlot(private val bank: ShulkerInventory, index: Int, x: Int, y: Int) :
+        ShulkerBoxSlot(bank, index, x, y) {
+        override fun mayPlace(stack: ItemStack): Boolean =
+            if (bank.kind == CarriedKind.ENDER) true else super.mayPlace(stack)
+    }
+
+    /** One stable slot bank. Ender reads and mutations delegate directly; detach never clears it. */
     class ShulkerInventory : SimpleContainer(SLOT_COUNT) {
         internal var session: Session? = null
             private set
         internal var clientReady = false
+        internal var clientKind = CarriedKind.SHULKER
+        internal val kind get() = (session ?: finishing)?.kind ?: clientKind
+        internal var operationDepth = 0
+        internal var finishing: Session? = null
+            private set
+        private var backing: Container? = null
         internal fun prepare(next: Session) {
             session = next
             clientReady = false
@@ -266,26 +328,53 @@ object ShulkerAccess {
         internal var lastRequestId = 0L
         private var loading = false
 
+        internal fun revoke(previous: Session) {
+            session = null
+            finishing = previous
+        }
+
         internal fun load(next: Session?) {
             loading = true
             try {
                 session = next
+                finishing = null
+                backing = next?.takeIf { it.ready && it.kind == CarriedKind.ENDER }?.player?.enderChestInventory
                 for (i in 0 until SLOT_COUNT) super.setItem(i,
-                    if (next == null || i >= next.contents.slots) ItemStack.EMPTY else next.contents.getStackInSlot(i))
+                    if (next == null || next.kind == CarriedKind.ENDER || i >= next.contents.slots) ItemStack.EMPTY
+                    else next.contents.getStackInSlot(i))
             } finally {
                 loading = false
             }
         }
 
+        override fun getItem(index: Int): ItemStack = backing?.getItem(index) ?: super.getItem(index)
+        override fun removeItem(index: Int, amount: Int): ItemStack =
+            backing?.removeItem(index, amount) ?: super.removeItem(index, amount)
+        override fun removeItemNoUpdate(index: Int): ItemStack =
+            backing?.removeItemNoUpdate(index) ?: super.removeItemNoUpdate(index)
+        override fun setItem(index: Int, stack: ItemStack) {
+            if (!loading && backing != null) backing!!.setItem(index, stack) else super.setItem(index, stack)
+        }
+        override fun isEmpty(): Boolean = backing?.isEmpty ?: super.isEmpty()
+        override fun clearContent() {
+            if (backing != null) backing!!.clearContent() else super.clearContent()
+        }
         override fun setChanged() {
-            if (!loading) session?.takeIf { it.ready }?.save(this)
+            if (!loading) {
+                backing?.setChanged()
+                session?.takeIf { it.ready && it.kind == CarriedKind.SHULKER }?.save(this)
+            }
             super.setChanged()
         }
     }
 
     internal class Session(val player: ServerPlayer, val source: Int, val stack: ItemStack, val token: Long,
-                           var ready: Boolean = false) {
-        var contents: ItemContainerContents = stack.getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
+                            val kind: CarriedKind,
+                            var ready: Boolean = false) {
+        val count = stack.count
+        var closeStatus = 5
+        var contents: ItemContainerContents = if (kind == CarriedKind.SHULKER)
+            stack.getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY) else ItemContainerContents.EMPTY
             private set
 
         fun save(inventory: ShulkerInventory) {

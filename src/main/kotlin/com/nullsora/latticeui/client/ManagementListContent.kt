@@ -4,6 +4,7 @@ import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.ModuleView
 import com.nullsora.latticeui.layout.ModuleType
+import com.nullsora.latticeui.server.CarriedKind
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.Tooltip
@@ -37,7 +38,7 @@ internal class ManagementListContent(
         page = page.coerceIn(0, pageCount - 1)
         entries = all.drop(page * PAGE_SIZE).take(PAGE_SIZE)
 
-        val entryTop = (PANEL_CONTROL_HEIGHT + PANEL_GAP) * 2
+        val entryTop = (PANEL_CONTROL_HEIGHT + PANEL_GAP) * 3
         val compact = surface.width < COMPACT_ACTION_WIDTH
         val entryHeight = if (compact) COMPACT_ENTRY_HEIGHT else ENTRY_HEIGHT
         val noticeTop = entryTop + entries.size * entryHeight + PANEL_GAP
@@ -54,6 +55,12 @@ internal class ManagementListContent(
             Component.translatable(if (ShulkerClientConfig.showTitle())
                 "screen.latticeui.shulker.default_title_on" else "screen.latticeui.shulker.default_title_off")) {
             ShulkerClientConfig.toggleTitle()
+            requestRebuild()
+        }
+        surface.button(surface.left, (PANEL_CONTROL_HEIGHT + PANEL_GAP) * 2, surface.width,
+            Component.translatable(if (ShulkerClientConfig.showTitle(CarriedKind.ENDER))
+                "screen.latticeui.ender.default_title_on" else "screen.latticeui.ender.default_title_off")) {
+            ShulkerClientConfig.toggleTitle(CarriedKind.ENDER)
             requestRebuild()
         }
         entries.forEachIndexed { index, module ->
@@ -83,7 +90,7 @@ internal class ManagementListContent(
     private fun addEntry(module: ModuleView, relativeTop: Int) {
         val editable = session.mode == LayoutMode.EDIT
         val actionTop = relativeTop + LABEL_HEIGHT
-        if (module.type == ModuleType.CARRIED_SHULKER) {
+        if (module.type.isCarried) {
             val half = ((surface.width - PANEL_GAP) / 2).coerceAtLeast(1)
             if (session.mode == LayoutMode.USE) {
                 surface.button(surface.left, actionTop, surface.width, Component.translatable("screen.latticeui.shulker.end")) {

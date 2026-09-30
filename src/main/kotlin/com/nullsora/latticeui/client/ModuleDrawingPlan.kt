@@ -144,7 +144,7 @@ internal class ModuleDrawingPlan private constructor(
             }
             ModuleType.INVENTORY_OFFHAND -> listOf(InventorySlotGeometry.cell(0, 0))
             ModuleType.INVENTORY_CRAFTING -> InventorySlotGeometry.craftingCells(requireNotNull(module.variantId))
-            ModuleType.CARRIED_SHULKER -> module.type.variants.single { it.stableId == module.variantId }
+            ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER -> module.type.variants.single { it.stableId == module.variantId }
                 .slotOffsets.map { UiRect(it.x.toDouble(), it.y.toDouble(), 18.0, 18.0) }
             else -> emptyList()
         }

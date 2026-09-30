@@ -2,6 +2,7 @@ package com.nullsora.latticeui.client
 
 import com.nullsora.latticeui.server.ShulkerPackets
 import com.nullsora.latticeui.server.ShulkerAccess
+import com.nullsora.latticeui.server.CarriedKind
 import net.minecraft.client.Minecraft
 import net.neoforged.neoforge.network.PacketDistributor
 
@@ -14,6 +15,8 @@ object ShulkerClientState {
     @JvmStatic var requestId = 0L
         private set
     @JvmStatic var status = 5
+        private set
+    var kind = CarriedKind.SHULKER
         private set
     private var closingToken = 0L
     private var pendingRequestId = 0L
@@ -46,6 +49,7 @@ object ShulkerClientState {
         token = state.token
         source = state.source
         status = state.status
+        kind = state.kind
     }
 
     fun invalidated() {
@@ -105,6 +109,7 @@ object ShulkerClientState {
         if (state.requestId == 0L) {
             invalidated()
         } else {
+            Minecraft.getInstance().player?.inventoryMenu?.let { ShulkerAccess.setClientKind(it, state.kind) }
             opened(state)
             // The server may now attach real slots and send a 73-item full snapshot. Never
             // send Ready for a stale response, an incompatible menu, or a vanished screen.

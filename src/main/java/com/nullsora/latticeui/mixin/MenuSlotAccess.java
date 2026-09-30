@@ -12,6 +12,7 @@ import org.spongepowered.asm.mixin.gen.Accessor;
 public interface MenuSlotAccess {
     @Invoker("addSlot") Slot latticeui$addSlot(Slot slot);
     @Invoker("moveItemStackTo") boolean latticeui$moveItemStackTo(ItemStack stack, int start, int end, boolean reverse);
+    @Invoker("resetQuickCraft") void latticeui$resetQuickCraft();
     @Accessor("synchronizer") ContainerSynchronizer latticeui$getSynchronizer();
     @Accessor("synchronizer") void latticeui$setSynchronizer(ContainerSynchronizer synchronizer);
 }

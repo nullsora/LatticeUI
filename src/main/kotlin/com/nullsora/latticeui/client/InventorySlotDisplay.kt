@@ -29,7 +29,7 @@ internal class InventorySlotDisplay(modules: List<ModuleView>) {
                         put(index, InventorySlotGeometry.slot(origin, cell))
                     }
                 }
-                ModuleType.CARRIED_SHULKER -> {
+                ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER -> {
                     val variant = module.type.variants.single { it.stableId == module.variantId }
                     variant.slotOffsets.forEachIndexed { index, offset ->
                         put(46 + index, InventorySlotGeometry.slot(origin,

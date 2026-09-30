@@ -160,6 +160,18 @@ enum class ModuleType(
         ),
     ),
 
+    CARRIED_ENDER(
+        stableId = "carried_ender",
+        titleTranslationKey = "screen.latticeui.module.carried_ender",
+        addTranslationKey = "screen.latticeui.module.carried_ender",
+        singleton = true,
+        minGridSize = ModuleGridSize(18, 6),
+        maxGridSize = ModuleGridSize(18, 7),
+        stepGridSize = ModuleGridSize(1, 1),
+        defaultGridSize = ModuleGridSize(18, 7),
+        nativeSlotCount = 27,
+        variants = CARRIED_SHULKER.variants,
+    ),
     ;
 
     init {
@@ -175,6 +187,8 @@ enum class ModuleType(
 
     val defaultVariantId: String?
         get() = variants.firstOrNull()?.stableId
+
+    val isCarried: Boolean get() = this == CARRIED_SHULKER || this == CARRIED_ENDER
 }
 
 internal fun ModuleType.supports(variantId: String?, size: ModuleSize): Boolean =

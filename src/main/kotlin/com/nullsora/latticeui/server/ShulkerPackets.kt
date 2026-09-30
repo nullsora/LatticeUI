@@ -70,16 +70,19 @@ object ShulkerPackets {
 
     /** requestId=0 is server invalidation; status 0=opened, 1=disabled, 2=illegal source,
      * 3=already open, 4=unavailable/stale (also spectator), 5=closed,
-     * 6=unmaterialized container loot: must be placed and opened normally first. */
-    data class State(val requestId: Long, val token: Long, val source: Int, val status: Int) : CustomPacketPayload {
+     * 6=unmaterialized container loot: must be placed and opened normally first,
+     * 7=ender source enrolled in a cancelled drag: retain cursor and drag again. */
+    data class State(val requestId: Long, val token: Long, val source: Int, val status: Int,
+                     val kind: CarriedKind = CarriedKind.SHULKER) : CustomPacketPayload {
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<State>(id("shulker_state"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, State> = StreamCodec.of(
                 { buf, value ->
                     buf.writeLong(value.requestId); buf.writeLong(value.token)
                     buf.writeVarInt(value.source); buf.writeVarInt(value.status)
+                    buf.writeEnum(value.kind)
                 },
-                { buf -> State(buf.readLong(), buf.readLong(), buf.readVarInt(), buf.readVarInt()) })
+                { buf -> State(buf.readLong(), buf.readLong(), buf.readVarInt(), buf.readVarInt(), buf.readEnum(CarriedKind::class.java)) })
         }
         override fun type() = TYPE
     }
@@ -89,18 +92,20 @@ object ShulkerPackets {
         val box = (player.inventoryMenu as ShulkerSlots).`latticeui$boxInventory`()
         val fresh = request.requestId > box.lastRequestId
         if (fresh) box.lastRequestId = request.requestId
+        val kind = if (request.source in 0..35) CarriedKind.of(player.inventory.getItem(request.source)) else null
         var status = when {
             !fresh -> 4
-            !ShulkerConfig.ENABLED.get() -> 1
+            kind != null && !kind.enabled() -> 1
             player.isSpectator -> 4
             ShulkerAccess.token(player) != 0L -> 3
             player.containerMenu !== player.inventoryMenu || !player.inventoryMenu.stillValid(player) -> 4
-            request.source !in 0..35 || !ShulkerAccess.isShulker(player.inventory.getItem(request.source)) -> 2
-            ShulkerAccess.hasUnmaterializedLoot(player.inventory.getItem(request.source)) -> 6
+            kind == null -> 2
+            kind == CarriedKind.SHULKER && ShulkerAccess.hasUnmaterializedLoot(player.inventory.getItem(request.source)) -> 6
             else -> 0
         }
         if (status == 0 && ShulkerAccess.prepareOpen(player, request.source) == 0L) status = 4
-        return State(request.requestId, ShulkerAccess.token(player), ShulkerAccess.source(player), status)
+        return State(request.requestId, ShulkerAccess.token(player), ShulkerAccess.source(player), status,
+            ShulkerAccess.kind(player) ?: kind ?: CarriedKind.SHULKER)
     }
 
     /** Only after Ready may a full 73-slot snapshot leave the server. */

@@ -1,0 +1,212 @@
+package com.nullsora.latticeui.layout
+
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import com.google.gson.JsonParser
+import com.google.gson.JsonObject
+
+class EnderLayoutTest {
+    @TempDir lateinit var directory: Path
+    @Test
+    fun `ender confirmation creates one editable activity not a manual or hidden module`() {
+        val session = LayoutSession().also { it.resize(800, 600) }
+        val placement = session.planShulkerOpen(true, ModuleType.CARRIED_ENDER)!!
+        assertTrue(session.moduleViews.none { it.type.isCarried })
+        val active = session.activateShulker(placement)!!
+        assertEquals(ModuleType.CARRIED_ENDER, active.type)
+        assertEquals(ModuleSize(162, 63), active.size)
+        assertNull(session.planShulkerOpen(false, ModuleType.CARRIED_ENDER))
+        session.setMode(LayoutMode.EDIT)
+        assertFalse(ModuleType.CARRIED_ENDER in session.moduleTypes)
+        assertFalse(session.hideModule(active.instanceId))
+        assertNull(session.addModule(ModuleType.CARRIED_ENDER))
+        assertTrue(session.setVariant(active.instanceId, "untitled"))
+        assertEquals(ModuleSize(162, 54), session.moduleViews.single { it.type.isCarried }.size)
+        assertTrue(session.endShulker(active.instanceId))
+        session.setMode(LayoutMode.USE)
+        assertEquals("titled", session.activateShulker(session.planShulkerOpen(true, ModuleType.CARRIED_ENDER)!!)!!.variantId)
+    }
+    @Test
+    fun `ender remembers only its last location independently of the shulker MRU`() {
+        val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER))
+            .also { it.resize(900, 600) }
+        val shulker = session.activateShulker(session.planShulkerOpen(true)!!)!!
+        session.endShulker(shulker.instanceId)
+        val pool = session.shulkerPositions
+        repeat(3) { index ->
+            val active = session.activateShulker(session.planShulkerOpen(false, ModuleType.CARRIED_ENDER)!!)!!
+            val bounds = active.displayBounds!!
+            session.setMode(LayoutMode.EDIT)
+            session.mouseClicked(bounds.left + 1, bounds.top + 1, 0)
+            session.mouseReleased(bounds.left + 1 + (index + 1) * 18, bounds.top + 1, 0)
+            val moved = session.moduleViews.single()
+            assertTrue(session.endShulker(active.instanceId))
+            session.setMode(LayoutMode.USE)
+            assertEquals(ShulkerPosition(moved.anchor, moved.gridOffset), session.enderPosition)
+            assertEquals(pool, session.shulkerPositions)
+            assertEquals(session.enderPosition, session.planShulkerOpen(true, ModuleType.CARRIED_ENDER)!!.position)
+        }
+        session.resetToDefaultLayout()
+        assertNull(session.enderPosition)
+        assertTrue(session.shulkerPositions.isEmpty())
+    }
+    @Test
+    fun `local ender location survives save but activities and preferences never cross export`() {
+        val store = LayoutStore(directory)
+        val scope = LayoutScope.singleplayer(directory.resolve("world"))
+        val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
+        val active = session.activateShulker(session.planShulkerOpen(false, ModuleType.CARRIED_ENDER)!!)!!
+        assertTrue(store.saveIfChanged(session))
+        assertFalse(Files.readString(store.path(scope, LayoutKind.BACKPACK)).contains("carried_ender"))
+        session.close()
+        val preference = session.enderPosition!!
+        assertTrue(store.saveIfChanged(session))
+        val reopened = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
+        assertEquals(preference, reopened.planShulkerOpen(true, ModuleType.CARRIED_ENDER)!!.position)
+        assertEquals(preference, reopened.enderPosition)
+        assertTrue(reopened.moduleViews.none { it.type.isCarried })
+        val local = JsonParser.parseString(Files.readString(store.path(scope, LayoutKind.BACKPACK))).asJsonObject
+        assertEquals(setOf("anchor", "gridX", "gridY"), local.getAsJsonObject("enderPosition").keySet())
+        assertNull(store.open(LayoutScope.singleplayer(directory.resolve("other")), LayoutKind.BACKPACK).enderPosition)
+        val export = store.exportLayout(reopened) as LayoutTransferResult.Exported
+        val text = Files.readString(export.path)
+        assertFalse(text.contains("enderPosition"))
+        assertFalse(text.contains("carried_ender"))
+        assertNotNull(active.displayBounds)
+    }
+
+    @Test
+    fun `no space and stale confirmation never create an invisible ender activity while collapse ends it`() {
+        val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_ENDER)).also { it.resize(900, 600) }
+        val active = session.activateShulker(session.planShulkerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
+        session.endShulker(active.instanceId)
+        val last = session.enderPosition
+        session.resize(100, 100)
+        assertNull(session.planShulkerOpen(true, ModuleType.CARRIED_ENDER))
+        assertEquals(last, session.enderPosition)
+        session.resize(162, 72)
+        val small = session.planShulkerOpen(true, ModuleType.CARRIED_ENDER)!!
+        assertEquals(last, session.enderPosition) // offscreen preference survives preflight
+        session.resize(100, 100)
+        assertNull(session.activateShulker(small))
+        assertTrue(session.moduleViews.isEmpty())
+        session.resize(900, 600)
+        assertEquals(last, session.planShulkerOpen(true, ModuleType.CARRIED_ENDER)!!.position)
+        val reopened = session.activateShulker(session.planShulkerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
+        session.resize(100, 100)
+        assertEquals(listOf(reopened.instanceId), session.collapsedShulkerIds)
+        session.endShulker(reopened.instanceId)
+        session.resize(900, 600)
+        assertTrue(session.moduleViews.isEmpty()) // expanding does not restore authorization
+    }
+
+    @Test
+    fun `successful import commits the new layout and clears both local position records`() {
+        val store = LayoutStore(directory)
+        val scope = LayoutScope.singleplayer(directory.resolve("import-world"))
+        val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
+        val shulker = session.activateShulker(session.planShulkerOpen(true)!!)!!
+        session.endShulker(shulker.instanceId)
+        val ender = session.activateShulker(session.planShulkerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
+        session.endShulker(ender.instanceId)
+        assertFalse(session.shulkerPositions.isEmpty())
+        assertNotNull(session.enderPosition)
+        assertTrue(store.saveIfChanged(session))
+        val export = store.exportLayout(session) as LayoutTransferResult.Exported
+        val root = JsonParser.parseString(Files.readString(export.path)).asJsonObject
+        val modules = root.getAsJsonArray("modules")
+        modules.remove(modules.first { it.asJsonObject.get("type").asString == "inventory_hotbar" })
+        Files.writeString(export.path, root.toString())
+
+        session.setMode(LayoutMode.EDIT)
+        assertTrue(store.importLayout(session, export.path.fileName.toString()) is LayoutTransferResult.Imported)
+        assertTrue(session.shulkerPositions.isEmpty())
+        assertNull(session.enderPosition)
+        assertTrue(session.moduleViews.none { it.type == ModuleType.INVENTORY_HOTBAR })
+        val reopened = store.open(scope, LayoutKind.BACKPACK)
+        assertTrue(reopened.shulkerPositions.isEmpty())
+        assertNull(reopened.enderPosition)
+        assertTrue(reopened.moduleViews.none { it.type == ModuleType.INVENTORY_HOTBAR || it.type.isCarried })
+    }
+
+    @Test
+    fun `failed import rolls back layout and both position records without changing the local file`() {
+        val store = LayoutStore(directory)
+        val scope = LayoutScope.singleplayer(directory.resolve("rollback-world"))
+        val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
+        val shulker = session.activateShulker(session.planShulkerOpen(true)!!)!!
+        session.endShulker(shulker.instanceId)
+        val ender = session.activateShulker(session.planShulkerOpen(false, ModuleType.CARRIED_ENDER)!!)!!
+        session.endShulker(ender.instanceId)
+        assertTrue(store.saveIfChanged(session))
+        val file = store.path(scope, LayoutKind.BACKPACK)
+        val originalFile = Files.readAllBytes(file)
+        val originalViews = session.moduleViews
+        val originalShulkerPositions = session.shulkerPositions
+        val originalEnderPosition = session.enderPosition
+        assertFalse(originalShulkerPositions.isEmpty())
+        assertNotNull(originalEnderPosition)
+        val export = store.exportLayout(session) as LayoutTransferResult.Exported
+        val root = JsonParser.parseString(Files.readString(export.path)).asJsonObject
+        val modules = root.getAsJsonArray("modules")
+        modules.remove(modules.first { it.asJsonObject.get("type").asString == "inventory_hotbar" })
+        Files.writeString(export.path, root.toString())
+        // Force a real destination I/O failure rather than mocking the layout/store internals.
+        val lock = file.resolveSibling(file.fileName.toString() + ".lock")
+        Files.deleteIfExists(lock)
+        Files.createDirectory(lock)
+
+        session.setMode(LayoutMode.EDIT)
+        assertEquals(LayoutTransferResult.Failed(LayoutTransferFailure.SAVE_FAILED),
+            store.importLayout(session, export.path.fileName.toString()))
+        assertEquals(originalViews, session.moduleViews)
+        assertEquals(originalShulkerPositions, session.shulkerPositions)
+        assertEquals(originalEnderPosition, session.enderPosition)
+        assertArrayEquals(originalFile, Files.readAllBytes(file))
+        val reopened = store.open(scope, LayoutKind.BACKPACK)
+        assertEquals(originalShulkerPositions, reopened.shulkerPositions)
+        assertEquals(originalEnderPosition, reopened.enderPosition)
+        assertTrue(reopened.moduleViews.any { it.type == ModuleType.INVENTORY_HOTBAR })
+    }
+
+    @Test
+    fun `active ender is omitted from export and carried records cannot authorize import or local load`() {
+        val store = LayoutStore(directory)
+        val scope = LayoutScope.singleplayer(directory.resolve("filter-world"))
+        val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
+        val active = session.activateShulker(session.planShulkerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
+        val export = store.exportLayout(session) as LayoutTransferResult.Exported
+        val root = JsonParser.parseString(Files.readString(export.path)).asJsonObject
+        val modules = root.getAsJsonArray("modules")
+        assertTrue(modules.none { it.asJsonObject.get("type").asString == "carried_ender" })
+        assertTrue(session.moduleViews.any { it.instanceId == active.instanceId })
+        listOf("carried_ender" to 999, "carried_shulker" to 998).forEach { (type, number) ->
+            modules.add(JsonObject().apply {
+                addProperty("type", type)
+                addProperty("instanceId", "$type-$number")
+                addProperty("gridX", 0)
+                addProperty("gridY", 0)
+                addProperty("anchor", "CENTER")
+                addProperty("width", 162)
+                addProperty("height", 63)
+                addProperty("hidden", false)
+                addProperty("variant", "titled")
+            })
+        }
+        root.addProperty("nextInstanceNumber", 1000)
+        Files.writeString(export.path, root.toString())
+
+        session.setMode(LayoutMode.EDIT)
+        val result = store.importLayout(session, export.path.fileName.toString()) as LayoutTransferResult.Imported
+        assertEquals(2, result.ignoredCount)
+        assertEquals(setOf("carried_ender", "carried_shulker"), result.ignoredTypeIds.toSet())
+        assertTrue(session.moduleViews.none { it.type.isCarried })
+        assertFalse(Files.readString(store.path(scope, LayoutKind.BACKPACK)).contains("carried_ender"))
+        // Even a hand-edited local file may not recreate an authorized inventory view.
+        Files.writeString(store.path(scope, LayoutKind.BACKPACK), root.toString())
+        assertTrue(store.open(scope, LayoutKind.BACKPACK).moduleViews.none { it.type.isCarried })
+    }
+}

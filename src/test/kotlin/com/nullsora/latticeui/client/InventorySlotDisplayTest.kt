@@ -13,10 +13,11 @@ import org.junit.jupiter.api.Test
 
 class InventorySlotDisplayTest {
     @Test
-    fun `authorized shulker variants map all 27 appended menu slots without including the title`() {
+    fun `authorized carried variants map all 27 appended menu slots without including the title`() {
+        for (type in listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)) {
         for ((titled, top) in listOf(true to 9, false to 0)) {
             val session = LayoutSession().also { it.resize(801, 601) }
-            val placement = session.planShulkerOpen(titled)!!
+            val placement = session.planShulkerOpen(titled, type)!!
             val view = session.activateShulker(placement)!!
             val bounds = view.displayBounds!!
             val display = InventorySlotDisplay(session.visibleModuleViews)
@@ -25,9 +26,12 @@ class InventorySlotDisplayTest {
                 val expected = UiRect(bounds.left + i % 9 * 18 + 1, bounds.top + top + i / 9 * 18 + 1, 16.0, 16.0)
                 assertEquals(expected, display.rect(46 + i))
                 assertTrue(display.hits(46 + i, expected.left - 1, expected.top - 1))
+                val cell = UiRect(expected.left - 1, expected.top - 1, 18.0, 18.0)
+                assertEquals(1, ModuleDrawingPlan.create(session.visibleModuleViews).slots.count { it.rect == cell })
             }
             if (titled) assertFalse((46..72).any { display.hits(it, bounds.left + 3, bounds.top + 3) })
             assertFalse(display.hits(72, bounds.right, bounds.bottom))
+        }
         }
     }
     @Test

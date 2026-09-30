@@ -1,12 +1,32 @@
 package com.nullsora.latticeui.client
 
 import com.nullsora.latticeui.server.ShulkerPackets
+import com.nullsora.latticeui.server.CarriedKind
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class ShulkerClientStateTest {
+    @Test
+    fun `server confirmed ender kind shares the same closing barrier then allows a new shulker access`() {
+        ShulkerClientState.reset()
+        try {
+            ShulkerClientState.opened(ShulkerPackets.State(50, 101, 9, 0, CarriedKind.ENDER))
+            assertEquals(CarriedKind.ENDER, ShulkerClientState.kind)
+            assertFalse(ShulkerClientState.maySendVanillaClick)
+            ShulkerClientState.beginClosing(101)
+            assertFalse(ShulkerClientState.openRequested(51))
+            ShulkerClientState.closed(100)
+            assertFalse(ShulkerClientState.maySendVanillaClick)
+            ShulkerClientState.closed(101)
+            assertTrue(ShulkerClientState.openRequested(51))
+            ShulkerClientState.openResolved(51)
+            ShulkerClientState.opened(ShulkerPackets.State(51, 102, 10, 0, CarriedKind.SHULKER))
+            assertEquals(CarriedKind.SHULKER, ShulkerClientState.kind)
+            assertEquals(102L, ShulkerClientState.token)
+        } finally { ShulkerClientState.reset() }
+    }
     @Test
     fun `closing removes authorization immediately but never permits vanilla clicks until matching server acknowledgement`() {
         ShulkerClientState.reset()

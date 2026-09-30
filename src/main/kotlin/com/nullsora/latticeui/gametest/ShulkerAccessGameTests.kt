@@ -33,7 +33,6 @@ import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.inventory.ClickType
 import net.minecraft.world.inventory.ContainerSynchronizer
 import net.minecraft.world.inventory.ShulkerBoxMenu
-import net.minecraft.world.inventory.ShulkerBoxSlot
 import net.minecraft.world.SimpleContainer
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
@@ -243,7 +242,8 @@ object ShulkerAccessGameTests {
         check(ShulkerPackets.readyOnServer(first, ShulkerPackets.Ready(response.token)) &&
             menu.slots.size == 73 && second.inventoryMenu.slots.size == 46,
             "only ready player's existing menu grows")
-        check((46..72).all { menu.getSlot(it) is ShulkerBoxSlot }, "appended slots retain vanilla shulker restrictions")
+        check((46..72).all { !menu.getSlot(it).mayPlace(ItemStack(Items.SHULKER_BOX)) &&
+            menu.getSlot(it).mayPlace(ItemStack(Items.APPLE)) }, "appended slots retain vanilla shulker placement rules")
         check(menu.getSlot(46).item.count == 4 && menu.getSlot(9).item === firstBox &&
             menu.getSlot(0) is net.minecraft.world.inventory.ResultSlot,
             "box and native crafting/player slots remain on one menu")

@@ -204,7 +204,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
             logger.warn("Invalid LatticeUI transfer {}", file, exception)
             return LayoutTransferResult.Failed(LayoutTransferFailure.INVALID_DATA)
         }
-        val selected = imported.modules.filter { record -> record.typeId != ModuleType.CARRIED_SHULKER.stableId &&
+        val selected = imported.modules.filter { record -> ModuleType.entries.none { it.isCarried && it.stableId == record.typeId } &&
             layout.availableTypes.any { it.stableId == record.typeId } }
         val ignored = imported.modules.filterNot { it in selected }.map { it.typeId }.distinct()
         val checkpoint = session.checkpoint()
@@ -251,6 +251,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
                 val layout = decode(source, kind, effectiveTypes)
                 session.loadSaved(layout.modules, layout.nextInstanceNumber)
                 session.loadShulkerPositions(layout.positions)
+                session.loadEnderPosition(layout.enderPosition)
             } catch (exception: UnsupportedLayoutException) {
                 writable = false
                 warning = LayoutWarning.READ_ONLY
@@ -270,6 +271,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
                         val recovered = decode(readBounded(backup), kind, effectiveTypes)
                         session.loadSaved(recovered.modules, recovered.nextInstanceNumber)
                         session.loadShulkerPositions(recovered.positions)
+                        session.loadEnderPosition(recovered.enderPosition)
                         warning = if (writable) LayoutWarning.RECOVERED_BACKUP else LayoutWarning.READ_ONLY_BACKUP
                     } catch (backupException: Exception) {
                         logger.warn("LatticeUI backup {} is unavailable; editing defaults instead", backup, backupException)
@@ -279,7 +281,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
             }
         }
         opened[session] = OpenedLayout(file, kind, effectiveTypes, session.savedModules(), session.nextSavedInstanceNumber, source,
-            writable, archivePrimary, warning, session.shulkerPositions)
+            writable, archivePrimary, warning, session.shulkerPositions, session.enderPosition)
         return session
     }
 
@@ -290,15 +292,16 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
         val openedLayout = opened[session] ?: return false
         val modules = session.savedModules()
         val positions = session.shulkerPositions
+        val enderPosition = session.enderPosition
         if (!openedLayout.writable ||
             (!force && modules == openedLayout.baseline && session.nextSavedInstanceNumber == openedLayout.baselineNextNumber &&
-                positions == openedLayout.baselinePositions)) return false
+                positions == openedLayout.baselinePositions && enderPosition == openedLayout.baselineEnderPosition)) return false
         val file = openedLayout.file
         var temporary: Path? = null
         var committed = false
         try {
             Files.createDirectories(directory)
-            val bytes = gson.toJson(encode(modules, openedLayout.kind, session.nextSavedInstanceNumber, positions)).toByteArray(Charsets.UTF_8)
+            val bytes = gson.toJson(encode(modules, openedLayout.kind, session.nextSavedInstanceNumber, positions, enderPosition)).toByteArray(Charsets.UTF_8)
             require(bytes.size <= MAX_FILE_BYTES) { "Layout output exceeds file limit" }
             decode(bytes, openedLayout.kind, openedLayout.availableTypes) // A writer may not produce a file its reader rejects.
 
@@ -340,6 +343,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
                     openedLayout.baseline = modules
                     openedLayout.baselineNextNumber = session.nextSavedInstanceNumber
                     openedLayout.baselinePositions = positions
+                    openedLayout.baselineEnderPosition = enderPosition
                     openedLayout.archivePrimary = false
                     openedLayout.warning = null
                     return true
@@ -397,6 +401,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
     private fun encode(
         modules: List<SavedModule>, kind: LayoutKind, nextInstanceNumber: Int,
         positions: List<ShulkerPosition>? = null,
+        enderPosition: ShulkerPosition? = null,
     ): JsonObject = JsonObject().apply {
         addProperty("version", VERSION)
         addProperty("kind", kind.fileId)
@@ -425,6 +430,11 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
                     addProperty("gridY", position.gridOffset.y)
                 })
             }
+        })
+        if (positions != null && enderPosition != null) add("enderPosition", JsonObject().apply {
+            addProperty("anchor", enderPosition.anchor.name)
+            addProperty("gridX", enderPosition.gridOffset.x)
+            addProperty("gridY", enderPosition.gridOffset.y)
         })
     }
 
@@ -486,7 +496,14 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
                 ShulkerPosition(LayoutAnchor.valueOf(position.string("anchor")), GridOffset(x, y))
             }.also { require(it.distinct().size == it.size) { "Duplicate position preference" } }
         } ?: emptyList()
-        return LoadedLayout(modules, nextNumber, positions)
+        val enderPosition = root.get("enderPosition")?.asJsonObject?.let { position ->
+            require(position.keySet() == POSITION_FIELDS) { "Unexpected ender position field" }
+            val x = position.int("gridX")
+            val y = position.int("gridY")
+            require(x in -MAX_OFFSET..MAX_OFFSET && y in -MAX_OFFSET..MAX_OFFSET) { "Invalid ender position" }
+            ShulkerPosition(LayoutAnchor.valueOf(position.string("anchor")), GridOffset(x, y))
+        }
+        return LoadedLayout(modules, nextNumber, positions, enderPosition)
     }
 
     /** Transfer files have no extension fields; local save files retain their older dormant raw records. */
@@ -580,10 +597,12 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
         var archivePrimary: Boolean,
         var warning: LayoutWarning?,
         var baselinePositions: List<ShulkerPosition>,
+        var baselineEnderPosition: ShulkerPosition?,
     )
 
     private data class LoadedLayout(
         val modules: List<SavedModule>, val nextInstanceNumber: Int?, val positions: List<ShulkerPosition>,
+        val enderPosition: ShulkerPosition?,
     )
 
     private class UnsupportedLayoutException : IllegalArgumentException("Unsupported version or layout kind")

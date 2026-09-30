@@ -13,9 +13,10 @@ import org.junit.jupiter.api.Test
 
 class ManagementPanelTest {
     @Test
-    fun `active shulker ends in use but removal is edit only and discards position`() {
-        val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(900, 700) }
-        val box = session.activateShulker(session.planShulkerOpen(true)!!)!!
+    fun `active carried container ends in use but removal is edit only and discards position`() {
+        for (type in listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)) {
+        val session = LayoutSession(availableTypes = listOf(type)).also { it.resize(900, 700) }
+        val box = session.activateShulker(session.planShulkerOpen(true, type)!!)!!
         val buttons = mutableListOf<Button>()
         val actions = mutableListOf<Pair<String, Boolean>>()
         val panel = ManagementPanel(session, {}, {}, endShulker = { id, remember ->
@@ -47,16 +48,19 @@ class ManagementPanelTest {
         rebuild()
         press("screen.latticeui.manage.remove")
         assertEquals(listOf(box.instanceId to false), actions)
-        assertTrue(session.moduleViews.none { it.type == ModuleType.CARRIED_SHULKER })
+        assertTrue(session.moduleViews.none { it.type.isCarried })
         assertTrue(session.shulkerPositions.isEmpty())
+        assertEquals(null, session.enderPosition)
 
         session.setMode(LayoutMode.USE)
-        val reopened = session.activateShulker(session.planShulkerOpen(true)!!)!!
+        val reopened = session.activateShulker(session.planShulkerOpen(true, type)!!)!!
         rebuild()
         press("screen.latticeui.shulker.end")
         assertEquals(listOf(box.instanceId to false, reopened.instanceId to true), actions)
-        assertTrue(session.moduleViews.none { it.type == ModuleType.CARRIED_SHULKER })
-        assertEquals(1, session.shulkerPositions.size)
+        assertTrue(session.moduleViews.none { it.type.isCarried })
+        if (type == ModuleType.CARRIED_SHULKER) assertEquals(1, session.shulkerPositions.size)
+        else assertTrue(session.enderPosition != null && session.shulkerPositions.isEmpty())
+        }
     }
     @Test
     fun `crafting settings offer horizontal and vertical and switch without size controls`() {
