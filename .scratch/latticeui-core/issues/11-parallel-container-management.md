@@ -3,7 +3,7 @@
 **What to build:** 玩家同时展开两个不同潜影盒和一个末影箱，在多个模块与玩家物品栏之间整理物品，鼠标持有物和快捷转移目标保持明确。
 
 Blocked by: 10 — 随身末影箱访问。
-Status: ready-for-agent
+Status: ready-for-human
 Phase: P3
 
 依据：[本体规格](../spec.md)、[GUI 技术设计](../../../docs/gui-technical-design.md)。覆盖用户故事 26、27、29、30、36；验证 I3、I5、S1。
@@ -26,3 +26,11 @@ Phase: P3
 - 采用前台 subagent 在当前 `main`／主目录开发，不建 worktree、不推送。测试沿用本体规格已确认的布局编辑会话和服务端物品交互会话边界。
 - 保留单一真实 `InventoryMenu`／鼠标持有物，槽位地址与模块几何分离；候选并行上限为 3（容纳两个潜影盒加一个末影箱），最终上限及绘制开销仍须玩家真实客户端验证。
 - 本票不实现 Issue 12 的完整高级交互矩阵、Issue 13 的 GUI 重开恢复，也不处理 Issue 10 的非阻塞 STD-1 后续建议；已有安全与交互回归必须保留。
+
+### 2026-09-30：实现候选交付，等待玩家验收
+
+- 当前 `main` 候选实现提交 `579b869`：固定三组独立 27 槽、精确完整 Ready token 集合授权、逐来源撤权及写回、一个真实菜单／鼠标持有物、明确的附加 Shift 回玩家路线；客户端逐实例绑定／标题／色源、指定模块结束和性能场景统计。
+- 用户确认基线的一次 Standards／Spec 独立广度复审已完成。STD-3 测试断言风险接受为代码阻塞并修复，原 Standards 代理第 1 轮定向核验通过；历史发现和裁定保留在[验收记录](../../../docs/verification/issue-11-parallel-container-management.md)，没有重审 Issue 10 或增加广度复审。
+- 主代理修复核验后实际完整 `build runGameTestServer --rerun --offline --no-daemon --console=plain` 成功：全量 JUnit **154 项、0 失败／错误、2 项既有 Windows 符号链接权限跳过**，专用 GameTest **60/60**。日志 `/tmp/opencode/issue11-final-build-2026-09-30.log`；产物 `build/libs/latticeui-1.0.0.jar`。
+- 代码候选可交玩家检查，当前无未解决代码阻塞；SPEC-1 保留为最终结案验收门槛：真实 Screen 操作、双真实客户端专服、三容器 F8 布局／绘制测量及最终 cap 仍待执行。候选 cap=3 未获真实性能确认，自动化玩家测试不替代人工验收。
+- 将 triage 改为 `ready-for-human`，不填写 `Completion: completed`，不解除依赖本票完成的后续任务。玩家步骤 P1～P9 与 F8 提交材料见验收记录；未推送。

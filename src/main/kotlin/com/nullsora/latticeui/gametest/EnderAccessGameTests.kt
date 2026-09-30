@@ -38,8 +38,6 @@ import net.neoforged.neoforge.event.entity.player.PlayerEvent
 @GameTestHolder("latticeui")
 @PrefixGameTestTemplate(false)
 object EnderAccessGameTests {
-    private fun onlyAccessToken(player: ServerPlayer): Long = CarriedContainerAccess.accesses(player).singleOrNull()?.token ?: 0L
-
     private fun clickWithOnlyToken(player: ServerPlayer, token: Long, slot: Int, button: Int, type: ClickType): Boolean =
         CarriedContainerAccess.click(player, listOf(token), slot, button, type)
 
@@ -529,7 +527,7 @@ object EnderAccessGameTests {
                 (if (occupied) player.inventory.getItem(0).`is`(Items.APPLE) && player.inventory.getItem(0).count == 5
                  else player.inventory.getItem(0).isEmpty),
                 "tokened hotbar source swap must complete against the real ender backing before detach")
-            check(onlyAccessToken(player) == 0L &&
+            check(CarriedContainerAccess.accesses(player).isEmpty() &&
                 !clickWithOnlyToken(player, opened.token, 46, 0, ClickType.SWAP) &&
                 !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(opened.token)) &&
                 source.count == 4 && source.get(DataComponents.CONTAINER) == sourceContents,
@@ -567,7 +565,7 @@ object EnderAccessGameTests {
         check(!clickWithOnlyToken(first, other.token, 46, 0, ClickType.SWAP) &&
             !clickWithOnlyToken(second, pending.token, 46, 0, ClickType.SWAP) &&
             !clickWithOnlyToken(first, Long.MAX_VALUE, 46, 0, ClickType.SWAP) &&
-            onlyAccessToken(first) == pending.token && onlyAccessToken(second) == other.token,
+            CarriedContainerAccess.accesses(first).single().token == pending.token && CarriedContainerAccess.accesses(second).single().token == other.token,
             "foreign and forged Click cannot exchange or revoke the authorized sources")
 
         first.inventoryMenu.clicked(46, 0, ClickType.SWAP, first)
@@ -586,7 +584,7 @@ object EnderAccessGameTests {
             "late requests after Close cannot revive a stable operation")
 
         check(clickWithOnlyToken(second, other.token, 9, 0, ClickType.SWAP) &&
-            onlyAccessToken(second) == 0L && second.inventory.getItem(9) === otherSource &&
+            CarriedContainerAccess.accesses(second).isEmpty() && second.inventory.getItem(9) === otherSource &&
             second.inventory.getItem(0).isEmpty && second.enderChestInventory.getItem(0).count == 3 &&
             second.inventoryMenu.carried.count == 2, "ordinary player-slot source swaps still move normally")
 
@@ -599,7 +597,7 @@ object EnderAccessGameTests {
         val box = CarriedContainerPackets.openOnServer(shulkerPlayer, CarriedContainerPackets.Open(0, 1))
         check(CarriedContainerPackets.readyOnServer(shulkerPlayer, CarriedContainerPackets.Ready(box.token)), "shulker matching Ready")
         check(clickWithOnlyToken(shulkerPlayer, box.token, 46, 0, ClickType.SWAP) &&
-            onlyAccessToken(shulkerPlayer) == 0L && shulkerPlayer.inventory.getItem(0) === shulker &&
+            CarriedContainerAccess.accesses(shulkerPlayer).isEmpty() && shulkerPlayer.inventory.getItem(0) === shulker &&
             shulker.get(DataComponents.CONTAINER) == contents && shulkerPlayer.inventoryMenu.carried.isEmpty,
             "shulker source exchange into itself remains cancelled without component or cursor mutation")
         helper.succeed()
@@ -646,7 +644,7 @@ object EnderAccessGameTests {
         check(token > 0, "ender opened")
         source.shrink(1)
         source.grow(1) // A tick/count snapshot cannot detect this split and merge.
-        check(onlyAccessToken(player) == 0L && source.count == 4 &&
+        check(CarriedContainerAccess.accesses(player).isEmpty() && source.count == 4 &&
             player.enderChestInventory.getItem(0).count == 5 &&
             !clickWithOnlyToken(player, token, 46, 0, ClickType.PICKUP),
             "any actual count mutation must revoke immediately, even before a restoring merge")
@@ -668,7 +666,7 @@ object EnderAccessGameTests {
         player.inventoryMenu.carried = ItemStack(Items.CARROT, 2)
         val token = CarriedContainerAccess.open(player, 0)
         check(clickWithOnlyToken(player, token, 46, 0, ClickType.QUICK_MOVE), "real native Shift processed")
-        check(onlyAccessToken(player) == 0L && source.count == 64 &&
+        check(CarriedContainerAccess.accesses(player).isEmpty() && source.count == 64 &&
             player.enderChestInventory.getItem(0).count == 1 && player.inventoryMenu.carried.count == 2 &&
             (46..72).all { player.inventoryMenu.getSlot(it).item.isEmpty },
             "indirect source merge revokes but the authorized transfer retains its real remainder and cursor")
@@ -700,22 +698,22 @@ object EnderAccessGameTests {
         player.enderChestInventory.setItem(0, ItemStack(Items.APPLE, 5))
         val opened = CarriedContainerAccess.open(player, 0)
         source.setCount(4)
-        check(onlyAccessToken(player) == opened, "setting the same count is not a mutation")
+        check(CarriedContainerAccess.accesses(player).single().token == opened, "setting the same count is not a mutation")
         check(player.inventory.add(ItemStack(Items.ENDER_CHEST, 2)) && source.count == 6,
             "vanilla Inventory.addResource merges a pickup into the original source")
         source.shrink(2) // restore before asking for token, ruling out a tick-only check
-        check(onlyAccessToken(player) == 0L && player.inventory.getItem(0) === source,
+        check(CarriedContainerAccess.accesses(player).isEmpty() && player.inventory.getItem(0) === source,
             "automatic merge revokes without replacing or locking the source")
         CarriedContainerAccess.open(player, 0)
         check(ContainerHelper.clearOrCountMatchingItems(player.inventory, { it.`is`(Items.ENDER_CHEST) }, 1, false) == 1 &&
             source.count == 3, "vanilla partial clear shrinks in place")
         source.grow(1)
-        check(onlyAccessToken(player) == 0L && player.enderChestInventory.getItem(0).count == 5,
+        check(CarriedContainerAccess.accesses(player).isEmpty() && player.enderChestInventory.getItem(0).count == 5,
             "partial clear revokes immediately, not after a tick")
         val next = CarriedContainerAccess.open(player, 0)
         check(next > opened, "explicit reopening is possible after ordinary mutations")
         val split = source.split(1)
-        check(split.count == 1 && source.count == 3 && onlyAccessToken(player) == 0L,
+        check(split.count == 1 && source.count == 3 && CarriedContainerAccess.accesses(player).isEmpty(),
             "direct splitting keeps both portions and ends access")
         helper.succeed()
     }
@@ -731,7 +729,7 @@ object EnderAccessGameTests {
             AbstractContainerMenu.getQuickcraftMask(phase, 0), ClickType.QUICK_CRAFT)
         check(drag(-999, 0) && drag(47, 1), "drag enrolled a real ender cell")
         check(drag(9, 1), "source enrollment request processed as cancellation")
-        check(onlyAccessToken(player) == 0L && source.count == 4 &&
+        check(CarriedContainerAccess.accesses(player).isEmpty() && source.count == 4 &&
             player.inventoryMenu.carried.count == 8 && player.enderChestInventory.isEmpty && !drag(-999, 2),
             "source enrollment ends access and cancels every uncommitted distribution")
         player.inventoryMenu.clicked(10, 0, ClickType.PICKUP, player)
@@ -771,10 +769,10 @@ object EnderAccessGameTests {
                 val other = if (kind == CarriedKind.ENDER) CarriedContainerConfig.SHULKER_ACCESS_ENABLED else CarriedContainerConfig.ENDER_ACCESS_ENABLED
                 other.set(false)
                 CarriedContainerAccess.check(player)
-                check(onlyAccessToken(player) == reply.token, "other switch cannot invalidate this access")
+                check(CarriedContainerAccess.accesses(player).single().token == reply.token, "other switch cannot invalidate this access")
                 own.set(false)
                 CarriedContainerAccess.check(player)
-                check(onlyAccessToken(player) == 0L &&
+                check(CarriedContainerAccess.accesses(player).isEmpty() &&
                     !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(reply.token)) &&
                     player.enderChestInventory.getItem(0).count == 6,
                     "own switch revokes pending and active access without clearing real storage")
@@ -805,14 +803,14 @@ object EnderAccessGameTests {
             !clickWithOnlyToken(first, b.token, 46, 0, ClickType.PICKUP) &&
             !clickWithOnlyToken(first, a.token + b.token, 46, 0, ClickType.PICKUP), "foreign and forged clicks denied")
         CarriedContainerAccess.close(second, a.token)
-        check(onlyAccessToken(second) == b.token, "foreign Close cannot close another player's access")
+        check(CarriedContainerAccess.accesses(second).single().token == b.token, "foreign Close cannot close another player's access")
         clickWithOnlyToken(first, a.token, 46, 0, ClickType.PICKUP)
         check(first.inventoryMenu.carried.`is`(Items.APPLE) && first.inventoryMenu.carried.count == 4 &&
             first.enderChestInventory.getItem(0).isEmpty && second.enderChestInventory.getItem(0).count == 7 &&
             second.inventoryMenu.getSlot(46).item.`is`(Items.CARROT), "only the sending player's inventory changes")
         val original = second.inventory.getItem(9)
         second.inventory.setItem(9, original.copy())
-        check(onlyAccessToken(second) == 0L && second.enderChestInventory.getItem(0).count == 7 &&
+        check(CarriedContainerAccess.accesses(second).isEmpty() && second.enderChestInventory.getItem(0).count == 7 &&
             !CarriedContainerPackets.readyOnServer(second, CarriedContainerPackets.Ready(b.token)),
             "a same-kind same-count replacement cannot continue the old reference authorization")
         CarriedContainerAccess.close(first, a.token)
@@ -921,7 +919,7 @@ object EnderAccessGameTests {
                 AABB(player.blockPosition()).inflate(5.0)).sumOf {
                 if (ItemStack.isSameItemSameComponents(it.item, identity)) it.item.count else 0
             }
-            check(onlyAccessToken(player) == 0L && inventoryCount + heldCount + droppedCount == 4 &&
+            check(CarriedContainerAccess.accesses(player).isEmpty() && inventoryCount + heldCount + droppedCount == 4 &&
                 player.enderChestInventory.getItem(0).count == 5 && !clickWithOnlyToken(player, token, 46, 0, ClickType.PICKUP),
                 "each source move ends authorization and conserves all portions without changing ender contents")
             when (action) {
@@ -941,7 +939,7 @@ object EnderAccessGameTests {
         val token = CarriedContainerAccess.open(player, 0)
         player.inventoryMenu.carried = ItemStack(Items.ENDER_CHEST, 1)
         check(clickWithOnlyToken(player, token, 10, 0, ClickType.PICKUP_ALL), "native collection processed")
-        check(onlyAccessToken(player) == 0L && player.inventory.getItem(0).isEmpty &&
+        check(CarriedContainerAccess.accesses(player).isEmpty() && player.inventory.getItem(0).isEmpty &&
             player.enderChestInventory.getItem(0).isEmpty && player.inventoryMenu.carried.count == 10 &&
             (46..72).all { player.inventoryMenu.getSlot(it).item.isEmpty },
             "indirect source collection revokes immediately but the same operation completes without losing backing")
@@ -961,7 +959,7 @@ object EnderAccessGameTests {
             AbstractContainerMenu.getQuickcraftMask(phase, 0), ClickType.QUICK_CRAFT)
         check(drag(-999, 0) && drag(12, 1) && drag(47, 1) && drag(-999, 2), "native cross-module drag processed")
         check(player.inventory.getItem(12).count == 4 && player.enderChestInventory.getItem(1).count == 4 &&
-            player.inventoryMenu.carried.isEmpty && source.count == 4 && onlyAccessToken(player) == token,
+            player.inventoryMenu.carried.isEmpty && source.count == 4 && CarriedContainerAccess.accesses(player).single().token == token,
             "a drag not involving the source distributes only the shared cursor and keeps access")
         helper.succeed()
     }
@@ -998,7 +996,7 @@ object EnderAccessGameTests {
             player.inventoryMenu.slots.size == 127, "explicit new hotbar authorization activates one bank")
         player.setGameMode(GameType.CREATIVE)
         CarriedContainerAccess.check(player)
-        check(onlyAccessToken(player) == 0L &&
+        check(CarriedContainerAccess.accesses(player).isEmpty() &&
             CreativeInventorySlotSelection.slotCountForInventoryTab(player.inventoryMenu, 127) == 46 &&
             player.inventoryMenu.carried.count == 4 && player.enderChestInventory.getItem(0).count == 3,
             "creative transition ends ender access and still wraps only original inventory slots")

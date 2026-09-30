@@ -45,8 +45,6 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate
 @GameTestHolder("latticeui")
 @PrefixGameTestTemplate(false)
 object ShulkerAccessGameTests {
-    private fun onlyAccessToken(player: ServerPlayer): Long = CarriedContainerAccess.accesses(player).singleOrNull()?.token ?: 0L
-
     private fun clickWithOnlyToken(player: ServerPlayer, token: Long, slot: Int, button: Int, type: ClickType): Boolean =
         CarriedContainerAccess.click(player, listOf(token), slot, button, type)
 
@@ -123,7 +121,7 @@ object ShulkerAccessGameTests {
         player.inventoryMenu.carried = ItemStack(Items.CARROT, 2)
         check(player.setGameMode(GameType.CREATIVE), "switched to creative")
         CarriedContainerAccess.check(player)
-        check(onlyAccessToken(player) == 0L && !clickWithOnlyToken(player, token, 46, 0, ClickType.PICKUP),
+        check(CarriedContainerAccess.accesses(player).isEmpty() && !clickWithOnlyToken(player, token, 46, 0, ClickType.PICKUP),
             "creative transition revokes the old token")
         check(player.inventoryMenu.carried.`is`(Items.CARROT) && player.inventoryMenu.carried.count == 2 &&
             appleCount(source) == 3, "transition leaves the cursor and the source intact")
@@ -332,7 +330,7 @@ object ShulkerAccessGameTests {
                 2 -> player.inventoryMenu.clicked(9, 0, ClickType.SWAP, player)
                 else -> player.inventoryMenu.clicked(slot, 1, ClickType.THROW, player)
             }
-            check(onlyAccessToken(player) == 0L, "access ended before source moves")
+            check(CarriedContainerAccess.accesses(player).isEmpty(), "access ended before source moves")
             check(!clickWithOnlyToken(player, token, 46, 0, ClickType.PICKUP), "stale box click rejected")
             when (action) {
                 0 -> check(appleCount(player.inventoryMenu.carried) == 7, "mouse cursor contains intact box")
@@ -380,7 +378,7 @@ object ShulkerAccessGameTests {
         val token = CarriedContainerAccess.open(player, 9)
         player.inventoryMenu.carried = ItemStack(Items.CARROT, 2)
         player.inventory.setItem(9, box(6))
-        check(onlyAccessToken(player) == 0L && !clickWithOnlyToken(player, token, 46, 0, ClickType.PICKUP),
+        check(CarriedContainerAccess.accesses(player).isEmpty() && !clickWithOnlyToken(player, token, 46, 0, ClickType.PICKUP),
             "external replacement invalidated old request")
         check(appleCount(original) == 4 && appleCount(player.inventory.getItem(9)) == 6, "no stale writeback")
         player.doCloseContainer()
@@ -390,7 +388,7 @@ object ShulkerAccessGameTests {
         val next = CarriedContainerAccess.open(player, 9)
         check(next > token, "explicit reopen after replacement")
         val extracted = player.inventory.removeItem(9, 1)
-        check(onlyAccessToken(player) == 0L && !clickWithOnlyToken(player, next, 46, 0, ClickType.PICKUP),
+        check(CarriedContainerAccess.accesses(player).isEmpty() && !clickWithOnlyToken(player, next, 46, 0, ClickType.PICKUP),
             "external extraction closes access before removal")
         check(appleCount(extracted) == 4, "removed box contents intact")
         helper.succeed()
@@ -447,7 +445,7 @@ object ShulkerAccessGameTests {
         check(clickWithOnlyToken(player, token, 47, 1, ClickType.PICKUP), "right-click deposits one carrot")
         check(player.inventoryMenu.carried.count == 1, "single cursor remainder")
         player.doCloseContainer()
-        check(onlyAccessToken(player) == 0L && !clickWithOnlyToken(player, token, 47, 0, ClickType.PICKUP),
+        check(CarriedContainerAccess.accesses(player).isEmpty() && !clickWithOnlyToken(player, token, 47, 0, ClickType.PICKUP),
             "closing entire menu invalidates old session")
         check(player.inventory.getItem(9).getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
             .getStackInSlot(1).count == 1, "box contains exactly one deposited carrot")
@@ -475,7 +473,7 @@ object ShulkerAccessGameTests {
         check(player.setGameMode(GameType.SPECTATOR), "game mode switched while access active")
         check(!clickWithOnlyToken(player, token, 46, 0, ClickType.PICKUP), "spectator cannot use old token")
         check(!clickWithOnlyToken(player, token + 1, 46, 0, ClickType.PICKUP), "forged token cannot manipulate menu")
-        check(onlyAccessToken(player) == 0L && player.inventoryMenu.carried.isEmpty && appleCount(source) == 4,
+        check(CarriedContainerAccess.accesses(player).isEmpty() && player.inventoryMenu.carried.isEmpty && appleCount(source) == 4,
             "spectator invalidation preserves box and cursor")
         helper.succeed()
     }
@@ -525,7 +523,7 @@ object ShulkerAccessGameTests {
         player.inventoryMenu.carried = ItemStack(Items.CARROT, 2)
         player.containerMenu = ShulkerBoxMenu(1, player.inventory, SimpleContainer(27))
         check(!clickWithOnlyToken(player, token, 46, 0, ClickType.PICKUP), "other active menu denies old request")
-        check(onlyAccessToken(player) == 0L && appleCount(box) == 3 &&
+        check(CarriedContainerAccess.accesses(player).isEmpty() && appleCount(box) == 3 &&
             player.inventoryMenu.carried.`is`(Items.CARROT) && player.inventoryMenu.carried.count == 2,
             "menu switch invalidation preserves source and cursor")
         player.containerMenu = player.inventoryMenu

@@ -1,8 +1,8 @@
-# Issue 11：多个容器并行整理——候选验收草稿
+# Issue 11：多个容器并行整理——候选验收记录
 
 任务：[11 多个容器并行整理](../../.scratch/latticeui-core/issues/11-parallel-container-management.md)；依据：[本体规格](../../.scratch/latticeui-core/spec.md)、ADR 0001～0004。固定基线：`2bd352ca00001ab6f356df4e63fcf8c8fbdd22bf`。
 
-**2026-09-30：代码及定向自动化达到待复审候选；尚未执行独立复审、最终完整 build／全 JUnit 或玩家真实客户端验收。当前并行 cap=3 是候选，未收到真实客户端测量，最终上限尚未确认。不据此标记 Issue 完成。**
+**2026-09-30：代码候选已通过一次独立 Standards／Spec 广度复审、STD-3 修复及原 Standards 代理第 1 轮定向核验，当前无未解决代码阻塞。主代理最终完整构建成功，全量 JUnit 154 项（0 失败／错误、2 项既有 Windows 符号链接权限跳过），专用 GameTest 60/60。真实客户端／双真实客户端专服／F8 性能验收仍待玩家；并行 cap=3 为候选、最终上限未确认，不标记 Issue 完成。**
 
 ## 当前候选行为
 
@@ -18,7 +18,7 @@
 
 ## 实际自动化证据
 
-全程前台 Windows 离线 Gradle，不建 worktree、不提交／推送。日志在 `/tmp/opencode/`，实施记录为 `/tmp/opencode/issue11-implementation-2026-09-30.md`。
+实施者全程前台 Windows 离线 Gradle，不建 worktree、不自行提交／推送；主代理在当前 `main` 提交代码候选和后续修复，不推送。日志在 `/tmp/opencode/`，实施记录为 `/tmp/opencode/issue11-implementation-2026-09-30.md`。下面定向测试是实施阶段历史，最终全量结果另见文末。
 
 ### 真实服务端物品交互会话
 
@@ -92,8 +92,41 @@ winpwsh -NoProfile -Command './gradlew.bat compileKotlin compileJava compileTest
 
 稳定场景通常应复用布局几何，普通整理不应仅因物品变化不断重算布局；若布局 delta 增加，结合窗口／收起／编辑事件解释。不得把旧 Issue 06／材质票样本当作三容器性能，也不由 CPU 平均值推算 FPS。**最终 cap 是否维持 3，须主代理结合玩家真实采样及验收裁定；本记录未确认上限性能可接受。**
 
-## 待主代理／玩家完成
+## 当前交付边界
 
-- 一次固定基线独立广度复审；有阻塞时按现有协议有限定向修复，不重审已结案 Issue 10 或擅自处理旧 STD-1。
-- 修复／定向核验后，主代理末尾一次完整 build／全 JUnit，记录全量结果；本实施者未运行。
+- 独立广度复审、STD-3 修复及原代理定向核验已完成；保留下面发现及裁定。不增加广度复审或重审已结案 Issue 10／旧 STD-1。
+- 修复／定向核验后，主代理末尾完整 build／全 JUnit／GameTest 通过，结果另见文末；本实施者的“未运行全量”记录仍为当时事实。
 - 玩家 P1～P9 与真实 F8 样本、专服双客户端隔离确认；不勾选玩家项，不填写 Completion。
+
+## 固定基线复审发现及主代理裁定
+
+比较命令：`git diff 2bd352ca00001ab6f356df4e63fcf8c8fbdd22bf...HEAD`；候选提交 `579b869`。2026-09-30 Standards／Spec 前台独立代理并行完成各一次广度复审，后续仅原代理定向核验。两轴结果分别记录，不把未发现代码问题等同于玩家验收完成。
+
+| ID／轴 | 发现 | 主代理裁定及处理 |
+| --- | --- | --- |
+| STD-3／Standards | 新增 `onlyAccessToken()` 用 `singleOrNull()?.token ?: 0L` 将“没有访问”和“多个访问”混为同一零值，撤权断言因而不能排除多访问残留；旧单 token 点击拒绝也不能补足。非硬标准违规，属于具体测试风险判断。 | **BLOCKER → 已修，第 1 轮定向核验通过**：删除两份模糊 helper；21 处无访问直接断言集合为空，6 处单访问严格 `single().token`。不改变生产实现、夹具、操作、token 拒绝或库存断言。原 Standards 代理确认全部解决、无修复回归，主代理解除代码阻塞。 |
+| SPEC-1／Spec | 本票第 16～18 项真实客户端、双真实客户端专服及绘制／布局测量未执行，最终 cap=3 尚无真实场景验收依据；GameTest 不能替代。未发现可证实的新代码错误或范围扩张。 | **BLOCKER（最终结案验收门槛，非代码阻塞）**：留待玩家执行 P1～P9 与 F8 采样。允许交付代码候选，但不得填 `Completion: completed`，不伪造客户端证据。 |
+
+广度复审汇总：Standards 1 项（最严重为撤权断言退化），Spec 1 项（最严重为尚未完成真实验收）。编号 STD-3 避开 Issue 10 的历史 STD-1／STD-2，不重新开启其后续建议。
+
+### STD-3 定向修复与核验
+
+- 修复仅限 `gametest/EnderAccessGameTests.kt`、`gametest/ShulkerAccessGameTests.kt`；严格单访问断言同样适用于对应唯一 pending／Ready 夹具，无访问不再借单 token 拒绝推断。
+- Windows 前台执行 `compileKotlin compileJava runGameTestServer --offline --no-daemon --console=plain`：`/tmp/opencode/issue11-fix-std3-gametest.log` 退出 0、**60/60，BUILD SUCCESSFUL**；`git diff --check` 通过。
+- 原 Standards 审查 session 第 1 轮仅核验 STD-3、修复影响及撤权条件，确认操作／fixture／测试数量和其他断言未变、生产代码未变，没有新增问题。没有增加广度审查代理或消耗第 2 轮预算。
+- 详细修复记录 `/tmp/opencode/issue11-fix-std3-2026-09-30.md`；SPEC-1 玩家验收门槛仍保留。
+
+## 主代理最终全量验证与候选交付（2026-09-30）
+
+修复及定向核验之后，在当前 `main`／主目录前台执行一次完整命令：
+
+```sh
+winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --rerun --offline --no-daemon --console=plain; exit $LASTEXITCODE'
+```
+
+- 日志 `/tmp/opencode/issue11-final-build-2026-09-30.log`，退出 0、**BUILD SUCCESSFUL**；`test`、GameTest 与 jar 实际执行，不以定向结果代替全量。生产 Kotlin／Java 已在修复反馈轮编译，本轮 UP-TO-DATE；测试 Kotlin 实际编译，测试 Java NO-SOURCE。
+- 本轮 JUnit XML 为 14 个套件、**154 项，失败 0、错误 0、跳过 2**；时间 `2026-09-30T10:50:14.097Z`～`2026-09-30T10:50:17.960Z`。
+- 两项跳过仍为既有 Windows 符号链接权限场景：`LayoutPersistenceTest.reader rejects symbolic layout path without touching target`、`LayoutTransferTest.mode missing file and symlink protections do not mutate layout`，不宣称其已通过。
+- 专用 GameTest Server **60/60 required tests passed**，包含既有 52 项与本票 8 项新增真实物品交互序列；两个自动化真实 `ServerPlayer` 各开三访问已验证，不等同于双真实客户端验收。
+- 构建产物 `build/libs/latticeui-1.0.0.jar`（470121 字节）；`git diff --check` 通过。随后仅更新验收及 issue 记录，不修改已验证代码。
+- 主代理接受代码候选，转为 `ready-for-human`；**没有填写 `Completion: completed`**。请玩家执行 P1～P9 和 F8 采样并提供结果后，再裁定最终 cap 与 Issue 结案。未建 worktree、未推送。
