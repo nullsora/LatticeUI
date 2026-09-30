@@ -58,3 +58,7 @@ winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --rerun --off
 - 专用 GameTest Server **52/52**；日志确认 KFF 自动订阅新的 `CarriedContainerLifecycle`。这是本次新运行，不复用 Issue 10 改名前结果。
 - `src` 旧共享类型／函数／变量零匹配；构建产物 `build/libs/latticeui-1.0.0.jar` 包含新共享类、无旧共享类残留；`git diff --check` 通过。
 - 仅更新验证记录后提交，未安排复审；Issue 10 原有真实客户端、实际方块及双玩家待验收项仍保留，不因此结案。
+
+## 后续玩家确认
+
+2026-09-30 用户随后反馈“验收无问题，可标记完成”，Issue 10 已按该整体确认结案；此前待验收表述为命名任务交付时的历史状态。结案详见 [Issue 10 验收记录](issue-10-carried-ender-access.md)；没有追加代码变更、测试或命名复审。

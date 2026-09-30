@@ -1,8 +1,8 @@
-# Issue 10：随身末影箱访问——候选实现验证记录
+# Issue 10：随身末影箱访问——验收记录
 
 任务：[10 随身末影箱访问](../../.scratch/latticeui-core/issues/10-carried-ender-access.md)；依据：[本体规格](../../.scratch/latticeui-core/spec.md)、[ADR 0004](../adr/0004-separate-carried-container-position-history-from-access.md)。固定基线：`c934ce00c59b195f1cbce4ae676683d081247662`。
 
-**2026-09-30：候选实现、阻塞修复、原审查代理定向核验及最终完整构建／自动化均已通过；仅真实客户端、实际方块入口及专用服务器双玩家实操待玩家验收。本票尚未结案。**
+**2026-09-30：实现、阻塞修复、定向核验及命名整理后的全量自动化均已通过；用户反馈“验收无问题，可标记完成”，主代理按整体验收确认关闭 Issue 10。** 后文开发阶段的“待验收”表述保留为历史，当前状态以本段及末尾玩家确认为准。
 
 ## 实现证据
 
@@ -97,9 +97,11 @@ winpwsh -NoProfile -Command './gradlew.bat compileKotlin compileJava compileTest
 
 本节为实现者修复及自动化证据。主代理随后复用原 Spec 审查代理做第 1 轮定向核验：授权与稳定区正确收束、空／有物交换实际完成、完整最终快照修正预测、cursor／来源组件守恒；旧／未授权／跨玩家及潜影盒规则未扩大。审查代理确认 SPEC-1 已解决、无新的可证实阻塞，主代理采纳并解除。
 
-## 玩家验收步骤（全部待验收）
+## 玩家验收步骤（已获玩家整体确认）
 
 由玩家自行操作真实 Minecraft 客户端；不通过脚本操作或截图代替验收。准备一堆末影箱、另一个末影箱来源、普通／染色潜影盒、可核对数量的物品，以及实际放置的末影箱。
+
+用户于 2026-09-30 整体确认“验收无问题，可标记完成”。下表保留验收操作与预期；未收到逐项客户端／方块／双玩家操作日志，不虚构分项细节。
 
 | 编号 | 操作 | 预期 |
 | --- | --- | --- |
@@ -114,11 +116,10 @@ winpwsh -NoProfile -Command './gradlew.bat compileKotlin compileJava compileTest
 | E9 | 生存访问后切创造物品栏标签；关闭、断线及高延迟连续输入 | 快捷栏只出现原生包装与正常 tooltip；无不可见访问或物品重复／丢失，关闭屏障正常。 |
 | E10 | 专用服务器两位真实客户端玩家同时访问各自不同的末影库，互相核对实际方块及随身结果 | 各自库存／cursor／授权完全隔离；不因相同来源槽或来源堆数串库。 |
 
-## 剩余验收与风险边界
+## 当前验收状态与后续边界
 
-- 一次独立广度复审与同一原 Spec 审查代理两轮有限定向核验已完成，当前无未解决阻塞；STD-1／STD-2 保留为非阻塞 `FOLLOW_UP`，未擅自展开后续整理工作。
-- 客户端实际绘制、鼠标拖拽取消、提示、开关反馈、缩放与延迟时序未运行；既有客户端状态 seam 和几何测试不能替代这些验收。
-- GameTest 使用真实 ServerPlayer／InventoryMenu／ChestMenu，但尚无实际方块入口及两位真实客户端玩家实操反馈。
+- 一次独立广度复审与同一原 Spec 审查代理两轮有限定向核验已完成，当前无未解决阻塞。STD-2 已在用户另行授权的纯命名任务中修复；STD-1 仍为非阻塞 `FOLLOW_UP`，未擅自展开后续工作。
+- 真实客户端及实际方块／多人验收由玩家承担；玩家已给出整体通过确认，代理未操作客户端或代造分项日志。客户端状态／几何与 GameTest 证据仍与玩家反馈分别记录。
 - 双端需使用本次相同实现；开发阶段按当前协议实现，不提供旧协议迁移。并行访问及 GUI 自动恢复明确不属于本票。
 
 ## 第二轮有限收尾：默认模块测试期望修正（2026-09-30）
@@ -160,3 +161,10 @@ winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --rerun --off
 主代理随后在改名后的当前目录重新运行完整 Windows 离线 `build runGameTestServer --rerun --offline --no-daemon --console=plain`：**BUILD SUCCESSFUL**；全量 JUnit **150 项、失败／错误 0、跳过 2**（既有 Windows 符号链接权限用例），专用 GameTest **52/52**。日志 `/tmp/opencode/carried-container-naming-final-2026-09-30.log`；确认 KFF 新生命周期类已订阅，产物 `build/libs/latticeui-1.0.0.jar` 不残留旧共享类。并非复用改名前结果，人工待验收项仍保留，不结案。
 
 完整映射、稳定标识及剩余 Shulker 的专用含义见 [命名整理验证记录](carried-container-naming.md)；执行结果与日志索引 `/tmp/opencode/carried-container-naming-implementation-2026-09-30.md`。
+
+## 玩家最终确认与完成判断（2026-09-30）
+
+- 用户在完成代码与命名整理后反馈原文：**“验收无问题，可标记完成。”** 主代理据此接受 E1～E10 所列范围的整体玩家验收，并将本地 Issue 10 标为完成；未收到单独的逐项操作／多人日志，不扩写具体细节。
+- 结案依据为玩家整体确认、命名整理后完整构建与全量 JUnit／GameTest、已保留的广度复审和阻塞定向核验记录。最新自动化及命名范围见 [命名整理验证记录](carried-container-naming.md)，不是再次运行或新增复审。
+- 结案只更新文档，生产代码仍为 `248f550` 验证过的实现，未重新运行测试、不推送。无待处理阻塞，STD-1 保留为非阻塞后续建议。
+- 后续 [Issue 11](../../.scratch/latticeui-core/issues/11-parallel-container-management.md) 可以在用户明确启动后实现多容器并行；[Issue 13](../../.scratch/latticeui-core/issues/13-source-validation-access-restore.md) 再处理 GUI 重开恢复，不因本票结案而自动实施。
