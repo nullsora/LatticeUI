@@ -4,6 +4,8 @@
 
 Blocked by: 10 — 随身末影箱访问。
 Status: ready-for-human
+Completion: completed
+Completed: 2026-10-01
 Phase: P3
 
 依据：[本体规格](../spec.md)、[GUI 技术设计](../../../docs/gui-technical-design.md)。覆盖用户故事 26、27、29、30、36；验证 I3、I5、S1。
@@ -22,7 +24,7 @@ Phase: P3
 追加范围：
 
 - [x] 潜影盒空闲位置池提升至 16，内存／载入／文件校验统一；末影独立一个位置与原几何、导入导出及授权边界保持。
-- [ ] 角片不再侵入其他已提交可见模块占位；代码修复、原症状回归及限定核验通过，待玩家换包自主复验新画面。
+- [x] 角片不再侵入其他已提交可见模块占位；代码修复、原症状回归及限定核验通过，玩家最终反馈“无问题，可标记完成”。
 
 ## Comments
 
@@ -72,3 +74,10 @@ Phase: P3
 - 原 Standards／Spec 代理对新授权增量限定核验通过，无新增代码阻塞，旧 STD-3 保持解决。主代理解除 SPEC-3 代码阻塞，仍留新 Minecraft 画面复验；不增加广度复审或重审旧发现。
 - 主代理随后完整 Windows 离线构建成功：JUnit **164 项、0 失败／错误、2 项既有权限跳过**，GameTest **63/63**。日志 `/tmp/opencode/issue11-title-corner-pool16-final-build-2026-10-01.log`；当前 jar 的修复类与编译结果逐字节一致。
 - 恢复 `ready-for-human`，原范围按玩家整体反馈接受，只需换用 `build/libs/latticeui-1.0.0.jar` 复看新角片画面；不要求重做原验收，不伪造 F8／多人或逐项日志。复验前不填写 Completion，未推送。完整发现历史、命令和证据见验收记录。
+
+### 2026-10-01：玩家最终确认，任务结案
+
+- 玩家在角片修复及位置池 16 交付后明确反馈：“无问题，可标记完成”，并要求生成 handoff。主代理接受最终人工验收，SPEC-3 新画面门槛解除；不扩写成未提供的逐项操作、截图或性能数值。
+- 依据既有独立复审、限定核验、最终全量及玩家两阶段反馈，标记 `Completion: completed`、`Completed: 2026-10-01`；`Status: ready-for-human` 保留最后 triage 分类，不表示仍待验收。历史发现与裁定不清空，无剩余本票阻塞。
+- 本次只更新结案记录，不改已验证生产／测试代码、不重复构建。依赖本票完成的后续任务按 tracker 规则解除该依赖，但尚未启动；Issue 12／13／14 与旧 STD-1 不纳入本票完成范围。未推送。
+- 交接文件在 `/tmp/opencode/issue11-completed-handoff-2026-10-01.md`；完整验收依据见[验收记录](../../../docs/verification/issue-11-parallel-container-management.md)。
