@@ -2,7 +2,9 @@
 
 任务：[11 多个容器并行整理](../../.scratch/latticeui-core/issues/11-parallel-container-management.md)；依据：[本体规格](../../.scratch/latticeui-core/spec.md)、ADR 0001～0004。固定基线：`2bd352ca00001ab6f356df4e63fcf8c8fbdd22bf`。
 
-**2026-09-30 用户明确纠正：三容器是最低验收组合，不能作为并行上限。当前代码已删除独立人为配额，容量覆盖全部 36 个直接来源槽；末影单实例及布局空间规则不变。原审查代理第 2 轮限定核验通过，SPEC-2 代码阻塞解除。主代理在最终协议版本 3 上重新完整构建成功：JUnit 156 项（0 失败／错误、2 项既有权限跳过）、GameTest 63/63。此前 154 项／60/60 为纠正前历史。真实客户端、双真实客户端专服与性能仍待玩家，不标记 Issue 完成。**
+**2026-10-01：玩家反馈“验收项均无问题”，主代理接受此前并行整理范围的整体人工验收，SPEC-1 门槛解除；没有逐项操作或 F8 数值日志，不补造证据。新增角片修复及潜影盒位置池 16 已通过原 Standards／Spec 代理限定核验，主代理完整构建成功：JUnit 164 项（0 失败／错误、2 项既有权限跳过），GameTest 63/63。SPEC-3 代码阻塞已解决，仅待玩家换包复验新角片画面，原并行整理验收不重做；Issue 暂不结案。**
+
+2026-09-30 的来源容量纠正已完成：删除人为 cap=3，覆盖全部 36 个直接来源槽，协议版本 3；当时最终 JUnit 156 项（0 失败／错误、2 项权限跳过）、GameTest 63/63。下文保留此前实施、复审及待验收状态的历史，不作为本轮新修复的验证结果。
 
 ## 当前候选行为
 
@@ -15,6 +17,8 @@
 - 客户端保留全部活动 token及准确 pending／closing 屏障，一次一个 Open in-flight。Screen 用 `instanceId -> token／bank／kind／source` 显式绑定；重排不重建库存，结束／移除／收起只关闭所选模块，reset／import／removed 关闭全部。不自动恢复来源。
 - 逐实例潜影标题／颜色／tooltip／绿来源标记；末影固定本地化标题和中性材质，物品图标仍由原版绘制，不染色。绘制几何只缓存实例色源，不缓存唯一全局颜色。
 - Screen／服务端的人为数量拦截、status 8 和中英文 cap 提示已删除。非法来源、重复来源／已有末影、开关关闭、loot、不可用及布局无空间等真实拒绝原因仍明确反馈，Open 拒绝不携带兄弟 token。空闲位置池容量是本地位置偏好，不限制访问数量。
+- 装饰角片仅裁剪侵入其他已提交可见模块占位的部分，包含仅对角接触或有正间隙的标题区域；不靠打开身份／绘制排序遮盖。非共享外沿、局部 UV／小数相位、槽材质与命中／碰撞不变；拖拽仍按已提交占位影响邻居，预览自身保持既有重叠语义。
+- 潜影盒空闲位置池容量为 **16**，内存 MRU、载入和本地文件校验共用同一常量；超限只淘汰最旧位置，末影仍独立保留最后一个位置。位置池只含锚点与网格偏移，不授予访问、不生成活动模块、不随布局导出。
 
 ## 初次实施自动化证据（容量纠正前历史）
 
@@ -60,7 +64,9 @@ winpwsh -NoProfile -Command './gradlew.bat compileKotlin compileJava compileTest
 
 新增绘制测试曾错误把相邻模块的中性侧边切片归入当前潜影顶边，`issue11-client-parallel-tint{,-diagnostic}.log` 保留诊断；只将断言筛选修正为真正的顶边 atlas 切片。`issue11-client-parallel-tint-green.log` 通过，未以修改产品代码掩盖失败。真实色彩、图标、tooltip、Screen 时序仍待玩家验收。`git diff --check` 已通过；本轮不是完整 build 或全 JUnit。
 
-## 玩家检查步骤（尚未执行，均由玩家自行操作）
+## 原玩家检查步骤（玩家已整体反馈通过，保留检查表）
+
+2026-10-01 收到“验收项均无问题”及两张多模块截图；主代理按整体反馈接受原范围。下表保留原验收流程，不把这一反馈扩写成逐项操作、独立专服日志或性能数值。
 
 准备生存玩家，携带分别重命名的红／蓝潜影盒及一堆末影箱；两个盒内放不同可核对数量的物品，真实末影库也放已知内容。准备第四个潜影来源、第二堆末影箱、可自动装备的装备和可合成材料。记录开始／结束的玩家物品、两盒组件内容、真实末影库和鼠标持有物；切勿只凭模块画面判断守恒。
 
@@ -80,7 +86,7 @@ winpwsh -NoProfile -Command './gradlew.bat compileKotlin compileJava compileTest
 
 ## F8 实际客户端采样步骤与提交材料
 
-尚无本票真实性能样本。F8 记录完整宿主绘制 **CPU submission** 平均／最大值，以及已提交布局解析与位置候选评估各自次数／耗时及不重叠总和；不是 GPU 时间、FPS 或输入总延迟。
+玩家已整体反馈验收无问题，但未提交本票 F8 原始数值日志。以下保留采样说明，不代造样本，也不据此重新阻塞已接受的整体反馈。F8 记录完整宿主绘制 **CPU submission** 平均／最大值，以及已提交布局解析与位置候选评估各自次数／耗时及不重叠总和；不是 GPU 时间、FPS 或输入总延迟。
 
 1. 固定设备、Java／模组构建、资源包／shader、GUI scale、帧率限制及物理窗口／GUI 尺寸；记录这些条件。管理面板状态、pointer／tooltip、玩家预览及物品内容也尽量保持一致。
 2. 预热至少约 10 秒，先采基础背包稳定使用模式：F8 开始，保持窗口和布局不变约 20～30 秒，再 F8 停止。保存整行 `LatticeUI UI measurement [F8]`。
@@ -96,7 +102,7 @@ winpwsh -NoProfile -Command './gradlew.bat compileKotlin compileJava compileTest
 
 - 独立广度复审、STD-3 修复及原代理第 1 轮定向核验、用户纠正的 SPEC-2 修复及原 Standards／Spec 代理第 2 轮限定核验均已完成；保留全部发现及裁定。不增加广度复审或重审已结案 Issue 10／旧 STD-1。
 - 初次实施完整 build／全 JUnit／GameTest 结果作为历史保留；容量纠正后主代理已在协议版本 3 上重新最终全量验证通过。
-- 玩家 P1～P9 与真实 F8 样本、专服双客户端隔离确认；不勾选玩家项，不填写 Completion。
+- 主代理已接受玩家对原范围的整体验收；SPEC-1 不再阻塞。不代填分项及 F8／多人日志；新增 SPEC-3 代码修复及位置池 16 已通过本轮限定核验与最终全量，无未解决代码阻塞，仅待玩家新角片画面复验，不填写 Completion。
 
 ## 固定基线复审发现及主代理裁定
 
@@ -105,12 +111,13 @@ winpwsh -NoProfile -Command './gradlew.bat compileKotlin compileJava compileTest
 | ID／轴 | 发现 | 主代理裁定及处理 |
 | --- | --- | --- |
 | STD-3／Standards | 新增 `onlyAccessToken()` 用 `singleOrNull()?.token ?: 0L` 将“没有访问”和“多个访问”混为同一零值，撤权断言因而不能排除多访问残留；旧单 token 点击拒绝也不能补足。非硬标准违规，属于具体测试风险判断。 | **BLOCKER → 已修，第 1 轮定向核验通过**：删除两份模糊 helper；21 处无访问直接断言集合为空，6 处单访问严格 `single().token`。不改变生产实现、夹具、操作、token 拒绝或库存断言。原 Standards 代理确认全部解决、无修复回归，主代理解除代码阻塞。 |
-| SPEC-1／Spec | 本票第 16～18 项真实客户端、双真实客户端专服及绘制／布局测量未执行，最终 cap=3 尚无真实场景验收依据；GameTest 不能替代。未发现可证实的新代码错误或范围扩张。 | **BLOCKER（最终结案验收门槛，非代码阻塞）**：留待玩家执行 P1～P9 与 F8 采样。允许交付代码候选，但不得填 `Completion: completed`，不伪造客户端证据。 |
+| SPEC-1／Spec | 本票第 16～18 项真实客户端、双真实客户端专服及绘制／布局测量未执行，最终 cap=3 尚无真实场景验收依据；GameTest 不能替代。未发现可证实的新代码错误或范围扩张。 | **BLOCKER（原结案门槛）→ 2026-10-01 主代理接受玩家整体反馈，解除**：先前要求玩家执行 P1～P9 与 F8；现玩家明确“验收项均无问题”。不把整体反馈写成逐项／数值日志，不以自动化代替该反馈；新增角片问题另记 SPEC-3，修复复验前仍不填 Completion。 |
 | SPEC-2／用户纠正、主代理 | 初次实现错误地把最低三容器验收组合作为人为 cap。用户明确不允许该限制，容量至少须覆盖 36 个来源；规格 v0.4 已纠正，原代理初次复审所用规格不再作为 cap 的依据。 | **BLOCKER → 已修，第 2 轮限定核验及最终全量通过**：删除人为数量拦截、限制提示及 F8 candidate-limit 字段，bank／token 安全边界从 36 个合法直接来源槽推导。原 Standards 代理确认 STD-3 保持解决、命名和断言未退化；原 Spec 代理确认 SPEC-2 全部解决、无容量修复引入的可证实阻塞。主代理解除代码阻塞，保留 SPEC-1 玩家验收门槛。 |
+| SPEC-3／玩家渲染反馈、主代理 | 带标题潜影模块的装饰角片会进入对角模块标题，出现与打开身份顺序有关；最小双模块及原 3×3 真实 plan／atlas 像素路径已重复行为 RED。 | **BLOCKER → 代码已修，限定核验及全量通过；玩家新画面复验待完成**：角片避让全部已提交可见邻居占位，非共享边段、UV、色源及预览语义保持。两原代理未发现新增代码／安全阻塞，主代理解除代码阻塞；不以像素测试或既有整体验收宣称新游戏画面已复验，复验前不结案。 |
 
 广度复审汇总：Standards 1 项（最严重为撤权断言退化），Spec 1 项（最严重为尚未完成真实验收）。编号 STD-3 避开 Issue 10 的历史 STD-1／STD-2，不重新开启其后续建议。
 
-SPEC-1 的 cap=3 描述保留为当时历史；用户纠正后，不再等待“是否维持 cap=3”的裁定，但其真实客户端／双玩家专服／性能证据门槛仍未满足。SPEC-2 来自用户纠正，不是新增广度复审发现。
+SPEC-1 的 cap=3 描述保留为当时历史；用户纠正后不再等待“是否维持 cap=3”的裁定，2026-10-01 主代理依据玩家整体验收解除原门槛。SPEC-2 来自用户纠正，SPEC-3 来自玩家新发现，均不是新增广度复审发现。主代理对新发现／新授权重评已收敛的复审预算，本轮只复用原 Standards／Spec 代理对 `00f5fb0` 后的新角片／位置池增量做限定核验，不清空旧发现重审。
 
 ### STD-3 定向修复与核验
 
@@ -158,3 +165,35 @@ winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --rerun --off
 - 专用 GameTest **63/63 required tests passed**，在既有 60 项之上新增全部 36 来源访问、实际网络编码／关闭复用及末 bank pending 同步遮蔽三项序列。不以首次 cap3 测试或定向结果替代本轮全量。
 - 更新产物 `build/libs/latticeui-1.0.0.jar`（483395 字节）；`git diff --check` 通过。之后仅更新记录，不修改已验证生产／测试代码。
 - 主代理接受容量纠正后的代码候选，恢复 `ready-for-human`，无未解决代码阻塞。SPEC-1 的真实 Minecraft Screen、双真实客户端专服及 F8 仍待玩家；没有 `Completion: completed`，不从自动化全来源授权推断真实性能或结案。未推送。
+
+## 玩家反馈后的角片诊断与位置池 16 候选（2026-10-01）
+
+- 原玩家报告及两张多模块截图记录在 Issue 最新评论；主代理接受原范围整体反馈，不伪造 F8、逐项或专服日志。本次只修角片侵入与位置池扩容，不扩展 Issue 12／13／14、旧 STD-1 或库存／协议行为。
+- 反馈 seam 为真实 `LayoutSession` 变体、`ModuleDrawingPlan.create`／Cache 与发布 atlas 的完整 background→slots→arrows 像素贡献。3×3 同几何／色源、反向打开身份稳定产生 8 处异色角片见证；最小化为先浅蓝右下、后棕色左上的两个对角点接触模块，重复 RED 点 `(263,164)` 的棕色贡献为 RGB `[61,39,23]`，省略该外来角片则为浅蓝 `[49,151,184]`。
+- 已执行的最小反馈命令：
+
+```sh
+winpwsh -NoProfile -Command './gradlew.bat test --tests com.nullsora.latticeui.client.ModuleDrawingPlanTest.diagonalTitledShulkersDoNotShowForeignCornerPixelsInTitle --offline --no-daemon --console=plain; exit $LASTEXITCODE'
+```
+
+- `/tmp/opencode/issue11-title-corner-minimal-red-repeat.log`：编译成功后 **1 项／1 失败**，非编译错误；原 3×3 与删减／对照证据亦保留。逐个删除任一模块、交换先后、去标题或隔开 9px 的对照不复现可见侵入。详细过程 `/tmp/opencode/issue11-title-corner-diagnosis-2026-10-01.md`。
+- 已先向玩家展示三项可证伪假设再验证。根因为角片遮挡只检查正长度共边的 attached 邻居，漏掉对角占位；单变量纳入全部已提交邻居占位后，原 3×3、最小及对照立即 GREEN。角片 tint／atlas UV 本来正确，未改排序、renderer、槽覆盖阶段或材质来掩盖问题。
+- 两项旧 point-contact 测试要求角片完整占据对角模块内部，与玩家新验收冲突；保留并定向改为“侵入部分裁剪、非共享外沿保留”。新增部分小数间隙 UV、相反身份、带／不带标题与末影混排、hidden／collapsed、committed 拖拽及 preview 重叠回归。原用户症状和完整绘制类 **24/24**，无临时 DEBUG／减法探针。
+- 位置池独立行为 RED：关闭第 9 个真实位置时旧内存 cap=8，期望 9 实际 8；内存改为 16 后，真实写入 16 条又被旧 decode=8 拒绝（`saveIfChanged=false`／`Too many position preferences`），不是编译 RED。end／load／decode 共用 `SHULKER_POSITION_HISTORY_CAPACITY=16` 后，17 淘汰最旧、16 保存重开不截断、17 条非法文件拒绝并保留有效备份、满池导入失败回滚、成功导入／reset 清池及末影独立一个位置均通过。
+- 最后指定七类命令和逐片日志见 `/tmp/opencode/issue11-title-corner-and-pool16-implementation-2026-10-01.md`。`issue11-title-corner-targeted-candidate.log` 为 **BUILD SUCCESSFUL，107 项、0 失败／错误、2 跳过**，不是 107 项全通过；XML 时间 `2026-10-01T03:42:04.713Z`～`2026-10-01T03:42:07.203Z`。两项仍为既有 Windows 符号链接权限场景。
+- `git diff --check` 通过，36 来源容量／协议版本 3／服务端库存生产和测试代码未改。实施者未执行最终全量／新 Minecraft 画面；随后原代理限定核验与主代理最终全量结果见下节，不以像素 seam 替代玩家自主画面复验。
+
+## 新角片／位置池候选限定核验与最终全量（2026-10-01）
+
+- 仅复用原 Standards／Spec 审查 session，针对 `00f5fb0` 后的角片／位置池新增量做一次限定核验；不增加广度复审，不清空历史发现。Standards 确认两项旧点接触期望更新符合玩家新要求，非断言退化；STD-3 强断言保持解决。Spec 确认角片修复与位置池 16 满足受影响契约，无可证实的新安全／正确性阻塞。两原代理均未运行 Gradle 或 Minecraft。
+- 主代理在限定核验后于当前 `main`／主目录前台执行：
+
+```sh
+winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --rerun --offline --no-daemon --console=plain; exit $LASTEXITCODE'
+```
+
+- `/tmp/opencode/issue11-title-corner-pool16-final-build-2026-10-01.log`，退出 0，**BUILD SUCCESSFUL in 23s**。生产 Kotlin／Java、测试 Kotlin及 jar 本轮 UP-TO-DATE（此前逐片已编译）；测试 Java NO-SOURCE，全量 `test` 与 GameTest 实际执行。不将 UP-TO-DATE 写成重新编译或重新打包。
+- JUnit **14 个套件、164 项，失败 0、错误 0、跳过 2**；XML 时间 `2026-10-01T04:03:50.470Z`～`2026-10-01T04:03:53.840Z`。实际 162 项通过，两项仍为既有 Windows 符号链接权限场景，不宣称其通过。绘制 24 项和潜影布局 15 项均无失败／跳过。
+- 专用 GameTest **63/63 required tests passed**；库存／授权代码和 GameTest 未因本轮客户端修复改变，既有全来源／多库存回归重新执行通过。
+- 当前产物 `build/libs/latticeui-1.0.0.jar` 为 **483894 字节**。额外逐字节核对 jar 中 `ModuleDrawingPlan`／`ModuleDrawingPlan$Companion`／`LayoutSession`／`LayoutSessionKt`／`LayoutStore` 与当前编译类均一致，排除旧产物；`git diff --check` 通过。随后仅更新记录，不改已验证生产／测试代码。
+- 主代理接受本次代码候选，恢复 `ready-for-human`。SPEC-1 已按玩家整体反馈解除，SPEC-3 仅保留新画面人工复验，不要求重做原验收或补造性能数据；末影位置仍一个，16 是位置偏好容量而非访问配额。复验前没有 `Completion: completed`；未推送。

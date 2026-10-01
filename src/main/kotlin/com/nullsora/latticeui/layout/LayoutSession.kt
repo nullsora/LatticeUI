@@ -1,5 +1,7 @@
 package com.nullsora.latticeui.layout
 
+internal const val SHULKER_POSITION_HISTORY_CAPACITY = 16
+
 /** A location preference only; neither this nor a preflight grants inventory access. */
 data class CarriedContainerPosition(val anchor: LayoutAnchor, val gridOffset: GridOffset)
 
@@ -196,7 +198,7 @@ class LayoutSession(
             val position = CarriedContainerPosition(instance.anchor, instance.gridOffset)
             positionHistory.remove(position)
             positionHistory.add(0, position)
-            val capacity = if (instance.type == ModuleType.CARRIED_ENDER) 1 else 8
+            val capacity = if (instance.type == ModuleType.CARRIED_ENDER) 1 else SHULKER_POSITION_HISTORY_CAPACITY
             while (positionHistory.size > capacity) positionHistory.removeAt(capacity)
         }
         layoutRevision++
@@ -210,7 +212,7 @@ class LayoutSession(
 
     internal fun loadShulkerPositions(saved: List<CarriedContainerPosition>) {
         shulkerPositionHistory.clear()
-        shulkerPositionHistory.addAll(saved.distinct().take(8))
+        shulkerPositionHistory.addAll(saved.distinct().take(SHULKER_POSITION_HISTORY_CAPACITY))
     }
 
     internal fun loadEnderPosition(saved: CarriedContainerPosition?) {

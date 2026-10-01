@@ -57,17 +57,96 @@ class ShulkerLayoutTest {
     }
 
     @Test
-    fun `position history is MRU bounded and reused without retaining a variant or active module`() {
+    fun `sixteen position preferences survive in MRU order and the seventeenth evicts only the oldest`() {
         val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(1800, 1200) }
-        val active = (0 until 9).map { session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!! }
-        active.forEach { assertTrue(session.endCarriedContainer(it.instanceId)) }
+        val active = (0 until 17).map { session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!! }
+        active.forEachIndexed { index, view ->
+            assertTrue(session.endCarriedContainer(view.instanceId))
+            assertEquals(minOf(index + 1, 16), session.shulkerPositions.size, "closing position ${index + 1} must retain up to sixteen preferences")
+        }
         assertEquals(active.drop(1).reversed().map { CarriedContainerPosition(it.anchor, it.gridOffset) }, session.shulkerPositions)
         val reused = session.planCarriedContainerOpen(false)!!
         assertEquals(CarriedContainerPosition(active.last().anchor, active.last().gridOffset), reused.position)
         assertEquals("untitled", session.activateCarriedContainer(reused)!!.variantId)
-        assertEquals(7, session.shulkerPositions.size)
+        assertEquals(15, session.shulkerPositions.size)
         assertTrue(session.endCarriedContainer(session.moduleViews.single().instanceId, rememberPosition = false))
-        assertEquals(7, session.shulkerPositions.size)
+        assertEquals(15, session.shulkerPositions.size)
+    }
+
+    @Test
+    fun sixteenLocalPreferencesSaveAndReopenWithoutTruncationActivitiesOrTransferData() {
+        val store = LayoutStore(directory)
+        val scope = LayoutScope.singleplayer(directory.resolve("sixteen-positions-world"))
+        val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(1800, 1200) }
+        val active = (0 until 16).map { session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!! }
+        val expected = active.reversed().map { CarriedContainerPosition(it.anchor, it.gridOffset) }
+        active.forEach { assertTrue(session.endCarriedContainer(it.instanceId)) }
+        val ender = session.activateCarriedContainer(session.planCarriedContainerOpen(false, ModuleType.CARRIED_ENDER)!!)!!
+        assertTrue(session.endCarriedContainer(ender.instanceId))
+        val enderPosition = CarriedContainerPosition(ender.anchor, ender.gridOffset)
+        assertEquals(expected, session.shulkerPositions)
+        assertEquals(enderPosition, session.enderPosition)
+        assertTrue(store.saveIfChanged(session), "a writer must accept all sixteen local geometry preferences")
+        val file = store.path(scope, LayoutKind.BACKPACK)
+        val root = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(file)).asJsonObject
+        assertEquals(16, root.getAsJsonArray("shulkerPositions").size())
+        for (position in root.getAsJsonArray("shulkerPositions")) {
+            assertEquals(setOf("anchor", "gridX", "gridY"), position.asJsonObject.keySet())
+        }
+        assertFalse(java.nio.file.Files.readString(file).contains("carried_shulker"))
+        val reopened = store.open(scope, LayoutKind.BACKPACK).also { it.resize(1800, 1200) }
+        assertNull(store.warning(reopened))
+        assertEquals(expected, reopened.shulkerPositions, "load must not truncate valid entries nine through sixteen")
+        assertEquals(enderPosition, reopened.enderPosition)
+        assertTrue(reopened.moduleViews.none { it.type.isCarried })
+        assertEquals(expected.first(), reopened.planCarriedContainerOpen(false)!!.position)
+        assertTrue(reopened.moduleViews.none { it.type.isCarried }, "a local placement preference grants no active access")
+        val exported = store.exportLayout(reopened) as LayoutTransferResult.Exported
+        val transfer = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(exported.path)).asJsonObject
+        assertFalse(transfer.has("shulkerPositions"))
+        assertFalse(transfer.has("enderPosition"))
+        assertFalse(java.nio.file.Files.readString(exported.path).contains("carried_shulker"))
+        reopened.setMode(LayoutMode.EDIT)
+        assertTrue(store.importLayout(reopened, exported.path.fileName.toString()) is LayoutTransferResult.Imported)
+        assertTrue(reopened.shulkerPositions.isEmpty())
+        assertNull(reopened.enderPosition)
+        val imported = store.open(scope, LayoutKind.BACKPACK)
+        assertTrue(imported.shulkerPositions.isEmpty())
+        assertNull(imported.enderPosition)
+        assertTrue(imported.moduleViews.none { it.type.isCarried })
+        session.resetToDefaultLayout()
+        assertTrue(session.shulkerPositions.isEmpty())
+        assertNull(session.enderPosition)
+    }
+
+    @Test
+    fun seventeenthPersistedPreferenceIsRejectedAndTheValidSixteenBackupIsPreserved() {
+        val store = LayoutStore(directory)
+        val scope = LayoutScope.singleplayer(directory.resolve("oversized-position-history-world"))
+        val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(1800, 1200) }
+        val active = (0 until 16).map { session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!! }
+        active.forEach { assertTrue(session.endCarriedContainer(it.instanceId)) }
+        val expected = active.reversed().map { CarriedContainerPosition(it.anchor, it.gridOffset) }
+        assertTrue(store.saveIfChanged(session))
+        val file = store.path(scope, LayoutKind.BACKPACK)
+        val validBytes = java.nio.file.Files.readAllBytes(file)
+        val backup = file.resolveSibling("${file.fileName}.bak")
+        java.nio.file.Files.write(backup, validBytes)
+        val invalid = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(file)).asJsonObject
+        invalid.getAsJsonArray("shulkerPositions").add(com.google.gson.JsonObject().apply {
+            addProperty("anchor", "CENTER")
+            addProperty("gridX", 777)
+            addProperty("gridY", 888)
+        })
+        val invalidBytes = invalid.toString().toByteArray(Charsets.UTF_8)
+        java.nio.file.Files.write(file, invalidBytes)
+        val recovered = store.open(scope, LayoutKind.BACKPACK)
+        assertEquals(LayoutWarning.RECOVERED_BACKUP, store.warning(recovered), "seventeen local entries must fail validation, not silently truncate")
+        assertEquals(expected, recovered.shulkerPositions)
+        assertTrue(recovered.moduleViews.none { it.type.isCarried })
+        assertFalse(store.saveIfChanged(recovered))
+        assertArrayEquals(invalidBytes, java.nio.file.Files.readAllBytes(file), "opening a rejected file never overwrites its evidence")
+        assertArrayEquals(validBytes, java.nio.file.Files.readAllBytes(backup), "valid prior layout and sixteen preferences remain intact")
     }
 
     @Test
@@ -217,13 +296,17 @@ class ShulkerLayoutTest {
     fun `failed import restores both live layout and position preferences without changing disk`() {
         val store = LayoutStore(directory)
         val scope = LayoutScope.singleplayer(directory.resolve("rollback-world"))
-        val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
-        val active = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
-        session.endCarriedContainer(active.instanceId)
+        val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(1800, 1200) }
+        val active = (0 until 16).map { session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!! }
+        active.forEach { assertTrue(session.endCarriedContainer(it.instanceId)) }
+        val ender = session.activateCarriedContainer(session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
+        assertTrue(session.endCarriedContainer(ender.instanceId))
         assertTrue(store.saveIfChanged(session))
         val originalFile = java.nio.file.Files.readAllBytes(store.path(scope, LayoutKind.BACKPACK))
         val originalViews = session.moduleViews
         val originalPositions = session.shulkerPositions
+        val originalEnderPosition = session.enderPosition
+        assertEquals(16, originalPositions.size)
         val export = store.exportLayout(session) as LayoutTransferResult.Exported
         val root = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(export.path)).asJsonObject
         val modules = root.getAsJsonArray("modules")
@@ -239,9 +322,11 @@ class ShulkerLayoutTest {
             store.importLayout(session, export.path.fileName.toString()))
         assertEquals(originalViews, session.moduleViews)
         assertEquals(originalPositions, session.shulkerPositions)
+        assertEquals(originalEnderPosition, session.enderPosition)
         assertArrayEquals(originalFile, java.nio.file.Files.readAllBytes(store.path(scope, LayoutKind.BACKPACK)))
         val reopened = store.open(scope, LayoutKind.BACKPACK)
         assertEquals(originalPositions, reopened.shulkerPositions)
+        assertEquals(originalEnderPosition, reopened.enderPosition)
         assertTrue(reopened.moduleViews.any { it.type == ModuleType.INVENTORY_HOTBAR })
     }
 

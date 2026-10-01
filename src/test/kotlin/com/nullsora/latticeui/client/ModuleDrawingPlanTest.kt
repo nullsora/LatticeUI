@@ -5,11 +5,201 @@ import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.ModuleSize
 import com.nullsora.latticeui.layout.ModuleType
 import com.nullsora.latticeui.layout.UiRect
+import com.nullsora.latticeui.layout.ModuleView
+import java.awt.image.BufferedImage
+import kotlin.math.abs
+import kotlin.math.floor
 import javax.imageio.ImageIO
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class ModuleDrawingPlanTest {
+    @Test
+    fun titledShulkerGridDoesNotShowForeignDiagonalCornerPixelsInTitles() {
+        val rowMajor = titleCornerScene((0..8).toList(), titled = true)
+        val reverseOpening = titleCornerScene((8 downTo 0).toList(), titled = true)
+        val ordinary = visibleDiagonalCorners(rowMajor)
+        val changedIdentity = visibleDiagonalCorners(reverseOpening)
+        val rowPlan = ModuleDrawingPlan.create(rowMajor.modules)
+        assertEquals(rowPlan.committedQuads, ModuleDrawingPlan.create(rowMajor.modules.reversed()).committedQuads,
+            "reversing one existing list is not changing source identity/open order")
+        val cache = ModuleDrawingPlanCache()
+        assertEquals(rowPlan.committedQuads, cache.forLayout(1, rowMajor.modules).committedQuads)
+        assertSame(cache.forLayout(1, rowMajor.modules), cache.forLayout(1, rowMajor.modules))
+        assertTrue(ordinary.isEmpty() && changedIdentity.isEmpty(),
+            "No foreign diagonal decorative corner may contribute visible pixels inside a title. " +
+                "row-major=$ordinary; reversed source opening=$changedIdentity")
+    }
+
+    @Test
+    fun diagonalTitledShulkersDoNotShowForeignCornerPixelsInTitle() {
+        val minimal = visibleDiagonalCorners(titleCornerScene(listOf(4, 0), titled = true))
+        assertTrue(minimal.isEmpty(), "Two diagonally touching titled shulkers must not paint foreign corner pixels in a title: $minimal")
+    }
+
+    @Test
+    fun diagonalCornerControlsKeepSingleModuleUntitledAndEarlierSourcePixelsClear() {
+        assertTrue(visibleDiagonalCorners(titleCornerScene(listOf(4), titled = true)).isEmpty(), "target alone")
+        assertTrue(visibleDiagonalCorners(titleCornerScene(listOf(0), titled = true)).isEmpty(), "source alone")
+        assertTrue(visibleDiagonalCorners(titleCornerScene(listOf(0, 4), titled = true)).isEmpty(), "same two colors/geometry with earlier source identity")
+        assertTrue(visibleDiagonalCorners(titleCornerScene(listOf(4, 0), titled = false)).isEmpty(), "opaque slot phase covers the corresponding untitled content")
+        val separated = titleCornerScene(listOf(4, 0), titled = true).let { scene ->
+            scene.copy(modules = scene.modules.map { view ->
+                if (view.instanceId.endsWith("cell-4")) view.copy(displayBounds = view.displayBounds!!.translated(9.0, 0.0),
+                    committedBounds = view.committedBounds!!.translated(9.0, 0.0)) else view
+            })
+        }
+        assertTrue(visibleDiagonalCorners(separated).isEmpty(), "one full decorative width separates the footprints")
+    }
+
+    @Test
+    fun positiveFractionalGapsPreserveEdgesAndOnlyCropOccupiedCornerPixelsWithTheirOriginalUv() {
+        val scene = titleCornerScene(listOf(4, 0), titled = true)
+        val source = scene.modules.single { it.instanceId.endsWith("cell-0") }
+        val target = scene.modules.single { it.instanceId.endsWith("cell-4") }.copy(
+            displayBounds = UiRect(267.0, 166.0, 162.0, 63.0), committedBounds = UiRect(267.0, 166.0, 162.0, 63.0))
+        val plan = ModuleDrawingPlan.create(listOf(source, target))
+        val pieces = plan.background.filter { it.tintInstanceId == source.instanceId && it.u == 18 && it.v == 18 }
+        assertEquals(setOf(
+            TextureQuad(UiRect(262.5, 163.5, 4.5, 9.0), 18, 18, tintInstanceId = source.instanceId),
+            TextureQuad(UiRect(267.0, 163.5, 4.5, 2.5), 18, 18, uOffset = 4.5f, tintInstanceId = source.instanceId),
+        ), pieces.toSet())
+        assertTrue(pieces.none { it.rect.intersects(target.displayBounds!!) })
+        assertEquals(ModuleDrawingPlan.create(listOf(source)).edges,
+            plan.edges.filter { it.moduleId == source.instanceId }, "positive gaps never remove a whole non-shared edge")
+        assertEquals(54, plan.slots.size)
+        assertEquals(plan.committedQuads, ModuleDrawingPlan.create(listOf(target, source)).committedQuads)
+    }
+
+    @Test
+    fun mixedShulkerEnderAndTitleVariantsKeepAllCornersOutsideCommittedFootprintsUnderEitherIdentityOrder() {
+        for (sourceType in listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)) {
+            val targetType = if (sourceType == ModuleType.CARRIED_ENDER) ModuleType.CARRIED_SHULKER else ModuleType.CARRIED_ENDER
+            for (sourceTitled in listOf(true, false)) for (targetTitled in listOf(true, false)) {
+                val session = LayoutSession(availableTypes = listOf(sourceType, targetType)).also { it.resize(1201, 901) }
+                val source = session.activateCarriedContainer(session.planCarriedContainerOpen(sourceTitled, sourceType)!!)!!
+                val target = session.activateCarriedContainer(session.planCarriedContainerOpen(targetTitled, targetType)!!)!!
+                val from = source.copy(instanceId = "z-source", displayBounds = UiRect(100.5, 100.5, 162.0, source.size.height.toDouble()))
+                val to = target.copy(instanceId = "a-target", displayBounds = UiRect(262.5, 100.5 + source.size.height, 162.0, target.size.height.toDouble()))
+                for (modules in listOf(listOf(from, to), listOf(from.copy(instanceId = "a-source"), to.copy(instanceId = "z-target")))) {
+                    val plan = ModuleDrawingPlan.create(modules)
+                    assertTrue(plan.background.filter { it.u in listOf(0, 18) && it.v in listOf(0, 18) }.none { quad ->
+                        modules.any { quad.rect.intersects(it.displayBounds!!) }
+                    }, "mixed types and title heights cannot rely on identity order to cover an occupied corner")
+                    assertEquals(54, plan.slots.size)
+                    for (module in modules) {
+                        assertEquals(ModuleDrawingPlan.create(listOf(module)).edges,
+                            plan.edges.filter { it.moduleId == module.instanceId }, "a point contact has no shared edge interval")
+                        val expectedTint = module.instanceId.takeIf { module.type == ModuleType.CARRIED_SHULKER }
+                        assertTrue(plan.slots.filter { it.rect.intersects(module.displayBounds!!) }.all { it.tintInstanceId == expectedTint })
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun diagonalFootprintClippingIgnoresHiddenAndCollapsedViewsAndRetainsCommittedDragAndPreviewSemantics() {
+        val scene = titleCornerScene(listOf(4, 0), titled = true)
+        val source = scene.modules.single { it.instanceId.endsWith("cell-0") }
+        val target = scene.modules.single { it.instanceId.endsWith("cell-4") }
+        val baseline = ModuleDrawingPlan.create(scene.modules)
+        for (absent in listOf(target.copy(displayBounds = null, isVisible = false),
+            target.copy(displayBounds = null, isTemporarilyCollapsed = true))) {
+            assertEquals(ModuleDrawingPlan.create(listOf(source)).committedQuads,
+                ModuleDrawingPlan.create(listOf(source, absent)).committedQuads,
+                "a hidden/collapsed footprint cannot erase corners")
+        }
+        val movingTarget = target.copy(isDragging = true, displayBounds = target.displayBounds!!.translated(300.0, 0.0))
+        val targetDrag = ModuleDrawingPlan.create(listOf(source, movingTarget))
+        assertEquals(baseline.background.filter { it.tintInstanceId == source.instanceId },
+            targetDrag.background.filter { it.tintInstanceId == source.instanceId }, "dragging keeps the neighbour's committed corner clipping")
+        val movingSource = source.copy(isDragging = true, isDragPreviewValid = false,
+            displayBounds = source.displayBounds!!.translated(0.0, 9.0))
+        val sourceDrag = ModuleDrawingPlan.create(listOf(movingSource, target))
+        assertEquals(baseline.background.filter { it.tintInstanceId == target.instanceId },
+            sourceDrag.background.filter { it.tintInstanceId == target.instanceId })
+        assertEquals(baseline.edges.filter { it.moduleId == target.instanceId }, sourceDrag.edges.filter { it.moduleId == target.instanceId })
+        assertTrue(sourceDrag.preview.any { it.u == 18 && it.v == 18 && it.rect.intersects(target.displayBounds!!) },
+            "preview decoration may overlap; only committed corners obey occupied-footprint clipping")
+    }
+
+    private data class CornerScene(val modules: List<ModuleView>, val colors: Map<String, Int>)
+
+    private fun titleCornerScene(openOrder: List<Int>, titled: Boolean): CornerScene {
+        val colors = listOf(0x835432, 0xfed83d, 0x474f52, 0xb02e26, 0x3ab3da, 0x5e7c16, 0x3c44aa, 0x80c71f, 0x169c9c)
+        val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(1201, 901) }
+        val tintColors = linkedMapOf<String, Int>()
+        val modules = openOrder.mapIndexed { openedIndex, cell ->
+            val view = session.activateCarriedContainer(session.planCarriedContainerOpen(titled)!!)!!
+            val id = "opened-%02d-cell-%d".format(openedIndex + 1, cell)
+            tintColors[id] = colors[cell]
+            // Use actual session variants/cells, then the screenshot's exact 9px-grid contacts.
+            // The same physical cell/color keeps its place; only opening-assigned identity changes.
+            val bounds = UiRect(100.5 + cell % 3 * 162, 100.5 + cell / 3 * if (titled) 63 else 54,
+                162.0, if (titled) 63.0 else 54.0)
+            view.copy(instanceId = id, displayBounds = bounds, committedBounds = bounds)
+        }
+        return CornerScene(modules, tintColors)
+    }
+
+    private val cornerAtlas: BufferedImage by lazy {
+        ImageIO.read(requireNotNull(javaClass.getResourceAsStream("/assets/latticeui/textures/gui/module_atlas.png")))
+    }
+
+    /** Observe the real plan and published atlas; never substitute an edge-generation/render mock.
+     * Include the complete background -> opaque slots -> arrows order. A corner counts only
+     * when removing that specific foreign corner changes the final sampled RGB, not merely
+     * because some other background was the last quad at the point. */
+    private fun visibleDiagonalCorners(scene: CornerScene): List<String> {
+        val quads = ModuleDrawingPlan.create(scene.modules).committedQuads
+        val modulesById = scene.modules.associateBy { it.instanceId }
+        val witnesses = mutableListOf<String>()
+        for (target in scene.modules) {
+            val title = target.displayBounds!!.let { UiRect(it.left, it.top, it.width, 9.0) }
+            for ((quadIndex, quad) in quads.withIndex()) {
+                if (quad.u !in listOf(0, 18) || quad.v !in listOf(0, 18) || quad.tintInstanceId == target.instanceId || !quad.rect.intersects(title)) continue
+                val source = modulesById[quad.tintInstanceId] ?: continue
+                val from = source.displayBounds!!
+                val to = target.displayBounds!!
+                if (!((from.right == to.left || from.left == to.right) && (from.bottom == to.top || from.top == to.bottom))) continue
+                var witness: String? = null
+                for (y in 0 until 9) for (x in 0 until 162) {
+                    if (witness != null) continue
+                    val px = title.left + x + 0.5
+                    val py = title.top + y + 0.5
+                    if (!quad.rect.contains(px, py)) continue
+                    val actual = atlasPixel(scene, quads, px, py)
+                    val withoutCorner = atlasPixel(scene, quads, px, py, quadIndex)
+                    if (actual.indices.any { abs(actual[it] - withoutCorner[it]) > 0.1 }) {
+                        witness = "${source.instanceId}->${target.instanceId} at ($px,$py), corner=${quad.rect} uv=(${quad.u},${quad.v}) " +
+                            "sourceTint=%06x".format(scene.colors.getValue(source.instanceId)) +
+                            " finalRGB=${actual.map { it.toInt() }} withoutCornerRGB=${withoutCorner.map { it.toInt() }}"
+                    }
+                }
+                witness?.let(witnesses::add)
+            }
+        }
+        return witnesses
+    }
+
+    private fun atlasPixel(scene: CornerScene, quads: List<TextureQuad>, x: Double, y: Double, omitted: Int = -1): DoubleArray {
+        val rgb = DoubleArray(3)
+        for ((index, quad) in quads.withIndex()) {
+            if (index == omitted || !quad.rect.contains(x, y)) continue
+            check(!quad.rotated) // The shulker-only fixture has no crafting-arrow rotation.
+            val texel = cornerAtlas.getRGB(floor(quad.u + quad.uOffset + x - quad.rect.left).toInt(),
+                floor(quad.v + quad.vOffset + y - quad.rect.top).toInt())
+            val alpha = (texel ushr 24) / 255.0
+            val tint = scene.colors[quad.tintInstanceId] ?: 0xffffff
+            for ((channel, shift) in listOf(16, 8, 0).withIndex()) {
+                val source = (texel ushr shift and 255) * (tint ushr shift and 255) / 255.0
+                rgb[channel] = source * alpha + rgb[channel] * (1 - alpha)
+            }
+        }
+        return rgb
+    }
+
     @Test
     fun `parallel shulker titles cells borders and drag preview carry their own tint identity while ender stays neutral`() {
         val session = LayoutSession().also { it.resize(1201, 901) }
@@ -242,7 +432,7 @@ class ModuleDrawingPlanTest {
     }
 
     @Test
-    fun `point gap hidden and drag preview cannot suppress the committed outer corners`() {
+    fun `point contact clips occupied corners but preserves outer edges while gap hidden and preview keep unoccupied corners`() {
         val modules = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
         val equipment = modules.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
             .copy(displayBounds = UiRect(100.5, 100.5, 18.0, 72.0))
@@ -251,7 +441,11 @@ class ModuleDrawingPlanTest {
         fun hasInnerCorner(second: com.nullsora.latticeui.layout.ModuleView): Boolean =
             ModuleDrawingPlan.create(listOf(equipment, second)).background.any { it.rect ==
                 UiRect(118.5, 172.5, 9.0, 9.0) && it.u == 18 && it.v == 18 }
-        assertTrue(hasInnerCorner(offhand.copy(displayBounds = UiRect(118.5, 172.5, 18.0, 18.0))))
+        val diagonal = offhand.copy(displayBounds = UiRect(118.5, 172.5, 18.0, 18.0))
+        assertFalse(hasInnerCorner(diagonal), "point contact is not a shared edge, but the corner cannot occupy the diagonal module")
+        assertEquals(ModuleDrawingPlan.create(listOf(equipment)).edges,
+            ModuleDrawingPlan.create(listOf(equipment, diagonal)).edges.filter { it.moduleId == equipment.instanceId },
+            "all non-shared outer edge intervals survive point contact")
         assertTrue(hasInnerCorner(offhand.copy(displayBounds = UiRect(118.75, 154.5, 18.0, 18.0))))
         assertTrue(hasInnerCorner(offhand.copy(displayBounds = null, isVisible = false)))
         assertTrue(hasInnerCorner(offhand.copy(displayBounds = null, isTemporarilyCollapsed = true)))
@@ -308,7 +502,7 @@ class ModuleDrawingPlanTest {
     }
 
     @Test
-    fun `corner of a partly attached module does not protrude into an adjacent preview footprint`() {
+    fun `corner never protrudes into an adjacent committed footprint even at point contact`() {
         val modules = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
         val main = modules.single { it.type == ModuleType.INVENTORY_MAIN }
             .copy(displayBounds = UiRect(100.5, 100.5, 162.0, 54.0))
@@ -316,8 +510,11 @@ class ModuleDrawingPlanTest {
             .copy(displayBounds = UiRect(262.5, 118.5, 54.0, 72.0))
         val corner = UiRect(262.5, 154.5, 9.0, 9.0)
         assertTrue(ModuleDrawingPlan.create(listOf(main, neighbour)).background.none { it.rect == corner && it.u == 18 && it.v == 18 })
-        assertTrue(ModuleDrawingPlan.create(listOf(main, neighbour.copy(
-            displayBounds = UiRect(262.5, 154.5, 54.0, 72.0)))).background.any { it.rect == corner && it.u == 18 && it.v == 18 })
+        val diagonal = neighbour.copy(displayBounds = UiRect(262.5, 154.5, 54.0, 72.0))
+        val pointContact = ModuleDrawingPlan.create(listOf(main, diagonal))
+        assertFalse(pointContact.background.any { it.rect == corner && it.u == 18 && it.v == 18 })
+        assertEquals(ModuleDrawingPlan.create(listOf(main)).edges,
+            pointContact.edges.filter { it.moduleId == main.instanceId })
         val partlyCovered = ModuleDrawingPlan.create(listOf(main, neighbour.copy(
             displayBounds = UiRect(262.5, 118.5, 54.0, 40.0)))).background
         // The neighbour occupies the first four pixels of this corner; its retained bottom

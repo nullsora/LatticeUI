@@ -486,7 +486,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
             root.int("nextInstanceNumber").also { number -> require(number >= minimum) { "Invalid instance allocator" } }
         }
         val shulkerPositionHistory = root.get("shulkerPositions")?.asJsonArray?.let { entries ->
-            require(entries.size() <= 8) { "Too many position preferences" }
+            require(entries.size() <= SHULKER_POSITION_HISTORY_CAPACITY) { "Too many position preferences" }
             entries.map { element ->
                 val position = element.asJsonObject
                 require(position.keySet() == POSITION_FIELDS) { "Unexpected position field" }

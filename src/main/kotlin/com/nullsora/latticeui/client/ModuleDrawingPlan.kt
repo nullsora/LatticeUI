@@ -99,16 +99,16 @@ internal class ModuleDrawingPlan private constructor(
                         position += length
                     }
                 }
-                // Corners are outside both edge intervals. Do not let a corner project into an
-                // attached neighbour OR cross their retained side band (an aligned bottom/side
-                // should have no inner cap). Point contacts and positive gaps clip neither.
+                // Corners are outside edge intervals, but may enter a diagonal neighbour's
+                // committed footprint. Clip every occupied footprint; only attached neighbours'
+                // retained borders suppress inner caps. Point/gap contacts keep unoccupied edges.
                 val attached = neighbours.filter { (_, other) ->
                     ((bounds.left == other.right || bounds.right == other.left) &&
                         maxOf(bounds.top, other.top) < minOf(bounds.bottom, other.bottom)) ||
                         ((bounds.top == other.bottom || bounds.bottom == other.top) &&
                             maxOf(bounds.left, other.left) < minOf(bounds.right, other.right))
                 }
-                val occupiedAndBorders = attached.map { it.second } + attached.flatMap { (other, _) ->
+                val occupiedAndBorders = neighbours.map { it.second } + attached.flatMap { (other, _) ->
                     retainedEdges.getValue(other.instanceId).map(DecorativeEdge::rect)
                 }
                 for ((dx, dy) in listOf(-9 to -9, bounds.width.toInt() to -9,
