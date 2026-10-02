@@ -7,6 +7,8 @@ import com.nullsora.latticeui.server.CarriedContainerPackets
 import io.netty.channel.embedded.EmbeddedChannel
 import io.netty.buffer.Unpooled
 import net.minecraft.core.NonNullList
+import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
 import net.minecraft.core.component.DataComponents
 import net.minecraft.nbt.ListTag
 import net.minecraft.gametest.framework.GameTest
@@ -16,6 +18,7 @@ import net.minecraft.network.Connection
 import net.minecraft.network.DisconnectionDetails
 import net.minecraft.network.RegistryFriendlyByteBuf
 import net.minecraft.network.protocol.PacketFlow
+import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket
 import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.server.network.CommonListenerCookie
@@ -76,6 +79,92 @@ object SourceRestoreGameTests {
 
     private fun restore(player: ServerPlayer, state: CarriedContainerPackets.State, requestId: Long) =
         CarriedContainerPackets.restoreOnServer(player, CarriedContainerPackets.Restore(state.token, requestId))
+
+    private fun swapHands(player: ServerPlayer) {
+        player.connection.handlePlayerAction(ServerboundPlayerActionPacket(
+            ServerboundPlayerActionPacket.Action.SWAP_ITEM_WITH_OFFHAND, BlockPos.ZERO, Direction.DOWN))
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun inWorldFSwapAwayAndBackBeforeTickCannotRestoreTheSameHotbarSource(helper: GameTestHelper) {
+        val player = player(helper)
+        player.inventory.selected = 0
+        val source = box(5)
+        val offhand = ItemStack(Items.CARROT, 2)
+        player.inventory.setItem(0, source)
+        player.inventory.setItem(40, offhand)
+        player.inventory.setItem(9, ItemStack(Items.ENDER_CHEST, 3))
+        player.enderChestInventory.setItem(0, ItemStack(Items.DIAMOND, 6))
+        val opened = open(player, 0, 1)
+        val ender = open(player, 9, 2)
+        check(CarriedContainerAccess.click(player, listOf(opened.token, ender.token), 46, 1, ClickType.PICKUP) &&
+            player.inventoryMenu.carried.count == 3 && source.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 2,
+            "native pickup commits source two and the sole cursor three apples")
+        close(player, opened)
+        close(player, ender)
+        player.doCloseContainer()
+        swapHands(player)
+        check(player.mainHandItem === offhand && player.offhandItem === source, "actual in-world F packet moves the source to offhand")
+        swapHands(player)
+        check(player.inventory.selected == 0 && player.inventory.getItem(0) === source && player.offhandItem === offhand &&
+            source.count == 1 && source.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 2 &&
+            offhand.`is`(Items.CARROT) && offhand.count == 2 && player.inventoryMenu.carried.isEmpty &&
+            (0..35).sumOf { if (player.inventory.getItem(it).`is`(Items.APPLE)) player.inventory.getItem(it).count else 0 } == 3 &&
+            player.enderChestInventory.getItem(0).`is`(Items.DIAMOND) && player.enderChestInventory.getItem(0).count == 6 &&
+            player.inventory.getItem(9).count == 3, "two F packets return the exact references before a tick without altering source, native-returned cursor or ender values")
+        check(restore(player, opened, 3).token == 0L, "in-world F movement must irreversibly discard the source ticket before a same-reference return")
+        val restoredEnder = restore(player, ender, 4)
+        check(restoredEnder.token > ender.token && CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(restoredEnder.token)) &&
+            player.inventoryMenu.getSlot(46).item.`is`(Items.DIAMOND) && player.inventoryMenu.getSlot(46).item.count == 6,
+            "main-hand invalidation preserves the untouched ender sibling's ticket and real contents")
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun inWorldFSwapRevokesActiveAndPendingMainHandSourcesWithoutTouchingSiblingOrCursor(helper: GameTestHelper) {
+        for (ender in listOf(false, true)) for (ready in listOf(false, true)) {
+            val player = player(helper)
+            player.inventory.selected = 0
+            val source = if (ender) ItemStack(Items.ENDER_CHEST, 3) else box(5)
+            val siblingSource = box(7)
+            val offhand = ItemStack(Items.CARROT, 2)
+            player.inventory.setItem(0, source)
+            player.inventory.setItem(9, siblingSource)
+            player.inventory.setItem(40, offhand)
+            player.enderChestInventory.setItem(0, ItemStack(Items.DIAMOND, 6))
+            val selected = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(0, 1))
+            check(selected.status == 0 && selected.token > 0, "selected source starts pending")
+            if (ready) check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(selected.token)), "selected source becomes active")
+            val sibling = open(player, 9, 2)
+            val tokens = if (ready) listOf(selected.token, sibling.token) else listOf(sibling.token)
+            check(sibling.bankId == 1 && CarriedContainerAccess.click(player, tokens, 73, 1, ClickType.PICKUP) &&
+                player.inventoryMenu.carried.`is`(Items.APPLE) && player.inventoryMenu.carried.count == 4 &&
+                siblingSource.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 3,
+                "real sibling pickup commits three apples and retains four in the sole menu cursor")
+            val slots = player.inventoryMenu.slots.toList()
+            swapHands(player)
+            check(player.mainHandItem === offhand && player.offhandItem === source, "first production F packet moves the exact selected source")
+            swapHands(player) // Same server-thread test invocation: no tick or validation between the swaps.
+            check(player.mainHandItem === source && player.offhandItem === offhand &&
+                CarriedContainerAccess.accesses(player).map { it.token } == listOf(sibling.token) &&
+                !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(selected.token)) &&
+                !CarriedContainerAccess.click(player, listOf(selected.token, sibling.token), 46, 0, ClickType.PICKUP),
+                "F invalidates active and pending authority before a same-reference round trip, ender=$ender ready=$ready")
+            check(player.inventoryMenu.carried.`is`(Items.APPLE) && player.inventoryMenu.carried.count == 4 &&
+                player.inventoryMenu.getSlot(73).item.count == 3 && siblingSource.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 3 &&
+                offhand.`is`(Items.CARROT) && offhand.count == 2 && player.enderChestInventory.getItem(0).`is`(Items.DIAMOND) &&
+                player.enderChestInventory.getItem(0).count == 6 && source.count == if (ender) 3 else 1,
+                "native hand swaps and stale requests leave literal cursor, sibling, hands and ender values unchanged")
+            if (!ender) check(source.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 5, "revoked main-hand shulker retains all five original apples")
+            close(player, selected)
+            check(restore(player, selected, 3).token == 0L &&
+                CarriedContainerAccess.click(player, listOf(sibling.token), 73, 1, ClickType.PICKUP) &&
+                player.inventoryMenu.carried.count == 3 && siblingSource.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 4 &&
+                slots.indices.all { player.inventoryMenu.getSlot(it) === slots[it] },
+                "late restoring Close cannot revive revoked authority; untouched sibling still accepts one real apple without changing Slot identities")
+        }
+        helper.succeed()
+    }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
     fun guiCloseRestoresTwoCommittedShulkersAndRealEnderWithNewPendingTokens(helper: GameTestHelper) {

@@ -69,7 +69,28 @@ winpwsh -NoProfile -Command './gradlew.bat compileKotlin compileJava runGameTest
 
 ## 一次独立广度复审与发现清单
 
-待候选提交后按固定基线执行 Standards／Spec 双轴前台并行审查。主代理逐条裁定 BLOCKER／FOLLOW_UP／REJECTED，修复后只复用同一审查代理限定核验；不清空发现或重新扫描已结案任务。默认广度预算 1 次，修复与定向核验最多 2 轮。
+2026-10-03 对候选 `e29e9d1` 完成一次 Standards／Spec 双轴前台并行广度复审，命令为 `git diff 0808dd226a7dc2f9226e1c05a2a234a423ba3f4b...HEAD`。两轴均为只读静态审查，不冒充运行或真实客户端操作。主代理逐条裁定如下；后续只复用同一 Spec 审查代理定向核验，不另开广度扫描，不清空发现。默认修复与定向核验最多 2 轮。
+
+### Standards
+
+代理 `ses_f0293002bffemBzZnYuC0lpspI`：0 个文档规则硬性违规，2 个重复逻辑 heuristic（判断性建议）。
+
+| 编号 | 原发现 | 主代理裁定 |
+| --- | --- | --- |
+| STD13-01 | `CarriedContainerAccess.valid(ticket)` 与活动 session 的来源引用、数量、种类、组件核验重复，后续规则变更须同步维护。 | `FOLLOW_UP`：有效维护性建议；本轮两种生命周期刻意分别核验，无已证明行为错误。将来修改来源规则时考虑局部共享谓词，不扩大本轮修复。 |
+| STD13-02 | `LayoutSession.planCarriedContainerRestore` 与显式新开／最终激活重复类型资格和位置验证。 | `FOLLOW_UP`：有效维护性建议；最终激活必须重新验证，当前行为测试通过。可后续整理小型共享资格／位置辅助函数，不取消两次校验，不按文件大小拆分。 |
+
+### Spec
+
+代理 `ses_f0293002affeLCQBM5lwgvT16u`：1 个来源正确性发现，0 个额外范围扩张发现。
+
+| 编号 | 原发现与规格依据 | 主代理裁定 | 修复及限定核验 |
+| --- | --- | --- | --- |
+| S13-01 | 正常关闭后，在下个 player tick 前连续两次游戏内 F 交换：原生包经 `LivingEntity.setItemInHand → Player.setItemSlot(MAINHAND)` 直接写 `inventory.items`，绕过当前 `Inventory` 守卫；原引用回到原槽后 ticket 核验通过。违反任务第 12 行“已移动来源不自动重新绑定”和规格第 151 行；不是外部模组任意改 backing list 的限制。 | `BLOCKER`：须补原生主手写入前的守卫，并在真实服务端包入口覆盖同引用两次交换的 RED→GREEN。 | 已增加公共 `PlayerSourceGuardMixin`，限定 `ServerPlayer` 的主手写入，在 HEAD 复用已有来源守卫；新增真实 `handlePlayerAction` 两次 F 交换及两种来源 active／pending 回归。已通过 RED→GREEN 和 87/87 GameTest，待同一 Spec 代理定向核验。 |
+
+广度预算已使用 1 次；当前 1 个 Spec 阻塞尚未解决。Standards 两个 FOLLOW_UP 不与 Spec 发现合并或抵消。
+
+S13-01 修复日志均在 `/tmp/opencode/`：`issue13-fswap-red.log`（86 个测试仅新 F 往返用例失败）、`issue13-fswap-green.log`（86/86 通过，Kotlin／Java 实际编译）、`issue13-fswap-regression.log`（87/87 通过，17 个新增恢复用例＋70 个既有用例）；`issue13-fswap-source.log` 为固定 1.21.1 原生调用链证据。守卫在选中快捷栏实际替换前撤销访问与意图，不影响兄弟容器、主副手最终内容或唯一鼠标持有物。没有以菜单 SWAP 测试替代游戏内 F 包，也没有新增独立审查代理。
 
 ## 最终全套验证
 
@@ -86,7 +107,7 @@ winpwsh -NoProfile -Command './gradlew.bat compileKotlin compileJava runGameTest
 双端安装 `build/libs/latticeui-1.0.0.jar`，由玩家自主操作，不通过脚本截图或控制电脑代验：
 
 1. 两个不同潜影盒＋末影箱分别调整位置／锚点／标题，测试 E、Esc、面板关闭后重开。仍未移动的来源自动恢复，各自位置与标题不互换；改变新开默认标题不改恢复快照。
-2. 通过鼠标、数字键／副手、Shift、Q／Ctrl＋Q 移动活动来源；结束访问后移回／重新拾取也不自动恢复，显式按快捷键可新开。关闭期间通过箱子移动来源后再返回，同样不自动重绑。
+2. 通过鼠标、数字键／副手、Shift、Q／Ctrl＋Q 移动活动来源；结束访问后移回／重新拾取也不自动恢复，显式按快捷键可新开。关闭期间通过箱子移动来源后再返回，以及选中来源后游戏内 F 交换往返，同样不自动重绑。
 3. 用同种、同名、同内容的另一个来源替换原槽，重开不能误绑定。功能开关持续关闭、来源消失／末影堆数变化后重开拒绝。
 4. 从容器拿起部分物品后关闭，恢复后核对来源、背包与鼠标总量；拖拽未结束时关闭、基础／合成模块隐藏后关闭，均不重复归还或丢失。死亡（含 keepInventory）、断线重连不沿用旧访问。
 5. 快速 E／Esc 重开、打开回执前关闭、恢复队列途中再次关闭；可用的延迟环境中核对最终库存，无不可见可操作模块或迟到 Ready。队列等待时编辑／导入／重置不穿透，关闭键仍可用。
