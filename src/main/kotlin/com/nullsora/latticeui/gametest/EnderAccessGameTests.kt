@@ -655,9 +655,6 @@ object EnderAccessGameTests {
             val predictionPlayer = helper.makeMockPlayer(GameType.SURVIVAL)
             val prediction = predictionPlayer.inventoryMenu
             check(CarriedContainerAccess.ensureSlots(prediction), "prediction has the full stable table")
-            CarriedContainerAccess.setClientBank(prediction, 0, CarriedKind.SHULKER)
-            CarriedContainerAccess.setClientBank(prediction, 1, CarriedKind.SHULKER)
-            CarriedContainerAccess.setClientBank(prediction, 2, CarriedKind.ENDER)
             val fullSnapshots = mutableListOf<Int>()
             menu.setSynchronizer(object : ContainerSynchronizer {
                 override fun sendInitialData(menu: AbstractContainerMenu, items: NonNullList<ItemStack>, carried: ItemStack, data: IntArray) {
@@ -676,6 +673,7 @@ object EnderAccessGameTests {
                 override fun sendDataChange(menu: AbstractContainerMenu, id: Int, value: Int) = Unit
             })
             val opened = openTrio(player)
+            opened.forEach { CarriedContainerAccess.setClientBank(prediction, it.bankId, it.kind, it.token) }
             val sourceA = player.inventory.getItem(9)
             val sourceB = player.inventory.getItem(10)
             CarriedContainerAccess.close(player, opened[0].token)
@@ -683,6 +681,7 @@ object EnderAccessGameTests {
             player.inventory.setItem(0, sourceA)
             val hotbarA = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(0, 12))
             check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(hotbarA.token)), "hotbar A explicitly authorizes")
+            CarriedContainerAccess.setClientBank(prediction, hotbarA.bankId, hotbarA.kind, hotbarA.token)
             val tokens = listOf(hotbarA.token, opened[1].token, opened[2].token)
             menu.carried = ItemStack(Items.EMERALD, 2)
             check(CarriedContainerAccess.click(player, tokens, 47, 0, ClickType.PICKUP), "A edits are committed before moving the source")
@@ -737,7 +736,6 @@ object EnderAccessGameTests {
             val predictionPlayer = helper.makeMockPlayer(GameType.SURVIVAL)
             val prediction = predictionPlayer.inventoryMenu
             check(CarriedContainerAccess.ensureSlots(prediction), "prediction has the confirmed slot table")
-            CarriedContainerAccess.setClientBank(prediction, 0, CarriedKind.ENDER)
             player.inventoryMenu.setSynchronizer(object : ContainerSynchronizer {
                 override fun sendInitialData(menu: AbstractContainerMenu, items: NonNullList<ItemStack>, carried: ItemStack, data: IntArray) {
                     // The predictor lives in a ServerLevel, not a client world. Do not
@@ -757,6 +755,7 @@ object EnderAccessGameTests {
             val opened = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(0, 1))
             check(opened.status == 0 && CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(opened.token)),
                 "real network handshake authorizes the ender bank")
+            CarriedContainerAccess.setClientBank(prediction, opened.bankId, opened.kind, opened.token)
             prediction.clicked(46, 0, ClickType.SWAP, predictionPlayer)
             check(prediction.getSlot(46).item.count == 4 &&
                 if (occupied) predictionPlayer.inventory.getItem(0).count == 5 else predictionPlayer.inventory.getItem(0).isEmpty,

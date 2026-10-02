@@ -85,7 +85,7 @@ object CarriedContainerClientState {
                 PacketDistributor.sendToServer(CarriedContainerPackets.Close(state.token))
             return
         }
-        Minecraft.getInstance().player?.inventoryMenu?.let { CarriedContainerAccess.setClientBank(it, state.bankId, state.kind) }
+        Minecraft.getInstance().player?.inventoryMenu?.let { CarriedContainerAccess.setClientBank(it, state.bankId, state.kind, state.token) }
         opened(state)
         // The first Ready permits the full table; subsequent Ready packets authorize only
         // their bank. Never send one for a stale response, incompatible menu or vanished screen.

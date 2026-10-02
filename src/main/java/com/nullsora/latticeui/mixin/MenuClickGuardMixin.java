@@ -8,13 +8,21 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.inventory.ClickType;
+import net.minecraft.world.inventory.Slot;
+import net.minecraft.core.NonNullList;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Slice;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.objectweb.asm.Opcodes;
+import java.util.List;
 
 @Mixin(AbstractContainerMenu.class)
 public abstract class MenuClickGuardMixin {
+    @Unique private List<Slot> latticeui$pickupAllSlots;
+
     @Inject(method = "clicked", at = @At("HEAD"), cancellable = true)
     private void latticeui$guard(int slot, int button, ClickType type, Player player, CallbackInfo ci) {
         if ((Object)this instanceof InventoryMenu && player instanceof ServerPlayer server
@@ -25,15 +33,38 @@ public abstract class MenuClickGuardMixin {
             target = "Lnet/minecraft/world/inventory/AbstractContainerMenu;doClick(IILnet/minecraft/world/inventory/ClickType;Lnet/minecraft/world/entity/player/Player;)V"))
     private void latticeui$stableOperation(AbstractContainerMenu menu, int slot, int button, ClickType type,
                                          Player player, Operation<Void> original) {
-        if (menu instanceof InventoryMenu inventory && player instanceof ServerPlayer) {
-            CarriedContainerAccess.beginOperation(inventory);
+        if (menu instanceof InventoryMenu inventory) {
+            boolean server = player instanceof ServerPlayer;
+            if (server) CarriedContainerAccess.beginOperation(inventory);
+            List<Slot> previous = latticeui$pickupAllSlots;
             try {
+                latticeui$pickupAllSlots = type == ClickType.PICKUP_ALL
+                        ? CarriedContainerAccess.pickupAllSlots(inventory) : null;
                 original.call(menu, slot, button, type, player);
             } finally {
-                CarriedContainerAccess.endOperation(inventory);
+                latticeui$pickupAllSlots = previous;
+                if (server) CarriedContainerAccess.endOperation(inventory);
             }
         } else {
             original.call(menu, slot, button, type, player);
         }
+    }
+
+    // Pinned 1.21.1: get ordinal 0 is the clicked target and MUST keep its real index.
+    // Only ordinal 1 is the scan candidate; both size calls are this branch's scan bounds.
+    @WrapOperation(method = "doClick", slice = @Slice(from = @At(value = "FIELD",
+            target = "Lnet/minecraft/world/inventory/ClickType;PICKUP_ALL:Lnet/minecraft/world/inventory/ClickType;",
+            opcode = Opcodes.GETSTATIC)), at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/core/NonNullList;get(I)Ljava/lang/Object;", ordinal = 1), require = 1, allow = 1)
+    private Object latticeui$collectCandidate(NonNullList<?> slots, int index, Operation<Object> original) {
+        return latticeui$pickupAllSlots == null ? original.call(slots, index) : latticeui$pickupAllSlots.get(index);
+    }
+
+    @WrapOperation(method = "doClick", slice = @Slice(from = @At(value = "FIELD",
+            target = "Lnet/minecraft/world/inventory/ClickType;PICKUP_ALL:Lnet/minecraft/world/inventory/ClickType;",
+            opcode = Opcodes.GETSTATIC)), at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/core/NonNullList;size()I"), require = 2, allow = 2)
+    private int latticeui$collectSize(NonNullList<?> slots, Operation<Integer> original) {
+        return latticeui$pickupAllSlots == null ? original.call(slots) : latticeui$pickupAllSlots.size();
     }
 }

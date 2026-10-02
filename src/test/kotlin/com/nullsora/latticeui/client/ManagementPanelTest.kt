@@ -13,6 +13,46 @@ import org.junit.jupiter.api.Test
 
 class ManagementPanelTest {
     @Test
+    fun `management keeps module and instance settings without global carried title switches`() {
+        val session = LayoutSession(availableTypes = listOf(
+            ModuleType.INVENTORY_MAIN, ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER,
+        )).also { it.resize(900, 700) }
+        val main = session.moduleViews.single()
+        val shulker = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
+        val ender = session.activateCarriedContainer(session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
+        val panel = ManagementPanel(session, {}, {})
+        val buttons = mutableListOf<Button>()
+        val globalSwitches = listOf(
+            "screen.latticeui.shulker.default_title_on", "screen.latticeui.shulker.default_title_off",
+            "screen.latticeui.ender.default_title_on", "screen.latticeui.ender.default_title_off",
+        ).map { Component.translatable(it) }
+        panel.toggleOpen()
+        fun rebuild() {
+            buttons.clear()
+            panel.rebuild(900, 700, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
+            assertFalse(buttons.any { it.message in globalSwitches })
+        }
+        fun press(key: String) = buttons.single { it.message == Component.translatable(key) }.onPress()
+        rebuild()
+        assertEquals(1, buttons.count { it.message == Component.translatable("screen.latticeui.manage.settings") })
+        assertEquals(2, buttons.count { it.message == Component.translatable("screen.latticeui.carried_container.end") })
+        session.setMode(LayoutMode.EDIT)
+        rebuild()
+        assertTrue(buttons.single { it.message == Component.translatable("screen.latticeui.manage.hide") }.active)
+        for ((index, container) in listOf(shulker, ender).withIndex()) {
+            val settings = buttons.filter { it.message == Component.translatable("screen.latticeui.manage.settings") }
+            assertEquals(3, settings.size)
+            settings[index + 1].onPress()
+            rebuild()
+            press("screen.latticeui.carried_container.untitled")
+            assertEquals("untitled", session.moduleViews.single { it.instanceId == container.instanceId }.variantId)
+            press("screen.latticeui.manage.back")
+            rebuild()
+        }
+        assertEquals(main, session.moduleViews.single { it.instanceId == main.instanceId })
+    }
+
+    @Test
     fun `parallel carried management ends and removes only the selected module while its siblings remain usable`() {
         val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER))
             .also { it.resize(900, 700) }

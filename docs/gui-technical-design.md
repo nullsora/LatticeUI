@@ -259,3 +259,13 @@ Minecraft 1.21.1 的 `GuiGraphics.blitSprite` 可按 GUI sprite 缩放元数据�
 上文第 11 节记录的“屏幕与模块同名参考点对应”公式仅描述 Issue 03 当时的实现，不再适用于当前背包布局。屏幕仍有九个锚点：水平系数为 `0` 或 `0.5` 时锚点连接模块**左边**，系数为 `1` 时连接**右边**；垂直系数为 `0` 或 `0.5` 时连接模块**上边**，系数为 `1` 时连接**下边**。因此左中、中上、中央用模块左上角，右中用右上角，中下用左下角，四角锚点连接同名角。各轴零偏移起点为 `anchorCoordinate - (factor == 1 ? moduleExtent : 0)`，再加整数网格偏移乘以 `9`。同一屏幕锚点下奇、偶格模块的连接边保持同相位；不同屏幕锚点由于参照坐标不同，不承诺跨锚点同相位。奇数逻辑视口仍保留半像素原点。
 
 模块类型及装备变体的注册尺寸使用整数 `ModuleGridSize`，运行时 `ModuleSize` 与布局 JSON 的 `width`／`height` 仍为 GUI 逻辑像素。控制模块也改为上述 4×7 格，24px 按钮不拉伸；其他背包槽位的 18px 格间距及原版菜单槽位编号不变。默认 `CENTER` 实例的网格偏移重算以保留本版的初始可见排列。切换锚点、拖动及网格引导线共用新的正反定位；预发布旧布局不迁移，旧尺寸或旧偏移的开发文件建议备份后重置。
+
+## 13. Issue 12：高级交互的局部接入与配置归位
+
+普通双击仍走真实 `InventoryMenu.clicked`，只在 `PICKUP_ALL` 分支中给原版遍历提供一次操作内稳定的槽位视图：基础槽位按菜单顺序，随后按接受打开的 token 顺序排列有效随身容器，各自内部 `0～26`。真实 `menu.slots`、`Slot.index` 和点击目标查找不改变；原版两轮、方向、持有量上限、取出检查、结果槽排除与 `safeTake` 回调不复制。客户端 bank 镜像保存对应接受 token，预测与服务端共用同一选择规则；已授权操作内间接结束的来源沿用既有 finishing 生命周期完成操作，后续旧 token 操作仍拒绝。
+
+接入集中在 `MenuClickGuardMixin` 现有 `clicked → doClick` 包围点，`finally` 恢复收集视图；局部 slice 从 `ClickType.PICKUP_ALL` 字段访问开始，只替换扫描候选的 `NonNullList.get`（ordinal 1）及两个扫描 `size` 调用，ordinal 0 的实际点击目标保持原样。选择器按当前 1.21.1 固定源码验证并限制匹配数量；升级 Minecraft 时需重新核对，不能通过扩大注入范围适配。Shift＋双击仍由原版 Screen 限于同一真实库存，未引入跨库存批量搬空。
+
+全局“新开默认标题”已有 NeoForge CLIENT 配置，现由客户端限定的 `LatticeUIConfigScreen` 接入原生 `ConfigurationScreen`。E 管理面板只保留模块管理与当前实例设置；配置变更不改当前实例或 pending placement，也不混入布局导入导出。原生界面的 CLIENT／SERVER 导航与编辑限制保持，公共模组入口不引用配置 Screen。
+
+本轮不按文件大小拆分 `LayoutSession`／`LayoutStore`，不重构宿主或网络架构；只把普通连接端点状态与生命周期桥接转换为 Kotlin，保留 Java 静态调用及连接引用身份语义。验证及后续事项见 [Issue 12 验证记录](verification/issue-12-multi-container-advanced-interactions.md)。

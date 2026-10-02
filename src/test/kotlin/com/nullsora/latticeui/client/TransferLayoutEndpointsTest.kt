@@ -3,6 +3,7 @@ package com.nullsora.latticeui.client
 import com.nullsora.latticeui.layout.LayoutScope
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNotSame
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 
@@ -10,6 +11,27 @@ class TransferLayoutEndpointsTest {
     private val endpoints = TransferLayoutEndpoints<Any>()
     private val a = Any()
     private val b = Any()
+
+    @Test
+    fun `equal but distinct connections do not share a pending or transferred endpoint`() {
+        data class TestConnection(val value: Int)
+        val previous = TestConnection(1)
+        val transferred = TestConnection(1)
+        assertEquals(previous, transferred)
+        assertNotSame(previous, transferred)
+        val endpoints = TransferLayoutEndpoints<TestConnection>()
+        endpoints.loggedOut(previous)
+        endpoints.connecting("b.example:25566")
+        assertEquals("a.example:25565", endpoints.endpointFor(previous, "a.example:25565"))
+        assertEquals("b.example:25566", endpoints.endpointFor(transferred, "a.example:25565"))
+        endpoints.loggedIn(transferred)
+        endpoints.loggedIn(transferred) // The same reference returning to play keeps its endpoint.
+        assertEquals("b.example:25566", endpoints.endpointFor(transferred, "a.example:25565"))
+        assertEquals("a.example:25565", endpoints.endpointFor(previous, "a.example:25565"))
+        endpoints.loggedIn(previous) // Equal values still represent a genuinely different connection.
+        assertEquals("a.example:25565", endpoints.endpointFor(previous, "a.example:25565"))
+        assertEquals("a.example:25565", endpoints.endpointFor(transferred, "a.example:25565"))
+    }
 
     @Test
     fun `transfer uses requested B endpoint rather than inherited A ServerData and preserves A`() {
@@ -25,8 +47,8 @@ class TransferLayoutEndpointsTest {
         assertEquals("b.example:25566", endpoints.endpointFor(b, "a.example:25565"))
         assertEquals("a.example:25565", endpoints.endpointFor(a, "a.example:25565"))
         assertNotEquals(
-            LayoutScope.multiplayer(endpoints.endpointFor(a, "a.example:25565")),
-            LayoutScope.multiplayer(endpoints.endpointFor(b, "a.example:25565")),
+            LayoutScope.multiplayer(requireNotNull(endpoints.endpointFor(a, "a.example:25565"))),
+            LayoutScope.multiplayer(requireNotNull(endpoints.endpointFor(b, "a.example:25565"))),
         )
         assertNull(endpoints.endpointFor(null, "a.example:25565"))
         // Dimension changes do not create a new connection or endpoint.

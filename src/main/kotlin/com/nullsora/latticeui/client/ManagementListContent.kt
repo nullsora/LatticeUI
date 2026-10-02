@@ -4,7 +4,6 @@ import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.ModuleView
 import com.nullsora.latticeui.layout.ModuleType
-import com.nullsora.latticeui.server.CarriedKind
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.Tooltip
@@ -38,7 +37,7 @@ internal class ManagementListContent(
         page = page.coerceIn(0, pageCount - 1)
         entries = all.drop(page * PAGE_SIZE).take(PAGE_SIZE)
 
-        val entryTop = (PANEL_CONTROL_HEIGHT + PANEL_GAP) * 3
+        val entryTop = PANEL_CONTROL_HEIGHT + PANEL_GAP
         val compact = surface.width < COMPACT_ACTION_WIDTH
         val entryHeight = if (compact) COMPACT_ENTRY_HEIGHT else ENTRY_HEIGHT
         val noticeTop = entryTop + entries.size * entryHeight + PANEL_GAP
@@ -51,18 +50,6 @@ internal class ManagementListContent(
         surface.button(surface.left, 0, surface.width, Component.translatable("screen.latticeui.manage.add.open")) {
             openAdd()
         }.active = session.moduleTypes.isNotEmpty()
-        surface.button(surface.left, PANEL_CONTROL_HEIGHT + PANEL_GAP, surface.width,
-            Component.translatable(if (CarriedContainerClientConfig.showTitleByDefault())
-                "screen.latticeui.shulker.default_title_on" else "screen.latticeui.shulker.default_title_off")) {
-            CarriedContainerClientConfig.toggleDefaultTitle()
-            requestRebuild()
-        }
-        surface.button(surface.left, (PANEL_CONTROL_HEIGHT + PANEL_GAP) * 2, surface.width,
-            Component.translatable(if (CarriedContainerClientConfig.showTitleByDefault(CarriedKind.ENDER))
-                "screen.latticeui.ender.default_title_on" else "screen.latticeui.ender.default_title_off")) {
-            CarriedContainerClientConfig.toggleDefaultTitle(CarriedKind.ENDER)
-            requestRebuild()
-        }
         entries.forEachIndexed { index, module ->
             addEntry(module, layout.entryTop + index * layout.entryHeight)
         }

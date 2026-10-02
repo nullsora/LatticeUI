@@ -14,6 +14,7 @@ import net.minecraft.world.inventory.ClickType
 import net.minecraft.world.inventory.ContainerSynchronizer
 import net.minecraft.world.inventory.InventoryMenu
 import net.minecraft.world.inventory.ShulkerBoxSlot
+import net.minecraft.world.inventory.Slot
 import net.minecraft.world.item.BlockItem
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.component.ItemContainerContents
@@ -179,11 +180,29 @@ object CarriedContainerAccess {
     }
 
     /** Client slots are a synchronized mirror, never the client's ender inventory. */
-    fun setClientBank(menu: InventoryMenu, bankId: Int, kind: CarriedKind?) {
+    fun setClientBank(menu: InventoryMenu, bankId: Int, kind: CarriedKind?, token: Long = 0) {
         if (bankId !in 0 until SOURCE_SLOT_COUNT) return
+        require(kind == null || token > 0) { "A client bank requires its accepted Open token" }
         val bank = controller(menu).banks[bankId]
         bank.clientKind = kind
+        bank.clientToken = if (kind == null) 0 else token
         if (kind == null) bank.bindSession(null)
+    }
+
+    /** A single native PICKUP_ALL operation scans a virtual view, never a reordered slot table.
+     * Retain authorized finishing banks: indirect source removal can revoke during this scan. */
+    @JvmStatic fun pickupAllSlots(menu: InventoryMenu): List<Slot>? {
+        val banks = controller(menu).banks.filter { it.usable }.sortedBy {
+            (it.session ?: it.finishing)?.token ?: it.clientToken
+        }
+        if (banks.isEmpty() || !hasAttachedSlots(menu)) return null
+        val seen = Collections.newSetFromMap(IdentityHashMap<Slot, Boolean>())
+        return buildList {
+            fun include(slot: Slot) { if (seen.add(slot)) add(slot) }
+            for (index in 0 until FIRST_SLOT) include(menu.getSlot(index))
+            for (bank in banks) for (local in 0 until SLOT_COUNT)
+                include(menu.getSlot(FIRST_SLOT + bank.bankId * SLOT_COUNT + local))
+        }
     }
 
     @JvmStatic fun close(player: ServerPlayer, token: Long) {
@@ -338,6 +357,7 @@ object CarriedContainerAccess {
     class CarriedContainerInventory internal constructor(private val access: MenuAccessController, internal val bankId: Int) : SimpleContainer(SLOT_COUNT) {
         internal var session: BankSession? = null
         internal var clientKind: CarriedKind? = null
+        internal var clientToken = 0L
         internal val kind get() = (session ?: finishing)?.kind ?: clientKind
         internal var finishing: BankSession? = null
         internal val usable get() = session?.ready == true || finishing?.ready == true && access.authorized && access.operationDepth > 0 || clientKind != null
