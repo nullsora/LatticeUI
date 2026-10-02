@@ -1,6 +1,6 @@
 # Issue 12：多容器高级生存操作与最小维护性整理
 
-日期：2026-10-02。状态：代码候选已整合，独立复审与最终全套验证待记录；真实 Minecraft 客户端待玩家验收。**未结案。**
+日期：2026-10-02。状态：代理实现、一次独立复审及最终全套自动化验证完成，无未解决代码阻塞；真实 Minecraft 客户端待玩家验收。**未结案，任务 `Status: ready-for-human`。**
 
 任务：[12](../../.scratch/latticeui-core/issues/12-multi-container-advanced-interactions.md)。规格：[v0.6](../../.scratch/latticeui-core/spec.md)。固定基线：`3b799c0f518a1095d12de76452c9a16ad9cafb3d`（已结案 Issue 11）。
 
@@ -67,11 +67,38 @@ winpwsh -NoProfile -Command './gradlew.bat compileKotlin compileJava test --test
 
 ### 最终全套验证
 
-待独立复审后由主代理运行并补记 `build runGameTestServer --rerun` 的真实结果。历史 164／63 数量不用于宣称本轮通过。
+修复 S12-01 并完成同代理限定核验后，主代理执行一次最终全套验证：
+
+```sh
+winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --rerun --offline --no-daemon --console=plain; exit $LASTEXITCODE'
+```
+
+- 原始日志：`/tmp/opencode/issue12-final-build-2026-10-02.log`。
+- `BUILD SUCCESSFUL in 30s`；`test` 实际执行，覆盖全部 14 个 JUnit 文件。
+- JUnit XML 汇总：166 个测试，0 failures／errors，2 个既有 Windows 符号链接权限跳过（`LayoutPersistenceTest`／`LayoutTransferTest`）。
+- `All 70 required tests passed :)`；服务端 GameTest 运行覆盖服务端模组加载与实际库存操作，不能替代客户端专用注册或 GUI 验收。
+- 配置修复编译日志：`/tmp/opencode/issue12-kff-fix-compile-2026-10-02.log`，`compileKotlin` 实际执行成功；最终全套里的 Kotlin／Java 编译为 up-to-date，不重复宣称二次编译。
+- 实际字节码：`/tmp/opencode/issue12-kff-fix-javap-2026-10-02.log`，`clientSetup` 为 `ACC_PUBLIC, ACC_FINAL`、不含 `ACC_STATIC`，保留 SubscribeEvent／CLIENT／MOD。
+- `git diff --check` 通过；两份语言 JSON 解析正常，146 个键集合一致。
+- 产物：`build/libs/latticeui-1.0.0.jar`，514718 字节。没有推送；此后记录更新不改生产／测试代码，不需要重复全套构建。
 
 ## 一次独立广度复审与发现清单
 
-尚未执行。固定基线为上文 Issue 11 结案提交；一次 Standards／Spec 双轴广度复审，主代理按 `AGENTS.md` 裁定并保留历史发现，必要时仅复用同一审查代理限定核验，不重新扫描已结案 Issue 10／11。发现记录分别保持所属轴，不相互抵消。
+2026-10-02 已完成一次独立 Standards／Spec 双轴广度复审，比较命令为 `git diff 3b799c0f518a1095d12de76452c9a16ad9cafb3d...HEAD`，当时候选提交 `6ce0fbd`。审查为只读静态核验，不冒充新运行或真实客户端验收；后续只复用同一审查代理定向核验，不重新扫描已结案 Issue 10／11。发现分别保持所属轴，不相互抵消。
+
+### Standards
+
+独立代理 `ses_f0301d5feffe3Hq7IAr2HcD191`：0 个硬性违规、0 个有依据的 smell 发现。检查了限定 Mixin、真实 Slot 保留、客户端隔离、引用身份、行为测试 seam 和未冒充人工完成的任务记录。
+
+### Spec
+
+独立代理 `ses_f0301d5f6ffepT1Zg3eg2HuF2s`：1 个错误实现发现，无另列范围扩张或缺失要求。
+
+| 编号 | 原发现与证据 | 主代理裁定 | 处理与限定核验 |
+| --- | --- | --- | --- |
+| S12-01 | `LatticeUIConfigScreen` Kotlin object 的 `@SubscribeEvent clientSetup` 带 `@JvmStatic`。KFF 5.12 把 object 实例交给 event bus，bus 8.0.5 拒绝实例中的 static handler，会阻止客户端模组加载，违反规格的原生配置入口要求。 | `BLOCKER`（已解决）：在本轮完成前修复；不是虚构已观察客户端崩溃，证据为固定依赖源码及已编译字节码。 | 已移除该 handler 的 `@JvmStatic`，编译及字节码核对通过。同一 Spec 审查代理第 1 轮确认实例方法与 KFF／event bus 匹配，原拒绝路径消除；没有修复引入的新阻塞。连接端点 Java bridge 静态方法保持。 |
+
+本轮使用广度预算 1 次，修复与同代理定向核验 1 轮，保留 S12-01 历史记录。Standards：0 发现；Spec：1 个原阻塞已解决、0 个未解决阻塞。主代理接受代码交付，人工 GUI 条件仍待玩家完成。
 
 ## 待玩家真实客户端验收
 

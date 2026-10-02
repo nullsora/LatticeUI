@@ -12,7 +12,6 @@ import net.neoforged.neoforge.client.gui.IConfigScreenFactory
 /** Keeps native config navigation and editing restrictions on the client-only loading path. */
 @EventBusSubscriber(modid = LatticeUI.MODID, value = [Dist.CLIENT], bus = EventBusSubscriber.Bus.MOD)
 object LatticeUIConfigScreen {
-    @JvmStatic
     @SubscribeEvent
     fun clientSetup(event: FMLClientSetupEvent) {
         ModList.get().getModContainerById(LatticeUI.MODID).orElseThrow()

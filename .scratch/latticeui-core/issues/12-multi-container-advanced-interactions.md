@@ -3,7 +3,7 @@
 **What to build:** 玩家在多个随身容器与背包模块间执行拖拽分配、双击收集、数字键交换和丢弃，结果遵守原有槽位规则。
 
 Blocked by: 11 — 多个容器并行整理。
-Status: ready-for-agent
+Status: ready-for-human
 Phase: P3
 
 依据：[本体规格](../spec.md)、[GUI 技术设计](../../../docs/gui-technical-design.md)。覆盖用户故事 21、22、28～30、36；验证 I2、I3、I5、I7。
@@ -29,3 +29,9 @@ Phase: P3
 - Java 清理只包括 `ClientTransferLayoutScope`／`TransferLayoutEndpoints`；保留薄 Java Mixin、入口、事件桥接及既有 Java GameTest。宿主协作重构、传输定义双端划分、CI／README／lint 分别留作后续，不阻塞本票。
 - 用户再次确认后开始前台子代理实施；沿用布局会话、真实服务端物品交互和现有端点行为测试入口。期间子代理服务器启动等待命令被用户中断，未计为专用服务器验收；已有改动保留，改用有限时的 GameTest 运行。
 - 当前候选通过普通双击顺序 RED→GREEN、70/70 GameTest 及主代理 65 个定向 JUnit（0 失败／错误，1 个既有 Windows 权限跳过）。最终全套验证与一次独立双轴复审结果见[本票验证记录](../../../docs/verification/issue-12-multi-container-advanced-interactions.md)。真实客户端操作尚未提供反馈，暂不记 `Completion: completed`。
+
+### 2026-10-02：代理交付完成，等待真实客户端验收
+
+- 实现候选提交 `6ce0fbd`。一次独立广度复审：Standards 0 发现；Spec 1 个客户端 Kotlin object 注册阻塞（S12-01），已移除配置处理器的 `@JvmStatic`、实际编译及字节码核对，由同一 Spec 审查代理第 1 轮限定核验确认解决，无新阻塞；历史发现保留在验证记录。
+- 主代理最终执行 Windows `build runGameTestServer --rerun --offline --no-daemon --console=plain` 成功：166 个 JUnit，0 失败／错误，2 个既有 Windows 权限跳过；70/70 required GameTest 通过。原始日志 `/tmp/opencode/issue12-final-build-2026-10-02.log`。
+- 玩家产物 `build/libs/latticeui-1.0.0.jar`；验收步骤见验证记录的“待玩家真实客户端验收”。`Status: ready-for-human` 表示等待玩家验证配置入口、真实手势和连续操作，不代表已结案；没有 `Completion: completed`，不自动解除后续依赖。
