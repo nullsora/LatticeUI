@@ -1,6 +1,6 @@
 # Issue 12：多容器高级生存操作与最小维护性整理
 
-日期：2026-10-02。状态：代理实现、一次独立复审及最终全套自动化验证完成，无未解决代码阻塞；真实 Minecraft 客户端待玩家验收。**未结案，任务 `Status: ready-for-human`。**
+日期：2026-10-02。状态：代理实现、一次独立复审及最终全套自动化验证完成；玩家最终反馈“无问题，可标记完成”。**Issue 12 已结案，无未解决阻塞或待玩家复验。**任务保留 `Status: ready-for-human` 仅表示最后 triage 分类，完成字段为 `Completion: completed`。
 
 任务：[12](../../.scratch/latticeui-core/issues/12-multi-container-advanced-interactions.md)。规格：[v0.6](../../.scratch/latticeui-core/spec.md)。固定基线：`3b799c0f518a1095d12de76452c9a16ad9cafb3d`（已结案 Issue 11）。
 
@@ -59,7 +59,7 @@ winpwsh -NoProfile -Command './gradlew.bat compileKotlin compileJava test --test
 | `activeMultiBankCollectExcludesResultAndNativeCraftCallbacksRemaindersAndArmorRestrictionsRemain` | 收集不消费匹配合成结果；正常取出触发真实合成回调、蜂蜜瓶剩余物保留；绑定诅咒阻止取出、Shift、交换和丢弃。 |
 | `realNativePredictionMatchesServerOpenTokensAfterBankReuseInBothCollectDirections` | 使用真实预测菜单与实际同步 deltas；复用 bank 后正反向预测库存／持有物一致，服务端写回的来源组件经实际同步一致，清除 bank 后不再参与。 |
 
-此外保留并执行原 63 个 GameTest，包括操作内间接来源失效仍完成已授权扫描、普通菜单收集结果限制、原生装备／合成、来源安全、36 个直接来源及多玩家隔离。隐藏基础槽位服务端不持有显示过滤信息；最终客户端隐藏演示仍须由玩家完成，不能用“等价槽位”测试替代。
+此外保留并执行原 63 个 GameTest，包括操作内间接来源失效仍完成已授权扫描、普通菜单收集结果限制、原生装备／合成、来源安全、36 个直接来源及多玩家隔离。隐藏基础槽位服务端不持有显示过滤信息；下方真实客户端清单独立于“等价槽位”自动化测试，最终以玩家整体接受结案，不将自动化冒充隐藏模块演示。
 
 ### 中断命令恢复
 
@@ -98,11 +98,11 @@ winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --rerun --off
 | --- | --- | --- | --- |
 | S12-01 | `LatticeUIConfigScreen` Kotlin object 的 `@SubscribeEvent clientSetup` 带 `@JvmStatic`。KFF 5.12 把 object 实例交给 event bus，bus 8.0.5 拒绝实例中的 static handler，会阻止客户端模组加载，违反规格的原生配置入口要求。 | `BLOCKER`（已解决）：在本轮完成前修复；不是虚构已观察客户端崩溃，证据为固定依赖源码及已编译字节码。 | 已移除该 handler 的 `@JvmStatic`，编译及字节码核对通过。同一 Spec 审查代理第 1 轮确认实例方法与 KFF／event bus 匹配，原拒绝路径消除；没有修复引入的新阻塞。连接端点 Java bridge 静态方法保持。 |
 
-本轮使用广度预算 1 次，修复与同代理定向核验 1 轮，保留 S12-01 历史记录。Standards：0 发现；Spec：1 个原阻塞已解决、0 个未解决阻塞。主代理接受代码交付，人工 GUI 条件仍待玩家完成。
+本轮使用广度预算 1 次，修复与同代理定向核验 1 轮，保留 S12-01 历史记录。Standards：0 发现；Spec：1 个原阻塞已解决、0 个未解决阻塞。主代理此前接受代码交付，随后收到下文玩家整体接受并结案；不重新开启复审。
 
-## 待玩家真实客户端验收
+## 真实客户端验收清单（已获玩家整体接受）
 
-使用最终 `build/libs/latticeui-1.0.0.jar`，客户端／服务端均安装。下列项目在本轮未通过脚本操作或截图代验，也未取得玩家结果：
+本轮交付产物为 `build/libs/latticeui-1.0.0.jar`，验收要求客户端／服务端均安装。以下是当时交给玩家的清单，未通过脚本操作或截图代验。现已收到玩家对本次交付的整体接受，保留清单作为验收范围，不声称获得逐项原始操作记录：
 
 1. `Mods → LatticeUI → 配置 → 客户端设置` 下两项默认值存在、中英文正确；原生 Undo／Reset／Done 与持久化正常。多人环境 SERVER 不能编辑；本地世界遵循原生加载与权限规则。
 2. E 管理面板不再有两个全局默认按钮；当前活动潜影盒／末影箱仍能切换标题。修改默认后仅后续显式新开读取，当前实例不变；导入／重置布局不改全局默认。小窗口分页、滚动、底部入口可达且不穿透。
@@ -112,7 +112,13 @@ winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --rerun --off
 6. 数字键／副手交换、Q／Ctrl＋Q、Shift 移动来源，访问先结束，其他模块可继续；被移动潜影盒保留刚编辑的内容。
 7. 快速连续拖拽／双击／交换／关闭；拖拽途中来源失效，后续旧操作不生效、持有物不丢不重。可用的延迟场景也记录实际结果，不补造网络延迟或操作计数。
 
-玩家反馈到达前，任务不能记 `Completion: completed`，不自动解除依赖或推进恢复／公共层任务。
+## 玩家最终反馈与结案
+
+2026-10-02 用户指示：`/handoff 无问题，可标记完成`。主代理依据已记录的自动化、独立复审／限定核验和这次整体接受，将 Issue 12 标记 `Completion: completed`，完成日期为 `2026-10-02`。本次反馈同时接受已确认的配置入口迁移与两份连接状态 Kotlin 转换，不扩大到报告中的其他架构建议。
+
+用户没有提供逐项手势演示、快速连续操作计数、实际网络延迟值或原始多人日志；这里只记录整体反馈，不补造数据，不把原先中断的 `runServer` 命令改写成成功，也不重新要求已接受范围的人工验收。以上“待验收”历史文字只描述当时状态，最新状态以本节和任务完成字段为准。
+
+本次结案只改记录，不改生产／测试代码，不重复构建或再开广度复审。后续依赖按任务完成字段解除，但恢复／公共层及独立维护性工作尚未启动，等待用户指定下一步。
 
 ## 架构审视的非阻塞后续
 
