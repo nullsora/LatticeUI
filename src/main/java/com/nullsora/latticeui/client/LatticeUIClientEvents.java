@@ -9,6 +9,7 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ScreenEvent;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
 
 @EventBusSubscriber(modid = LatticeUI.MODID, value = Dist.CLIENT)
 public final class LatticeUIClientEvents {
@@ -25,6 +26,11 @@ public final class LatticeUIClientEvents {
     public static void loggedOut(ClientPlayerNetworkEvent.LoggingOut event) {
         ClientTransferLayoutScope.loggedOut(event.getConnection());
         CarriedContainerClientState.reset();
+    }
+
+    @SubscribeEvent
+    public static void tick(ClientTickEvent.Post event) {
+        CarriedContainerClientState.checkLifecycle();
     }
 
     @SubscribeEvent

@@ -5,6 +5,13 @@ internal const val SHULKER_POSITION_HISTORY_CAPACITY = 16
 /** A location preference only; neither this nor a preflight grants inventory access. */
 data class CarriedContainerPosition(val anchor: LayoutAnchor, val gridOffset: GridOffset)
 
+/** Transient presentation only: no session owner, source identity, or inventory authorization. */
+data class CarriedContainerPresentation(
+    val type: ModuleType,
+    val position: CarriedContainerPosition,
+    val variantId: String,
+)
+
 class CarriedContainerPlacement internal constructor(
     val position: CarriedContainerPosition,
     val variantId: String,
@@ -163,6 +170,28 @@ class LayoutSession(
         val offset = evaluatePlacement { findAvailablePlacement(preview, preview.toLayoutParticipant(), isNew = true) }
             ?: return null
         return CarriedContainerPlacement(CarriedContainerPosition(LayoutAnchor.CENTER, offset), variant.stableId, this, type)
+    }
+
+    /** Snapshot only an expanded activity's committed presentation, not its edit preview. */
+    fun captureCarriedContainerPresentation(instanceId: String): CarriedContainerPresentation? {
+        val instance = instanceById(instanceId)?.takeIf {
+            it.type.isCarried && layoutCache.committedResolution.isAccepted(it.instanceId)
+        } ?: return null
+        return CarriedContainerPresentation(instance.type,
+            CarriedContainerPosition(instance.anchor, instance.gridOffset), instance.variantId ?: return null)
+    }
+
+    /** Exact placement only, independent of the position pool. Activation revalidates after the reply. */
+    fun planCarriedContainerRestore(presentation: CarriedContainerPresentation): CarriedContainerPlacement? {
+        val type = presentation.type
+        if (mode != LayoutMode.USE || kind != LayoutKind.BACKPACK || !type.isCarried || type !in availableTypes ||
+            type.singleton && moduleInstances.any { it.type == type }) return null
+        val variant = type.variants.firstOrNull { it.stableId == presentation.variantId } ?: return null
+        val preview = createModulePreview(type)
+        val candidate = preview.toLayoutParticipant().copy(anchor = presentation.position.anchor,
+            gridOffset = presentation.position.gridOffset, size = variant.size)
+        if (!evaluatePlacement { isStablePlacement(preview, candidate, isNew = true) }) return null
+        return CarriedContainerPlacement(presentation.position, presentation.variantId, this, type)
     }
 
     /** Invoke only on a matching server success. A stale/invalid placement fails closed: end the server access. */

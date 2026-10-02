@@ -9,6 +9,100 @@ class ShulkerLayoutTest {
     @TempDir lateinit var directory: Path
 
     @Test
+    fun `restoration into a new session retains each modules committed position and title instead of swapping MRU preferences`() {
+        val old = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(900, 600) }
+        val first = old.activateCarriedContainer(old.planCarriedContainerOpen(true)!!)!!
+        val second = old.activateCarriedContainer(old.planCarriedContainerOpen(true)!!)!!
+        old.setMode(LayoutMode.EDIT)
+        val originalBounds = first.displayBounds!!
+        assertTrue(old.mouseClicked(originalBounds.left + 1, originalBounds.top + 1, 0))
+        assertTrue(old.mouseReleased(10.0, 19.0, 0))
+        assertTrue(old.setAnchor(first.instanceId, LayoutAnchor.TOP_LEFT))
+        assertTrue(old.setVariant(first.instanceId, "untitled"))
+        val moved = old.moduleViews.single { it.instanceId == first.instanceId }
+        val from = moved.displayBounds!!
+        assertTrue(old.mouseClicked(from.left + 1, from.top + 1, 0))
+        assertTrue(old.mouseDragged(181.0, 181.0, 0))
+        // Capture committed placement, never the in-progress drag preview.
+        val firstPresentation = old.captureCarriedContainerPresentation(first.instanceId)!!
+        val secondPresentation = old.captureCarriedContainerPresentation(second.instanceId)!!
+        assertEquals(CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(1, 2)), firstPresentation.position)
+        assertEquals("untitled", firstPresentation.variantId)
+        old.close()
+        val fresh = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(900, 600) }
+        val restoredFirst = fresh.activateCarriedContainer(fresh.planCarriedContainerRestore(firstPresentation)!!)!!
+        val restoredSecond = fresh.activateCarriedContainer(fresh.planCarriedContainerRestore(secondPresentation)!!)!!
+        assertEquals(firstPresentation.position, CarriedContainerPosition(restoredFirst.anchor, restoredFirst.gridOffset))
+        assertEquals("untitled", restoredFirst.variantId)
+        assertEquals(secondPresentation.position, CarriedContainerPosition(restoredSecond.anchor, restoredSecond.gridOffset))
+        assertEquals("titled", restoredSecond.variantId)
+        assertTrue(fresh.shulkerPositions.isEmpty())
+    }
+
+    @Test
+    fun `restore placement rejects collisions and viewport loss without moving siblings or reusing the old session owner`() {
+        val types = listOf(ModuleType.CARRIED_SHULKER)
+        val old = LayoutSession(availableTypes = types).also { it.resize(900, 600) }
+        val oldPlacement = old.planCarriedContainerOpen(true)!!
+        val activity = old.activateCarriedContainer(oldPlacement)!!
+        val presentation = old.captureCarriedContainerPresentation(activity.instanceId)!!
+        old.close()
+        val fresh = LayoutSession(availableTypes = types).also { it.resize(900, 600) }
+        assertNull(fresh.activateCarriedContainer(oldPlacement), "ownership never crosses sessions")
+        val planned = fresh.planCarriedContainerRestore(presentation)!!
+        val blocker = fresh.activateCarriedContainer(fresh.planCarriedContainerOpen(false)!!)!!
+        val before = fresh.moduleViews
+        assertNull(fresh.planCarriedContainerRestore(presentation), "restore must not fall back to a different free position")
+        assertNull(fresh.activateCarriedContainer(planned), "activation must revalidate even a valid earlier preflight")
+        assertEquals(before, fresh.moduleViews)
+        assertTrue(fresh.shulkerPositions.isEmpty())
+        fresh.endCarriedContainer(blocker.instanceId, false)
+        fresh.resize(162, 72)
+        assertNull(fresh.planCarriedContainerRestore(presentation), "offscreen restore must not relocate")
+        assertTrue(fresh.moduleViews.isEmpty())
+        assertTrue(fresh.shulkerPositions.isEmpty())
+        val large = LayoutSession(availableTypes = types).also { it.resize(900, 600) }
+        val expanded = large.activateCarriedContainer(large.planCarriedContainerRestore(presentation)!!)!!
+        large.resize(100, 100)
+        assertNull(large.captureCarriedContainerPresentation(expanded.instanceId), "collapsed modules carry no restore intention")
+    }
+
+    @Test
+    fun `restore presentation is transient across save export and import and cannot activate in an editing or unrelated layout`() {
+        val store = LayoutStore(directory)
+        val scope = LayoutScope.singleplayer(directory.resolve("restore-world"))
+        val old = store.open(scope, LayoutKind.BACKPACK).also { it.resize(900, 600) }
+        val activity = old.activateCarriedContainer(old.planCarriedContainerOpen(false)!!)!!
+        val presentation = old.captureCarriedContainerPresentation(activity.instanceId)!!
+        old.close()
+        assertTrue(store.saveIfChanged(old))
+        val local = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(store.path(scope, LayoutKind.BACKPACK))).asJsonObject
+        assertEquals(setOf("anchor", "gridX", "gridY"), local.getAsJsonArray("shulkerPositions")[0].asJsonObject.keySet())
+        val fresh = store.open(scope, LayoutKind.BACKPACK).also { it.resize(900, 600) }
+        assertTrue(fresh.moduleViews.none { it.type.isCarried })
+        val restored = fresh.activateCarriedContainer(fresh.planCarriedContainerRestore(presentation)!!)!!
+        assertEquals("untitled", restored.variantId)
+        val exported = store.exportLayout(fresh) as LayoutTransferResult.Exported
+        val transferText = java.nio.file.Files.readString(exported.path)
+        assertFalse(transferText.contains("carried_shulker"))
+        assertFalse(transferText.contains("shulkerPositions"))
+        assertFalse(transferText.contains("restore", ignoreCase = true))
+        fresh.endCarriedContainer(restored.instanceId)
+        fresh.setMode(LayoutMode.EDIT)
+        assertTrue(store.importLayout(fresh, exported.path.fileName.toString()) is LayoutTransferResult.Imported)
+        val before = fresh.moduleViews
+        assertNull(fresh.planCarriedContainerRestore(presentation), "import does not bypass use-mode activation")
+        assertEquals(before, fresh.moduleViews)
+        assertTrue(fresh.shulkerPositions.isEmpty())
+        assertTrue(store.open(scope, LayoutKind.BACKPACK).moduleViews.none { it.type.isCarried })
+        val unavailable = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_MAIN)).also { it.resize(900, 600) }
+        assertNull(unavailable.planCarriedContainerRestore(presentation))
+        val overlay = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(900, 600) }
+        assertNull(overlay.planCarriedContainerRestore(presentation))
+        assertNull(fresh.planCarriedContainerRestore(presentation.copy(variantId = "unknown")))
+    }
+
+    @Test
     fun `shulker variants have twenty seven cells below their optional title and cannot be added manually`() {
         val type = ModuleType.CARRIED_SHULKER
         assertFalse(type.singleton)

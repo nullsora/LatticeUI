@@ -1,0 +1,96 @@
+# Issue 13：来源核验与访问恢复
+
+实施开始：2026-10-02；本记录更新：2026-10-03。状态：候选实现及定向自动化通过，待一次独立广度复审、最终全套验证及玩家真实客户端验收。**尚未结案**，没有宣称实际客户端操作或网络延迟测试已完成。
+
+任务：[13](../../.scratch/latticeui-core/issues/13-source-validation-access-restore.md)。规格：[v0.6](../../.scratch/latticeui-core/spec.md)。固定基线：`0808dd226a7dc2f9226e1c05a2a234a423ba3f4b`（已结案 Issue 12）。依赖 Issue 11 已完成。
+
+## 范围与来源身份依据
+
+本轮按用户要求由前台 subagent 实施，未使用 background、未创建 worktree、未推送。只处理背包 GUI 的来源与恢复生命周期；不实现 Issue 14 原 GUI 共存，不重开已接受 Issue 10～12 或架构报告的非阻塞后续。
+
+- 服务端恢复意图保存原物品引用及原直接槽位，正常关闭撤销旧访问，重开核验后创建新 pending token，成功展开才 Ready。意图不是可继续操作的隐藏会话。
+- 替换为同种、同名、同数量及相同内容的复制品仍不满足引用身份；移动前来源守卫不可逆地取消意图，因此同物品原路返回也不自动恢复。
+- 意图只存在于当前玩家的服务端生命周期中。没有物品 UUID、磁盘来源绑定、客户端快照授权或未知来源降级重绑；普通 Close、显式重新打开、来源失效、死亡及断线取消相应意图。
+- 展示快照与位置池分离，重开保留各模块提交的位置和标题。客户端作用域为连接引用＋既有布局范围；维度不另建布局范围，每个活动 Screen 仍拒绝世界／菜单已替换后的迟到回执。
+- 关闭中只保存实际已激活的模块。未收到成功或尚未 Ready 的请求不参与恢复；再次关闭时取消尚未展开的恢复队列，迟到成功普通关闭，绝不自动 Ready。
+- 实现与固定 1.21.1 原生关闭顺序详见 [技术设计第 14 节](../gui-technical-design.md#14-issue-13来源核验与-gui-重开恢复)。不修改真实槽位、物品数量规则、36-bank 容量及 Issue 12 原生收集顺序。
+
+## 定向自动化证据
+
+测试 seam 沿用已确认的布局会话与真实服务端物品交互会话。新增测试断言恢复结果、来源身份、真实库存、鼠标持有物和对外同步；没有新建内部类模拟测试 seam。
+
+### 服务端 RED→GREEN
+
+原始日志前缀均为 `/tmp/opencode/issue13-server-`。下列每个 RED 仅一个 required GameTest 失败，GREEN 通过对应切片及既有回归：
+
+| 日志后缀 `red-*.log`／`green-*.log` | 行为 | GREEN 总数 |
+| --- | --- | ---: |
+| `restore` | 两盒＋末影正常关闭后新 token 恢复，旧来源已提交内容不变 | 71 |
+| `source-roundtrip` | 原引用移出／替换／移除后放回仍不能恢复 | 72 |
+| `count-roundtrip` | 两种来源数量变化再还原仍不能恢复 | 73 |
+| `prune` | tick 清理关闭的开关和不合格玩家；未移动来源可经过其他菜单 | 74 |
+| `lifecycle` | 真实死亡（含 keepInventory）及原生 logout 清理 | 75 |
+| `explicit-open` | 显式新开取代旧意图，取消 pending 也不恢复旧意图 | 76 |
+| `direct-inventory` | `pickSlot`／`clearContent`／`load` 的直接列表改写守卫 | 80 |
+
+补充回归日志后缀：
+
+| `regression-*.log` | required GameTest |
+| --- | ---: |
+| `packet-order` | 77 |
+| `source-constraints` | 78 |
+| `native-movement` | 79 |
+| `capacity-isolation` | 81 |
+| `restore-sync` | 82 |
+| `restore-codecs` | 83 |
+| `repeated-native-close` | 84 |
+| `terminal-native-cursor` | 85 |
+
+最新服务端定向运行编译 Kotlin／Java 并实际执行 85/85 required GameTest（15 个新增来源恢复用例＋70 个既有用例），`BUILD SUCCESSFUL`。命令均以前台、240000 ms 明确超时执行：
+
+```sh
+winpwsh -NoProfile -Command './gradlew.bat compileKotlin compileJava runGameTestServer --offline --no-daemon --console=plain; exit $LASTEXITCODE'
+```
+
+覆盖真实主物品栏鼠标移动、快捷栏数字键与副手交换、丢弃、原生箱子 Shift 往返；同外观复制品、特殊 loot／组件变化；两个玩家各 36 个来源及旧／交叉 token；未 Ready bank 的完整与增量同步遮蔽；生产 Close／Restore codec；重复菜单移除后持有物只归还一次；原生死亡／断线移除后鼠标物只掉落一次。共享配置和 GameRules 在 `finally` 恢复。
+
+### 客户端展示边界 RED→GREEN
+
+原始日志前缀为 `/tmp/opencode/issue13-client-`：
+
+- `red-01-corrected.log → green-01.log`：16 个测试，先 1 失败再全通过，验证两模块新会话恢复不互换位置／标题。初始 `red-01.log` 是测试夹具自身碰撞，不当成有效产品 RED。
+- `red-02.log → green-02.log`：17 个测试，先 1 失败再全通过，验证碰撞、越界和旧 placement owner 拒绝。
+- `red-03.log → green-03.log`：8 个测试，先 1 失败再全通过，验证末影单实例。
+- `red-04.log → green-04.log`：18 个测试、1 失败；两份布局文件最终 26 个测试全通过，验证展示暂存不进入保存／导入导出，编辑与不可用布局不能激活。
+- `targeted-01.log`／`targeted-02.log`／`targeted-03.log`／`targeted-04.log`：分别 33／111／33／33 个相关 JUnit 通过；最终 `targeted-scope.log` Kotlin／Java 编译通过，33 个相关 JUnit 通过。
+- 原生关闭顺序源码证据：`targeted-close-order.log`。静态调用链证明发送位置，不冒充客户端实操。
+
+主代理定向日志：`/tmp/opencode/issue13-main-targeted-2026-10-03.log`；`BUILD SUCCESSFUL in 13s`，Kotlin／Java 编译为 up-to-date，`test` 实际执行。潜影／末影布局、现有客户端回执屏障、布局保存／导入导出五份 JUnit XML 共 72 个测试，0 failures／errors，2 个既有 Windows 符号链接权限跳过；不声称跳过项已验证。
+
+## 一次独立广度复审与发现清单
+
+待候选提交后按固定基线执行 Standards／Spec 双轴前台并行审查。主代理逐条裁定 BLOCKER／FOLLOW_UP／REJECTED，修复后只复用同一审查代理限定核验；不清空发现或重新扫描已结案任务。默认广度预算 1 次，修复与定向核验最多 2 轮。
+
+## 最终全套验证
+
+待独立复审及必要修复收敛后，由主代理执行一次 `build runGameTestServer --rerun`，记录实际任务、JUnit XML、required GameTest 与产物。尚未执行，不使用定向结果替代最终全套。
+
+## 技术边界与真实性限制
+
+- 功能开关在每 tick、关闭及恢复／Ready／点击校验时生效；disable→enable 全部发生在两次 tick 间、且没有在禁用期间进入任何校验的瞬态不被观察。没有配置事件监听，不宣称检验过这种瞬态；持续禁用或禁用期间请求会拒绝并清理。
+- 原生 API 来源移动有即时守卫。外部模组任意绕过这些 API 暂改库存 backing list 再还原，不在本轮承诺的观察范围；不会以未知身份猜测绑定。引用被合法系统重新构造时也会安全拒绝，玩家须显式新开。
+- GameTest 中快速请求顺序是确定性服务端操作序列，不等于真实网络延迟、多人客户端输入或视觉预测验收。没有实际毫秒延迟、FPS 或操作次数数据。
+
+## 玩家真实客户端验收清单（待执行）
+
+双端安装 `build/libs/latticeui-1.0.0.jar`，由玩家自主操作，不通过脚本截图或控制电脑代验：
+
+1. 两个不同潜影盒＋末影箱分别调整位置／锚点／标题，测试 E、Esc、面板关闭后重开。仍未移动的来源自动恢复，各自位置与标题不互换；改变新开默认标题不改恢复快照。
+2. 通过鼠标、数字键／副手、Shift、Q／Ctrl＋Q 移动活动来源；结束访问后移回／重新拾取也不自动恢复，显式按快捷键可新开。关闭期间通过箱子移动来源后再返回，同样不自动重绑。
+3. 用同种、同名、同内容的另一个来源替换原槽，重开不能误绑定。功能开关持续关闭、来源消失／末影堆数变化后重开拒绝。
+4. 从容器拿起部分物品后关闭，恢复后核对来源、背包与鼠标总量；拖拽未结束时关闭、基础／合成模块隐藏后关闭，均不重复归还或丢失。死亡（含 keepInventory）、断线重连不沿用旧访问。
+5. 快速 E／Esc 重开、打开回执前关闭、恢复队列途中再次关闭；可用的延迟环境中核对最终库存，无不可见可操作模块或迟到 Ready。队列等待时编辑／导入／重置不穿透，关闭键仍可用。
+6. 缩小窗口／改变 GUI 缩放使原位置越界或冲突时不偷偷换位置，给出反馈并结束该次恢复；手动结束／移除、临时收起、导入／重置不自动重新恢复来源。
+7. 两个实际客户端玩家各自恢复与整理，库存、末影箱与来源资格互不混用；同连接维度切换不另建布局文件，未移动来源的恢复仍以服务端核验为准。
+
+未获玩家反馈前不写 `Completion: completed`。

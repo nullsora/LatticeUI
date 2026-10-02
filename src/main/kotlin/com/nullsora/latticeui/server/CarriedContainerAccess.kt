@@ -33,10 +33,13 @@ object CarriedContainerAccess {
     private val nextToken = AtomicLong()
     // Server-thread registrations only, removed at revocation (including pending/quit).
     private val enderSources = Collections.synchronizedMap(IdentityHashMap<ItemStack, BankSession>())
+    private val restoreSources = Collections.synchronizedMap(IdentityHashMap<ItemStack, RestoreTicket>())
 
     @JvmStatic fun beforeSourceCountChange(stack: ItemStack, count: Int) {
+        if (count == stack.count) return
+        restoreSources[stack]?.let { removeTicket(controller(it.player.inventoryMenu), it.previousToken) }
         val session = enderSources[stack] ?: return
-        if (count != stack.count) revoke(session.player.inventoryMenu, session)
+        revoke(session.player.inventoryMenu, session)
     }
 
     @JvmStatic fun beginOperation(menu: InventoryMenu) { controller(menu).operationDepth++ }
@@ -81,9 +84,11 @@ object CarriedContainerAccess {
         CarriedKind.of(stack) == kind && stack.count > 0 &&
             (kind == CarriedKind.ENDER || stack.count == 1 && !hasUnmaterializedLoot(stack))
 
+    private fun mayRetainSource(player: ServerPlayer): Boolean =
+        !player.isSpectator && !player.gameMode.isCreative && player.isAlive && !player.hasDisconnected()
+
     private fun mayInteract(player: ServerPlayer, menu: InventoryMenu): Boolean =
-        !player.isSpectator && !player.gameMode.isCreative && player.isAlive && !player.hasDisconnected() &&
-            player.containerMenu === menu && menu.stillValid(player)
+        mayRetainSource(player) && player.containerMenu === menu && menu.stillValid(player)
 
     /** Until the first Ready, vanilla snapshots expose only the 46 native slots.
      * Once the table is confirmed, each bank independently redacts non-Ready contents. */
@@ -133,6 +138,7 @@ object CarriedContainerAccess {
         if (!mayInteract(player, menu) ||
             sourceInventoryIndex !in 0 until SOURCE_SLOT_COUNT ||
             menu.slots.size != FIRST_SLOT && !hasAttachedSlots(menu)) return 0
+        supersedeRestoreSource(player, sourceInventoryIndex)
         val sourceStack = player.inventory.getItem(sourceInventoryIndex)
         val kind = CarriedKind.of(sourceStack) ?: return 0
         if (!kind.enabled() || !legalSource(sourceStack, kind)) return 0
@@ -205,12 +211,54 @@ object CarriedContainerAccess {
         }
     }
 
-    @JvmStatic fun close(player: ServerPlayer, token: Long) {
-        controller(player.inventoryMenu).banks.firstOrNull { it.session?.token == token }?.session?.let { revoke(player.inventoryMenu, it) }
+    @JvmStatic @JvmOverloads fun close(player: ServerPlayer, token: Long, restore: Boolean = false) {
+        val menu = player.inventoryMenu
+        val access = controller(menu)
+        if (!restore) removeTicket(access, token)
+        val session = access.banks.firstOrNull { it.session?.token == token }?.session ?: return
+        // Capture only an actually displayed, currently eligible source, never a pending Open.
+        if (restore && session.ready && valid(session)) {
+            val ticket = RestoreTicket(session)
+            access.restoreTickets[token] = ticket
+            restoreSources[ticket.sourceStack] = ticket
+        }
+        revoke(menu, session)
+    }
+
+    /** A ticket is consumed once even if revalidation fails; only its server-owned slot is used. */
+    fun prepareRestore(player: ServerPlayer, previousToken: Long): Long {
+        val ticket = removeTicket(controller(player.inventoryMenu), previousToken) ?: return 0
+        if (!mayInteract(player, player.inventoryMenu) || !valid(ticket)) return 0
+        return prepareOpen(player, ticket.sourceInventoryIndex)
+    }
+
+    private fun removeTicket(access: MenuAccessController, token: Long): RestoreTicket? {
+        val ticket = access.restoreTickets.remove(token) ?: return null
+        if (restoreSources[ticket.sourceStack] === ticket) restoreSources.remove(ticket.sourceStack)
+        return ticket
+    }
+
+    private fun discardTickets(access: MenuAccessController, matches: (RestoreTicket) -> Boolean) {
+        access.restoreTickets.filterValues(matches).keys.toList().forEach { removeTicket(access, it) }
+    }
+
+    /** Fresh explicit intent replaces history for this source; at most one ticket per direct slot. */
+    internal fun supersedeRestoreSource(player: ServerPlayer, sourceInventoryIndex: Int) {
+        if (sourceInventoryIndex !in 0 until SOURCE_SLOT_COUNT) return
+        val stack = player.inventory.getItem(sourceInventoryIndex)
+        discardTickets(controller(player.inventoryMenu)) {
+            it.sourceInventoryIndex == sourceInventoryIndex || it.sourceStack === stack
+        }
     }
 
     @JvmStatic fun closeMenu(menu: InventoryMenu) {
         controller(menu).banks.mapNotNull { it.session }.forEach { revoke(menu, it) }
+    }
+
+    /** Terminal player lifecycle, unlike ordinary native menu removal, also cancels all tickets. */
+    @JvmStatic fun clearPlayer(player: ServerPlayer) {
+        discardTickets(controller(player.inventoryMenu)) { true }
+        closeMenu(player.inventoryMenu)
     }
 
     private fun revoke(menu: InventoryMenu, session: BankSession, status: Int = 5) {
@@ -239,24 +287,32 @@ object CarriedContainerAccess {
     }
 
     @JvmStatic fun check(player: ServerPlayer) {
+        discardTickets(controller(player.inventoryMenu)) { !valid(it) }
         controller(player.inventoryMenu).banks.mapNotNull { it.session }.forEach {
             if (!valid(it)) revoke(player.inventoryMenu, it)
         }
     }
 
     @JvmStatic fun beforeInventoryWrite(player: ServerPlayer, sourceInventoryIndex: Int, replacement: ItemStack) {
+        discardTickets(controller(player.inventoryMenu)) {
+            it.sourceInventoryIndex == sourceInventoryIndex && it.sourceStack !== replacement
+        }
         controller(player.inventoryMenu).banks.mapNotNull { it.session }.filter {
             it.sourceInventoryIndex == sourceInventoryIndex && it.sourceStack !== replacement
         }.forEach { revoke(player.inventoryMenu, it) }
     }
 
     @JvmStatic fun beforeInventoryRemoval(player: ServerPlayer, sourceInventoryIndex: Int) {
+        discardTickets(controller(player.inventoryMenu)) {
+            sourceInventoryIndex == -1 || it.sourceInventoryIndex == sourceInventoryIndex
+        }
         controller(player.inventoryMenu).banks.mapNotNull { it.session }.filter {
             sourceInventoryIndex == -1 || it.sourceInventoryIndex == sourceInventoryIndex
         }.forEach { revoke(player.inventoryMenu, it) }
     }
 
     @JvmStatic fun beforeInventoryReferenceRemoval(player: ServerPlayer, stack: ItemStack) {
+        discardTickets(controller(player.inventoryMenu)) { it.sourceStack === stack }
         controller(player.inventoryMenu).banks.mapNotNull { it.session }.filter { it.sourceStack === stack }
             .forEach { revoke(player.inventoryMenu, it) }
     }
@@ -267,7 +323,14 @@ object CarriedContainerAccess {
             session.player.inventory.getItem(session.sourceInventoryIndex) === session.sourceStack &&
             session.sourceStack.count == session.sourceCount && legalSource(session.sourceStack, session.kind) &&
             (session.kind == CarriedKind.ENDER ||
-                session.sourceStack.getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY) == session.shulkerContents)
+                 session.sourceStack.getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY) == session.shulkerContents)
+
+    private fun valid(ticket: RestoreTicket): Boolean =
+        mayRetainSource(ticket.player) && ticket.kind.enabled() &&
+            ticket.player.inventory.getItem(ticket.sourceInventoryIndex) === ticket.sourceStack &&
+            ticket.sourceStack.count == ticket.sourceCount && legalSource(ticket.sourceStack, ticket.kind) &&
+            (ticket.kind == CarriedKind.ENDER ||
+                ticket.sourceStack.getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY) == ticket.shulkerContents)
 
     /** At the vanilla click boundary; source movement closes before pickup/shift/swap/throw executes. */
     @JvmStatic fun beforeClick(player: ServerPlayer, slot: Int, button: Int, type: ClickType): Boolean {
@@ -351,6 +414,17 @@ object CarriedContainerAccess {
         internal var operationDepth = 0
         internal var authorized = false
         internal var lastRequestId = 0L
+        internal val restoreTickets = linkedMapOf<Long, RestoreTicket>()
+    }
+
+    internal class RestoreTicket(session: BankSession) {
+        val previousToken = session.token
+        val player = session.player
+        val sourceInventoryIndex = session.sourceInventoryIndex
+        val sourceStack = session.sourceStack
+        val sourceCount = session.sourceCount
+        val kind = session.kind
+        val shulkerContents = session.shulkerContents
     }
 
     /** One stable bank per independent source. Its menu owns authorization and operation lifetime. */

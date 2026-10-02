@@ -25,11 +25,22 @@ object CarriedContainerPackets {
         override fun type() = TYPE
     }
 
-    data class Close(val token: Long) : CustomPacketPayload {
+    data class Close(val token: Long, val restore: Boolean = false) : CustomPacketPayload {
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<Close>(id("shulker_close"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, Close> = StreamCodec.of(
-                { buf, value -> buf.writeLong(value.token) }, { buf -> Close(buf.readLong()) })
+                { buf, value -> buf.writeLong(value.token); buf.writeBoolean(value.restore) },
+                { buf -> Close(buf.readLong(), buf.readBoolean()) })
+        }
+        override fun type() = TYPE
+    }
+
+    data class Restore(val previousToken: Long, val requestId: Long) : CustomPacketPayload {
+        companion object {
+            @JvmField val TYPE = CustomPacketPayload.Type<Restore>(id("shulker_restore"))
+            @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, Restore> = StreamCodec.of(
+                { buf, value -> buf.writeLong(value.previousToken); buf.writeLong(value.requestId) },
+                { buf -> Restore(buf.readLong(), buf.readLong()) })
         }
         override fun type() = TYPE
     }
@@ -99,6 +110,7 @@ object CarriedContainerPackets {
         val controller = CarriedContainerAccess.controller(player.inventoryMenu)
         val fresh = request.requestId > controller.lastRequestId
         if (fresh) controller.lastRequestId = request.requestId
+        if (fresh) CarriedContainerAccess.supersedeRestoreSource(player, request.sourceInventoryIndex)
         val accesses = CarriedContainerAccess.accesses(player)
         val kind = if (request.sourceInventoryIndex in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT)
             CarriedKind.of(player.inventory.getItem(request.sourceInventoryIndex)) else null
@@ -126,8 +138,23 @@ object CarriedContainerPackets {
         return true
     }
 
+    fun closeOnServer(player: ServerPlayer, request: Close): Closed {
+        CarriedContainerAccess.close(player, request.token, request.restore)
+        return Closed(request.token)
+    }
+
+    fun restoreOnServer(player: ServerPlayer, request: Restore): State {
+        val controller = CarriedContainerAccess.controller(player.inventoryMenu)
+        val fresh = request.requestId > controller.lastRequestId
+        if (fresh) controller.lastRequestId = request.requestId
+        val token = if (fresh) CarriedContainerAccess.prepareRestore(player, request.previousToken) else 0L
+        val opened = CarriedContainerAccess.accesses(player).firstOrNull { it.token == token }
+        return State(request.requestId, token, opened?.sourceInventoryIndex ?: -1, if (token > 0) 0 else 4,
+            opened?.kind ?: CarriedKind.SHULKER, opened?.bankId ?: -1)
+    }
+
     @JvmStatic fun register(event: RegisterPayloadHandlersEvent) {
-        val registrar = event.registrar("3")
+        val registrar = event.registrar("4")
         registrar.playToServer(Open.TYPE, Open.CODEC) { request, context ->
             val player = context.player() as ServerPlayer
             context.reply(openOnServer(player, request))
@@ -136,9 +163,10 @@ object CarriedContainerPackets {
             readyOnServer(context.player() as ServerPlayer, ready)
         }
         registrar.playToServer(Close.TYPE, Close.CODEC) { request, context ->
-            val player = context.player() as ServerPlayer
-            CarriedContainerAccess.close(player, request.token)
-            context.reply(Closed(request.token))
+            context.reply(closeOnServer(context.player() as ServerPlayer, request))
+        }
+        registrar.playToServer(Restore.TYPE, Restore.CODEC) { request, context ->
+            context.reply(restoreOnServer(context.player() as ServerPlayer, request))
         }
         registrar.playToServer(Click.TYPE, Click.CODEC) { request, context ->
             val player = context.player() as ServerPlayer

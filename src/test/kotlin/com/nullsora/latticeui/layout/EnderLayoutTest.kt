@@ -9,6 +9,24 @@ import com.google.gson.JsonParser
 import com.google.gson.JsonObject
 
 class EnderLayoutTest {
+    @Test
+    fun `restore of an ender singleton rejects a second activity even at another valid location without mutating siblings`() {
+        val types = listOf(ModuleType.CARRIED_ENDER, ModuleType.CARRIED_SHULKER)
+        val old = LayoutSession(availableTypes = types).also { it.resize(900, 600) }
+        val ender = old.activateCarriedContainer(old.planCarriedContainerOpen(false, ModuleType.CARRIED_ENDER)!!)!!
+        val presentation = old.captureCarriedContainerPresentation(ender.instanceId)!!
+        old.close()
+        val fresh = LayoutSession(availableTypes = types).also { it.resize(900, 600) }
+        val restored = fresh.activateCarriedContainer(fresh.planCarriedContainerRestore(presentation)!!)!!
+        assertEquals("untitled", restored.variantId)
+        val otherPosition = fresh.planCarriedContainerOpen(true)!!.position
+        val before = fresh.moduleViews
+        assertNull(fresh.planCarriedContainerRestore(presentation.copy(position = otherPosition)))
+        assertEquals(before, fresh.moduleViews)
+        assertNull(fresh.enderPosition)
+        assertTrue(fresh.shulkerPositions.isEmpty())
+    }
+
     @TempDir lateinit var directory: Path
     @Test
     fun `ender confirmation creates one editable activity not a manual or hidden module`() {

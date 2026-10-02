@@ -269,3 +269,17 @@ Minecraft 1.21.1 的 `GuiGraphics.blitSprite` 可按 GUI sprite 缩放元数据�
 全局“新开默认标题”已有 NeoForge CLIENT 配置，现由客户端限定的 `LatticeUIConfigScreen` 接入原生 `ConfigurationScreen`。E 管理面板只保留模块管理与当前实例设置；配置变更不改当前实例或 pending placement，也不混入布局导入导出。原生界面的 CLIENT／SERVER 导航与编辑限制保持，公共模组入口不引用配置 Screen。
 
 本轮不按文件大小拆分 `LayoutSession`／`LayoutStore`，不重构宿主或网络架构；只把普通连接端点状态与生命周期桥接转换为 Kotlin，保留 Java 静态调用及连接引用身份语义。验证及后续事项见 [Issue 12 验证记录](verification/issue-12-multi-container-advanced-interactions.md)。
+
+## 14. Issue 13：来源核验与 GUI 重开恢复
+
+正常 E／Esc／管理面板关闭先发送每个已激活模块的 `Close(token, restore=true)`，再调用原生 `onClose`。当前 1.21.1 的原生路径为 `AbstractContainerScreen.onClose → LocalPlayer.closeContainer`：先发原版关闭包，再 `setScreen(null)` 触发 `removed`，所以恢复关闭不能等到 `removed` 才发送。非正常移除及手动结束、移除、临时收起、导入、重置仍走不保留恢复意图的关闭；仅 pending Open／Restore 不产生恢复资格。
+
+服务端关闭立即撤销旧 token 并清空 bank，鼠标持有物继续归原生菜单处理。仅对仍合法的 Ready 来源保存临时、一次性的恢复意图：原 token、玩家、原直接来源槽、服务端 `ItemStack` 引用、种类、数量及已提交的潜影盒组件。原生菜单移除保留已经建立的意图，但不自行创建；死亡与断线同时清除活动、pending 和恢复状态。
+
+`Restore(previousToken, requestId)` 与显式 Open 共用单调请求屏障。服务端消费意图后，要求原槽仍是同一个物品引用，数量、种类、战利品／内容约束与功能开关有效，玩家可操作当前 `InventoryMenu`；通过后只建立**新的 pending token**，客户端模块成功展开后才 Ready。身份无证据时拒绝，不以同种、同名、相同内容或旧槽位猜测重绑；不扫描新位置。正常显式新开取代同来源的旧意图。
+
+原生来源写入、移除、数字键交换、丢弃和其他容器转移路径在移动前清除意图；直接改库存列表的 `pickSlot`、`clearContent`、`load` 路径补充同一来源守卫。意图期间的数量变化也即时清除，因此移出再放回、数量变化再还原不能躲过两次 tick 间的核验。每 tick 另核验来源与配置；只使用其他菜单、但未移动来源，不单凭菜单切换清除恢复意图。这里不承诺观察外部模组任意绕过原生 API 的临时列表改写，也不为物品增加永久 UUID 或跨断线持久化身份。
+
+客户端只在同一连接引用与既有布局范围内暂存每个旧 token 对应的展示快照（类型、锚点、偏移、标题变体），不保留旧布局会话。维度不是新布局范围；每个活动 Screen 仍按自己的世界、菜单、连接与请求身份拒绝过期回执。重开按原打开顺序逐个尝试，先等所有旧 Close 回执及 in-flight 请求，再 Restore；整段队列期间屏蔽物品与布局修改，E／Esc 仍可关闭。碰撞、越界或布局不支持时取消该意图，不暗中换位置；迟到成功只发普通 Close，不发 Ready。
+
+展示快照保持各模块原位置和标题，不受重新显式打开的默认标题配置或共享空闲位置池顺序影响。来源／token／恢复意图均不进入本地布局、空闲位置池或导入导出；关闭重开中的鼠标持有物不另复制、归还或丢弃。自动化证据、技术边界与玩家验收清单见 [Issue 13 验证记录](verification/issue-13-source-validation-access-restore.md)。

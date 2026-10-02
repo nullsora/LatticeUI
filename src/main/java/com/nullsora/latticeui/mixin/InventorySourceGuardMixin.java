@@ -38,8 +38,17 @@ public abstract class InventorySourceGuardMixin {
         if (player instanceof ServerPlayer server) CarriedContainerAccess.beforeInventoryReferenceRemoval(server, stack);
     }
 
-    @Inject(method = "dropAll", at = @At("HEAD"))
-    private void latticeui$dropAll(CallbackInfo ci) {
+    // These native paths mutate the backing lists directly, bypassing setItem/removeItem.
+    @Inject(method = "pickSlot", at = @At("HEAD"))
+    private void latticeui$pickSlot(int index, CallbackInfo ci) {
+        if (player instanceof ServerPlayer server) {
+            CarriedContainerAccess.beforeInventoryRemoval(server, index);
+            CarriedContainerAccess.beforeInventoryRemoval(server, ((Inventory)(Object)this).getSuitableHotbarSlot());
+        }
+    }
+
+    @Inject(method = {"dropAll", "clearContent", "load"}, at = @At("HEAD"))
+    private void latticeui$clearSources(CallbackInfo ci) {
         if (player instanceof ServerPlayer server) CarriedContainerAccess.beforeInventoryRemoval(server, -1);
     }
 }

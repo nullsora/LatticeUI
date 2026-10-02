@@ -7,7 +7,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** Only registered active ender sources have a rule; ordinary item stacks are untouched. */
+/** Registered active ender sources and one-use restore tickets only; ordinary stacks are untouched. */
 @Mixin(ItemStack.class)
 public abstract class ItemStackSourceCountMixin {
     @Inject(method = "setCount", at = @At("HEAD"))
