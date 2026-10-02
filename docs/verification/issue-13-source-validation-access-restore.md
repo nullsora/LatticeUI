@@ -1,6 +1,6 @@
 # Issue 13：来源核验与访问恢复
 
-实施开始：2026-10-02；本记录更新：2026-10-03。状态：候选实现及定向自动化通过，待一次独立广度复审、最终全套验证及玩家真实客户端验收。**尚未结案**，没有宣称实际客户端操作或网络延迟测试已完成。
+实施开始：2026-10-02；本记录更新：2026-10-03。状态：代理实现、一次独立广度复审、同代理限定核验及最终全套自动化验证完成，**等待玩家真实客户端验收，尚未结案**。没有宣称实际客户端操作或网络延迟测试已完成。
 
 任务：[13](../../.scratch/latticeui-core/issues/13-source-validation-access-restore.md)。规格：[v0.6](../../.scratch/latticeui-core/spec.md)。固定基线：`0808dd226a7dc2f9226e1c05a2a234a423ba3f4b`（已结案 Issue 12）。依赖 Issue 11 已完成。
 
@@ -86,15 +86,26 @@ winpwsh -NoProfile -Command './gradlew.bat compileKotlin compileJava runGameTest
 
 | 编号 | 原发现与规格依据 | 主代理裁定 | 修复及限定核验 |
 | --- | --- | --- | --- |
-| S13-01 | 正常关闭后，在下个 player tick 前连续两次游戏内 F 交换：原生包经 `LivingEntity.setItemInHand → Player.setItemSlot(MAINHAND)` 直接写 `inventory.items`，绕过当前 `Inventory` 守卫；原引用回到原槽后 ticket 核验通过。违反任务第 12 行“已移动来源不自动重新绑定”和规格第 151 行；不是外部模组任意改 backing list 的限制。 | `BLOCKER`：须补原生主手写入前的守卫，并在真实服务端包入口覆盖同引用两次交换的 RED→GREEN。 | 已增加公共 `PlayerSourceGuardMixin`，限定 `ServerPlayer` 的主手写入，在 HEAD 复用已有来源守卫；新增真实 `handlePlayerAction` 两次 F 交换及两种来源 active／pending 回归。已通过 RED→GREEN 和 87/87 GameTest，待同一 Spec 代理定向核验。 |
+| S13-01 | 正常关闭后，在下个 player tick 前连续两次游戏内 F 交换：原生包经 `LivingEntity.setItemInHand → Player.setItemSlot(MAINHAND)` 直接写 `inventory.items`，绕过当前 `Inventory` 守卫；原引用回到原槽后 ticket 核验通过。违反任务第 12 行“已移动来源不自动重新绑定”和规格第 151 行；不是外部模组任意改 backing list 的限制。 | `BLOCKER`（已解决）：须补原生主手写入前的守卫，并在真实服务端包入口覆盖同引用两次交换的 RED→GREEN。 | 修复提交 `ea7e13c` 增加公共 `PlayerSourceGuardMixin`，限定 `ServerPlayer` 的主手写入，在 HEAD 复用已有来源守卫；新增真实 `handlePlayerAction` 两次 F 交换及两种来源 active／pending 回归。已通过 RED→GREEN 和 87/87 GameTest；同一 Spec 代理第 1 轮限定核验确认原阻塞解决，无修复引入的新正确性／安全回归或新发现。 |
 
-广度预算已使用 1 次；当前 1 个 Spec 阻塞尚未解决。Standards 两个 FOLLOW_UP 不与 Spec 发现合并或抵消。
+广度预算使用 1 次，修复与同代理定向核验使用 1 轮，保留全部发现历史。Standards：0 个硬性违规、2 个非阻塞 FOLLOW_UP；Spec：1 个原阻塞已解决、0 个未解决阻塞、0 个新发现。两轴不合并或抵消。主代理接受代码交付，玩家 GUI／网络场景仍待验收。
 
 S13-01 修复日志均在 `/tmp/opencode/`：`issue13-fswap-red.log`（86 个测试仅新 F 往返用例失败）、`issue13-fswap-green.log`（86/86 通过，Kotlin／Java 实际编译）、`issue13-fswap-regression.log`（87/87 通过，17 个新增恢复用例＋70 个既有用例）；`issue13-fswap-source.log` 为固定 1.21.1 原生调用链证据。守卫在选中快捷栏实际替换前撤销访问与意图，不影响兄弟容器、主副手最终内容或唯一鼠标持有物。没有以菜单 SWAP 测试替代游戏内 F 包，也没有新增独立审查代理。
 
 ## 最终全套验证
 
-待独立复审及必要修复收敛后，由主代理执行一次 `build runGameTestServer --rerun`，记录实际任务、JUnit XML、required GameTest 与产物。尚未执行，不使用定向结果替代最终全套。
+独立复审及限定核验收敛后，2026-10-03 主代理执行一次最终全套验证，覆盖候选 `e29e9d1` 和修复 `ea7e13c`：
+
+```sh
+winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --rerun --offline --no-daemon --console=plain; exit $LASTEXITCODE'
+```
+
+- 前台运行，240000 ms 明确超时。原始日志：`/tmp/opencode/issue13-final-build-2026-10-03.log`；`BUILD SUCCESSFUL in 24s`。
+- JUnit `test` 实际执行，14 份 XML：170 个测试，0 failures／errors，2 个既有 Windows symlink privilege 跳过（`LayoutPersistenceTest`／`LayoutTransferTest`），即 168 个通过，不宣称跳过项通过。
+- `All 87 required tests passed :)`：17 个新增来源恢复用例与原 70 个 GameTest 全部通过，包含真实专用服务端模组加载、库存／来源／鼠标物／同步行为。不能替代客户端视觉与输入验收。
+- Kotlin／Java 编译在最终运行中为 up-to-date；此前 F 修复 GREEN 已实际编译，最终 `compileTestKotlin`、`jar` 与 `test` 实际执行，不冒充第二次生产编译。
+- `git diff --check 0808dd2...HEAD` 通过。两份语言 JSON 可解析、146 个键集合一致；Mixin JSON 可解析，新守卫在 common 列表，所有注册类存在。
+- 产物：`build/libs/latticeui-1.0.0.jar`，566852 字节。当前 `main`，未推送；之后仅更新本记录与任务状态，不修改生产／测试代码，不重复全套构建。
 
 ## 技术边界与真实性限制
 
