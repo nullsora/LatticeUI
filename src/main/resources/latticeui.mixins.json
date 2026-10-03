@@ -2,8 +2,8 @@
   "required": true,
   "package": "com.nullsora.latticeui.mixin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": ["InventoryCarriedContainerMixin", "MenuSlotAccess", "MenuClickGuardMixin", "InventorySourceGuardMixin", "PlayerSourceGuardMixin", "ItemStackSourceCountMixin"],
-  "client": ["ConnectScreenTransferLayoutMixin", "InventorySlotDisplayMixin", "CreativeInventorySlotCountMixin"],
+  "mixins": ["InventoryCarriedContainerMixin", "MenuSlotAccess", "MenuClickGuardMixin", "InventorySourceGuardMixin", "PlayerSourceGuardMixin", "ItemStackSourceCountMixin", "PlayerRestoreArchiveMixin"],
+  "client": ["ConnectScreenTransferLayoutMixin", "InventorySlotDisplayMixin", "CreativeInventorySlotCountMixin", "ClientPacketListenerRespawnMixin"],
   "injectors": {
     "defaultRequire": 1
   },

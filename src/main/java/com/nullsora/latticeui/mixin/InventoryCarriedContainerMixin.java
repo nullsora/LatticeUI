@@ -21,7 +21,7 @@ public abstract class InventoryCarriedContainerMixin implements CarriedContainer
 
     @Inject(method = "removed", at = @At("HEAD"))
     private void latticeui$closeCarriedContainer(Player player, CallbackInfo ci) {
-        if (player instanceof ServerPlayer) CarriedContainerAccess.closeMenu((InventoryMenu)(Object)this);
+        if (player instanceof ServerPlayer server) CarriedContainerAccess.closeNativeMenu(server);
     }
 
     @Inject(method = "quickMoveStack", at = @At("HEAD"), cancellable = true)

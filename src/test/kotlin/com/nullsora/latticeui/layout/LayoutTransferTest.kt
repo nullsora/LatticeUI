@@ -12,12 +12,42 @@ import java.util.concurrent.TimeUnit
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
 class LayoutTransferTest {
+    @Test
+    fun `source displays are player isolated while base edits are shared and imports clear only local restore preferences`() {
+        val world = LayoutScope.singleplayer(directory.resolve("restore-transfer-world"))
+        val alice = java.util.UUID.fromString("00000000-0000-0000-0000-000000000001")
+        val bob = java.util.UUID.fromString("00000000-0000-0000-0000-000000000002")
+        val store = LayoutStore(directory)
+        val first = store.open(world, LayoutKind.BACKPACK, playerId = alice).also { it.resize(800, 600) }
+        val records = listOf(CarriedContainerSourcePresentation(9, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+            CarriedContainerPosition(LayoutAnchor.TOP_RIGHT, GridOffset(-1, 10)), "titled")))
+        assertTrue(store.saveCarriedContainerPresentations(first, records))
+        first.setMode(LayoutMode.EDIT)
+        assertTrue(first.hideModule(first.moduleViews.single { it.type == ModuleType.INVENTORY_HOTBAR }.instanceId))
+        assertTrue(store.saveIfChanged(first))
+        val second = store.open(world, LayoutKind.BACKPACK, playerId = bob).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
+        assertFalse(second.moduleViews.single { it.type == ModuleType.INVENTORY_HOTBAR }.isVisible)
+        assertTrue(store.carriedContainerPresentations(second).isEmpty())
+        assertTrue(store.saveCarriedContainerPresentations(second, records))
+        val exported = store.exportLayout(first) as LayoutTransferResult.Exported
+        val json = Files.readString(exported.path)
+        assertFalse(json.contains("sourceInventoryIndex"))
+        assertFalse(json.contains("presentations"))
+        assertFalse(json.contains("token"))
+        assertTrue(store.importLayout(second, exported.path.fileName.toString()) is LayoutTransferResult.Imported)
+        val reload = LayoutStore(directory)
+        assertEquals(records, reload.carriedContainerPresentations(reload.open(world, LayoutKind.BACKPACK, playerId = alice)))
+        assertTrue(reload.carriedContainerPresentations(reload.open(world, LayoutKind.BACKPACK, playerId = bob)).isEmpty())
+        assertTrue(second.shulkerPositions.isEmpty())
+        assertNull(second.enderPosition)
+    }
     @TempDir lateinit var directory: Path
 
     private fun store() = LayoutStore(directory.resolve("config/latticeui/layouts"))

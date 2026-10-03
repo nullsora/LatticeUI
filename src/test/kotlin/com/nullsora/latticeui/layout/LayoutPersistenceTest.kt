@@ -3,6 +3,7 @@ package com.nullsora.latticeui.layout
 import com.google.gson.JsonParser
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.UUID
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -19,6 +20,239 @@ class LayoutPersistenceTest {
     private val inventoryTypes = listOf(ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR)
     private fun LayoutStore.openInventory(scope: LayoutScope, kind: LayoutKind,
         types: List<ModuleType> = inventoryTypes): LayoutSession = open(scope, kind, types)
+
+    @Test
+    fun `committed presentations for all direct sources survive a new store in original slot order`() {
+        val world = scope("source-presentations")
+        val player = UUID.fromString("00000000-0000-0000-0000-000000000001")
+        val store = LayoutStore(directory)
+        val session = store.open(world, LayoutKind.BACKPACK, playerId = player).also { it.resize(1800, 1200) }
+        val records = (0..35).reversed().map { slot ->
+            val type = if (slot == 35) ModuleType.CARRIED_ENDER else ModuleType.CARRIED_SHULKER
+            CarriedContainerSourcePresentation(slot, CarriedContainerPresentation(type,
+                CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(slot * 20, 10)),
+                if (slot % 2 == 0) "titled" else "untitled"))
+        }
+        assertTrue(store.saveCarriedContainerPresentations(session, records))
+        val newStore = LayoutStore(directory)
+        val reopened = newStore.open(world, LayoutKind.BACKPACK, playerId = player)
+        assertEquals(records, newStore.carriedContainerPresentations(reopened))
+        assertTrue(reopened.moduleViews.none { it.type.isCarried })
+        assertTrue(reopened.shulkerPositions.isEmpty())
+        assertNull(reopened.enderPosition)
+    }
+
+    @Test
+    fun `reset clears only the current players restore preferences and keeps shared layout isolation`() {
+        val world = scope("restore-reset")
+        val alice = UUID.fromString("00000000-0000-0000-0000-000000000001")
+        val bob = UUID.fromString("00000000-0000-0000-0000-000000000002")
+        val store = LayoutStore(directory)
+        val record = listOf(CarriedContainerSourcePresentation(9, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+            CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(1, 10)), "untitled")))
+        val first = store.open(world, LayoutKind.BACKPACK, playerId = alice)
+        val second = store.open(world, LayoutKind.BACKPACK, playerId = bob)
+        assertTrue(store.saveCarriedContainerPresentations(first, record))
+        assertTrue(store.saveCarriedContainerPresentations(second, record))
+        first.resetToDefaultLayout()
+        store.saveIfChanged(first)
+        val reload = LayoutStore(directory)
+        assertTrue(reload.carriedContainerPresentations(reload.open(world, LayoutKind.BACKPACK, playerId = alice)).isEmpty())
+        assertEquals(record, reload.carriedContainerPresentations(reload.open(world, LayoutKind.BACKPACK, playerId = bob)))
+        assertTrue(reload.carriedContainerPresentations(reload.open(scope("different-world"), LayoutKind.BACKPACK, playerId = bob)).isEmpty())
+    }
+
+    @Test
+    fun `restore display saves changed committed anchor and title but never an edit preview`() {
+        val world = scope("restore-committed")
+        val player = UUID.fromString("00000000-0000-0000-0000-000000000001")
+        val store = LayoutStore(directory)
+        val session = store.open(world, LayoutKind.BACKPACK, listOf(ModuleType.CARRIED_SHULKER), player).also { it.resize(800, 600) }
+        val module = requireNotNull(session.activateCarriedContainer(requireNotNull(session.planCarriedContainerOpen(true))))
+        val original = requireNotNull(session.captureCarriedContainerPresentation(module.instanceId))
+        assertTrue(store.saveCarriedContainerPresentations(session, listOf(CarriedContainerSourcePresentation(27, original))))
+        session.setMode(LayoutMode.EDIT)
+        assertTrue(session.setAnchor(module.instanceId, LayoutAnchor.TOP_LEFT))
+        assertTrue(session.setVariant(module.instanceId, "untitled"))
+        val changed = session.moduleViews.single()
+        val bounds = changed.displayBounds!!
+        assertTrue(session.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
+        assertTrue(session.mouseReleased(bounds.left + 28, bounds.top + 10, 0))
+        val committed = requireNotNull(session.captureCarriedContainerPresentation(module.instanceId))
+        assertEquals(LayoutAnchor.TOP_LEFT, committed.position.anchor)
+        assertEquals("untitled", committed.variantId)
+        assertNotEquals(original.position.gridOffset, committed.position.gridOffset)
+        val moved = session.moduleViews.single().displayBounds!!
+        assertTrue(session.mouseClicked(moved.left + 1, moved.top + 1, 0))
+        assertTrue(session.mouseDragged(moved.left + 91, moved.top + 1, 0))
+        val records = listOf(CarriedContainerSourcePresentation(27, requireNotNull(session.captureCarriedContainerPresentation(module.instanceId))))
+        assertEquals(committed, records.single().presentation)
+        assertTrue(store.saveCarriedContainerPresentations(session, records))
+        assertFalse(store.saveCarriedContainerPresentations(session, records))
+        val reload = LayoutStore(directory)
+        assertEquals(records, reload.carriedContainerPresentations(reload.open(world, LayoutKind.BACKPACK, playerId = player)))
+        assertTrue(store.clearCarriedContainerPresentations(session))
+        assertTrue(LayoutStore(directory).let { it.carriedContainerPresentations(it.open(world, LayoutKind.BACKPACK, playerId = player)) }.isEmpty())
+    }
+
+    @Test
+    fun `ending local activity before closing does not erase separately saved committed restore display`() {
+        val world = scope("restore-ended-activity")
+        val player = UUID.fromString("00000000-0000-0000-0000-000000000001")
+        val types = listOf(ModuleType.CARRIED_SHULKER)
+        val store = LayoutStore(directory)
+        val session = store.open(world, LayoutKind.BACKPACK, types, player).also { it.resize(800, 600) }
+        val module = requireNotNull(session.activateCarriedContainer(requireNotNull(session.planCarriedContainerOpen(false))))
+        session.setMode(LayoutMode.EDIT)
+        assertTrue(session.setAnchor(module.instanceId, LayoutAnchor.TOP_LEFT))
+        val records = listOf(CarriedContainerSourcePresentation(27,
+            requireNotNull(session.captureCarriedContainerPresentation(module.instanceId))))
+        assertTrue(store.saveCarriedContainerPresentations(session, records))
+        assertTrue(session.endCarriedContainer(module.instanceId))
+        assertNull(session.captureCarriedContainerPresentation(module.instanceId))
+        session.close()
+        store.saveIfChanged(session)
+
+        val reload = LayoutStore(directory)
+        val reopened = reload.open(world, LayoutKind.BACKPACK, types, player).also { it.resize(800, 600) }
+        assertTrue(reopened.moduleViews.isEmpty()) // Disk display alone never recreates activity.
+        assertEquals(records, reload.carriedContainerPresentations(reopened))
+        assertEquals(LayoutAnchor.TOP_LEFT, records.single().presentation.position.anchor)
+        assertEquals("untitled", records.single().presentation.variantId)
+        assertTrue(store.clearCarriedContainerPresentations(session)) // Explicit cancellation stays distinct.
+        val cleared = LayoutStore(directory)
+        assertTrue(cleared.carriedContainerPresentations(cleared.open(world, LayoutKind.BACKPACK, types, player)).isEmpty())
+    }
+
+    @Test
+    fun `unreadable or malformed restore preferences stay protected without partial records or overwrites`() {
+        val player = UUID.fromString("00000000-0000-0000-0000-000000000001")
+        val world = scope("restore-invalid")
+        val store = LayoutStore(directory)
+        val session = store.open(world, LayoutKind.BACKPACK, playerId = player)
+        val records = listOf(CarriedContainerSourcePresentation(9, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+            CarriedContainerPosition(LayoutAnchor.CENTER, GridOffset(1, 10)), "untitled")))
+        assertTrue(store.saveCarriedContainerPresentations(session, records))
+        val file = store.presentationPath(world, player)
+        val valid = Files.readString(file)
+        val invalid = listOf(
+            "not json", valid.replace("\"version\": 1", "\"version\": 2"),
+            valid.replace("backpack", "shared_overlay"), valid.replace("carried_shulker", "inventory_main"),
+            valid.replace("untitled", "unknown"), valid.replace("CENTER", "NOWHERE"),
+            valid.replace("\"gridX\": 1", "\"gridX\": 1000001"),
+            valid.replace("\"gridX\": 1", "\"gridX\": 1.5"),
+            valid.replace("\"sourceInventoryIndex\": 9", "\"sourceInventoryIndex\": 36"),
+            valid.replace("\"variant\":", "\"token\": 999, \"variant\":"),
+            JsonParser.parseString(valid).asJsonObject.also { root ->
+                root.getAsJsonArray("presentations").add(root.getAsJsonArray("presentations").first().deepCopy())
+            }.toString(),
+            JsonParser.parseString(valid).asJsonObject.also { root ->
+                val entries = root.getAsJsonArray("presentations")
+                entries.first().asJsonObject.addProperty("type", "carried_ender")
+                entries.add(entries.first().deepCopy().asJsonObject.also { it.addProperty("sourceInventoryIndex", 10) })
+            }.toString(),
+            "x".repeat(64 * 1024 + 1), "[".repeat(2000) + "0" + "]".repeat(2000),
+        )
+        for (bytes in invalid) {
+            Files.writeString(file, bytes)
+            val reloaded = LayoutStore(directory)
+            val opened = reloaded.open(world, LayoutKind.BACKPACK, playerId = player)
+            assertEquals(LayoutWarning.READ_ONLY, reloaded.warning(opened))
+            assertTrue(reloaded.carriedContainerPresentations(opened).isEmpty())
+            assertFalse(reloaded.saveCarriedContainerPresentations(opened, records))
+            assertFalse(reloaded.clearCarriedContainerPresentations(opened))
+            assertEquals(bytes, Files.readString(file))
+        }
+        Files.write(file, byteArrayOf(0xc3.toByte(), 0x28))
+        val badUtf = LayoutStore(directory)
+        val opened = badUtf.open(world, LayoutKind.BACKPACK, playerId = player)
+        assertEquals(LayoutWarning.READ_ONLY, badUtf.warning(opened))
+        assertFalse(badUtf.saveCarriedContainerPresentations(opened, records))
+        assertTrue(byteArrayOf(0xc3.toByte(), 0x28).contentEquals(Files.readAllBytes(file)))
+    }
+
+    @Test
+    fun `restore writer rejects invalid mappings and external edits without replacing a readable file`() {
+        val world = scope("restore-writer")
+        val player = UUID.fromString("00000000-0000-0000-0000-000000000001")
+        val store = LayoutStore(directory)
+        val session = store.open(world, LayoutKind.BACKPACK, playerId = player)
+        val record = CarriedContainerSourcePresentation(9, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+            CarriedContainerPosition(LayoutAnchor.CENTER, GridOffset(1, 10)), "untitled"))
+        assertTrue(store.saveCarriedContainerPresentations(session, listOf(record)))
+        val file = store.presentationPath(world, player)
+        val original = Files.readString(file)
+        for (invalid in listOf(
+            listOf(record, record), (0..36).map { record.copy(sourceInventoryIndex = it) },
+            listOf(record.copy(sourceInventoryIndex = -1)),
+            listOf(record.copy(presentation = record.presentation.copy(type = ModuleType.INVENTORY_MAIN))),
+            listOf(record.copy(presentation = record.presentation.copy(variantId = "unknown"))),
+            listOf(record.copy(presentation = record.presentation.copy(position = CarriedContainerPosition(LayoutAnchor.CENTER, GridOffset(Int.MAX_VALUE, 0))))),
+        )) {
+            assertFalse(store.saveCarriedContainerPresentations(session, invalid))
+            assertEquals(LayoutWarning.SAVE_FAILED, store.warning(session))
+            assertEquals(original, Files.readString(file))
+        }
+        val competingStore = LayoutStore(directory)
+        val competing = competingStore.open(world, LayoutKind.BACKPACK, playerId = player)
+        val changed = listOf(record.copy(sourceInventoryIndex = 12))
+        assertTrue(competingStore.saveCarriedContainerPresentations(competing, changed))
+        assertFalse(store.clearCarriedContainerPresentations(session))
+        assertEquals(LayoutWarning.EXTERNAL_CHANGE, store.warning(session))
+        val reload = LayoutStore(directory)
+        assertEquals(changed, reload.carriedContainerPresentations(reload.open(world, LayoutKind.BACKPACK, playerId = player)))
+    }
+
+    @Test
+    fun `read only restore preferences cannot be replaced even by explicit clear`() {
+        val world = scope("restore-read-only")
+        val player = UUID.fromString("00000000-0000-0000-0000-000000000001")
+        val store = LayoutStore(directory)
+        val session = store.open(world, LayoutKind.BACKPACK, playerId = player)
+        val record = listOf(CarriedContainerSourcePresentation(9, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+            CarriedContainerPosition(LayoutAnchor.CENTER, GridOffset(1, 10)), "untitled")))
+        assertTrue(store.saveCarriedContainerPresentations(session, record))
+        val file = store.presentationPath(world, player)
+        val original = Files.readString(file)
+        assumeTrue(Files.getFileStore(file).supportsFileAttributeView("dos"), "DOS read-only fixture unavailable")
+        Files.setAttribute(file, "dos:readonly", true)
+        try {
+            val reload = LayoutStore(directory)
+            val opened = reload.open(world, LayoutKind.BACKPACK, playerId = player)
+            assertEquals(LayoutWarning.READ_ONLY, reload.warning(opened))
+            assertFalse(reload.clearCarriedContainerPresentations(opened))
+            assertFalse(reload.saveCarriedContainerPresentations(opened, record))
+            assertEquals(original, Files.readString(file))
+        } finally { Files.setAttribute(file, "dos:readonly", false) }
+    }
+
+    @Test
+    fun `restore files and ancestor symlinks cannot redirect reads or writes outside the store`() {
+        val world = scope("restore-symlink")
+        val player = UUID.fromString("00000000-0000-0000-0000-000000000001")
+        val store = LayoutStore(directory.resolve("layouts"))
+        val file = store.presentationPath(world, player)
+        Files.createDirectories(file.parent)
+        val target = directory.resolve("untouched.json")
+        Files.writeString(target, "must not touch")
+        try { Files.createSymbolicLink(file, target) } catch (_: java.nio.file.FileSystemException) {
+            assumeTrue(false, "Windows symlink privilege unavailable")
+        }
+        val record = listOf(CarriedContainerSourcePresentation(9, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+            CarriedContainerPosition(LayoutAnchor.CENTER, GridOffset(1, 10)), "untitled")))
+        val opened = store.open(world, LayoutKind.BACKPACK, playerId = player)
+        assertEquals(LayoutWarning.READ_ONLY, store.warning(opened))
+        assertFalse(store.saveCarriedContainerPresentations(opened, record))
+        assertEquals("must not touch", Files.readString(target))
+        val linkedDirectory = directory.resolve("linked-layouts")
+        Files.createSymbolicLink(linkedDirectory, file.parent)
+        val linkedStore = LayoutStore(linkedDirectory)
+        val otherPlayer = UUID.fromString("00000000-0000-0000-0000-000000000002")
+        val linked = linkedStore.open(world, LayoutKind.BACKPACK, playerId = otherPlayer)
+        assertEquals(LayoutWarning.READ_ONLY, linkedStore.warning(linked))
+        assertFalse(linkedStore.saveCarriedContainerPresentations(linked, record))
+        assertFalse(Files.exists(store.presentationPath(world, otherPlayer)))
+    }
 
     @Test
     fun `crafting variant and position survive save and invalid old or mismatched records recover as corrupt`() {

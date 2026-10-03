@@ -6,7 +6,9 @@ import com.nullsora.latticeui.layout.CarriedContainerPresentation
 import com.nullsora.latticeui.layout.LayoutScope
 import net.minecraft.client.Minecraft
 import net.minecraft.network.Connection
+import net.minecraft.world.entity.player.Player
 import net.neoforged.neoforge.network.PacketDistributor
+import java.util.UUID
 
 internal data class CarriedContainerRestoreIntent(val previousToken: Long, val presentation: CarriedContainerPresentation)
 
@@ -17,30 +19,40 @@ object CarriedContainerClientState {
     val readyTokens: List<Long> get() = active.keys.toList()
     private val closingTokens = mutableSetOf<Long>()
     private var pendingRequestId = 0L
-    private var pendingRequestIsBatch = false
+    private enum class RequestKind { OPEN, SAVED }
+    private var pendingRequestKind: RequestKind? = null
+    private var pendingScreen: LatticeInventoryScreen? = null
     private val restoreQueue = ArrayDeque<CarriedContainerRestoreIntent>()
-    private data class RestoreScope(val connection: Connection, val layout: LayoutScope)
+    private data class RestoreScope(val connection: Connection, val layout: LayoutScope, val playerId: UUID, val player: Player)
     private var restoreScope: RestoreScope? = null
     private var restoreDiscardNotice = false
-    val awaitingRestore: Boolean get() = restoreQueue.isNotEmpty() || pendingRequestIsBatch
+    val awaitingRestore: Boolean get() = restoreQueue.isNotEmpty() || pendingRequestKind == RequestKind.SAVED
     val maySendVanillaClick: Boolean get() = active.isEmpty() && !awaitingClose && !awaitingOpen && !awaitingRestore
     val awaitingClose: Boolean get() = closingTokens.isNotEmpty()
     val awaitingOpen: Boolean get() = pendingRequestId != 0L
 
     fun openRequested(id: Long): Boolean {
         if (awaitingRestore) return false
-        return requestStarted(id)
+        if (!requestStarted(id)) return false
+        pendingRequestKind = RequestKind.OPEN
+        return true
     }
 
-    internal fun beginRestoreBatch(id: Long): List<CarriedContainerRestoreIntent>? {
+    internal fun beginSavedRestore(id: Long, screen: LatticeInventoryScreen): Boolean {
         // Keep the whole queue until every original Close and earlier request has resolved.
-        if (restoreQueue.isEmpty() || !requestStarted(id)) return null
-        pendingRequestIsBatch = true
-        return restoreQueue.toList().also { restoreQueue.clear() }
+        if (!requestStarted(id)) return false
+        pendingRequestKind = RequestKind.SAVED
+        pendingScreen = screen
+        restoreQueue.clear() // The server catalog, not old client tokens, chooses the batch.
+        return true
+    }
+
+    internal fun ownOpen(id: Long, screen: LatticeInventoryScreen) {
+        if (pendingRequestId == id && pendingRequestKind == RequestKind.OPEN) pendingScreen = screen
     }
 
     private fun requestStarted(id: Long): Boolean {
-        if (awaitingOpen || awaitingClose || id == 0L) return false
+        if (awaitingOpen || awaitingClose || id <= 0L) return false
         pendingRequestId = id
         return true
     }
@@ -48,16 +60,19 @@ object CarriedContainerClientState {
     fun openResolved(id: Long) {
         if (id != pendingRequestId) return
         pendingRequestId = 0L
-        pendingRequestIsBatch = false
+        pendingRequestKind = null
+        pendingScreen = null
     }
 
     /** Screen-independent history contains no placement owner and never crosses a disk boundary. */
     internal fun enterLayoutScope(layout: LayoutScope?): Boolean {
         val client = Minecraft.getInstance()
         val connection = client.connection?.connection
-        val current = if (layout != null && connection != null) RestoreScope(connection, layout) else null
+        val player = client.player
+        val current = if (layout != null && connection != null && player != null) RestoreScope(connection, layout, player.uuid, player) else null
         val discarded = restoreDiscardNotice || restoreScope != current && awaitingRestore
-        if (restoreScope != current) discardRestoreIntents()
+        if (restoreScope != null && restoreScope != current) reset()
+        if (restoreScope != current) restoreQueue.clear()
         restoreScope = current
         restoreDiscardNotice = false
         return discarded
@@ -66,7 +81,8 @@ object CarriedContainerClientState {
     internal fun matchesRestoreScope(layout: LayoutScope?): Boolean {
         val scope = restoreScope ?: return false
         val client = Minecraft.getInstance()
-        return scope.layout == layout && scope.connection === client.connection?.connection
+        return scope.layout == layout && scope.connection === client.connection?.connection &&
+            scope.player === client.player && scope.playerId == client.player?.uuid
     }
 
     internal fun retainForRestore(token: Long, presentation: CarriedContainerPresentation): Boolean {
@@ -106,8 +122,7 @@ object CarriedContainerClientState {
         if (player == null || !player.isAlive || player.isRemoved || player.isSpectator ||
             client.gameMode?.hasInfiniteItems() != false || !matchesRestoreScope(restoreScope?.layout)) {
             if (awaitingRestore) restoreDiscardNotice = true
-            discardRestoreIntents()
-            restoreScope = null
+            resetForLifecycle()
         }
     }
 
@@ -136,42 +151,60 @@ object CarriedContainerClientState {
         closed(state.token)
     }
 
+    /** One owned main-thread receipt, all bindings/mirrors before the sole batch confirmation. */
+    @JvmStatic fun acceptSaved(state: CarriedContainerPackets.SavedState) {
+        val expected = pendingRequestKind == RequestKind.SAVED && state.requestId == pendingRequestId
+        val screen = if (expected) pendingScreen else null
+        if (screen == null || !screen.mayAcceptSavedRestore(state.requestId)) {
+            if (expected) {
+                screen?.rejectCarriedContainerRequest(state.requestId)
+                openResolved(state.requestId)
+            }
+            closeSavedGrants(state)
+            return // Vanished/closed Screen: never Ready, even an empty one.
+        }
+        val menu = Minecraft.getInstance().player?.inventoryMenu
+        val accepted = if (!validSavedReply(state) || menu == null ||
+            state.results.any { it.status == 0 } && !CarriedContainerAccess.ensureSlots(menu)) {
+            screen.rejectCarriedContainerRequest(state.requestId)
+            emptyList()
+        } else screen.acceptSavedRestore(state)
+        accepted.forEach { grant ->
+            CarriedContainerAccess.setClientBank(menu!!, grant.bankId, grant.kind, grant.token)
+            opened(grant)
+        }
+        closeSavedGrants(state)
+        PacketDistributor.sendToServer(CarriedContainerPackets.BatchReady(state.requestId, accepted.map { it.token }))
+        openResolved(state.requestId)
+    }
+
+    private fun validSavedReply(state: CarriedContainerPackets.SavedState): Boolean {
+        val results = state.results
+        val successes = results.filter { it.status == 0 }
+        return state.requestId > 0 && results.size <= CarriedContainerAccess.SOURCE_SLOT_COUNT &&
+            results.map { it.sourceInventoryIndex }.distinct().size == results.size &&
+            results.count { it.kind == com.nullsora.latticeui.server.CarriedKind.ENDER } <= 1 &&
+            results.all { it.sourceInventoryIndex in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT &&
+                if (it.status == 0) it.token > 0 && it.bankId in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT
+                else it.status == 4 && it.token == 0L && it.bankId == -1 } &&
+            successes.map { it.token }.distinct().size == successes.size &&
+            successes.map { it.bankId }.distinct().size == successes.size
+    }
+
+    private fun closeSavedGrants(state: CarriedContainerPackets.SavedState) {
+        state.results.filter { it.status == 0 && it.token > 0 && it.token !in active }
+            .forEach { closeWithoutRestore(it.token) }
+    }
+
     internal fun mayActivateBatchGrant(state: CarriedContainerPackets.State): Boolean =
         state.status == 0 && state.token > 0 && state.token !in closingTokens && state.token !in active &&
             state.bankId in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT &&
             state.sourceInventoryIndex in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT &&
             active.values.none { it.bankId == state.bankId || it.sourceInventoryIndex == state.sourceInventoryIndex }
 
-    /** One main-thread receipt: attach the table once, activate in original order, then Ready once. */
+    /** Legacy replies cannot activate anything; the live GUI also uses the saved server catalog. */
     @JvmStatic fun acceptBatch(state: CarriedContainerPackets.BatchState) {
-        val expected = pendingRequestIsBatch && state.requestId == pendingRequestId
-        val client = Minecraft.getInstance()
-        val screen = client.screen as? LatticeInventoryScreen
-        if (!expected || screen == null || !screen.mayAcceptCarriedContainerBatch(state.requestId)) {
-            if (expected) {
-                screen?.rejectCarriedContainerBatch(state.requestId)
-                openResolved(state.requestId)
-            }
-            // A duplicate of an already active batch must never close its visible tokens.
-            closeBatchGrants(state)
-            return
-        }
-        val menu = client.player?.inventoryMenu
-        val accepted = if (!screen.matchesCarriedContainerBatch(state) || menu == null ||
-            state.results.any { it.status == 0 } && !CarriedContainerAccess.ensureSlots(menu)) {
-            // Clear BOTH owners on an owned but unusable reply, so input cannot be stranded.
-            screen.rejectCarriedContainerBatch(state.requestId)
-            emptyList()
-        } else screen.acceptCarriedContainerBatch(state)
-        accepted.forEach { grant ->
-            CarriedContainerAccess.setClientBank(menu!!, grant.bankId, grant.kind, grant.token)
-            opened(grant)
-        }
         closeBatchGrants(state)
-        // Even an all-failed owned batch consumes its one Ready phase, with no full snapshot.
-        // Stale/vanished-screen replies above never send Ready or touch a newer batch phase.
-        PacketDistributor.sendToServer(CarriedContainerPackets.BatchReady(state.requestId, accepted.map { it.token }))
-        openResolved(state.requestId)
     }
 
     private fun closeBatchGrants(state: CarriedContainerPackets.BatchState) {
@@ -181,25 +214,32 @@ object CarriedContainerClientState {
 
     @JvmStatic fun accept(state: CarriedContainerPackets.State) {
         if (state.requestId == 0L) {
+            if (active[state.token]?.bankId != state.bankId) return
             (Minecraft.getInstance().screen as? LatticeInventoryScreen)?.acceptCarriedContainerState(state)
+            val menu = Minecraft.getInstance().player?.inventoryMenu
+            if (menu != null && active.values.none { it.token != state.token && it.bankId == state.bankId })
+                CarriedContainerAccess.setClientBank(menu, state.bankId, null)
             invalidated(state.token)
             return
         }
-        val expected = !pendingRequestIsBatch && state.requestId == pendingRequestId
-        if (expected) openResolved(state.requestId)
-        val screen = Minecraft.getInstance().screen as? LatticeInventoryScreen
+        val expected = pendingRequestKind == RequestKind.OPEN && state.requestId == pendingRequestId
+        val screen = if (expected) pendingScreen else null
         if (screen == null || !expected || !screen.mayAcceptCarriedContainerState(state.requestId)) {
+            if (expected) {
+                screen?.rejectCarriedContainerRequest(state.requestId)
+                openResolved(state.requestId)
+            }
             // Without an active Lattice screen we never send Ready, so the server cannot
             // send appended slots or contents. Leave the client's native menu untouched.
             if (state.status == 0 && state.token != 0L && state.token !in active) closeWithoutRestore(state.token)
             return
         }
+        openResolved(state.requestId)
         // State alone never causes a full snapshot. Prepare the local menu first; only after
         // on-screen activation may Ready confirm the full source-sized table and this bank's contents.
         if (state.status == 0 && state.token != 0L) {
             val menu = Minecraft.getInstance().player?.inventoryMenu
-            if (menu == null || state.bankId !in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT ||
-                active.values.any { it.bankId == state.bankId } || !CarriedContainerAccess.ensureSlots(menu)) {
+            if (menu == null || !mayActivateBatchGrant(state) || !CarriedContainerAccess.ensureSlots(menu)) {
                 // Treat an incompatible client menu as a failed Open for both the per-screen
                 // placement and the cross-screen input barrier, then wait for the Close ack.
                 screen.acceptCarriedContainerState(state.copy(token = 0L, sourceInventoryIndex = -1, status = 4))
@@ -219,12 +259,20 @@ object CarriedContainerClientState {
     }
 
     @JvmStatic fun reset() {
+        pendingScreen?.rejectCarriedContainerRequest(pendingRequestId)
         active.clear()
         closingTokens.clear()
         pendingRequestId = 0L
-        pendingRequestIsBatch = false
+        pendingRequestKind = null
+        pendingScreen = null
         restoreQueue.clear()
         restoreScope = null
         restoreDiscardNotice = false
+    }
+
+    /** Death/disconnect revoke mirrors and receipt barriers, never cancel durable server intent. */
+    @JvmStatic fun resetForLifecycle() {
+        (Minecraft.getInstance().screen as? LatticeInventoryScreen)?.revokeForLifecycle()
+        reset()
     }
 }

@@ -22,4 +22,10 @@ object CarriedContainerLifecycle {
     @SubscribeEvent(priority = EventPriority.LOWEST) fun death(event: LivingDeathEvent) {
         (event.entity as? ServerPlayer)?.let(CarriedContainerAccess::clearPlayer)
     }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST) fun clone(event: PlayerEvent.Clone) {
+        val old = event.original as? ServerPlayer ?: return
+        val next = event.entity as? ServerPlayer ?: return
+        CarriedContainerAccess.clonePlayer(old, next)
+    }
 }

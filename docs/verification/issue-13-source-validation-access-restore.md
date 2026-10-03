@@ -1,8 +1,8 @@
 # Issue 13：来源核验与访问恢复
 
-实施开始：2026-10-02；本记录更新：2026-10-03。首轮来源恢复已交付；玩家反馈逐盒恢复延迟后，按授权补充 v0.7 批量恢复与一次完整同步。状态：批量实现、同代理定向复审及最终全套自动化验证完成；**等待玩家真实客户端复验，尚未结案**。没有宣称实际客户端操作或网络延迟测试已完成。
+实施开始：2026-10-02；本记录更新：2026-10-03。首轮来源恢复与 v0.7 批量修正已交付；用户另授权 v0.8 跨重连／重生等价来源恢复。状态：v0.8 实现、同代理定向复审、死亡／自动重生时序阻塞限定核验及最终完整验证完成；**等待玩家真实客户端验收，尚未结案**。没有宣称实际客户端操作或网络延迟测试已完成。
 
-任务：[13](../../.scratch/latticeui-core/issues/13-source-validation-access-restore.md)。当前规格：[v0.7](../../.scratch/latticeui-core/spec.md)。首轮固定基线：`0808dd226a7dc2f9226e1c05a2a234a423ba3f4b`（已结案 Issue 12）；批量修正基线：`fc25b91a1091ca561b5c035d9c3f2b32a6a2300c`。依赖 Issue 11 已完成。以下保留首轮 v0.6 的完整证据与裁定，批量修正单独记录。
+任务：[13](../../.scratch/latticeui-core/issues/13-source-validation-access-restore.md)。当前规格：[v0.8](../../.scratch/latticeui-core/spec.md)。首轮固定基线：`0808dd226a7dc2f9226e1c05a2a234a423ba3f4b`（已结案 Issue 12）；批量修正基线：`fc25b91a1091ca561b5c035d9c3f2b32a6a2300c`；跨生命周期修正基线：`a6d5eb6e93b2d4f76f1ecc6362636ebb8b532292`。依赖 Issue 11 已完成。以下保留 v0.6／v0.7 完整证据与裁定，新修正单独记录。
 
 ## 范围与来源身份依据
 
@@ -176,12 +176,94 @@ winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --rerun --off
 - `git diff --check` 通过。双端产物为 `build/libs/latticeui-1.0.0.jar`，631579 字节；SHA-256：`9b4eec149356e3c3e49630137ce43622ca9d87a2a1fb3cb1cbb18fe917da3dfb`。
 - 本次将代码、规格与验证记录一并提交至现有 `main`，未推送。验证后仅更新记录，不修改生产／测试代码，不为记录变化再跑全套；Issue 13 转回 `ready-for-human`，未填写完成字段。
 
+## v0.8 等价来源跨生命周期修正（2026-10-03）
+
+用户确认完整数据相同的潜影盒无需区分物理原件，授权不添加物品 UUID 的跨正常退出／重连及保留库存重生恢复。依据 [ADR 0005](../adr/0005-resume-equivalent-sources-across-player-lifecycles.md)，在线引用、移动／替换守卫继续成立；仅受控存档加载／实际重生交接允许原槽完整可保存物品数据等价的来源续接恢复意图。旧 token／玩家实体仍撤销，快照不会写回库存。首轮“不持久化／终止生命周期一律清意图”的取舍在此范围被新版契约取代，不删除历史证据。
+
+### 当前存储与时序
+
+- 服务端将已 Ready 来源与最新提交内容记入原生玩家库存同档的 `NeoForgeData["latticeui:restore"]`：版本、已有玩家 UUID、原槽／种类、完整原生 ItemStack 序列化快照。有序且最多 36 项，单来源 1 MiB、整记录 8 MiB，写读同限；不保存授权 token，不新增物品 UUID／DataComponent。
+- 原生 Entity 保存先复制 persistent data、原生保存事件又晚于文件落盘，故用限定 ServerPlayer 的薄 save/load Mixin：save HEAD 在原生复制前更新，load HEAD 清旧模组 key 并暂停普通守卫、RETURN 在真实库存载入后逐项等价核验；普通 Inventory.load 不享有豁免。记录仅作比较，永不把快照写回物品。
+- 正常退出前已 Ready 的模块无须额外 Close 就可保存；实际 Clone 在库存交接之后重新核验。死亡后未重生即退出、再登录时 Health=0 只保留冻结意图，旧／死实体没有资格；来源丢失后再拾回不自动恢复。冻结期间仍守护引用／数量，使用最多 36 个 owner-local 守卫及弱玩家临时回调，无全局旧玩家强引用或可保存物品标识。
+- 客户端展示在 `restore-<SHA256(scope＋已有玩家 UUID)>.json` sidecar 保存，普通布局范围不改。仅原来源槽、类型、锚点、整数偏移、标题变体，最多 36 项／64 KiB／深度 64；不保存库存或 token，不进入位置池／导入导出。原子替换、锁和外部修改检查，损坏／未知格式／只读／符号链接或非普通文件不覆盖。激活先保存再 Ready，提交后的布局修改更新、预览和未变化不写盘。
+- 下一可用客户端 tick 一次 `SavedRestore(requestId)` 查询服务端自己的有序记录，不上传槽或物品内容；响应保留失败项的原槽／种类。一次槽表准备、按原序逐项激活、全部绑定／镜像完成后一次 BatchReady，正常有效批次仍一次完整同步。旧关闭屏障保留；缺失展示、无空间或坏来源单项拒绝，不暗中换位置、不打开未记录来源。
+
+### 服务端 RED→GREEN 与回归
+
+新增 `LifecycleRestoreGameTests` 12 个真实服务端行为用例，观察实际 PlayerList 保存／登录／重生、物品组件、原生鼠标物及对外 ContainerSynchronizer。日志前缀 `/tmp/opencode/issue13-lifecycle-server-`：
+
+| RED／GREEN 后缀 | 信号与行为 | GREEN required 数 |
+| --- | --- | ---: |
+| `01` | GUI 仍展开时原生 logout／落盘／新玩家 login，记录此前已展开来源及最新内容，新 token 一次同步 | 96 |
+| `02` | 原槽完整物品数据不等价逐项拒绝，合法兄弟继续；拒绝回执仍保留原槽键 | 97 |
+| `04 → 04b` | 在线等价复制、F 往返、数量、内容与普通 Inventory.load 取消，不能借重新加载复活 | 99 |
+| `05 → 05b` | 原空 wire 壳拒绝成功目录的行为 RED；有界生产 codec 及真实解码后的批量确认 | 100（该次测试通过但退出超时，见下文） |
+| `06` | 保留库存死亡后退出／死玩家登录只冻结，实际新实体 respawn 才恢复；旧 token 不授权 | 101 |
+| `07` | 缺失、外来 owner、重复、损坏／超限存档拒绝，缺失 NeoForgeData 不沿用旧记录 | 102 |
+| `08` | 载入目录与新合格意图合并，不包含 pending／显式结束／已被新开取代历史 | 103 |
+| `09` | 冻结后的原生引用／数量往返不可在 Clone 时被“等价”原谅 | 104 |
+| `11` | 保存原首次打开顺序，不按 Ready 到达或 bank 分配排序；旧／伪造批次与确认拒绝 | 106 |
+| `12` | 较早真实 Clone 回调产生的等价复制仅交给新合法玩家，配置及来源逐项核验 | 107 |
+
+另有 `regression-03b.log`（98，实际原生 keepInventory／非保留重生及唯一鼠标物掉落）、`regression-10.log`（105，两个玩家各 36 来源实际保存／登录后原序与一次同步）。`red-handoff-boundary.log` 有两处真实生命周期回归失败，修复后 `green-handoff-boundary.log` 为 107/107；`red-save-handoff.log` 指出首次保存观察到终止玩家时覆盖冻结记录，最终 `regression-final.log` 修复并 107/107，通过实际 Kotlin／Java 编译，`BUILD SUCCESSFUL in 28s`。
+
+真实性说明：`green-04.log` 最初暴露一个既有来源移动回归，直到 `green-04b.log` 才全通过；`green-05.log` 的失败来自 Capture 安装快照未清除，不当作产品 RED。`green-05b.log` 已记录 100 个 required 通过，但原生服务器退出超时，不能宣称该命令成功；只清理该运行所属进程后，后续定向命令正常结束，最终服务端回归为 107/107 和 BUILD SUCCESSFUL。没有删除失败证据或把编译失败替代行为 RED。
+
+### 客户端／公共持久化会话证据
+
+- `/tmp/opencode/issue13-lifecycle-client-red-01.log → green-01.log`：75 个测试，先仅新增展示持久化用例失败，再全套切片通过；`red-02.log → green-02.log`：76 个测试，先仅新增重置隔离用例失败，再通过。
+- 公共 LayoutStore／LayoutSession 新用例验证 36 个来源展示跨新 store 载入、不同世界／玩家隔离、提交的锚点／标题变更而非预览、清除／导入／重置、不写入普通布局及导出、坏形状／超限／外部变更／只读文件保护。新增符号链接用例受同一 Windows 权限限制而跳过，不当成通过。
+- 初始 `targeted-final.log` 为 82 个测试（79 通过、3 个权限跳过）；S13-L01 修复后的 `death-fix.log` 与最终 `respawn-fix.log` 均为实际 Kotlin／Java 编译，83 个测试（80 通过、3 个权限跳过），0 failures／errors。两份修复日志均为 `BUILD SUCCESSFUL in 12s`，不用测试时间代表恢复延迟。
+- 新增“本地活动已结束，但单独保存的提交展示仍可载入，显式清除另行取消”用例在宿主修复前就通过，证明公共持久化语义；**不声称它覆盖真实 CombatKill／Health 包时序的 RED→GREEN**。该回归日志为 `death-persistence-regression.log`，原生时序／字节码证据为 `death-order.log`，客户端真实操作仍待验收。
+
+### 候选复审与发现清单
+
+对 `git diff a6d5eb6e93b2d4f76f1ecc6362636ebb8b532292 --` 及未跟踪的新 ADR、PlayerRestoreArchiveMixin、FrozenSourceCarrier、LifecycleRestoreGameTests，复用原双轴代理前台并行只读核验。主代理已在任务评论重新评估新契约的审查预算：这是无遗留阻塞的 v0.7 交付后新增要求，不是原修复不收敛；不重开广度扫描、不新增审查代理，保留全部历史发现。
+
+#### Standards
+
+代理 `ses_f0293002bffemBzZnYuC0lpspI`：0 个新增文档规则硬性违规，1 个新增 heuristic；STD13-01／02／B01 保留 `FOLLOW_UP`。
+
+| 编号 | 新发现 | 主代理裁定 |
+| --- | --- | --- |
+| STD13-L01 | Possible Duplicated Code：SavedState codec 与客户端回执各自实现同样的结果形状、唯一来源／bank／token、末影单实例校验。 | `FOLLOW_UP`：有效维护性建议；边界两侧都须验证，没有已证明行为缺陷。未来可共享小型形状谓词，不借本次修复扩大去重范围。 |
+
+#### Spec
+
+代理 `ses_f0293002affeLCQBM5lwgvT16u`：1 个死亡恢复时序发现，0 个范围扩张；S13-01 保持解决。
+
+| 编号 | 原发现与依据 | 主代理裁定及处理 |
+| --- | --- | --- |
+| S13-L01 | 原生 ServerPlayer 死亡发送 CombatKill，客户端 handler 立即切换 DeathScreen，Health(0) 可后到；LatticeInventoryScreen.removed 的 hasLifecycleLoss 只检查当下生命／实体／连接，可能仍视为存活而清除展示缓存。State(0) 虽保留展示但未标记死亡，重生后的合法 SavedState 会因展示缺失全部拒绝。违反 v0.8“重连和重生后位置、锚点、标题变体与原打开顺序可恢复”。 | `BLOCKER`（已解决）：DeathScreen 的 ScreenEvent.Opening 在原 Screen.removed 前标记生命周期撤销，保存展示并清理旧镜像／pending，不发普通取消 Close。补齐同一缺口的自动重生路径：原生 startWaitingForNewLevel 在新玩家赋值前换屏，故以 client-only Respawn Mixin 在主线程 guard 后、任何世界／屏幕／玩家修改前做同一撤销。复用原 Spec 代理第 1 轮限定核验确认两条路径解决，无修复引入的新发现。 |
+
+同一 Spec 代理限定核验为只读静态检查：原生源码与 javap 的 handleRespawn 精确 selector／thread-guard descriptor 匹配，Mixin 仅 client 注册，require／allow=1；客户端 Clone 事件发生在换屏之后，不依赖它补救。实际客户端 Mixin 转换及 DeathScreen／自动重生／死亡后退出再登录仍未代玩家执行。普通非生命周期替换和显式取消不改变。
+
+两轴分开保留：Standards 0 个新增硬性违规、1 个新增 heuristic 为 `FOLLOW_UP`（含旧项共 4）；Spec 1 个新阻塞已解决、0 个未解决阻塞、0 个修复新发现。本新增契约定向审查 1 次、阻塞修复及限定核验 1 轮；广度扫描仍未重开。主代理接受 v0.8 代码交付，玩家验收不据此结案。
+
+### v0.8 最终完整验证
+
+限定核验收敛后，主代理执行本修正的一次完整验证：
+
+```sh
+winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --rerun --offline --no-daemon --console=plain; exit $LASTEXITCODE'
+```
+
+- 前台、240000 ms 明确超时；日志 `/tmp/opencode/issue13-lifecycle-final-build-2026-10-03.log`，`BUILD SUCCESSFUL in 25s`。
+- JUnit `test` 实际执行，14 份 XML 共 181 个测试：178 通过、0 failures／errors、3 个 Windows symlink privilege 跳过（LayoutPersistenceTest 两项、LayoutTransferTest 一项），不将跳过项当作已验证。
+- `All 107 required tests passed :)`：12 个新增生命周期用例与全部 95 个既有 GameTest 通过；真实服务端加载、原生存档／交接、物品／鼠标物及同步行为均有证据。不会代替玩家客户端重连、DeathScreen、自动重生或专用服务器进程重启实测。
+- 最终 Kotlin／Java／测试编译及 jar 为 up-to-date；此前 server regression-final 与 client respawn-fix 日志已实际编译，不能声称最终又重新编译。产物与全部 201 个当前编译 LatticeUI 类字节一致，所有 Mixin 注册类在 jar 内，新 Respawn Mixin 仅 client 注册。
+- `git diff --check` 通过。产物 `build/libs/latticeui-1.0.0.jar`，719173 字节；SHA-256 `530953524e3b47d16b1f54c2ac00ebd0459386c56ace467cce4a14b04fcf7893`。双端协议 `6`，不兼容先前开发线协议，须同时更新。
+- 验证后仅更新记录，不修改生产／测试代码，不因记录再次跑全套。代码、规格、ADR 与验证记录提交当前 main，未推送；Issue 13 转回 ready-for-human，原两项真人流程验收仍未勾选，不写 Completion／Completed。
+
 ## 技术边界与真实性限制
 
 - 功能开关在每 tick、关闭及恢复／Ready／点击校验时生效；disable→enable 全部发生在两次 tick 间、且没有在禁用期间进入任何校验的瞬态不被观察。没有配置事件监听，不宣称检验过这种瞬态；持续禁用或禁用期间请求会拒绝并清理。
 - 原生 API 来源移动有即时守卫。外部模组任意绕过这些 API 暂改库存 backing list 再还原，不在本轮承诺的观察范围；不会以未知身份猜测绑定。引用被合法系统重新构造时也会安全拒绝，玩家须显式新开。
 - GameTest 中快速请求顺序是确定性服务端操作序列，不等于真实网络延迟、多人客户端输入或视觉预测验收。没有实际毫秒延迟、FPS 或操作次数数据。
 - 批量化消除容器数量对应的串行往返和重复恢复全量，但旧关闭屏障、网络往返、服务端调度和原有逐项布局计算仍存在；不承诺联网下一 tick 全部显示完成。带宽估算不是抓包结果，“一次完整同步”限制本次恢复确认，不禁止后续必要的原生／纠正同步。
+- v0.8 不引入物品 UUID，跨受控加载／交接只比较原槽完整持久数据。完整数据相同的离线替换视为等价；物品附属模组不可保存的瞬态外部状态不在等价承诺内。在线实际替换仍即时取消，不以加载后的等价性豁免已经观察到的移动。
+- 服务端比较记录有 1 MiB 单来源／8 MiB 总量上限，超限来源不持久保存；客户端展示缺失、坏文件、只读／符号链接或无空间时不给不可见库存 Ready，需要玩家修复文件或显式重新打开。缓存只保存显示，不是授权，不能让客户端上传库存证明自己可访问。
+- 正常原生存档保证库存与恢复记录同档；强制崩溃前尚未落盘的最终操作／展示不承诺恢复。自动化覆盖原生保存／加载与真实重生交接，但没有真实客户端进程退出／重启或独立专用服务器进程重启测量。
 
 ## 玩家真实客户端验收清单（待执行）
 
@@ -195,5 +277,8 @@ winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --rerun --off
 6. 缩小窗口／改变 GUI 缩放使原位置越界或冲突时不偷偷换位置，给出反馈并结束该次恢复；手动结束／移除、临时收起、导入／重置不自动重新恢复来源。
 7. 两个实际客户端玩家各自恢复与整理，库存、末影箱与来源资格互不混用；同连接维度切换不另建布局文件，未移动来源的恢复仍以服务端核验为准。
 8. 更新双端为批量版本后，多盒关闭／重开不再逐盒等待回执；下一 tick 发起仍可能先等旧关闭屏障，不能以网络延迟认定为保证一 tick 完成。组合有效与已移动来源、窗口缩小导致无空间时，有效兄弟仍恢复；批量回执前快速关闭也不出现迟到授权或库存变化。真实体感／延迟结果由玩家反馈，不以单元测试代替。
+9. 双端更新 v0.8 后，在 GUI 仍展开且已整理内容／提交位置与标题时正常退服、断线再连、退出游戏进程再进入；下一次打开背包恢复仍等价来源与各自展示，原槽物品内容／鼠标物总量无回滚。另一玩家／另一世界不能借用本玩家恢复记录；专用服务器正常重启后的恢复由玩家另行实测。
+10. `keepInventory=true`，背包多模块仍展开时死亡：既测显示 DeathScreen、点击重生，也测 `doImmediateRespawn=true` 自动重生。再测死亡界面上先退出、重新进入后才重生；来源、位置／锚点／标题及顺序可恢复，无旧界面授权或迟到操作。保存客户端日志以确认新 client-only Respawn Mixin 正常加载。
+11. 非保留库存死亡、在线同数据复制替换、F 往返／数量还原后退出重进，不能因为数据等价而复活已取消意图；原槽名称、颜色、数量、组件或内容不等价时该项拒绝，合法兄弟仍恢复。末影来源不会自动换到其他槽／另一个末影箱。
 
 未获玩家反馈前不写 `Completion: completed`。

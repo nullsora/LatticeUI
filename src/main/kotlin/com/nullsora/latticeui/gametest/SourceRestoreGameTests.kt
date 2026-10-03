@@ -397,7 +397,7 @@ object SourceRestoreGameTests {
             "ordinary Close cancels the old ticket irreversibly; native removal returns the sole cursor once")
         val explicit = open(player, 9, 7)
         player.doCloseContainer()
-        check(restore(player, explicit, 8).token == 0L, "mere native menu removal does not capture tickets automatically")
+        check(restore(player, explicit, 8).token > explicit.token, "native menu removal retains the already displayed Ready intent, never pending authority")
         helper.succeed()
     }
 

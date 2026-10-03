@@ -2,10 +2,12 @@ package com.nullsora.latticeui.client;
 
 import com.nullsora.latticeui.LatticeUI;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.DeathScreen;
 import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ScreenEvent;
@@ -19,18 +21,28 @@ public final class LatticeUIClientEvents {
     @SubscribeEvent
     public static void loggedIn(ClientPlayerNetworkEvent.LoggingIn event) {
         ClientTransferLayoutScope.loggedIn(event.getConnection());
-        CarriedContainerClientState.reset();
+        CarriedContainerClientState.resetForLifecycle();
     }
 
     @SubscribeEvent
     public static void loggedOut(ClientPlayerNetworkEvent.LoggingOut event) {
         ClientTransferLayoutScope.loggedOut(event.getConnection());
-        CarriedContainerClientState.reset();
+        CarriedContainerClientState.resetForLifecycle();
     }
 
     @SubscribeEvent
     public static void tick(ClientTickEvent.Post event) {
         CarriedContainerClientState.checkLifecycle();
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = false)
+    public static void deathScreenOpening(ScreenEvent.Opening event) {
+        // CombatKill can open DeathScreen before Health(0). Opening still has the old host
+        // installed, before removed(); a canceled/replaced opening must not mark ordinary closes.
+        if (event.getNewScreen() instanceof DeathScreen
+            && event.getCurrentScreen() instanceof LatticeInventoryScreen) {
+            CarriedContainerClientState.resetForLifecycle();
+        }
     }
 
     @SubscribeEvent

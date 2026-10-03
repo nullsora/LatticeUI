@@ -5,11 +5,17 @@ internal const val SHULKER_POSITION_HISTORY_CAPACITY = 16
 /** A location preference only; neither this nor a preflight grants inventory access. */
 data class CarriedContainerPosition(val anchor: LayoutAnchor, val gridOffset: GridOffset)
 
-/** Transient presentation only: no session owner, source identity, or inventory authorization. */
+/** Presentation only: no session owner, inventory contents, or inventory authorization. */
 data class CarriedContainerPresentation(
     val type: ModuleType,
     val position: CarriedContainerPosition,
     val variantId: String,
+)
+
+/** Original direct slot mapping; never an authorization or an item identity. */
+data class CarriedContainerSourcePresentation(
+    val sourceInventoryIndex: Int,
+    val presentation: CarriedContainerPresentation,
 )
 
 class CarriedContainerPlacement internal constructor(
@@ -54,6 +60,8 @@ class LayoutSession(
     private var viewportHeight = 0
     private var nextInstanceNumber = 1
     internal var layoutRevision = 0L
+        private set
+    internal var restoreResetRevision = 0L
         private set
 
     internal val nextSavedInstanceNumber: Int
@@ -462,6 +470,7 @@ class LayoutSession(
         clearInput()
         installDefaultModules()
         clearCarriedContainerPositionHistory()
+        restoreResetRevision++
         layoutRevision++
         lastEditedInstanceId = null
         recalculateLayout()

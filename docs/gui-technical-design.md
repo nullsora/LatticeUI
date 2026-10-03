@@ -272,18 +272,26 @@ Minecraft 1.21.1 的 `GuiGraphics.blitSprite` 可按 GUI sprite 缩放元数据�
 
 ## 14. Issue 13：来源核验与 GUI 重开恢复
 
-正常 E／Esc／管理面板关闭先发送每个已激活模块的 `Close(token, restore=true)`，再调用原生 `onClose`。当前 1.21.1 的原生路径为 `AbstractContainerScreen.onClose → LocalPlayer.closeContainer`：先发原版关闭包，再 `setScreen(null)` 触发 `removed`，所以恢复关闭不能等到 `removed` 才发送。非正常移除及手动结束、移除、临时收起、导入、重置仍走不保留恢复意图的关闭；仅 pending Open／Restore 不产生恢复资格。
+当前为 v0.8 跨生命周期恢复，身份取舍见 [ADR 0005](adr/0005-resume-equivalent-sources-across-player-lifecycles.md)。正常 E／Esc／管理面板关闭先发送每个已激活模块的 `Close(token, restore=true)`，再调用原生 `onClose`。当前 1.21.1 的原生路径为 `AbstractContainerScreen.onClose → LocalPlayer.closeContainer`：先发原版关闭包，再 `setScreen(null)` 触发 `removed`，所以恢复关闭不能等到 `removed` 才发送。手动结束、移除、临时收起、导入、重置及普通非生命周期的 Screen 替换仍取消；死亡／断线／重生仅撤销旧访问而保留合格恢复意图。仅 pending Open／Restore 不产生恢复资格。
 
-服务端关闭立即撤销旧 token 并清空 bank，鼠标持有物继续归原生菜单处理。仅对仍合法的 Ready 来源保存临时、一次性的恢复意图：原 token、玩家、原直接来源槽、服务端 `ItemStack` 引用、种类、数量及已提交的潜影盒组件。原生菜单移除保留已经建立的意图，但不自行创建；死亡与断线同时清除活动、pending 和恢复状态。
+服务端关闭立即撤销旧 token 并清空 bank，鼠标持有物继续归原生菜单处理。Ready 已为实际展开的来源记录恢复意图，活动期间合法写回更新来源数据，不等客户端退出包才记录。在线继续用原 `ItemStack` 引用、原槽、数量、种类及潜影内容约束；原生菜单移除只保留已经 Ready 的合格意图，不自行创建 pending 资格。死亡、断线与旧实体移除冻结展示恢复意图并清理全部旧访问、批次和 live 注册；原生持有物归还／掉落不复制到新玩家。
 
-当前 GUI 重开走 `BatchRestore(previousTokens, requestId)`，与显式 Open／单项 Restore 共用单调请求屏障。服务端在一次主线程处理中按原顺序逐项消费意图，要求原槽仍是同一个物品引用，数量、种类、战利品／内容约束与功能开关有效，玩家可操作当前 `InventoryMenu`；通过后只建立**新的 pending token**，客户端模块成功展开后才确认。身份无证据时单项拒绝，不以同种、同名、相同内容或旧槽位猜测重绑；不扫描新位置，不自动打开其余来源。正常显式新开取代同来源的旧意图。
+当前 GUI 在下一个可用客户端 tick 发送一次 `SavedRestore(requestId)`，请求不包含物品快照、来源槽或旧访问 token。服务端只查询自己的有序合格记录，与显式 Open／既有 Restore 共用单调请求屏障。每项只在原直接来源槽建立**新的 pending token**；玩家、功能开关、种类、数量、loot 和当前菜单仍必须合法。不扫描其他槽、不自动打开没有服务端记录的来源、不改绑另一堆末影箱；显式新开取代该来源的旧意图。
 
-批量协议版本为 `5`：`BatchState` 携带批次请求 ID，以及每个旧 token 对应的新 token、来源槽、种类、bank 和结果，失败项仍保留原序。请求及结果最多 36 项，codec 在分配列表前检查长度，并拒绝非正、重复 token 等不合法形状。每菜单仅保存一份有界 pending 批次账本（请求 ID＋已发 token 集），不保存无界历史。`BatchReady(requestId, acceptedTokens)` 只确认已成功展开的子集；匹配的确认一次性消费整个阶段，空集表示全部取消，遗漏项撤销。单项 Ready 不能激活批量 token；旧 ID、重复确认或其他玩家／手动访问 token 不能借此授权或影响复用 bank。新的新鲜 Open／Restore 请求取消旧 pending 批次，不撤销已 Ready 的兄弟访问。
+协议版本为 `6`：`SavedState` 保留每项原来源槽与种类（失败项也保留），带批次 ID、新 token、bank 及结果，顺序取服务端原打开顺序。结果最多 36 项，codec 在分配列表前限长，要求唯一来源／成功 token／bank、末影单实例及合法失败形状。每菜单仅保存一份有界 pending 批次账本（请求 ID＋已发 token 集），不保存无界历史。`BatchReady(requestId, acceptedTokens)` 只确认已成功展开的子集；匹配的确认一次性消费整个阶段，空集表示全部取消，遗漏项撤销。单项 Ready 不能激活批量 token；旧 ID、重复确认或其他玩家／手动访问 token 不能借此授权或影响复用 bank。新的新鲜打开／恢复请求取消旧 pending 批次，不撤销已 Ready 的兄弟访问。既有单项与旧 token 批量入口保留其服务器行为测试，不是旧线协议迁移层。
+
+恢复记录进入原生玩家库存的**同一份存档**：`NeoForgeData["latticeui:restore"]` 保存版本、已有玩家 UUID、有序原槽／种类及完整原生 ItemStack 序列化数据，不保存访问 token，不给物品添加 UUID／组件。限定 `ServerPlayer` 的 `PlayerRestoreArchiveMixin` 在 `Entity.saveWithoutId` HEAD 更新记录，早于原生复制 NeoForgeData；保存事件发生在文件写入之后，不能代替该位置。`Entity.load` HEAD 只清除本模组旧记录并暂停普通写入守卫，RETURN 在库存已载入后逐项比较完整序列化数据；普通 `Inventory.load` 仍取消来源，不获得受控加载豁免。玩家 UUID 不符、重复／坏形状、非等价或失效项拒绝，不把比较快照写回库存。记录最多 36 项，单来源 1 MiB、全记录 8 MiB，写读同限。
+
+实际 `PlayerEvent.Clone` 在原生库存交接后核验新玩家；死亡后尚未重生就退出、再加载为 Health=0 时，记录只冻结等待实际 Clone，不给死玩家建立活动资格。冻结期间仍守护原来源引用与数量，原路移动／替换／数量还原会取消；以菜单内最多 36 个守卫和 ItemStack 的弱玩家引用临时回调实现，无全局旧玩家强引用、无可序列化物品标识。合法重生后解绑旧守卫并只为新玩家建立新的恢复意图。
 
 服务端 BatchReady 逐项重验来源，在全部合法项绑定完成后**仅调用一次 `broadcastFullState()`**；正常有效批次不再每个容器重发全量。恢复回执本身不确认槽表或暴露 pending bank 内容。确认前来源移动、死亡、关闭或配置失效会撤销相关资格，合法兄弟可独立完成；全部失败或取消不发送恢复全量。这里限制的是本次恢复确认产生的完整同步，不限制后续原生库存操作及必要纠正同步。
 
-原生来源写入、移除、数字键交换、丢弃和其他容器转移路径在移动前清除意图；直接改库存列表的 `pickSlot`、`clearContent`、`load` 路径补充同一来源守卫。游戏内 F 交换走 `Player.setItemSlot(MAINHAND)` 直接写选中快捷栏，另以限定服务端主手的薄 Mixin 在写入前复用来源守卫，不仅依赖下个 tick。意图期间的数量变化也即时清除，因此移出再放回、数量变化再还原不能躲过两次 tick 间的核验。每 tick 另核验来源与配置；只使用其他菜单、但未移动来源，不单凭菜单切换清除恢复意图。这里不承诺观察外部模组任意绕过原生 API 的临时列表改写，也不为物品增加永久 UUID 或跨断线持久化身份。
+原生来源写入、移除、数字键交换、丢弃和其他容器转移路径在移动前清除意图；直接改库存列表的 `pickSlot`、`clearContent`、`load` 路径补充同一来源守卫。游戏内 F 交换走 `Player.setItemSlot(MAINHAND)` 直接写选中快捷栏，另以限定服务端主手的薄 Mixin 在写入前复用来源守卫，不仅依赖下个 tick。意图期间的数量变化也即时清除，因此在线同数据复制替换、移出再放回、数量变化再还原不能躲过两次 tick 间核验或后续存档加载。每 tick 另核验来源与配置；只使用其他菜单、但未移动来源，不单凭菜单切换清除意图。完整持久数据相同的离线物品替换按已确认语义视为等价；外部模组绕过原生 API 临时改列表仍不在观察承诺范围。
 
-客户端只在同一连接引用与既有布局范围内暂存每个旧 token 对应的展示快照（类型、锚点、偏移、标题变体），不保留旧布局会话。维度不是新布局范围；每个活动 Screen 仍按自己的世界、菜单、连接与请求身份拒绝过期回执。重开后的下一个客户端 `containerTick` 整批发起；若旧 Close 回执及 in-flight 请求未结束，则保留整批，等安全屏障解除后的 tick 再发起，不按容器串行等待往返。一个回执任务中核对批次 ID 和旧 token 原序，只准备一次本地槽表，按原打开顺序校验位置并激活合法项（后续项避让已经激活的兄弟），建立全部绑定及 bank 镜像，再发一次 BatchReady。碰撞、越界或布局不支持时普通关闭该项，不暗中换位置；迟到成功只发普通 Close、不确认，重复活动回执不关闭已展开的 token。不合法的当前回执同时清除 Screen 和连接两侧 pending，避免输入永久锁住。等待期间屏蔽物品与布局修改，E／Esc 仍可关闭；网络与服务端调度不保证下一 tick 内显示完成。
+客户端展示快照仅含原来源槽、类型、锚点、偏移与标题变体，独立 sidecar `restore-<SHA256(LayoutScope＋已有玩家 UUID)>.json` 保存于 layouts 目录；普通布局仍按原环境范围共享，只有恢复展示按玩家隔离。最多 36 项、64 KiB、深度 64，严格字段／变体／偏移及唯一槽位校验，原子替换、文件锁与外部变更检查；不跟随文件或祖先符号链接，不替换损坏、未知版本或只读原文件。显示激活先保存快照再 Ready，布局提交后更新、预览不保存，未变化不反复写盘。登录／退出 reset 只撤销临时权利，文件不随 reset 清空；死亡／断线保留展示，手动取消／导入／重置／收起清除。State(0) 本身不区分死亡与来源失效，保留的展示不授权；下一次有效服务端目录删去不能恢复的项。
 
-展示快照保持各模块原位置和标题，不受重新显式打开的默认标题配置或共享空闲位置池顺序影响。来源／token／恢复意图均不进入本地布局、空闲位置池或导入导出；关闭重开中的鼠标持有物不另复制、归还或丢弃。自动化证据、技术边界与玩家验收清单见 [Issue 13 验证记录](verification/issue-13-source-validation-access-restore.md)。
+维度不是新布局范围；每个活动 Screen 仍按世界、菜单、玩家实体／UUID、连接和请求身份拒绝过期回执。下一个 `containerTick` 发一次 SavedRestore；旧 Close 回执及 in-flight 未结束时等待原屏障，不按容器串行往返。一个回执任务只准备一次槽表，按服务端原序匹配对应展示并逐项激活（后续项避让已激活兄弟），全部绑定与镜像完成后发一次 BatchReady。展示缺失／损坏、位置碰撞／越界或布局不支持时单项普通关闭，不暗中换位置；迟到成功不 Ready，重复活动回执不误关闭。当前不可用回执同时清除 Screen 与连接 pending。等待期间屏蔽物品与布局修改，E／Esc 可关闭；网络与调度不保证下一 tick 内显示完成。
+
+原生 CombatKill 可早于 Health(0) 打开 DeathScreen，因此不能单靠生命值或下个 tick 判断移除原因：`ScreenEvent.Opening` 在原 Screen.removed 前标记生命周期撤销，保留已提交展示。自动重生时 `handleRespawn → startWaitingForNewLevel` 在赋值新玩家前就替换屏幕，而客户端 Clone 事件更晚；限定 client 的 `ClientPacketListenerRespawnMixin` 在 handleRespawn 主线程 guard 返回后、任何世界／Screen／玩家修改前做同一撤销，精确 descriptor 与 require／allow=1。两条路径都清理旧镜像及 pending、不发取消持久意图的普通 Close；普通非生命周期替换仍按原规则取消。
+
+展示快照保持各模块原位置和标题，不受新开默认标题或共享位置池顺序影响。服务端来源记录与客户端展示都不进入普通布局导入导出或空闲位置池；访问 token 不持久化，鼠标物不另复制、归还或丢弃。强制崩溃前未落盘的最后变化、客户端 Mixin 的真实运行与网络体感不由自动化结果代验。证据、边界与玩家清单见 [Issue 13 验证记录](verification/issue-13-source-validation-access-restore.md)。
