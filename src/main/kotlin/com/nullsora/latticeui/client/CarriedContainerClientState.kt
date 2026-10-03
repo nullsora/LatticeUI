@@ -17,12 +17,12 @@ object CarriedContainerClientState {
     val readyTokens: List<Long> get() = active.keys.toList()
     private val closingTokens = mutableSetOf<Long>()
     private var pendingRequestId = 0L
-    private var restoringRequestId = 0L
+    private var pendingRequestIsBatch = false
     private val restoreQueue = ArrayDeque<CarriedContainerRestoreIntent>()
     private data class RestoreScope(val connection: Connection, val layout: LayoutScope)
     private var restoreScope: RestoreScope? = null
     private var restoreDiscardNotice = false
-    val awaitingRestore: Boolean get() = restoreQueue.isNotEmpty() || restoringRequestId != 0L
+    val awaitingRestore: Boolean get() = restoreQueue.isNotEmpty() || pendingRequestIsBatch
     val maySendVanillaClick: Boolean get() = active.isEmpty() && !awaitingClose && !awaitingOpen && !awaitingRestore
     val awaitingClose: Boolean get() = closingTokens.isNotEmpty()
     val awaitingOpen: Boolean get() = pendingRequestId != 0L
@@ -32,10 +32,11 @@ object CarriedContainerClientState {
         return requestStarted(id)
     }
 
-    internal fun restoreRequested(id: Long): Boolean {
-        if (!requestStarted(id)) return false
-        restoringRequestId = id
-        return true
+    internal fun beginRestoreBatch(id: Long): List<CarriedContainerRestoreIntent>? {
+        // Keep the whole queue until every original Close and earlier request has resolved.
+        if (restoreQueue.isEmpty() || !requestStarted(id)) return null
+        pendingRequestIsBatch = true
+        return restoreQueue.toList().also { restoreQueue.clear() }
     }
 
     private fun requestStarted(id: Long): Boolean {
@@ -45,8 +46,9 @@ object CarriedContainerClientState {
     }
 
     fun openResolved(id: Long) {
-        if (id == pendingRequestId) pendingRequestId = 0L
-        if (id == restoringRequestId) restoringRequestId = 0L
+        if (id != pendingRequestId) return
+        pendingRequestId = 0L
+        pendingRequestIsBatch = false
     }
 
     /** Screen-independent history contains no placement owner and never crosses a disk boundary. */
@@ -68,16 +70,11 @@ object CarriedContainerClientState {
     }
 
     internal fun retainForRestore(token: Long, presentation: CarriedContainerPresentation): Boolean {
-        if (token !in active || !matchesRestoreScope(restoreScope?.layout) || !beginClosing(token)) return false
+        if (restoreQueue.size >= CarriedContainerAccess.SOURCE_SLOT_COUNT || token !in active ||
+            !matchesRestoreScope(restoreScope?.layout) || !beginClosing(token)) return false
         restoreQueue.addLast(CarriedContainerRestoreIntent(token, presentation))
         PacketDistributor.sendToServer(CarriedContainerPackets.Close(token, restore = true))
         return true
-    }
-
-    internal fun nextRestoreIntent(): CarriedContainerRestoreIntent? {
-        // Every prior Close, including a stale receipt's cleanup, must finish before any new request.
-        if (awaitingClose || awaitingOpen) return null
-        return restoreQueue.removeFirstOrNull()
     }
 
     internal fun closeWithoutRestore(token: Long) {
@@ -98,8 +95,8 @@ object CarriedContainerClientState {
             beginClosing(token)
             PacketDistributor.sendToServer(CarriedContainerPackets.Close(token))
         }
-        // In-flight requests keep their barrier until State arrives. Their old Screen has dropped
-        // its placement, so a late success is closed below, never authorized invisibly.
+        // In-flight requests keep their barrier until their receipt arrives. Their old Screen
+        // has dropped its presentation, so a late success is closed, never authorized invisibly.
     }
 
     @JvmStatic fun checkLifecycle() {
@@ -139,13 +136,56 @@ object CarriedContainerClientState {
         closed(state.token)
     }
 
+    internal fun mayActivateBatchGrant(state: CarriedContainerPackets.State): Boolean =
+        state.status == 0 && state.token > 0 && state.token !in closingTokens && state.token !in active &&
+            state.bankId in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT &&
+            state.sourceInventoryIndex in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT &&
+            active.values.none { it.bankId == state.bankId || it.sourceInventoryIndex == state.sourceInventoryIndex }
+
+    /** One main-thread receipt: attach the table once, activate in original order, then Ready once. */
+    @JvmStatic fun acceptBatch(state: CarriedContainerPackets.BatchState) {
+        val expected = pendingRequestIsBatch && state.requestId == pendingRequestId
+        val client = Minecraft.getInstance()
+        val screen = client.screen as? LatticeInventoryScreen
+        if (!expected || screen == null || !screen.mayAcceptCarriedContainerBatch(state.requestId)) {
+            if (expected) {
+                screen?.rejectCarriedContainerBatch(state.requestId)
+                openResolved(state.requestId)
+            }
+            // A duplicate of an already active batch must never close its visible tokens.
+            closeBatchGrants(state)
+            return
+        }
+        val menu = client.player?.inventoryMenu
+        val accepted = if (!screen.matchesCarriedContainerBatch(state) || menu == null ||
+            state.results.any { it.status == 0 } && !CarriedContainerAccess.ensureSlots(menu)) {
+            // Clear BOTH owners on an owned but unusable reply, so input cannot be stranded.
+            screen.rejectCarriedContainerBatch(state.requestId)
+            emptyList()
+        } else screen.acceptCarriedContainerBatch(state)
+        accepted.forEach { grant ->
+            CarriedContainerAccess.setClientBank(menu!!, grant.bankId, grant.kind, grant.token)
+            opened(grant)
+        }
+        closeBatchGrants(state)
+        // Even an all-failed owned batch consumes its one Ready phase, with no full snapshot.
+        // Stale/vanished-screen replies above never send Ready or touch a newer batch phase.
+        PacketDistributor.sendToServer(CarriedContainerPackets.BatchReady(state.requestId, accepted.map { it.token }))
+        openResolved(state.requestId)
+    }
+
+    private fun closeBatchGrants(state: CarriedContainerPackets.BatchState) {
+        state.results.filter { it.status == 0 && it.token > 0 && it.token !in active }
+            .forEach { closeWithoutRestore(it.token) }
+    }
+
     @JvmStatic fun accept(state: CarriedContainerPackets.State) {
         if (state.requestId == 0L) {
             (Minecraft.getInstance().screen as? LatticeInventoryScreen)?.acceptCarriedContainerState(state)
             invalidated(state.token)
             return
         }
-        val expected = state.requestId == pendingRequestId
+        val expected = !pendingRequestIsBatch && state.requestId == pendingRequestId
         if (expected) openResolved(state.requestId)
         val screen = Minecraft.getInstance().screen as? LatticeInventoryScreen
         if (screen == null || !expected || !screen.mayAcceptCarriedContainerState(state.requestId)) {
@@ -182,7 +222,7 @@ object CarriedContainerClientState {
         active.clear()
         closingTokens.clear()
         pendingRequestId = 0L
-        restoringRequestId = 0L
+        pendingRequestIsBatch = false
         restoreQueue.clear()
         restoreScope = null
         restoreDiscardNotice = false

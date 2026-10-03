@@ -154,12 +154,15 @@ object CarriedContainerAccess {
     }
 
     /** A Ready is useful only for this player's current pending source and token. */
-    fun ready(player: ServerPlayer, token: Long): Boolean {
+    fun ready(player: ServerPlayer, token: Long): Boolean = readySession(player, token, 0)
+
+    private fun readySession(player: ServerPlayer, token: Long, batchRequestId: Long): Boolean {
         val menu = player.inventoryMenu
         val access = controller(menu)
         val bank = access.banks.firstOrNull { it.session?.token == token } ?: return false
         val session = bank.session ?: return false
-        if (token == 0L || session.token != token || session.player !== player || session.ready) return false
+        if (token == 0L || session.token != token || session.player !== player || session.ready ||
+            session.batchRequestId != batchRequestId) return false
         if (!valid(session)) {
             revoke(menu, session)
             return false
@@ -232,6 +235,45 @@ object CarriedContainerAccess {
         return prepareOpen(player, ticket.sourceInventoryIndex)
     }
 
+    /** Only one outstanding batch per menu; its bounded issued set survives individual revocations. */
+    internal fun prepareRestoreBatch(player: ServerPlayer, previousTokens: List<Long>, requestId: Long): List<Long> {
+        val access = controller(player.inventoryMenu)
+        val tokens = previousTokens.map { previous ->
+            prepareRestore(player, previous).also { token ->
+                access.banks.firstOrNull { it.session?.token == token }?.session?.batchRequestId = requestId
+            }
+        }
+        access.pendingRestoreBatch = PendingRestoreBatch(requestId, tokens.filter { it > 0 })
+        return tokens
+    }
+
+    /** A matching Ready consumes the whole phase, including an empty/partial accepted subset.
+     * Unknown IDs never touch unrelated or newer authority. No per-request history is retained. */
+    internal fun readyBatch(player: ServerPlayer, requestId: Long, tokens: List<Long>): Boolean {
+        val menu = player.inventoryMenu
+        val access = controller(menu)
+        val batch = access.pendingRestoreBatch?.takeIf { it.requestId == requestId } ?: return false
+        access.pendingRestoreBatch = null
+        val legal = tokens.size <= SOURCE_SLOT_COUNT && tokens.all { it > 0 && it in batch.tokens } &&
+            tokens.toSet().size == tokens.size
+        val selected = if (legal) tokens.toSet() else emptySet()
+        batch.tokens.filter { it !in selected }.forEach { token ->
+            access.banks.firstOrNull { it.session?.token == token }?.session?.let { revoke(menu, it) }
+        }
+        var accepted = false
+        if (legal) tokens.forEach { if (readySession(player, it, requestId)) accepted = true }
+        return accepted
+    }
+
+    internal fun cancelRestoreBatch(menu: InventoryMenu) {
+        val access = controller(menu)
+        val batch = access.pendingRestoreBatch ?: return
+        access.pendingRestoreBatch = null
+        batch.tokens.forEach { token ->
+            access.banks.firstOrNull { it.session?.token == token }?.session?.let { revoke(menu, it) }
+        }
+    }
+
     private fun removeTicket(access: MenuAccessController, token: Long): RestoreTicket? {
         val ticket = access.restoreTickets.remove(token) ?: return null
         if (restoreSources[ticket.sourceStack] === ticket) restoreSources.remove(ticket.sourceStack)
@@ -252,6 +294,7 @@ object CarriedContainerAccess {
     }
 
     @JvmStatic fun closeMenu(menu: InventoryMenu) {
+        cancelRestoreBatch(menu)
         controller(menu).banks.mapNotNull { it.session }.forEach { revoke(menu, it) }
     }
 
@@ -415,7 +458,10 @@ object CarriedContainerAccess {
         internal var authorized = false
         internal var lastRequestId = 0L
         internal val restoreTickets = linkedMapOf<Long, RestoreTicket>()
+        internal var pendingRestoreBatch: PendingRestoreBatch? = null
     }
+
+    internal data class PendingRestoreBatch(val requestId: Long, val tokens: List<Long>)
 
     internal class RestoreTicket(session: BankSession) {
         val previousToken = session.token
@@ -479,6 +525,7 @@ object CarriedContainerAccess {
         val sourceCount = sourceStack.count
         var closeStatus = 5
         var resyncOnClose = false
+        var batchRequestId = 0L
         var shulkerContents: ItemContainerContents = if (kind == CarriedKind.SHULKER)
             sourceStack.getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY) else ItemContainerContents.EMPTY
             private set

@@ -9,6 +9,53 @@ class ShulkerLayoutTest {
     @TempDir lateinit var directory: Path
 
     @Test
+    fun `one receipt style restore of thirty six presentations keeps original order positions and title variants`() {
+        val types = listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)
+        val old = LayoutSession(availableTypes = types).also { it.resize(1800, 1200) }
+        val presentations = (0 until 36).map { index ->
+            val type = if (index == 35) ModuleType.CARRIED_ENDER else ModuleType.CARRIED_SHULKER
+            val view = old.activateCarriedContainer(old.planCarriedContainerOpen(index % 2 == 0, type)!!)!!
+            old.captureCarriedContainerPresentation(view.instanceId)!!
+        }
+        old.close()
+        val fresh = LayoutSession(availableTypes = types).also { it.resize(1800, 1200) }
+        presentations.forEach { presentation ->
+            assertNotNull(fresh.activateCarriedContainer(fresh.planCarriedContainerRestore(presentation)!!))
+        }
+        assertEquals(presentations, fresh.visibleModuleViews.map { fresh.captureCarriedContainerPresentation(it.instanceId) })
+        assertTrue(fresh.collapsedCarriedContainerIds.isEmpty())
+    }
+
+    @Test
+    fun `mixed batch restore rejects collision with an activated peer and viewport loss without disturbing other presentations`() {
+        val types = listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)
+        val old = LayoutSession(availableTypes = types).also { it.resize(1800, 1200) }
+        val presentations = (0 until 36).map { index ->
+            val type = if (index == 35) ModuleType.CARRIED_ENDER else ModuleType.CARRIED_SHULKER
+            val view = old.activateCarriedContainer(old.planCarriedContainerOpen(index % 2 == 0, type)!!)!!
+            old.captureCarriedContainerPresentation(view.instanceId)!!
+        }.toMutableList()
+        old.close()
+        presentations[1] = presentations[1].copy(position = presentations[0].position)
+        presentations[2] = presentations[2].copy(position = CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(9999, 9999)))
+        val fresh = LayoutSession(availableTypes = types).also { it.resize(1800, 1200) }
+        presentations.forEachIndexed { index, presentation ->
+            val before = fresh.moduleViews
+            val placement = fresh.planCarriedContainerRestore(presentation)
+            if (index in 1..2) {
+                assertNull(placement)
+                assertEquals(before, fresh.moduleViews, "a rejected presentation must leave already activated peers unchanged")
+            } else assertNotNull(fresh.activateCarriedContainer(placement!!))
+        }
+        val expected = presentations.filterIndexed { index, _ -> index !in 1..2 }
+        assertEquals(34, fresh.visibleModuleViews.size)
+        assertEquals(expected, fresh.visibleModuleViews.map { fresh.captureCarriedContainerPresentation(it.instanceId) })
+        assertTrue(fresh.collapsedCarriedContainerIds.isEmpty())
+        assertTrue(fresh.shulkerPositions.isEmpty())
+        assertNull(fresh.enderPosition)
+    }
+
+    @Test
     fun `restoration into a new session retains each modules committed position and title instead of swapping MRU preferences`() {
         val old = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(900, 600) }
         val first = old.activateCarriedContainer(old.planCarriedContainerOpen(true)!!)!!

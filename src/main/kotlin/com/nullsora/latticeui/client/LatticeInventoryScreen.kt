@@ -60,7 +60,9 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private var carriedContainerNotice: Component? = null
     private var carriedContainerNoticeUntil = 0L
     private var pendingCarriedContainerOpen: Pair<Long, CarriedContainerPlacement>? = null
-    private val carriedInputBlocked: Boolean get() = closeRequested || removedOnce || pendingCarriedContainerOpen != null ||
+    private data class PendingCarriedContainerBatch(val requestId: Long, val intents: List<CarriedContainerRestoreIntent>)
+    private var pendingCarriedContainerBatch: PendingCarriedContainerBatch? = null
+    private val carriedInputBlocked: Boolean get() = closeRequested || removedOnce || pendingCarriedContainerOpen != null || pendingCarriedContainerBatch != null ||
         CarriedContainerClientState.awaitingOpen || CarriedContainerClientState.awaitingClose || CarriedContainerClientState.awaitingRestore
     private val carriedBindings = linkedMapOf<String, CarriedContainerPackets.State>()
     private var bindingRevision = 0L
@@ -134,7 +136,6 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         session.collapsedCarriedContainerIds.toList().forEach { endCarriedContainer(it, true) }
         refreshDisplay()
         rebuildInventoryWidgets()
-        restoreNextCarriedContainer()
     }
 
     private fun refreshDisplay() {
@@ -162,7 +163,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             if (state.token !in CarriedContainerClientState.readyTokens || id in session.collapsedCarriedContainerIds)
                 endCarriedContainer(id, true)
         }
-        restoreNextCarriedContainer()
+        restoreCarriedContainerBatch()
         if (editWarningUntil != 0L && Util.getMillis() >= editWarningUntil) {
             editWarningUntil = 0L
             rebuildInventoryWidgets()
@@ -585,23 +586,69 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             (layoutScope == null || CarriedContainerClientState.matchesRestoreScope(layoutScope))
     }
 
-    private fun restoreNextCarriedContainer() {
-        if (!mayAcceptCarriedContainerState() || pendingCarriedContainerOpen != null) return
+    private fun restoreCarriedContainerBatch() {
+        if (!mayAcceptCarriedContainerState() || pendingCarriedContainerOpen != null || pendingCarriedContainerBatch != null) return
         if (!CarriedContainerClientState.matchesRestoreScope(layoutScope)) return
-        val intent = CarriedContainerClientState.nextRestoreIntent() ?: return
-        val placement = session.planCarriedContainerRestore(intent.presentation)
-        if (placement == null) {
-            CarriedContainerClientState.closeWithoutRestore(intent.previousToken)
-            showCarriedContainerNotice("screen.latticeui.carried_container.no_room")
-            return
-        }
+        if (!CarriedContainerClientState.awaitingRestore || CarriedContainerClientState.awaitingOpen || CarriedContainerClientState.awaitingClose) return
         val request = nextCarriedContainerRequest.incrementAndGet()
-        if (!CarriedContainerClientState.restoreRequested(request)) {
-            CarriedContainerClientState.closeWithoutRestore(intent.previousToken)
-            return
+        val intents = CarriedContainerClientState.beginRestoreBatch(request) ?: return
+        pendingCarriedContainerBatch = PendingCarriedContainerBatch(request, intents)
+        PacketDistributor.sendToServer(CarriedContainerPackets.BatchRestore(intents.map { it.previousToken }, request))
+    }
+
+    internal fun mayAcceptCarriedContainerBatch(requestId: Long): Boolean =
+        pendingCarriedContainerBatch?.requestId == requestId && mayAcceptCarriedContainerState() &&
+            CarriedContainerClientState.matchesRestoreScope(layoutScope)
+
+    internal fun matchesCarriedContainerBatch(state: CarriedContainerPackets.BatchState): Boolean {
+        val pending = pendingCarriedContainerBatch?.takeIf { it.requestId == state.requestId } ?: return false
+        return state.results.map { it.previousToken } == pending.intents.map { it.previousToken }
+    }
+
+    internal fun rejectCarriedContainerBatch(requestId: Long) {
+        if (pendingCarriedContainerBatch?.requestId != requestId) return
+        pendingCarriedContainerBatch = null
+        showCarriedContainerNotice("screen.latticeui.carried_container.unavailable")
+    }
+
+    /** No placeholder or old LayoutSession is retained; every success gets fresh final validation. */
+    internal fun acceptCarriedContainerBatch(state: CarriedContainerPackets.BatchState): List<CarriedContainerPackets.State> {
+        if (!mayAcceptCarriedContainerBatch(state.requestId) || !matchesCarriedContainerBatch(state)) {
+            rejectCarriedContainerBatch(state.requestId)
+            return emptyList()
         }
-        pendingCarriedContainerOpen = request to placement
-        PacketDistributor.sendToServer(CarriedContainerPackets.Restore(intent.previousToken, request))
+        val pending = pendingCarriedContainerBatch!!
+        pendingCarriedContainerBatch = null
+        val accepted = mutableListOf<CarriedContainerPackets.State>()
+        pending.intents.forEachIndexed { index, intent ->
+            val result = state.results[index]
+            val grant = CarriedContainerPackets.State(state.requestId, result.token, result.sourceInventoryIndex,
+                result.status, result.kind, result.bankId)
+            val source = minecraft?.player?.inventory?.let { inventory ->
+                if (grant.sourceInventoryIndex in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT)
+                    inventory.getItem(grant.sourceInventoryIndex) else null
+            }
+            val type = if (grant.kind == CarriedKind.ENDER) ModuleType.CARRIED_ENDER else ModuleType.CARRIED_SHULKER
+            if (!mayAcceptCarriedContainerState() || !CarriedContainerClientState.mayActivateBatchGrant(grant) ||
+                intent.presentation.type != type || source == null || CarriedKind.of(source) != grant.kind || source.count <= 0 ||
+                grant.kind == CarriedKind.SHULKER && (source.count != 1 || CarriedContainerAccess.hasUnmaterializedLoot(source)) ||
+                carriedBindings.values.any { it.token == grant.token || it.bankId == grant.bankId || it.sourceInventoryIndex == grant.sourceInventoryIndex }) {
+                showCarriedContainerNotice("screen.latticeui.carried_container.unavailable")
+                return@forEachIndexed
+            }
+            // Plan AFTER earlier siblings activated, and activate revalidates the placement again.
+            val placement = session.planCarriedContainerRestore(intent.presentation)
+            val view = placement?.let { session.activateCarriedContainer(it) }
+            if (view == null) {
+                showCarriedContainerNotice("screen.latticeui.carried_container.no_room")
+                return@forEachIndexed
+            }
+            carriedBindings[view.instanceId] = grant
+            bindingRevision++
+            accepted += grant
+        }
+        if (accepted.isNotEmpty()) rebuildInventoryWidgets()
+        return accepted
     }
 
     /** Called on the client network handler thread's main-thread task; a stale success is explicitly closed. */
@@ -654,6 +701,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         // A late Open cannot activate a module after import/reset/removal. Its receipt is
         // still tracked globally until it arrives and is explicitly closed without Ready.
         pendingCarriedContainerOpen = null
+        pendingCarriedContainerBatch = null
     }
 
     private fun endCarriedContainer(instanceId: String, rememberPosition: Boolean, notifyServer: Boolean = true,
@@ -744,6 +792,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         // Closing mid-restore preserves only modules actually active now, never queued/pending ones.
         CarriedContainerClientState.discardRestoreIntents()
         pendingCarriedContainerOpen = null
+        pendingCarriedContainerBatch = null
         if (this::session.isInitialized) {
             session.cancelInput()
             panel.cancelInput()

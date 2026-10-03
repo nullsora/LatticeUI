@@ -110,6 +110,7 @@ object CarriedContainerPackets {
         val controller = CarriedContainerAccess.controller(player.inventoryMenu)
         val fresh = request.requestId > controller.lastRequestId
         if (fresh) controller.lastRequestId = request.requestId
+        if (fresh) CarriedContainerAccess.cancelRestoreBatch(player.inventoryMenu)
         if (fresh) CarriedContainerAccess.supersedeRestoreSource(player, request.sourceInventoryIndex)
         val accesses = CarriedContainerAccess.accesses(player)
         val kind = if (request.sourceInventoryIndex in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT)
@@ -147,14 +148,126 @@ object CarriedContainerPackets {
         val controller = CarriedContainerAccess.controller(player.inventoryMenu)
         val fresh = request.requestId > controller.lastRequestId
         if (fresh) controller.lastRequestId = request.requestId
+        if (fresh) CarriedContainerAccess.cancelRestoreBatch(player.inventoryMenu)
         val token = if (fresh) CarriedContainerAccess.prepareRestore(player, request.previousToken) else 0L
         val opened = CarriedContainerAccess.accesses(player).firstOrNull { it.token == token }
         return State(request.requestId, token, opened?.sourceInventoryIndex ?: -1, if (token > 0) 0 else 4,
             opened?.kind ?: CarriedKind.SHULKER, opened?.bankId ?: -1)
     }
 
+    private fun validBatchTokens(tokens: List<Long>, allowEmpty: Boolean): Boolean =
+        tokens.size in (if (allowEmpty) 0 else 1)..CarriedContainerAccess.SOURCE_SLOT_COUNT &&
+            tokens.all { it > 0 } && tokens.toSet().size == tokens.size
+
+    private fun validBatchResults(results: List<BatchRestoreResult>): Boolean {
+        if (results.size > CarriedContainerAccess.SOURCE_SLOT_COUNT ||
+            !validBatchTokens(results.map { it.previousToken }, true)) return false
+        val successes = results.filter { it.status == 0 }
+        return results.all {
+            if (it.status == 0) it.token > 0 && it.sourceInventoryIndex in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT &&
+                it.bankId in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT
+            else it.status == 4 && it.token == 0L && it.sourceInventoryIndex == -1 && it.bankId == -1
+        } && successes.map { it.token }.toSet().size == successes.size &&
+            successes.map { it.bankId }.toSet().size == successes.size &&
+            successes.map { it.sourceInventoryIndex }.toSet().size == successes.size
+    }
+
+    data class BatchRestore(val previousTokens: List<Long>, val requestId: Long) : CustomPacketPayload {
+        companion object {
+            @JvmField val TYPE = CustomPacketPayload.Type<BatchRestore>(id("container_batch_restore"))
+            @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, BatchRestore> = StreamCodec.of(
+                { buf, value ->
+                    require(value.requestId > 0 && validBatchTokens(value.previousTokens, false))
+                    buf.writeLong(value.requestId); buf.writeVarInt(value.previousTokens.size)
+                    value.previousTokens.forEach(buf::writeLong)
+                },
+                { buf ->
+                    val requestId = buf.readLong()
+                    val count = buf.readVarInt()
+                    require(requestId > 0 && count in 1..CarriedContainerAccess.SOURCE_SLOT_COUNT)
+                    val tokens = List(count) { buf.readLong() }
+                    require(validBatchTokens(tokens, false))
+                    BatchRestore(tokens, requestId)
+                })
+        }
+        override fun type() = TYPE
+    }
+
+    data class BatchRestoreResult(val previousToken: Long, val token: Long, val sourceInventoryIndex: Int,
+                                  val status: Int, val kind: CarriedKind, val bankId: Int)
+    data class BatchState(val requestId: Long, val results: List<BatchRestoreResult>) : CustomPacketPayload {
+        companion object {
+            @JvmField val TYPE = CustomPacketPayload.Type<BatchState>(id("container_batch_state"))
+            @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, BatchState> = StreamCodec.of(
+                { buf, value ->
+                    require(value.requestId > 0 && validBatchResults(value.results))
+                    buf.writeLong(value.requestId); buf.writeVarInt(value.results.size)
+                    value.results.forEach {
+                        buf.writeLong(it.previousToken); buf.writeLong(it.token); buf.writeVarInt(it.sourceInventoryIndex)
+                        buf.writeVarInt(it.status); buf.writeEnum(it.kind); buf.writeVarInt(it.bankId)
+                    }
+                },
+                { buf ->
+                    val requestId = buf.readLong()
+                    val count = buf.readVarInt()
+                    require(requestId > 0 && count in 0..CarriedContainerAccess.SOURCE_SLOT_COUNT)
+                    val results = List(count) {
+                        BatchRestoreResult(buf.readLong(), buf.readLong(), buf.readVarInt(), buf.readVarInt(),
+                            buf.readEnum(CarriedKind::class.java), buf.readVarInt())
+                    }
+                    require(validBatchResults(results))
+                    BatchState(requestId, results)
+                })
+        }
+        override fun type() = TYPE
+    }
+
+    /** Exactly one phase per batch; the empty list explicitly cancels every reserved bank. */
+    data class BatchReady(val requestId: Long, val tokens: List<Long>) : CustomPacketPayload {
+        companion object {
+            @JvmField val TYPE = CustomPacketPayload.Type<BatchReady>(id("container_batch_ready"))
+            @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, BatchReady> = StreamCodec.of(
+                { buf, value ->
+                    require(value.requestId > 0 && validBatchTokens(value.tokens, true))
+                    buf.writeLong(value.requestId); buf.writeVarInt(value.tokens.size); value.tokens.forEach(buf::writeLong)
+                },
+                { buf ->
+                    val requestId = buf.readLong()
+                    val count = buf.readVarInt()
+                    require(requestId > 0 && count in 0..CarriedContainerAccess.SOURCE_SLOT_COUNT)
+                    val tokens = List(count) { buf.readLong() }
+                    require(validBatchTokens(tokens, true))
+                    BatchReady(requestId, tokens)
+                })
+        }
+        override fun type() = TYPE
+    }
+
+    fun batchRestoreOnServer(player: ServerPlayer, request: BatchRestore): BatchState {
+        if (request.requestId <= 0 || !validBatchTokens(request.previousTokens, false))
+            return BatchState(request.requestId, emptyList())
+        val controller = CarriedContainerAccess.controller(player.inventoryMenu)
+        val fresh = request.requestId > controller.lastRequestId
+        if (fresh) controller.lastRequestId = request.requestId
+        if (fresh) CarriedContainerAccess.cancelRestoreBatch(player.inventoryMenu)
+        val tokens = if (fresh) CarriedContainerAccess.prepareRestoreBatch(player, request.previousTokens, request.requestId)
+            else List(request.previousTokens.size) { 0L }
+        return BatchState(request.requestId, request.previousTokens.mapIndexed { index, previous ->
+            val token = tokens[index]
+            val opened = CarriedContainerAccess.accesses(player).firstOrNull { it.token == token }
+            BatchRestoreResult(previous, token, opened?.sourceInventoryIndex ?: -1, if (token > 0) 0 else 4,
+                opened?.kind ?: CarriedKind.SHULKER, opened?.bankId ?: -1)
+        })
+    }
+
+    fun batchReadyOnServer(player: ServerPlayer, request: BatchReady): Boolean {
+        val accepted = CarriedContainerAccess.readyBatch(player, request.requestId, request.tokens)
+        if (accepted) player.inventoryMenu.broadcastFullState()
+        return accepted
+    }
+
     @JvmStatic fun register(event: RegisterPayloadHandlersEvent) {
-        val registrar = event.registrar("4")
+        val registrar = event.registrar("5")
         registrar.playToServer(Open.TYPE, Open.CODEC) { request, context ->
             val player = context.player() as ServerPlayer
             context.reply(openOnServer(player, request))
@@ -168,6 +281,12 @@ object CarriedContainerPackets {
         registrar.playToServer(Restore.TYPE, Restore.CODEC) { request, context ->
             context.reply(restoreOnServer(context.player() as ServerPlayer, request))
         }
+        registrar.playToServer(BatchRestore.TYPE, BatchRestore.CODEC) { request, context ->
+            context.reply(batchRestoreOnServer(context.player() as ServerPlayer, request))
+        }
+        registrar.playToServer(BatchReady.TYPE, BatchReady.CODEC) { request, context ->
+            batchReadyOnServer(context.player() as ServerPlayer, request)
+        }
         registrar.playToServer(Click.TYPE, Click.CODEC) { request, context ->
             val player = context.player() as ServerPlayer
             if (!CarriedContainerAccess.click(player, request.tokens, request.slot, request.button, request.action))
@@ -175,5 +294,6 @@ object CarriedContainerPackets {
         }
         registrar.playToClient(State.TYPE, State.CODEC) { state, _ -> CarriedContainerClientState.accept(state) }
         registrar.playToClient(Closed.TYPE, Closed.CODEC) { state, _ -> CarriedContainerClientState.acceptClosed(state) }
+        registrar.playToClient(BatchState.TYPE, BatchState.CODEC) { state, _ -> CarriedContainerClientState.acceptBatch(state) }
     }
 }

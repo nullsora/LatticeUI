@@ -1,8 +1,8 @@
 # Issue 13：来源核验与访问恢复
 
-实施开始：2026-10-02；本记录更新：2026-10-03。状态：代理实现、一次独立广度复审、同代理限定核验及最终全套自动化验证完成，**等待玩家真实客户端验收，尚未结案**。没有宣称实际客户端操作或网络延迟测试已完成。
+实施开始：2026-10-02；本记录更新：2026-10-03。首轮来源恢复已交付；玩家反馈逐盒恢复延迟后，按授权补充 v0.7 批量恢复与一次完整同步。状态：批量实现、同代理定向复审及最终全套自动化验证完成；**等待玩家真实客户端复验，尚未结案**。没有宣称实际客户端操作或网络延迟测试已完成。
 
-任务：[13](../../.scratch/latticeui-core/issues/13-source-validation-access-restore.md)。规格：[v0.6](../../.scratch/latticeui-core/spec.md)。固定基线：`0808dd226a7dc2f9226e1c05a2a234a423ba3f4b`（已结案 Issue 12）。依赖 Issue 11 已完成。
+任务：[13](../../.scratch/latticeui-core/issues/13-source-validation-access-restore.md)。当前规格：[v0.7](../../.scratch/latticeui-core/spec.md)。首轮固定基线：`0808dd226a7dc2f9226e1c05a2a234a423ba3f4b`（已结案 Issue 12）；批量修正基线：`fc25b91a1091ca561b5c035d9c3f2b32a6a2300c`。依赖 Issue 11 已完成。以下保留首轮 v0.6 的完整证据与裁定，批量修正单独记录。
 
 ## 范围与来源身份依据
 
@@ -92,7 +92,7 @@ winpwsh -NoProfile -Command './gradlew.bat compileKotlin compileJava runGameTest
 
 S13-01 修复日志均在 `/tmp/opencode/`：`issue13-fswap-red.log`（86 个测试仅新 F 往返用例失败）、`issue13-fswap-green.log`（86/86 通过，Kotlin／Java 实际编译）、`issue13-fswap-regression.log`（87/87 通过，17 个新增恢复用例＋70 个既有用例）；`issue13-fswap-source.log` 为固定 1.21.1 原生调用链证据。守卫在选中快捷栏实际替换前撤销访问与意图，不影响兄弟容器、主副手最终内容或唯一鼠标持有物。没有以菜单 SWAP 测试替代游戏内 F 包，也没有新增独立审查代理。
 
-## 最终全套验证
+## 首轮最终全套验证（v0.6）
 
 独立复审及限定核验收敛后，2026-10-03 主代理执行一次最终全套验证，覆盖候选 `e29e9d1` 和修复 `ea7e13c`：
 
@@ -107,11 +107,81 @@ winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --rerun --off
 - `git diff --check 0808dd2...HEAD` 通过。两份语言 JSON 可解析、146 个键集合一致；Mixin JSON 可解析，新守卫在 common 列表，所有注册类存在。
 - 产物：`build/libs/latticeui-1.0.0.jar`，566852 字节。当前 `main`，未推送；之后仅更新本记录与任务状态，不修改生产／测试代码，不重复全套构建。
 
+## v0.7 批量恢复修正（2026-10-03）
+
+用户反馈恢复所有潜影盒的延迟可感知，先要求只评估下一 tick 批量核验及带宽，随后明确授权“可行，那就按一次性同步改”。服务端、客户端由前台 subagent 顺序实施，无后台、无新 worktree。仅改 Issue 13 重开路径；不启动 Issue 14，不扩大到批量自动打开未曾展开的来源。
+
+### 当前流程
+
+- 下一客户端 tick 一次发送已有恢复意图；尚未结束的 Close／in-flight 屏障保留整批，解除后整批发送，不再每盒等一轮回执。
+- 一次服务端主线程处理逐项核验，结果保持旧 token 原序。一次客户端回执任务准备槽表、逐项恢复合法位置并展开、建立全部绑定与镜像，再发送一次批量 Ready；无空间或失效项独立普通关闭。
+- 每菜单仅一个有界、一次性的批次确认账本；Ready 只接受同批次发出的 token 子集，消费整个阶段并撤销遗漏项，空集取消全部。重复／旧 ID、跨玩家 token、单项 Ready 不能绕过批次授权或误操作复用 bank。
+- Ready 再次逐项核验来源后，正常有效批次只发一次完整库存同步；全部失败不发恢复全量。保留原来源引用与直接槽约束、原生鼠标持有物、pending 内容遮蔽和逐项失效规则。显式单个新开仍走原 Open／Ready。
+- 内部协议升级至版本 `5`，双端须同时更新；按预发布规则不兼容旧线协议。详细时序见 [技术设计第 14 节](../gui-technical-design.md#14-issue-13来源核验与-gui-重开恢复)。
+
+### 服务端行为证据
+
+新增 `BatchRestoreGameTests` 8 个用例，直接观察真实 `InventoryMenu` 对外 `ContainerSynchronizer` 的完整快照，而非只统计调用一个内部 helper。日志前缀为 `/tmp/opencode/issue13-batch-server-`：
+
+| RED／GREEN 日志后缀 | 行为与实际 RED 信号 | GREEN required 数 |
+| --- | --- | ---: |
+| `01-sync` | 两潜影盒＋末影箱恢复：期望 1 次对外全量，RED 实际 3 次；GREEN 为 1 次 | 88 |
+| `02-scope` | 旧批次不能 Ready 独立手动 pending；匹配子集只同步一次，遗漏项撤销，重复阶段拒绝 | 89 |
+| `03-shape` | 重复旧 token 请求不能部分授予（RED 在重复形状失败）；空／非法 Ready 消费取消阶段 | 90 |
+| `06-codecs` | 生产 codec 双向限制长度／形状；RED 在编码 37 项未拒绝处失败，GREEN 同时验证解码前限长和真实库存回执 | 93 |
+
+每个 RED 只有新增的对应 required 用例失败，不把编译失败当成行为 RED。其余增量回归日志：`regression-04-capacity.log`（91）、`regression-05-mixed.log`（92）、`regression-07-revalidate.log`（94）、`regression-08-supersede.log`（95）。最后一份日志 `BUILD SUCCESSFUL in 33s`，95/95 required 通过：
+
+- 两个玩家各 36 个来源均只发一次完整同步，互不混用；真实最后一个 bank 点击、原生 Slot 引用、来源及鼠标物总量保持正确。
+- 来源移出再还原、缺失／伪造 ticket 与正常兄弟混合时逐项失败，旧 token 原序保留，合法兄弟独立恢复。
+- Ready 前实际 F 交换、同外观替换、数量往返、loot／内容变更、配置、死亡、logout、原生关闭均再核验；pending 的实际 bank 与同步内容仍遮蔽。
+- 新鲜 Open／单项 Restore／批量 Restore 取消旧 pending 批次；旧确认不能触及新的复用 bank，独立手动 pending 不被撤销；畸形匹配子集不能部分 Ready 其他访问。
+
+### 客户端与布局证据
+
+`/tmp/opencode/issue13-batch-client-targeted-01.log`／`-02.log`／`-03.log` 为前台定向编译及 JUnit 验证。最终 `-03.log`：`BUILD SUCCESSFUL in 19s`，Kotlin 实际编译；三份 JUnit 共 35 个测试，0 failures／errors。
+
+新增两个 `ShulkerLayoutTest` 公共布局会话用例：36 个展示快照按原序保留位置／标题变体，以及混合碰撞／越界拒绝不扰动已激活兄弟。这两项在修改宿主前就通过，证明既有布局接口足以支持整批回执；**不将其宣称为客户端 tick／网络排队的 RED→GREEN 或玩家性能实测**。下一 tick 发起、关闭及迟到回执处理依靠宿主代码定向审查，仍须玩家复验。
+
+### 复用原代理的定向核验与裁定
+
+在批量候选完整后，对 `git diff fc25b91a1091ca561b5c035d9c3f2b32a6a2300c --` 及未跟踪的新 GameTest 文件，复用原 Standards／Spec 代理前台并行、只读定向核验；没有重新广度扫描，不清空历史。此前 S13-01 与本次修正合计使用 2 轮 Spec 定向核验，广度预算仍为 1 次。
+
+#### Standards
+
+代理 `ses_f0293002bffemBzZnYuC0lpspI`：0 个新增文档规则硬性违规，1 个新增 heuristic。保留 STD13-01／02 原 `FOLLOW_UP`。
+
+| 编号 | 新发现 | 主代理裁定 |
+| --- | --- | --- |
+| STD13-B01 | Possible Duplicated Code：Open／单项 Restore／BatchRestore 三处重复更新单调请求 ID 并取消旧 pending 批次，后续变更须同步维护。 | `FOLLOW_UP`：有效维护性建议，没有已证明的行为错误；本次只改批量同步，不为去重扩大修复范围。后续可提取小型共同请求转换辅助函数，保留相同的拒绝与取消语义。 |
+
+#### Spec
+
+代理 `ses_f0293002affeLCQBM5lwgvT16u`：0 个新增发现，0 个范围扩张；确认 v0.7 的整批 tick 发起、关闭屏障、原序关联、先展开后一次 Ready、逐项再核验、批次授权及一次同步实现成立。S13-01 保持已解决；自动化与静态证据不等同玩家客户端时序／延迟验收。
+
+两轴保持分开：Standards 0 个硬性违规、1 个新增非阻塞后续（共保留 3 个）；Spec 0 个未解决阻塞、0 个新发现。主代理接受批量代码交付；玩家验收未据此结案。
+
+### 批量修正最终全套验证
+
+定向复审后，主代理执行本修正的一次最终全套验证：
+
+```sh
+winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --rerun --offline --no-daemon --console=plain; exit $LASTEXITCODE'
+```
+
+- 前台、240000 ms 明确超时；原始日志 `/tmp/opencode/issue13-batch-final-build-2026-10-03.log`，`BUILD SUCCESSFUL in 24s`。
+- JUnit `test` 实际执行，14 份 XML 共 172 个测试：0 failures／errors、170 个通过、2 个既有 Windows symlink privilege 跳过（`LayoutPersistenceTest`／`LayoutTransferTest`），不将跳过项当作通过。
+- `All 95 required tests passed :)`：本次新增 8 个批量恢复用例＋87 个既有用例全部通过，真实服务端加载及同步观察通过。没有执行玩家客户端或网络计时验收。
+- 最终 Kotlin／Java／测试编译与 `jar` 为 up-to-date；服务端 GREEN 与客户端 `targeted-03.log` 此前实际编译，不能冒充最终运行重新编译。产物已比对全部 184 个当前 Kotlin／Java 编译类字节一致。
+- `git diff --check` 通过。双端产物为 `build/libs/latticeui-1.0.0.jar`，631579 字节；SHA-256：`9b4eec149356e3c3e49630137ce43622ca9d87a2a1fb3cb1cbb18fe917da3dfb`。
+- 本次将代码、规格与验证记录一并提交至现有 `main`，未推送。验证后仅更新记录，不修改生产／测试代码，不为记录变化再跑全套；Issue 13 转回 `ready-for-human`，未填写完成字段。
+
 ## 技术边界与真实性限制
 
 - 功能开关在每 tick、关闭及恢复／Ready／点击校验时生效；disable→enable 全部发生在两次 tick 间、且没有在禁用期间进入任何校验的瞬态不被观察。没有配置事件监听，不宣称检验过这种瞬态；持续禁用或禁用期间请求会拒绝并清理。
 - 原生 API 来源移动有即时守卫。外部模组任意绕过这些 API 暂改库存 backing list 再还原，不在本轮承诺的观察范围；不会以未知身份猜测绑定。引用被合法系统重新构造时也会安全拒绝，玩家须显式新开。
 - GameTest 中快速请求顺序是确定性服务端操作序列，不等于真实网络延迟、多人客户端输入或视觉预测验收。没有实际毫秒延迟、FPS 或操作次数数据。
+- 批量化消除容器数量对应的串行往返和重复恢复全量，但旧关闭屏障、网络往返、服务端调度和原有逐项布局计算仍存在；不承诺联网下一 tick 全部显示完成。带宽估算不是抓包结果，“一次完整同步”限制本次恢复确认，不禁止后续必要的原生／纠正同步。
 
 ## 玩家真实客户端验收清单（待执行）
 
@@ -124,5 +194,6 @@ winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --rerun --off
 5. 快速 E／Esc 重开、打开回执前关闭、恢复队列途中再次关闭；可用的延迟环境中核对最终库存，无不可见可操作模块或迟到 Ready。队列等待时编辑／导入／重置不穿透，关闭键仍可用。
 6. 缩小窗口／改变 GUI 缩放使原位置越界或冲突时不偷偷换位置，给出反馈并结束该次恢复；手动结束／移除、临时收起、导入／重置不自动重新恢复来源。
 7. 两个实际客户端玩家各自恢复与整理，库存、末影箱与来源资格互不混用；同连接维度切换不另建布局文件，未移动来源的恢复仍以服务端核验为准。
+8. 更新双端为批量版本后，多盒关闭／重开不再逐盒等待回执；下一 tick 发起仍可能先等旧关闭屏障，不能以网络延迟认定为保证一 tick 完成。组合有效与已移动来源、窗口缩小导致无空间时，有效兄弟仍恢复；批量回执前快速关闭也不出现迟到授权或库存变化。真实体感／延迟结果由玩家反馈，不以单元测试代替。
 
 未获玩家反馈前不写 `Completion: completed`。
