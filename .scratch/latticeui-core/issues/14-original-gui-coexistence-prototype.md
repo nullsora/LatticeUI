@@ -33,3 +33,10 @@ Phase: P3
 - 最终 Windows 前台 `build runGameTestServer --rerun --offline --no-daemon --console=plain` 成功：186 个 JUnit（183 通过、3 个既有 Windows 符号链接权限跳过，0 失败／错误），123/123 required GameTest 通过。日志 `/tmp/opencode/issue14-final-build-2026-10-04.log`；与产物全部 210 个当前编译类一致。
 - 玩家产物 `build/libs/latticeui-1.0.0.jar`，协议版本 **7**，须同时替换客户端与服务端。真实客户端 Mixin、命中、触屏连续来源移动／键盘来源操作后双击、跨三区域完整生存手势与快速关闭仍待玩家自行执行；具体步骤及证据边界见验证记录。
 - 当前只有自动化／实现层面的共存可行证据，尚未获得真人共存可行结论；因此 `Status: ready-for-human`，不填写 `Completion: completed`，不解除 P4 阶段检查，也不自动启动 Issue 15。未推送。
+
+### 2026-10-04：玩家启动崩溃反馈与桥接接口修复
+
+- 玩家实际 `runClient` 启动报 `IllegalClassLoadError`：普通接口 `com.nullsora.latticeui.mixin.ChestScreenInputAccess` 位于 Mixin 专用包，不能直接引用。这是本票代码缺陷，不是玩家配置问题，记为 S14-R01 `BLOCKER`；旧服务端／普通单元测试通过并未覆盖该客户端接口的实际加载。
+- 前台原客户端代理只将接口移至 `com.nullsora.latticeui.client` 并调整引用，方法、GUI 行为、Mixin 配置和协议 7 不变。临时真实 NeoForge 类加载探针准确复现相同异常，修复后 124/124 GameTest（含 1 个临时探针）通过；探针已删除，产物不含旧桥接类或临时类。复用原双轴审查代理第 2 轮定向核验确认此缺陷解决、既有修复不回归，未重开广度扫描。
+- 主代理最终完整验证再次成功：JUnit 186 项（183 通过、3 既有权限跳过），123/123 required GameTest，`BUILD SUCCESSFUL in 28s`；日志 `/tmp/opencode/issue14-bridge-fix-final-build-2026-10-04.log`。更新的 `build/libs/latticeui-1.0.0.jar` 为 786376 字节，SHA-256 `b630f6ba4d2288ee8f3189cf04f2eb2634651d2866a70b03d3c2e78bad9ea0c2`。
+- 已验证特定保留包加载缺陷消除，但未代玩家执行真实客户端启动或交互；任务仍为 `ready-for-human`，待重新 `runClient` 与原验收清单确认。详细失败／通过、当前产物及边界追加于验证记录；未结案、未启动 P4、未推送。

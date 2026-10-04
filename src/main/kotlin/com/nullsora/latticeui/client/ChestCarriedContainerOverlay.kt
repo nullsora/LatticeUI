@@ -7,7 +7,6 @@ import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.ModuleType
 import com.nullsora.latticeui.layout.UiRect
-import com.nullsora.latticeui.mixin.ChestScreenInputAccess
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedKind

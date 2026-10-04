@@ -1,4 +1,4 @@
-package com.nullsora.latticeui.mixin;
+package com.nullsora.latticeui.client;
 
 /** Private native gesture reset used only by the transient chest prototype. */
 public interface ChestScreenInputAccess {

@@ -6,6 +6,8 @@
 
 本票实现真实原版 `ContainerScreen`／`ChestMenu` 旁的一个随身潜影盒，不替换原 Screen、不使用假槽位或第二份鼠标物。自动化已证明服务端的共享交互状态、真实写回、原 Shift 路线与关闭语义；**真实客户端 Mixin 应用、命中、完整手势及输入不重复消费仍须玩家验收**，目前不标记任务完成，也不自动进入 P4。
 
+玩家随后实际启动暴露的桥接接口保留包错误已定向修复；**最新产物／验证以“玩家启动反馈：桥接接口类加载修复”节为准**，前一节的 jar 哈希保留交付历史，不再代表最新文件。
+
 原型只在精确的原版箱子 Screen／菜单和原生槽表上启用，校验箱子行数 `1～6`；最低演示用三行普通箱子。一次仅支持一个潜影盒，不接入末影箱、编辑器、公共布局持久化、自动避让或第三方 GUI。模块固定放在原 GUI 右侧，约需至少 `522` GUI 逻辑像素宽度；空间不足明确拒绝。resize／GUI 缩放会结束本次访问，需重新悬停来源按已配置的随身容器键（默认 V）。这不是 P4 临时收起／自动恢复的完整交付。
 
 ## 实际接入方案
@@ -42,6 +44,7 @@ P4 可复用菜单绑定／token 授权、同步握手、源守卫、共享 curs
 | S14-01／Spec | 触屏移动来源在一次原生 release 中发出 pickup、destination、可选 return；第一次后立即 Close 屏障吞掉剩余合法步骤 | `BLOCKER`：同一原生输入调用内须完成剩余原槽操作，访问仍在源移动前撤销；新增连续意图回归，不以独立点击测试代替 | 第 1 轮修复，同 Spec 代理确认实现层面解决；真实手势仍待验收 |
 | S14-02／Spec | 来源数字键／Q 操作留下延迟清理，但只在下一次鼠标方法 RETURN 清理，破坏下一手势的双击状态 | `BLOCKER`：清理必须属于发起操作的键盘边界，不污染后续鼠标输入 | 第 1 轮修复，同 Spec 代理确认实现层面解决；真实手势仍待验收 |
 | M14-01／主代理 | 已接管菜单被追加未知槽后，拒绝操作产生完整同步时按未知下标访问 bank，实际触发越界异常 | `BLOCKER`：关键拒绝／同步正确性；完整快照限定为已确认表容量，不能暴露未知槽或越界 | 主代理 RED→GREEN 修复，两轴限定核验检查通过 |
+| S14-R01／玩家运行反馈 | 普通桥接接口放在 Mixin 配置保留包，真实 runClient 启动触发 `IllegalClassLoadError` | `BLOCKER`：客户端不能启动，直接违反本票真实 GUI 验收；移出保留包，不关闭 Mixin 检查 | 第 2 轮定向修复／原双轴代理核验确认特定类加载缺陷解决；真实客户端重试待玩家 |
 
 主代理在候选提交前额外本地化原型拒绝提示、为标题 pose 增加 `finally`。前台定向命令 `compileKotlin compileJava test --tests ...LayoutSessionTest --tests ...CarriedContainerClientStateTest` 已成功，日志 `/tmp/opencode/issue14-main-targeted-2026-10-04.log`；这不覆盖上述原生客户端手势缺口。
 
@@ -73,6 +76,24 @@ winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --rerun --off
 - 专用 GameTest **123/123 required** 通过（107 个既有＋16 个本票真实菜单场景）；覆盖双玩家、既有背包恢复等回归。不是实际双客户端登录或完整客户端 Mixin 应用验收。
 - 产物 **`build/libs/latticeui-1.0.0.jar`**：`786387` 字节，SHA-256 `a203ee5b5a44aa42e343accc4b2303d36cd6dd7ba68f9940b3d12ba338c231e3`。比对全部 `210` 个当前 Kotlin／Java 编译类与 jar 字节一致，无缺失／差异；Mixin 与双语 JSON 可解析，箱子 Screen 钩子只注册 client。双端协议 **7**，须同时更新。
 - 本轮未运行真实 Minecraft 客户端、脚本截图／操作电脑、RTT／带宽／性能计时；最终真实客户端验收仍交玩家。任务转 `ready-for-human`，未写完成字段，未启动 Issue 15／P4，未推送。
+
+### 玩家启动反馈：桥接接口类加载修复
+
+玩家在上一交付后实际运行 `runClient`，提供启动堆栈，其最内层异常为：
+
+```text
+IllegalClassLoadError: com.nullsora.latticeui.mixin.ChestScreenInputAccess is in a defined mixin package com.nullsora.latticeui.mixin.* owned by latticeui.mixins.json and cannot be referenced directly
+```
+
+S14-R01 为真实阻塞，不能将上一轮自动化／静态审查改写为客户端已通过。堆栈已精确指出 Mixin 保留包规则，因此无需宽泛猜测或 3～5 个替代假说；先用最小真实类加载回路确认，再移动唯一变量。
+
+- 临时 `MixinBridgeLoadDiagnostic` GameTest 以 ASM 读取实际编译的 `ChestScreenIntegrationMixin.class` 接口名，再通过真实 NeoForge `TransformingClassLoader` 加载该接口；不直接加载 Mixin 类自身，不启动客户端／屏幕／GL，不操作电脑或截图。`/tmp/opencode/issue14-client/bridge-load-red.log` 完整复现同一异常，1 个探针失败、原有场景保持通过；`bridge-load-green.log` 明确记录新接口成功加载，124/124 required 通过（123 既有＋1 临时探针）。
+- 仅将普通 `ChestScreenInputAccess.java` 从 `mixin` 移至 `client` 包，更新薄 Mixin 导入、去除 Kotlin 旧导入。两个桥接方法不变；不伪装成 Mixin、不把普通接口追加到 Mixin JSON、不放宽配置包检查，也不修改协议 7 或库存／输入行为。普通类型不应放入 Mixin 保留包；该包剩余类型均为实际 `@Mixin`。
+- 临时探针已删除，随后执行清理编译／打包，日志 `bridge-load-cleanup.log`；`bridge-load-artifacts.log` 记录新类存在、旧类及诊断类不存在。没有加入未经确认的内部模拟测试 seam，也没有永久客户端启动／全类转换自动化边界；这是保留的验证限制，不声称这次修复已锁定所有未来客户端启动缺陷。
+- 同一 Standards／Spec 代理第 **2** 轮限定核验：新桥接接口在普通 client 包；Mixin 实现与 Kotlin cast 的编译字节码均指向新类型，无 common/server 新引用，旧守卫和 finally 修复不受影响，产物无旧／探针类。Spec 确认 S14-R01 在实现与实际 transforming-classloader 边界解决；两轴无新阻塞。广度审查仍只有 1 次，已使用 2 轮集中修复／定向核验，不增派审查代理。
+- 主代理最终再次前台执行同一完整 Windows 命令，日志 **`/tmp/opencode/issue14-bridge-fix-final-build-2026-10-04.log`**：退出 0，**BUILD SUCCESSFUL in 28s**；JUnit **186 项（183 通过、3 个既有 Windows 权限跳过，0 失败／错误）**，XML 时间 `2026-10-04T06:06:12.621Z`～`06:06:16.275Z`；正式 GameTest **123/123 required**（探针已删除，不将 124 当正式数量）。普通 `test` 和 GameTest 实际执行；生产／测试编译及 `jar` 本轮 UP-TO-DATE，jar 已在清理验证中重新打包。
+- **最新 `build/libs/latticeui-1.0.0.jar`：786376 字节，SHA-256 `b630f6ba4d2288ee8f3189cf04f2eb2634651d2866a70b03d3c2e78bad9ea0c2`**。与全部 210 个当前编译类字节一致；仅有 `client/ChestScreenInputAccess.class`，无旧 `mixin/ChestScreenInputAccess.class`／临时诊断类。协议仍为 7。
+- 该回路验证**用户报告的特定类加载错误**，不是完整客户端启动／客户端 Mixin 应用或共存游戏交互。仍由玩家重新 `runClient` 确认启动，再按下方清单验收；`ready-for-human` 保持、不写完成字段，不启动 P4，不推送。
 
 ## 待玩家真实客户端验收
 

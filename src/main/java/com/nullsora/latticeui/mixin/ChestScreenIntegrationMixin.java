@@ -1,6 +1,7 @@
 package com.nullsora.latticeui.mixin;
 
 import com.nullsora.latticeui.client.ChestCarriedContainerOverlay;
+import com.nullsora.latticeui.client.ChestScreenInputAccess;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
