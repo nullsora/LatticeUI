@@ -376,9 +376,9 @@ object CarriedContainerAccess {
         access.restoreTickets.filterValues(matches).keys.toList().forEach { removeTicket(access, it) }
     }
 
-    /** Fresh explicit intent replaces history for this source; at most one ticket per direct slot. */
+    /** Only a fresh backpack intent replaces its history; transient overlays do not own that preference. */
     internal fun supersedeRestoreSource(player: ServerPlayer, sourceInventoryIndex: Int) {
-        if (sourceInventoryIndex !in 0 until SOURCE_SLOT_COUNT) return
+        if (player.containerMenu !== player.inventoryMenu || sourceInventoryIndex !in 0 until SOURCE_SLOT_COUNT) return
         val stack = player.inventory.getItem(sourceInventoryIndex)
         val access = controller(player.inventoryMenu)
         val ender = CarriedKind.of(stack) == CarriedKind.ENDER
@@ -870,11 +870,19 @@ object CarriedContainerAccess {
                 revoke(menu, this)
                 return
             }
+            // Select before changing CONTAINER: the retained backpack ticket must still
+            // describe this exact legal source, not just share a slot/type with this overlay.
+            val ticket = if (menu is InventoryMenu) controller(player.inventoryMenu).restoreTickets[token]
+                else restoreSources[sourceStack]?.takeIf {
+                    it.player === player && it.eligible && it.sourceInventoryIndex == sourceInventoryIndex &&
+                        it.sourceStack === sourceStack && it.kind == kind && it.sourceCount == sourceCount &&
+                        valid(it) && it.expected == sourceStack.save(player.registryAccess())
+                }
             val items = NonNullList.withSize(SLOT_COUNT, ItemStack.EMPTY)
             for (i in 0 until SLOT_COUNT) items[i] = bank.getItem(i).copy()
             shulkerContents = ItemContainerContents.fromItems(items)
             sourceStack.set(DataComponents.CONTAINER, shulkerContents)
-            controller(player.inventoryMenu).restoreTickets[token]?.let {
+            ticket?.let {
                 it.expected = sourceStack.save(player.registryAccess())
                 it.shulkerContents = shulkerContents
                 writePersistedRecord(player)

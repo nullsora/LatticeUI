@@ -272,11 +272,11 @@ Minecraft 1.21.1 的 `GuiGraphics.blitSprite` 可按 GUI sprite 缩放元数据�
 
 ## 14. Issue 13：来源核验与 GUI 重开恢复
 
-当前为 v0.8 跨生命周期恢复，身份取舍见 [ADR 0005](adr/0005-resume-equivalent-sources-across-player-lifecycles.md)。正常 E／Esc／管理面板关闭先发送每个已激活模块的 `Close(token, restore=true)`，再调用原生 `onClose`。当前 1.21.1 的原生路径为 `AbstractContainerScreen.onClose → LocalPlayer.closeContainer`：先发原版关闭包，再 `setScreen(null)` 触发 `removed`，所以恢复关闭不能等到 `removed` 才发送。手动结束、移除、临时收起、导入、重置及普通非生命周期的 Screen 替换仍取消；死亡／断线／重生仅撤销旧访问而保留合格恢复意图。仅 pending Open／Restore 不产生恢复资格。
+Issue 13 的 v0.8 跨生命周期恢复机制及身份取舍见 [ADR 0005](adr/0005-resume-equivalent-sources-across-player-lifecycles.md)，v0.9 的箱子写回接续边界见第 15 节。正常 E／Esc／管理面板关闭先发送每个已激活模块的 `Close(token, restore=true)`，再调用原生 `onClose`。当前 1.21.1 的原生路径为 `AbstractContainerScreen.onClose → LocalPlayer.closeContainer`：先发原版关闭包，再 `setScreen(null)` 触发 `removed`，所以恢复关闭不能等到 `removed` 才发送。背包手动结束、移除、临时收起、导入、重置及普通非生命周期的 Screen 替换仍取消；死亡／断线／重生仅撤销旧访问而保留合格恢复意图。仅 pending Open／Restore 不产生恢复资格。
 
 服务端关闭立即撤销旧 token 并清空 bank，鼠标持有物继续归原生菜单处理。Ready 已为实际展开的来源记录恢复意图，活动期间合法写回更新来源数据，不等客户端退出包才记录。在线继续用原 `ItemStack` 引用、原槽、数量、种类及潜影内容约束；原生菜单移除只保留已经 Ready 的合格意图，不自行创建 pending 资格。死亡、断线与旧实体移除冻结展示恢复意图并清理全部旧访问、批次和 live 注册；原生持有物归还／掉落不复制到新玩家。
 
-当前 GUI 在下一个可用客户端 tick 发送一次 `SavedRestore(requestId)`，请求不包含物品快照、来源槽或旧访问 token。服务端只查询自己的有序合格记录，与显式 Open／既有 Restore 共用单调请求屏障。每项只在原直接来源槽建立**新的 pending token**；玩家、功能开关、种类、数量、loot 和当前菜单仍必须合法。不扫描其他槽、不自动打开没有服务端记录的来源、不改绑另一堆末影箱；显式新开取代该来源的旧意图。
+当前 GUI 在下一个可用客户端 tick 发送一次 `SavedRestore(requestId)`，请求不包含物品快照、来源槽或旧访问 token。服务端只查询自己的有序合格记录，与显式 Open／既有 Restore 共用单调请求屏障。每项只在原直接来源槽建立**新的 pending token**；玩家、功能开关、种类、数量、loot 和当前菜单仍必须合法。不扫描其他槽、不自动打开没有服务端记录的来源、不改绑另一堆末影箱；背包显式新开取代该来源的旧意图，箱子暂态访问不拥有该背包偏好。
 
 协议版本为 `6`：`SavedState` 保留每项原来源槽与种类（失败项也保留），带批次 ID、新 token、bank 及结果，顺序取服务端原打开顺序。结果最多 36 项，codec 在分配列表前限长，要求唯一来源／成功 token／bank、末影单实例及合法失败形状。每菜单仅保存一份有界 pending 批次账本（请求 ID＋已发 token 集），不保存无界历史。`BatchReady(requestId, acceptedTokens)` 只确认已成功展开的子集；匹配的确认一次性消费整个阶段，空集表示全部取消，遗漏项撤销。单项 Ready 不能激活批量 token；旧 ID、重复确认或其他玩家／手动访问 token 不能借此授权或影响复用 bank。新的新鲜打开／恢复请求取消旧 pending 批次，不撤销已 Ready 的兄弟访问。既有单项与旧 token 批量入口保留其服务器行为测试，不是旧线协议迁移层。
 
@@ -302,7 +302,11 @@ Minecraft 1.21.1 的 `GuiGraphics.blitSprite` 可按 GUI sprite 缩放元数据�
 
 访问绑定具体菜单对象与原来源 Slot，来源仍仅玩家直接主物品栏／快捷栏；精确原版菜单及原槽表校验避免将此原型套到第三方修改表上。协议 `7` 的 Open／State／Click 加当前容器编号，另保留玩家／token／Ready／当前菜单授权。客户端在有效回执中展开可见模块、准备该箱子菜单镜像和 bank0，然后 Ready；服务端只在 Ready 后绑定内容并同步实际箱子菜单。旧对象即使复用编号也不可继续授权，原生 cursor 关闭清理不复制到背包。
 
-所有库存点击由原 Screen 产生，在活动原型的 `slotClicked` 边界一次预测、一次 token Click，抑制重复原版包。高级操作保留原生算法：普通双击按原菜单槽序再附加潜影盒 `0～26` 的两轮扫描，Shift＋双击维持同一真实库存。箱子原 `quickMoveStack` 仅限定其 `slots.size` 上界，附加槽 Shift 另回玩家主物品栏／快捷栏，不劫持原箱子路线。来源写入／移动复用已有原生守卫；箱子 `removed` 在 cursor 原生处置前撤销附加访问。背包持久恢复仍限定 `InventoryMenu`，箱子原型不记录恢复意图。
+所有库存点击由原 Screen 产生，在活动原型的 `slotClicked` 边界一次预测、一次 token Click，抑制重复原版包。高级操作保留原生算法：普通双击按原菜单槽序再附加潜影盒 `0～26` 的两轮扫描，Shift＋双击维持同一真实库存。箱子原 `quickMoveStack` 仅限定其 `slots.size` 上界，附加槽 Shift 另回玩家主物品栏／快捷栏，不劫持原箱子路线。来源写入／移动复用已有原生守卫；箱子 `removed` 在 cursor 原生处置前撤销附加访问。背包恢复记录仍由 `InventoryMenu` 拥有，箱子原型不创建恢复意图。
+
+v0.9 中，箱子显式打开同一潜影盒不再替换已有背包恢复意图。合法写回前，按物品引用查找既有记录，核验玩家、原来源槽、种类、数量、合格状态、原潜影内容及完整原生保存数据；写回后只更新该记录的内容核验与保存数据，不重建记录或改变原顺序。关闭箱子、结束叠加访问或 pending 关闭仍撤销本次访问，但保留此前合格的背包意图。来源移动／替换、外部内容变化、数量变化及能力失效仍取消意图；移回／仅重开叠加不能复活。仅在叠加首次打开的盒没有背包记录，下次 E 不自动展开；背包主动结束／移除／导入／重置的取消语义不变。
+
+背包重开沿用已有批量恢复：新 token、重新核验、读取来源最新真实库存、一次正常批量完整同步。原客户端来源展示 sidecar 保留位置、锚点与标题变体，叠加固定布局不修改它；不复制库存、不保存旧授权、不把箱子右侧位置同步到背包，也不增加公共编辑系统或协议字段。
 
 必要 client Mixin 限定活动原版箱子宿主，负责附加槽绘制／高亮、私有命中、整模块界面内判断、点击路由、手势清理及浮动物／snapback；初始化、背景和输入预处理优先 NeoForge 事件。菜单绑定、同步屏障、输入路由和来源守卫可复用到 P4；单盒／固定右侧／箱子形状限制不是 P4 通用方案。服务端自动化已有证据，真实客户端共存可行结论须玩家验收后明确；详细运行记录、复审和完整生存操作清单见 [Issue 14 验证记录](verification/issue-14-original-gui-coexistence-prototype.md)。
 

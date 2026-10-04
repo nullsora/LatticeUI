@@ -16,6 +16,8 @@ import net.minecraft.gametest.framework.GameTestHelper
 import net.minecraft.network.Connection
 import net.minecraft.network.RegistryFriendlyByteBuf
 import net.minecraft.network.codec.StreamCodec
+import net.minecraft.network.chat.Component
+import net.minecraft.nbt.CompoundTag
 import net.minecraft.network.protocol.PacketFlow
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.server.network.CommonListenerCookie
@@ -29,6 +31,7 @@ import net.minecraft.world.entity.player.Player
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.component.ItemContainerContents
+import net.minecraft.world.item.component.CustomData
 import net.minecraft.world.level.GameType
 import net.minecraft.world.entity.item.ItemEntity
 import net.neoforged.neoforge.gametest.GameTestHolder
@@ -90,6 +93,14 @@ object OriginalGuiCoexistenceGameTests {
         click(player, token, -999, AbstractContainerMenu.getQuickcraftMask(0, kind), ClickType.QUICK_CRAFT)
         slots.forEach { click(player, token, it, AbstractContainerMenu.getQuickcraftMask(1, kind), ClickType.QUICK_CRAFT) }
         click(player, token, -999, AbstractContainerMenu.getQuickcraftMask(2, kind), ClickType.QUICK_CRAFT)
+    }
+
+    private fun rememberBackpack(player: ServerPlayer, host: ChestMenu, vararg sources: Int): List<CarriedContainerPackets.State> {
+        player.containerMenu = player.inventoryMenu
+        val displayed = sources.mapIndexed { index, source -> open(player, source, index.toLong() + 1) }
+        player.doCloseContainer()
+        player.containerMenu = host
+        return displayed
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
@@ -669,6 +680,279 @@ object OriginalGuiCoexistenceGameTests {
                 !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(opened.token)) &&
                 !CarriedContainerAccess.click(player, listOf(opened.token), 63, 0, ClickType.PICKUP, 7),
                 "even returning the same source and a delayed restore-requesting Close cannot revive the old transient authority")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun sameSourceOverlayWritesPreserveBackpackOrderAndRestoreLatestRealContentsWithOneBatchSync(helper: GameTestHelper) {
+        withChest(helper) { player, menu, chest ->
+            player.inventory.setItem(9, box(0 to ItemStack(Items.APPLE, 6)))
+            player.inventory.setItem(10, box(0 to ItemStack(Items.CARROT, 7)))
+            player.inventory.setItem(11, ItemStack(Items.EMERALD, 2))
+            val backpack = rememberBackpack(player, menu, 9, 10)
+            val overlay = open(player, requestId = 3)
+            click(player, overlay.token, 63, 1, ClickType.PICKUP)
+            check(menu.carried.count == 3 && menu.getSlot(63).item.count == 3, "overlay uses the real chest cursor to take half of A's apples")
+            click(player, overlay.token, 0, 0, ClickType.PICKUP)
+            click(player, overlay.token, 0, 0, ClickType.PICKUP)
+            click(player, overlay.token, 64, 0, ClickType.PICKUP)
+            click(player, overlay.token, 29, 0, ClickType.PICKUP)
+            click(player, overlay.token, 65, 0, ClickType.PICKUP)
+            check(menu.carried.isEmpty && chest.isEmpty && player.inventory.getItem(11).isEmpty &&
+                player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.let {
+                    it.getStackInSlot(0).count == 3 && it.getStackInSlot(1).count == 3 && it.getStackInSlot(2).count == 2
+                }, "repeated authorized writes commit six apples and two real emeralds into the current source, never a cursor/storage copy")
+            player.closeContainer()
+            val capture = Capture(); player.inventoryMenu.setSynchronizer(capture); capture.snapshots.clear(); capture.cursors.clear()
+            val restored = CarriedContainerPackets.savedRestoreOnServer(player, CarriedContainerPackets.SavedRestore(4))
+            check(restored.results.map { it.sourceInventoryIndex } == listOf(9, 10) && restored.results.all { it.status == 0 && it.token > 0 },
+                "same-source overlay open/write/host close preserves A then unaffected B in their original backpack order")
+            val tokens = restored.results.map { it.token }
+            check(tokens.none { it == overlay.token || it in backpack.map { old -> old.token } } && capture.snapshots.isEmpty(),
+                "backpack restore reserves new pending tokens without an intermediate full snapshot")
+            check(CarriedContainerPackets.batchReadyOnServer(player, CarriedContainerPackets.BatchReady(4, tokens)) &&
+                capture.snapshots.size == 1 && capture.snapshots.single().first == 0 &&
+                capture.snapshots.single().second[46].count == 3 && capture.snapshots.single().second[47].count == 3 &&
+                capture.snapshots.single().second[48].`is`(Items.EMERALD) && capture.snapshots.single().second[48].count == 2 &&
+                capture.snapshots.single().second[73].`is`(Items.CARROT) && capture.snapshots.single().second[73].count == 7 &&
+                capture.cursors.single().isEmpty && player.inventoryMenu.carried.isEmpty,
+                "one inventory batch Ready reads and synchronizes latest real A/B contents, not the old six-apple snapshot")
+            check(!CarriedContainerAccess.click(player, backpack.map { it.token }, 46, 0, ClickType.PICKUP) &&
+                !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(overlay.token)),
+                "old backpack and overlay authority cannot regain access after restore")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun endingOverlayPreservesOnlyExistingEligibleBackpackIntentIncludingPendingClose(helper: GameTestHelper) {
+        for (path in 0..3) withChest(helper) { player, menu, _ ->
+            player.inventory.setItem(9, box(0 to ItemStack(Items.APPLE, 6)))
+            player.inventory.setItem(10, box(0 to ItemStack(Items.CARROT, 7)))
+            val backpack = if (path == 1) emptyList() else rememberBackpack(player, menu, 9, 10)
+            if (path == 2) CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(backpack.first().token))
+            val overlay = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 3, 7))
+            check(overlay.token > 0, "transient access accepts the directly carried source whether or not it has backpack history")
+            if (path != 3) {
+                check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(overlay.token)), "transient access Ready")
+                menu.carried = ItemStack(Items.EMERALD, 2)
+                click(player, overlay.token, 64, 0, ClickType.PICKUP)
+            }
+            CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(overlay.token, false))
+            CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(overlay.token, false))
+            check(CarriedContainerAccess.accesses(player).isEmpty() && menu.carried.isEmpty &&
+                !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(overlay.token)),
+                "V-equivalent transient Close, its replay and pending late Ready do not retain overlay authority")
+            player.closeContainer()
+            val capture = Capture(); player.inventoryMenu.setSynchronizer(capture); capture.snapshots.clear()
+            val saved = CarriedContainerPackets.savedRestoreOnServer(player, CarriedContainerPackets.SavedRestore(4))
+            val expectedSources = when (path) { 1 -> emptyList(); 2 -> listOf(10); else -> listOf(9, 10) }
+            check(saved.results.map { it.sourceInventoryIndex } == expectedSources && saved.results.all { it.status == 0 },
+                "ending an overlay preserves eligible history, creates no overlay-only history, and cannot revive explicitly cancelled backpack A")
+            if (saved.results.isNotEmpty()) {
+                check(CarriedContainerPackets.batchReadyOnServer(player, CarriedContainerPackets.BatchReady(4, saved.results.map { it.token })) &&
+                    capture.snapshots.size == 1 && player.inventoryMenu.carried.isEmpty,
+                    "surviving backpack intentions still use one fresh batch synchronization")
+                if (path == 0) check(player.inventoryMenu.getSlot(47).item.`is`(Items.EMERALD) && player.inventoryMenu.getSlot(47).item.count == 2,
+                    "existing backpack A reopens with its latest overlay write after explicit overlay end")
+                if (path == 3) check(player.inventoryMenu.getSlot(46).item.count == 6 && player.inventoryMenu.getSlot(47).item.isEmpty,
+                    "closing a pending overlay leaves the original six-apple source and backpack intent unchanged")
+            }
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun movingOrReplacingOverlaySourceCancelsBackpackIntentEvenAfterMoveBackAndImmediateReopen(helper: GameTestHelper) {
+        for (action in 0..4) withChest(helper) { player, menu, chest ->
+            val sourceIndex = if (action == 2) 0 else 9
+            player.inventory.setItem(sourceIndex, box(0 to ItemStack(Items.CARROT, 6)))
+            player.inventory.setItem(10, box(0 to ItemStack(Items.APPLE, 7)))
+            val backpack = rememberBackpack(player, menu, sourceIndex, 10)
+            val overlay = open(player, sourceIndex, 3)
+            menu.carried = ItemStack(Items.EMERALD, 2)
+            click(player, overlay.token, 64, 0, ClickType.PICKUP)
+            val committed = player.inventory.getItem(sourceIndex).copy()
+            val nativeSourceSlot = if (action == 2) 54 else 27
+            when (action) {
+                0 -> {
+                    click(player, overlay.token, nativeSourceSlot, 0, ClickType.PICKUP)
+                    menu.clicked(nativeSourceSlot, 0, ClickType.PICKUP, player)
+                }
+                1 -> {
+                    click(player, overlay.token, nativeSourceSlot, 0, ClickType.QUICK_MOVE)
+                    menu.clicked(0, 0, ClickType.PICKUP, player)
+                    menu.clicked(nativeSourceSlot, 0, ClickType.PICKUP, player)
+                }
+                2 -> {
+                    chest.setItem(1, ItemStack(Items.STONE, 3))
+                    click(player, overlay.token, 1, 0, ClickType.SWAP)
+                    menu.clicked(1, 0, ClickType.PICKUP, player)
+                    menu.clicked(nativeSourceSlot, 0, ClickType.PICKUP, player)
+                    menu.clicked(2, 0, ClickType.PICKUP, player)
+                }
+                3 -> {
+                    click(player, overlay.token, nativeSourceSlot, 1, ClickType.THROW)
+                    val dropped = helper.level.getEntitiesOfClass(ItemEntity::class.java, player.boundingBox.inflate(4.0)) {
+                        ItemStack.matches(it.item, committed)
+                    }.single()
+                    val pickedUp = dropped.item.copy(); dropped.discard()
+                    player.inventory.setItem(sourceIndex, pickedUp)
+                }
+                else -> player.inventory.setItem(sourceIndex, player.inventory.getItem(sourceIndex).copy())
+            }
+            check(CarriedContainerAccess.accesses(player).isEmpty() && menu.carried.isEmpty &&
+                ItemStack.matches(player.inventory.getItem(sourceIndex), committed),
+                "native source pickup/Shift/number/throw or same-data replacement conserves committed content but revokes old access before move-back")
+            val reopened = open(player, sourceIndex, 4)
+            menu.carried = ItemStack(Items.DIAMOND, 2)
+            click(player, reopened.token, 65, 0, ClickType.PICKUP)
+            CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(reopened.token))
+            CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(overlay.token))
+            player.closeContainer()
+            val saved = CarriedContainerPackets.savedRestoreOnServer(player, CarriedContainerPackets.SavedRestore(5))
+            check(saved.results.map { it.sourceInventoryIndex } == listOf(10) && saved.results.single().status == 0 &&
+                !CarriedContainerAccess.click(player, backpack.map { it.token }, 46, 0, ClickType.PICKUP),
+                "move-back and an immediate overlay reopen/write cannot resurrect cancelled A; unaffected B keeps its backpack intent")
+            check(CarriedContainerPackets.batchReadyOnServer(player, CarriedContainerPackets.BatchReady(5, saved.results.map { it.token })) &&
+                player.inventoryMenu.getSlot(46).item.count == 7 && player.inventory.getItem(sourceIndex).get(DataComponents.CONTAINER)!!.let {
+                    it.getStackInSlot(0).count == 6 && it.getStackInSlot(1).count == 2 && it.getStackInSlot(2).count == 2
+                }, "latest real A remains carried but only B is auto-restored; no old stock is written back")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun externalSourceChangesAndDisabledAccessCannotBePromotedIntoRefreshedBackpackHistory(helper: GameTestHelper) {
+        for (path in 0..3) withChest(helper) { player, menu, _ ->
+            player.inventory.setItem(9, box(0 to ItemStack(Items.APPLE, 6)))
+            player.inventory.setItem(10, box(0 to ItemStack(Items.CARROT, 7)))
+            rememberBackpack(player, menu, 9, 10)
+            val overlay = open(player, requestId = 3)
+            val source = player.inventory.getItem(9)
+            val enabled = CarriedContainerConfig.SHULKER_ACCESS_ENABLED.get()
+            try {
+                when (path) {
+                    0 -> source.set(DataComponents.CONTAINER, box(0 to ItemStack(Items.CARROT, 24)).get(DataComponents.CONTAINER)!!)
+                    1 -> { source.grow(1); source.shrink(1) }
+                    2 -> { CarriedContainerConfig.SHULKER_ACCESS_ENABLED.set(false); CarriedContainerAccess.check(player) }
+                    else -> source.set(DataComponents.CUSTOM_DATA, CustomData.of(CompoundTag().apply { putInt("external", 42) }))
+                }
+                if (path == 3) {
+                    menu.carried = ItemStack(Items.DIAMOND, 2)
+                    click(player, overlay.token, 64, 0, ClickType.PICKUP)
+                    check(menu.carried.isEmpty && source.get(DataComponents.CUSTOM_DATA)!!.copyTag().getInt("external") == 42,
+                        "a legal overlay write may retain current metadata but must not refresh history whose full pre-write source data no longer matches")
+                } else check(!CarriedContainerAccess.click(player, listOf(overlay.token), 64, 0, ClickType.PICKUP, 7) && menu.carried.isEmpty,
+                    "external contents, transient source count changes and capability disable revoke old write authority before any bank operation")
+            } finally { CarriedContainerConfig.SHULKER_ACCESS_ENABLED.set(enabled) }
+            CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(overlay.token))
+            val explicit = open(player, requestId = 4)
+            menu.carried = ItemStack(Items.EMERALD)
+            click(player, explicit.token, 65, 0, ClickType.PICKUP)
+            CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(explicit.token))
+            player.closeContainer()
+            val saved = CarriedContainerPackets.savedRestoreOnServer(player, CarriedContainerPackets.SavedRestore(5))
+            check(saved.results.map { it.sourceInventoryIndex } == if (path == 2) emptyList<Int>() else listOf(10),
+                "re-enabling/reopening and legal writes cannot reconstruct cancelled or externally mismatched A history; disable also cancels B of the same kind")
+            check(source.get(DataComponents.CONTAINER)!!.getStackInSlot(2).count == 1 &&
+                player.inventory.getItem(10).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 7,
+                "new real overlay content and unaffected physical B stock survive without restoring any old snapshot")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun pendingReopenLateAndForeignOperationsCannotLoseOrCrossRefreshExistingBackpackIntent(helper: GameTestHelper) {
+        withChest(helper) { player, menu, _ ->
+            player.inventory.setItem(9, box(0 to ItemStack(Items.APPLE, 6)))
+            val backpack = rememberBackpack(player, menu, 9).single()
+            val overlay = open(player, requestId = 3)
+            click(player, overlay.token, 63, 1, ClickType.PICKUP)
+            click(player, overlay.token, 64, 0, ClickType.PICKUP)
+            CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(overlay.token))
+            val pending = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 4, 7))
+            check(pending.token > 0 && CarriedContainerAccess.accesses(player).single().ready == false,
+                "a second transient open can be pending while the old backpack intent retains already committed contents")
+            withChest(helper) { other, otherMenu, _ ->
+                other.inventory.setItem(9, box(0 to ItemStack(Items.CARROT, 8)))
+                val otherBackpack = rememberBackpack(other, otherMenu, 9).single()
+                val otherOverlay = open(other, requestId = 3)
+                check(!CarriedContainerPackets.readyOnServer(other, CarriedContainerPackets.Ready(pending.token)) &&
+                    !CarriedContainerAccess.click(other, listOf(overlay.token), 63, 0, ClickType.PICKUP, 7) &&
+                    !CarriedContainerAccess.click(player, listOf(otherOverlay.token), 63, 0, ClickType.PICKUP, 7),
+                    "foreign tokens cannot confirm or mutate either exact player's transient access")
+                CarriedContainerPackets.closeOnServer(other, CarriedContainerPackets.Close(backpack.token))
+                CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(otherBackpack.token))
+                otherMenu.carried = ItemStack(Items.DIAMOND, 2)
+                click(other, otherOverlay.token, 64, 0, ClickType.PICKUP)
+                CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(pending.token))
+                check(!CarriedContainerAccess.click(player, listOf(overlay.token), 63, 0, ClickType.PICKUP, 7) &&
+                    !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(pending.token)) && menu.carried.isEmpty,
+                    "pending Close and delayed earlier writes/Ready do not revive or corrupt the retained source")
+                player.closeContainer()
+                val capture = Capture(); player.inventoryMenu.setSynchronizer(capture); capture.snapshots.clear()
+                val saved = CarriedContainerPackets.savedRestoreOnServer(player, CarriedContainerPackets.SavedRestore(5))
+                check(saved.results.map { it.sourceInventoryIndex } == listOf(9) && saved.results.single().token != backpack.token &&
+                    CarriedContainerPackets.batchReadyOnServer(player, CarriedContainerPackets.BatchReady(5, saved.results.map { it.token })) &&
+                    capture.snapshots.size == 1 && player.inventoryMenu.getSlot(46).item.`is`(Items.APPLE) &&
+                    player.inventoryMenu.getSlot(46).item.count == 3 && player.inventoryMenu.getSlot(47).item.`is`(Items.APPLE) &&
+                    player.inventoryMenu.getSlot(47).item.count == 3,
+                    "foreign Close/write and pending reopen leave owner's original intent and latest two three-apple stacks intact")
+                other.closeContainer()
+                val otherSaved = CarriedContainerPackets.savedRestoreOnServer(other, CarriedContainerPackets.SavedRestore(4))
+                check(otherSaved.results.map { it.sourceInventoryIndex } == listOf(9) &&
+                    CarriedContainerPackets.batchReadyOnServer(other, CarriedContainerPackets.BatchReady(4, otherSaved.results.map { it.token })) &&
+                    other.inventoryMenu.getSlot(46).item.count == 8 && other.inventoryMenu.getSlot(47).item.`is`(Items.DIAMOND) &&
+                    other.inventoryMenu.getSlot(47).item.count == 2 && other.inventoryMenu.carried.isEmpty,
+                    "other player refreshes only its own eight-carrot/two-diamond source and backpack record")
+            }
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun nativeArchiveReloadRetainsUpdatedOverlayExpectedDataAndOriginalBackpackOrderWithoutOldAuthority(helper: GameTestHelper) {
+        withChest(helper) { player, menu, _ ->
+            val source = box(0 to ItemStack(Items.APPLE, 6)).apply {
+                set(DataComponents.CUSTOM_NAME, Component.literal("remembered A"))
+                set(DataComponents.CUSTOM_DATA, CustomData.of(CompoundTag().apply { putInt("marker", 17) }))
+            }
+            player.inventory.setItem(9, source)
+            player.inventory.setItem(10, box(0 to ItemStack(Items.CARROT, 7)))
+            val backpack = rememberBackpack(player, menu, 9, 10)
+            val overlay = open(player, requestId = 3)
+            click(player, overlay.token, 63, 1, ClickType.PICKUP)
+            click(player, overlay.token, 64, 0, ClickType.PICKUP)
+            menu.carried = ItemStack(Items.EMERALD, 2)
+            click(player, overlay.token, 65, 0, ClickType.PICKUP)
+            check(menu.carried.isEmpty, "all native cursor stock is committed before the real player archive is saved")
+            // Actual controlled native Entity save/load, including Inventory and NeoForgeData;
+            // never call a private restore serializer or install an old inventory snapshot in a bank.
+            val archive = player.saveWithoutId(CompoundTag())
+            player.closeContainer()
+            player.load(archive)
+            val reloaded = player.inventory.getItem(9)
+            check(reloaded !== source && reloaded.get(DataComponents.CUSTOM_NAME)!!.string == "remembered A" &&
+                reloaded.get(DataComponents.CUSTOM_DATA)!!.copyTag().getInt("marker") == 17 &&
+                reloaded.get(DataComponents.CONTAINER)!!.let {
+                    it.getStackInSlot(0).count == 3 && it.getStackInSlot(1).count == 3 && it.getStackInSlot(2).count == 2
+                } && player.inventoryMenu.carried.isEmpty,
+                "native reload creates a new equivalent original-slot source with literal latest contents and full preserved name/custom data, but no cursor copy")
+            val capture = Capture(); player.inventoryMenu.setSynchronizer(capture); capture.snapshots.clear(); capture.cursors.clear()
+            val saved = CarriedContainerPackets.savedRestoreOnServer(player, CarriedContainerPackets.SavedRestore(4))
+            check(saved.results.map { it.sourceInventoryIndex } == listOf(9, 10) && saved.results.all { it.status == 0 && it.token > 0 } &&
+                saved.results.none { it.token == overlay.token || it.token in backpack.map { old -> old.token } } && capture.snapshots.isEmpty(),
+                "updated full native expected-source records survive reload in original A/B order and issue only new pending authority")
+            check(CarriedContainerPackets.batchReadyOnServer(player, CarriedContainerPackets.BatchReady(4, saved.results.map { it.token })) &&
+                capture.snapshots.size == 1 && capture.cursors.single().isEmpty &&
+                player.inventoryMenu.getSlot(46).item.count == 3 && player.inventoryMenu.getSlot(47).item.count == 3 &&
+                player.inventoryMenu.getSlot(48).item.`is`(Items.EMERALD) && player.inventoryMenu.getSlot(48).item.count == 2 &&
+                player.inventoryMenu.getSlot(73).item.`is`(Items.CARROT) && player.inventoryMenu.getSlot(73).item.count == 7 &&
+                !CarriedContainerAccess.click(player, backpack.map { it.token }, 46, 0, ClickType.PICKUP) &&
+                !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(overlay.token)),
+                "one batch sync reads the latest native reload inventory; old tokens cannot write back or reactivate archived access")
         }
         helper.succeed()
     }
