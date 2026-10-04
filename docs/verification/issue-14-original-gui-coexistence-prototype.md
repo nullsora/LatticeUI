@@ -37,11 +37,11 @@ P4 可复用菜单绑定／token 授权、同步握手、源守卫、共享 curs
 
 | ID／轴 | 原发现 | 主代理裁定 | 修复／核验状态 |
 | --- | --- | --- | --- |
-| STD14-01／Standards | 未接管的精确 ChestMenu 即使被第三方追加槽，也因按原生边界守卫而拒绝其普通操作；违反 ADR 0001 的限定作用范围 | `BLOCKER`：须以真实本体访问／已附加 bank 身份启用守卫，未接管菜单保持原样 | 第 1 轮已修复，待同代理定向核验 |
-| STD14-02／Standards | 附加槽／高亮 pose 在 HEAD push、RETURN pop，不满足异常情况下的 `finally` 清理 | `BLOCKER`：薄注入需包围原调用并确保附加平移清理 | 第 1 轮已修复，待同代理定向核验 |
-| S14-01／Spec | 触屏移动来源在一次原生 release 中发出 pickup、destination、可选 return；第一次后立即 Close 屏障吞掉剩余合法步骤 | `BLOCKER`：同一原生输入调用内须完成剩余原槽操作，访问仍在源移动前撤销；新增连续意图回归，不以独立点击测试代替 | 第 1 轮已修复，待同代理定向核验 |
-| S14-02／Spec | 来源数字键／Q 操作留下延迟清理，但只在下一次鼠标方法 RETURN 清理，破坏下一手势的双击状态 | `BLOCKER`：清理必须属于发起操作的键盘边界，不污染后续鼠标输入 | 第 1 轮已修复，待同代理定向核验 |
-| M14-01／主代理 | 已接管菜单被追加未知槽后，拒绝操作产生完整同步时按未知下标访问 bank，实际触发越界异常 | `BLOCKER`：关键拒绝／同步正确性；完整快照限定为已确认表容量，不能暴露未知槽或越界 | 主代理 RED→GREEN 修复，随第 1 轮核验 |
+| STD14-01／Standards | 未接管的精确 ChestMenu 即使被第三方追加槽，也因按原生边界守卫而拒绝其普通操作；违反 ADR 0001 的限定作用范围 | `BLOCKER`：须以真实本体访问／已附加 bank 身份启用守卫，未接管菜单保持原样 | 第 1 轮修复，同 Standards 代理限定核验确认解决 |
+| STD14-02／Standards | 附加槽／高亮 pose 在 HEAD push、RETURN pop，不满足异常情况下的 `finally` 清理 | `BLOCKER`：薄注入需包围原调用并确保附加平移清理 | 第 1 轮修复，同 Standards 代理确认结构性解决；真人客户端仍待验收 |
+| S14-01／Spec | 触屏移动来源在一次原生 release 中发出 pickup、destination、可选 return；第一次后立即 Close 屏障吞掉剩余合法步骤 | `BLOCKER`：同一原生输入调用内须完成剩余原槽操作，访问仍在源移动前撤销；新增连续意图回归，不以独立点击测试代替 | 第 1 轮修复，同 Spec 代理确认实现层面解决；真实手势仍待验收 |
+| S14-02／Spec | 来源数字键／Q 操作留下延迟清理，但只在下一次鼠标方法 RETURN 清理，破坏下一手势的双击状态 | `BLOCKER`：清理必须属于发起操作的键盘边界，不污染后续鼠标输入 | 第 1 轮修复，同 Spec 代理确认实现层面解决；真实手势仍待验收 |
+| M14-01／主代理 | 已接管菜单被追加未知槽后，拒绝操作产生完整同步时按未知下标访问 bank，实际触发越界异常 | `BLOCKER`：关键拒绝／同步正确性；完整快照限定为已确认表容量，不能暴露未知槽或越界 | 主代理 RED→GREEN 修复，两轴限定核验检查通过 |
 
 主代理在候选提交前额外本地化原型拒绝提示、为标题 pose 增加 `finally`。前台定向命令 `compileKotlin compileJava test --tests ...LayoutSessionTest --tests ...CarriedContainerClientStateTest` 已成功，日志 `/tmp/opencode/issue14-main-targeted-2026-10-04.log`；这不覆盖上述原生客户端手势缺口。
 
@@ -50,6 +50,29 @@ P4 可复用菜单绑定／token 授权、同步握手、源守卫、共享 curs
 客户端日志 `repair-01-red.log` → `repair-01-green.log` 为真实断言 RED→GREEN，`repair-01-targeted.log` 为 11/11 ClientState JUnit，0 失败／跳过；新增 3 项覆盖连续原槽意图及关闭时序、键盘所属边界、异常／嵌套输入的例外隔离。它们验证生产回执／输入协调公共入口，不宣称已执行真实 Screen 手势。服务端新增未接管追加槽与 compound 来源转移两项，主代理前台 `repair-01-main.log` 123/123 required 通过；服务端代理修复时按构建互斥约定仅编辑，未声称执行了 RED。
 
 主代理进一步在追加槽回归中通过真实 `ContainerSynchronizer` 请求完整同步：`repair-01-sync-bound-red.log` 仅该项失败，错误 `Index 1 out of bounds for length 1`；限定快照容量后 `repair-01-sync-bound-green.log` 123/123 通过。日志均位于 `/tmp/opencode/issue14-server/`；这项不是删除失败证据或扩大第三方适配范围。
+
+### Standards
+
+同 Standards 代理对 `git diff bffddfb...98deddc` 的第 1 轮限定核验：STD14-01 的两条点击守卫已按实际接管身份限域，未接管追加槽的原生 pickup／place 回归与已接管表变形失效通过；STD14-02 在实际 render-loop 调用外以 `finally` 包围附加平移，隐藏槽不 push，原槽直接调用，符合绘制清理约定。检查 M14-01 容量限定，无修复引入的新发现。原报告 2 项均已解决，0 新发现／0 未解决阻塞；不声称客户端渲染异常或 Mixin 真实运行已实测。
+
+### Spec
+
+同 Spec 代理第 1 轮限定核验：对照原生 `mouseReleased` 连续 pickup／destination／return，S14-01 已在本次 callback 保留合法原槽续操作，旧 token 不继续授权、source 移动前仍撤销；S14-02 的 `keyPressed(int,int,int)` 原生边界有本次 finally 清理，不留下一手势。渲染描述符与调用数量、同菜单续操作和同步容量亦检查，无新增阻塞。原报告 2 项在实现层面解决，0 新发现／0 未解决阻塞；实际 Screen 手势仍保留玩家验收。
+
+双轴摘要：Standards 原 2 项／Spec 原 2 项各自解决，主代理 M14-01 亦解决；各轴均无当前最严重的未解决问题。只做广度复审 1 次、修复与同代理限定核验 1 轮，没有增加审查代理或清空发现清单。
+
+### 主代理最终完整验证
+
+```sh
+winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --rerun --offline --no-daemon --console=plain; exit $LASTEXITCODE'
+```
+
+- 前台、明确 `240000 ms` 超时，退出码 0，**BUILD SUCCESSFUL in 27s**。原始日志 `/tmp/opencode/issue14-final-build-2026-10-04.log`。
+- `test`、`jar` 和 GameTest 实际执行；生产 Kotlin／Java与测试 Kotlin此前增量已编译，本轮 `UP-TO-DATE`，测试 Java `NO-SOURCE`，`testJunit NO-SOURCE` 不代表普通 `test` 未运行。
+- 14 份 JUnit XML：**186 项，183 通过、失败／错误 0、跳过 3**，时间 `2026-10-04T05:50:57.726Z`～`05:51:01.212Z`。跳过项为既有 Windows 符号链接权限场景：LayoutPersistence 的 layout path／restore ancestor 两项，LayoutTransfer 的 mode／missing file／symlink 一项；不是通过或取消测试。
+- 专用 GameTest **123/123 required** 通过（107 个既有＋16 个本票真实菜单场景）；覆盖双玩家、既有背包恢复等回归。不是实际双客户端登录或完整客户端 Mixin 应用验收。
+- 产物 **`build/libs/latticeui-1.0.0.jar`**：`786387` 字节，SHA-256 `a203ee5b5a44aa42e343accc4b2303d36cd6dd7ba68f9940b3d12ba338c231e3`。比对全部 `210` 个当前 Kotlin／Java 编译类与 jar 字节一致，无缺失／差异；Mixin 与双语 JSON 可解析，箱子 Screen 钩子只注册 client。双端协议 **7**，须同时更新。
+- 本轮未运行真实 Minecraft 客户端、脚本截图／操作电脑、RTT／带宽／性能计时；最终真实客户端验收仍交玩家。任务转 `ready-for-human`，未写完成字段，未启动 Issue 15／P4，未推送。
 
 ## 待玩家真实客户端验收
 
@@ -63,3 +86,5 @@ P4 可复用菜单绑定／token 授权、同步握手、源守卫、共享 curs
 8. 服务端关闭潜影盒能力、来源只在副手／箱子内部、尝试第二盒或末影箱均明确拒绝。若任意完整生存交互、原菜单规则或无重复输入不能成立，记录阻塞并重新讨论，不以普通点击成功缩减目标结案。
 
 以上没有玩家结果、截图或网络计时；GameTest 的服务端输入序列（含 Shift＋双击意图）不等于实际客户端手势证据。
+
+复审修复额外建议：开启原版触屏模式，将活动潜影盒**来源物品**从玩家库存拖到空箱子槽及不能接收的目标（应退回来源）；再用数字键／Q 移动来源、等待 Close 后马上普通双击箱子堆叠，确认下一手势不被旧清理打断。复审与公共协调入口测试不代替这两条真实 Screen 流程。
