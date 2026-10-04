@@ -4,11 +4,35 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 
 class LayoutSessionTest {
+    @Test
+    fun `transient public overlay can expand one shulker beside native chest without duplicating backpack input`() {
+        val session = LayoutSession(LayoutKind.SHARED_OVERLAY)
+        session.resize(540, 320)
+        assertTrue(session.moduleViews.isEmpty())
+        val nativeBounds = UiRect(182.0, 54.0, 176.0, 168.0)
+        val placement = session.planChestPrototypeShulker(nativeBounds, true)
+        assertNotNull(placement)
+        val view = session.activateCarriedContainer(placement!!)!!
+        assertEquals(UiRect(369.0, 54.0, 162.0, 63.0), view.displayBounds)
+        assertFalse(view.displayBounds!!.intersects(nativeBounds))
+        assertTrue(session.hasVisibleModuleAt(370.25, 55.75)) // blank title belongs to the module, not outside-drop
+        assertFalse(session.hasVisibleModuleAt(368.75, 55.75))
+        assertFalse(session.mouseClicked(370.25, 55.75, 0)) // vanilla owns inventory gestures
+        assertFalse(session.hasInputConsumption)
+        assertNull(session.planChestPrototypeShulker(nativeBounds, true))
+        session.resize(320, 240)
+        assertEquals(listOf(view.instanceId), session.collapsedCarriedContainerIds)
+        assertFalse(session.hasVisibleModuleAt(370.25, 55.75))
+        session.close()
+        assertTrue(session.moduleViews.isEmpty())
+        assertNull(session.planChestPrototypeShulker(UiRect(72.0, 36.0, 176.0, 168.0), true), "no invisible offscreen access")
+    }
     @Test
     fun `variant definitions require the native slot count and complete cells inside their footprint`() {
         fun define(grid: ModuleGridSize, offsets: List<ModuleSlotOffset>) =

@@ -35,7 +35,6 @@ import net.minecraft.world.inventory.Slot
 import net.minecraft.world.inventory.ClickType
 import net.minecraft.world.level.block.ShulkerBoxBlock
 import net.neoforged.neoforge.network.PacketDistributor
-import java.util.concurrent.atomic.AtomicLong
 import java.util.UUID
 import org.lwjgl.glfw.GLFW
 import kotlin.math.floor
@@ -582,7 +581,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         val type = if (kind == CarriedKind.ENDER) ModuleType.CARRIED_ENDER else ModuleType.CARRIED_SHULKER
         val placement = session.planCarriedContainerOpen(CarriedContainerClientConfig.showTitleByDefault(kind), type)
         if (placement == null) { showCarriedContainerNotice("screen.latticeui.carried_container.no_room"); return }
-        val request = nextCarriedContainerRequest.incrementAndGet()
+        val request = CarriedContainerClientState.nextRequestId()
         if (!CarriedContainerClientState.openRequested(request)) return
         pendingCarriedContainerOpen = request to placement
         CarriedContainerClientState.ownOpen(request, this)
@@ -605,7 +604,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         if (savedRestoreQueried || !mayAcceptCarriedContainerState() || pendingCarriedContainerOpen != null || pendingSavedRestore != 0L) return
         if (!CarriedContainerClientState.matchesRestoreScope(layoutScope)) return
         if (CarriedContainerClientState.awaitingOpen || CarriedContainerClientState.awaitingClose) return
-        val request = nextCarriedContainerRequest.incrementAndGet()
+        val request = CarriedContainerClientState.nextRequestId()
         if (!CarriedContainerClientState.beginSavedRestore(request, this)) return
         savedRestoreQueried = true
         pendingSavedRestore = request
@@ -784,8 +783,6 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         PacketDistributor.sendToServer(CarriedContainerPackets.Click(tokens, index, mouseButton, type))
         sources.keys.toList().forEach { endCarriedContainer(it, true) }
     }
-
-    private companion object { val nextCarriedContainerRequest = AtomicLong(System.currentTimeMillis() * 1000) }
 
     override fun charTyped(codePoint: Char, modifiers: Int): Boolean =
         if (carriedInputBlocked || session.mode == LayoutMode.EDIT) true else super.charTyped(codePoint, modifiers)

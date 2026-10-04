@@ -295,3 +295,13 @@ Minecraft 1.21.1 的 `GuiGraphics.blitSprite` 可按 GUI sprite 缩放元数据�
 原生 CombatKill 可早于 Health(0) 打开 DeathScreen，因此不能单靠生命值或下个 tick 判断移除原因：`ScreenEvent.Opening` 在原 Screen.removed 前标记生命周期撤销，保留已提交展示。自动重生时 `handleRespawn → startWaitingForNewLevel` 在赋值新玩家前就替换屏幕，而客户端 Clone 事件更晚；限定 client 的 `ClientPacketListenerRespawnMixin` 在 handleRespawn 主线程 guard 返回后、任何世界／Screen／玩家修改前做同一撤销，精确 descriptor 与 require／allow=1。两条路径都清理旧镜像及 pending、不发取消持久意图的普通 Close；普通非生命周期替换仍按原规则取消。
 
 展示快照保持各模块原位置和标题，不受新开默认标题或共享位置池顺序影响。服务端来源记录与客户端展示都不进入普通布局导入导出或空闲位置池；访问 token 不持久化，鼠标物不另复制、归还或丢弃。强制崩溃前未落盘的最后变化、客户端 Mixin 的真实运行与网络体感不由自动化结果代验。证据、边界与玩家清单见 [Issue 13 验证记录](verification/issue-13-source-validation-access-restore.md)。
+
+## 15. Issue 14：原版箱子与单潜影盒共存原型
+
+候选保留真实 `ContainerScreen`（1.21.1 原版箱子 Screen 的类名）及 `ChestMenu`。通过原型限定的箱子控制器追加 27 个真实附加槽，保留所有原槽对象、索引与坐标；显示映射只移动附加槽，暂态 `SHARED_OVERLAY` 布局只用于固定右侧单潜影盒，不保存公共布局、不增加编辑器、自动避让或末影箱。原 Screen／菜单继续拥有原背景、标签、物品手势和唯一 cursor；不足空间拒绝展开，resize 结束访问后需显式重开。
+
+访问绑定具体菜单对象与原来源 Slot，来源仍仅玩家直接主物品栏／快捷栏；精确原版菜单及原槽表校验避免将此原型套到第三方修改表上。协议 `7` 的 Open／State／Click 加当前容器编号，另保留玩家／token／Ready／当前菜单授权。客户端在有效回执中展开可见模块、准备该箱子菜单镜像和 bank0，然后 Ready；服务端只在 Ready 后绑定内容并同步实际箱子菜单。旧对象即使复用编号也不可继续授权，原生 cursor 关闭清理不复制到背包。
+
+所有库存点击由原 Screen 产生，在活动原型的 `slotClicked` 边界一次预测、一次 token Click，抑制重复原版包。高级操作保留原生算法：普通双击按原菜单槽序再附加潜影盒 `0～26` 的两轮扫描，Shift＋双击维持同一真实库存。箱子原 `quickMoveStack` 仅限定其 `slots.size` 上界，附加槽 Shift 另回玩家主物品栏／快捷栏，不劫持原箱子路线。来源写入／移动复用已有原生守卫；箱子 `removed` 在 cursor 原生处置前撤销附加访问。背包持久恢复仍限定 `InventoryMenu`，箱子原型不记录恢复意图。
+
+必要 client Mixin 限定活动原版箱子宿主，负责附加槽绘制／高亮、私有命中、整模块界面内判断、点击路由、手势清理及浮动物／snapback；初始化、背景和输入预处理优先 NeoForge 事件。菜单绑定、同步屏障、输入路由和来源守卫可复用到 P4；单盒／固定右侧／箱子形状限制不是 P4 通用方案。服务端自动化已有证据，真实客户端共存可行结论须玩家验收后明确；详细运行记录、复审和完整生存操作清单见 [Issue 14 验证记录](verification/issue-14-original-gui-coexistence-prototype.md)。

@@ -10,6 +10,25 @@ import org.junit.jupiter.api.Test
 
 class CarriedContainerClientStateTest {
     @Test
+    fun `chest and inventory banks keep separate receipts and stale host invalidation cannot revoke either`() {
+        CarriedContainerClientState.reset()
+        try {
+            val inventory = CarriedContainerPackets.State(800, 801, 9, 0, bankId = 0)
+            val chest = CarriedContainerPackets.State(802, 803, 10, 0, bankId = 0, containerId = 7)
+            CarriedContainerClientState.opened(inventory)
+            CarriedContainerClientState.opened(chest)
+            assertEquals(listOf(803L), CarriedContainerClientState.readyTokens(7))
+            assertFalse(CarriedContainerClientState.invalidated(chest.copy(requestId = 0, status = 5, containerId = 8)))
+            assertFalse(CarriedContainerClientState.invalidated(chest.copy(requestId = 0, status = 5, bankId = 1)))
+            assertEquals(listOf(inventory, chest), CarriedContainerClientState.accesses)
+            assertTrue(CarriedContainerClientState.invalidated(chest.copy(requestId = 0, status = 5)))
+            val reused = chest.copy(requestId = 804, token = 805)
+            CarriedContainerClientState.opened(reused)
+            assertFalse(CarriedContainerClientState.invalidated(chest.copy(requestId = 0, status = 5)))
+            assertEquals(listOf(inventory, reused), CarriedContainerClientState.accesses)
+        } finally { CarriedContainerClientState.reset() }
+    }
+    @Test
     fun `all direct source states include bank thirty five and exact Close receipts cannot remove its reused token or siblings`() {
         CarriedContainerClientState.reset()
         try {

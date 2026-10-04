@@ -15,12 +15,12 @@ object CarriedContainerPackets {
     // Wire IDs and the user key ID retain their original names; internal APIs are container-generic.
     private fun id(name: String) = ResourceLocation.fromNamespaceAndPath(LatticeUI.MODID, name)
 
-    data class Open(val sourceInventoryIndex: Int, val requestId: Long) : CustomPacketPayload {
+    data class Open @JvmOverloads constructor(val sourceInventoryIndex: Int, val requestId: Long, val containerId: Int = 0) : CustomPacketPayload {
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<Open>(id("shulker_open"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, Open> = StreamCodec.of(
-                { buf, value -> buf.writeVarInt(value.sourceInventoryIndex); buf.writeLong(value.requestId) },
-                { buf -> Open(buf.readVarInt(), buf.readLong()) })
+                { buf, value -> buf.writeVarInt(value.sourceInventoryIndex); buf.writeLong(value.requestId); buf.writeVarInt(value.containerId) },
+                { buf -> Open(buf.readVarInt(), buf.readLong(), buf.readVarInt()) })
         }
         override fun type() = TYPE
     }
@@ -67,19 +67,19 @@ object CarriedContainerPackets {
     }
 
     /** Authorizes the entire menu, including implicit drag/collect scans, against the exact Ready set. */
-    data class Click(val tokens: List<Long>, val slot: Int, val button: Int, val action: ClickType) : CustomPacketPayload {
+    data class Click @JvmOverloads constructor(val tokens: List<Long>, val slot: Int, val button: Int, val action: ClickType, val containerId: Int = 0) : CustomPacketPayload {
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<Click>(id("shulker_click"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, Click> = StreamCodec.of(
                 { buf, value ->
                     require(value.tokens.size <= CarriedContainerAccess.SOURCE_SLOT_COUNT)
                     buf.writeVarInt(value.tokens.size); value.tokens.forEach(buf::writeLong); buf.writeVarInt(value.slot)
-                    buf.writeVarInt(value.button); buf.writeEnum(value.action)
+                    buf.writeVarInt(value.button); buf.writeEnum(value.action); buf.writeVarInt(value.containerId)
                 },
                 { buf ->
                     val count = buf.readVarInt()
                     require(count in 0..CarriedContainerAccess.SOURCE_SLOT_COUNT)
-                    Click(List(count) { buf.readLong() }, buf.readVarInt(), buf.readVarInt(), buf.readEnum(ClickType::class.java))
+                    Click(List(count) { buf.readLong() }, buf.readVarInt(), buf.readVarInt(), buf.readEnum(ClickType::class.java), buf.readVarInt())
                 })
         }
         override fun type() = TYPE
@@ -90,17 +90,17 @@ object CarriedContainerPackets {
      * 6=unmaterialized container loot: must be placed and opened normally first,
      * 7=ender source enrolled in a cancelled drag: retain cursor and drag again.
      * Invalidation carries the revoked token, never a sibling token. */
-    data class State(val requestId: Long, val token: Long, val sourceInventoryIndex: Int, val status: Int,
-                      val kind: CarriedKind = CarriedKind.SHULKER, val bankId: Int = -1) : CustomPacketPayload {
+    data class State @JvmOverloads constructor(val requestId: Long, val token: Long, val sourceInventoryIndex: Int, val status: Int,
+                      val kind: CarriedKind = CarriedKind.SHULKER, val bankId: Int = -1, val containerId: Int = 0) : CustomPacketPayload {
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<State>(id("shulker_state"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, State> = StreamCodec.of(
                 { buf, value ->
                     buf.writeLong(value.requestId); buf.writeLong(value.token)
                     buf.writeVarInt(value.sourceInventoryIndex); buf.writeVarInt(value.status)
-                    buf.writeEnum(value.kind); buf.writeVarInt(value.bankId)
+                    buf.writeEnum(value.kind); buf.writeVarInt(value.bankId); buf.writeVarInt(value.containerId)
                 },
-                { buf -> State(buf.readLong(), buf.readLong(), buf.readVarInt(), buf.readVarInt(), buf.readEnum(CarriedKind::class.java), buf.readVarInt()) })
+                { buf -> State(buf.readLong(), buf.readLong(), buf.readVarInt(), buf.readVarInt(), buf.readEnum(CarriedKind::class.java), buf.readVarInt(), buf.readVarInt()) })
         }
         override fun type() = TYPE
     }
@@ -110,8 +110,11 @@ object CarriedContainerPackets {
         val controller = CarriedContainerAccess.controller(player.inventoryMenu)
         val fresh = request.requestId > controller.lastRequestId
         if (fresh) controller.lastRequestId = request.requestId
-        if (fresh) CarriedContainerAccess.cancelRestoreBatch(player.inventoryMenu)
-        if (fresh) CarriedContainerAccess.supersedeRestoreSource(player, request.sourceInventoryIndex)
+        val menu = player.containerMenu
+        val matchingHost = menu.containerId == request.containerId && CarriedContainerAccess.supportsMenu(menu) &&
+            CarriedContainerAccess.hasNativeShape(menu, player.inventory) && menu.stillValid(player)
+        if (fresh && matchingHost) CarriedContainerAccess.cancelRestoreBatch(player.inventoryMenu)
+        if (fresh && matchingHost) CarriedContainerAccess.supersedeRestoreSource(player, request.sourceInventoryIndex)
         val accesses = CarriedContainerAccess.accesses(player)
         val kind = if (request.sourceInventoryIndex in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT)
             CarriedKind.of(player.inventory.getItem(request.sourceInventoryIndex)) else null
@@ -119,7 +122,8 @@ object CarriedContainerPackets {
             !fresh -> 4
             kind != null && !kind.enabled() -> 1
             player.isSpectator -> 4
-            player.containerMenu !== player.inventoryMenu || !player.inventoryMenu.stillValid(player) -> 4
+            !matchingHost -> 4
+            menu is net.minecraft.world.inventory.ChestMenu && kind != CarriedKind.SHULKER -> 2
             kind == null -> 2
             kind == CarriedKind.SHULKER && CarriedContainerAccess.hasUnmaterializedLoot(player.inventory.getItem(request.sourceInventoryIndex)) -> 6
             accesses.any { it.sourceInventoryIndex == request.sourceInventoryIndex || kind == CarriedKind.ENDER && it.kind == kind } -> 3
@@ -129,13 +133,13 @@ object CarriedContainerPackets {
         if (status == 0 && token == 0L) status = 4
         val opened = CarriedContainerAccess.accesses(player).firstOrNull { it.token == token }
         return State(request.requestId, token, opened?.sourceInventoryIndex ?: -1, status,
-            kind ?: CarriedKind.SHULKER, opened?.bankId ?: -1)
+            kind ?: CarriedKind.SHULKER, opened?.bankId ?: -1, request.containerId)
     }
 
     /** The first Ready confirms the table; every bank independently controls its visible contents. */
     fun readyOnServer(player: ServerPlayer, ready: Ready): Boolean {
         if (!CarriedContainerAccess.ready(player, ready.token)) return false
-        player.inventoryMenu.broadcastFullState()
+        player.containerMenu.broadcastFullState()
         return true
     }
 
@@ -326,7 +330,7 @@ object CarriedContainerPackets {
     }
 
     @JvmStatic fun register(event: RegisterPayloadHandlersEvent) {
-        val registrar = event.registrar("6")
+        val registrar = event.registrar("7")
         registrar.playToServer(Open.TYPE, Open.CODEC) { request, context ->
             val player = context.player() as ServerPlayer
             context.reply(openOnServer(player, request))
@@ -351,8 +355,8 @@ object CarriedContainerPackets {
         }
         registrar.playToServer(Click.TYPE, Click.CODEC) { request, context ->
             val player = context.player() as ServerPlayer
-            if (!CarriedContainerAccess.click(player, request.tokens, request.slot, request.button, request.action))
-                player.inventoryMenu.broadcastFullState()
+            if (!CarriedContainerAccess.click(player, request.tokens, request.slot, request.button, request.action, request.containerId))
+                player.containerMenu.broadcastFullState()
         }
         registrar.playToClient(State.TYPE, State.CODEC) { state, _ -> CarriedContainerClientState.accept(state) }
         registrar.playToClient(Closed.TYPE, Closed.CODEC) { state, _ -> CarriedContainerClientState.acceptClosed(state) }

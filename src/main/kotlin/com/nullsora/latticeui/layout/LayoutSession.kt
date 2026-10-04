@@ -1,5 +1,7 @@
 package com.nullsora.latticeui.layout
 
+import kotlin.math.ceil
+
 internal const val SHULKER_POSITION_HISTORY_CAPACITY = 16
 
 /** A location preference only; neither this nor a preflight grants inventory access. */
@@ -191,8 +193,23 @@ class LayoutSession(
 
     /** Exact placement only, independent of the position pool. Activation revalidates after the reply. */
     fun planCarriedContainerRestore(presentation: CarriedContainerPresentation): CarriedContainerPlacement? {
+        if (kind != LayoutKind.BACKPACK) return null
+        return planExactCarriedContainer(presentation)
+    }
+
+    /** One fixed right-hand shulker for Issue 14; never restores a saved inventory presentation. */
+    fun planChestPrototypeShulker(nativeBounds: UiRect, showTitle: Boolean): CarriedContainerPlacement? {
+        if (kind != LayoutKind.SHARED_OVERLAY) return null
+        val variant = ModuleType.CARRIED_SHULKER.variants[if (showTitle) 0 else 1]
+        val x = ceil((nativeBounds.right + GRID_SIZE) / GRID_SIZE).toInt()
+        val y = ceil(nativeBounds.top.coerceAtLeast(0.0) / GRID_SIZE).toInt()
+        return planExactCarriedContainer(CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+            CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(x, y)), variant.stableId))
+    }
+
+    private fun planExactCarriedContainer(presentation: CarriedContainerPresentation): CarriedContainerPlacement? {
         val type = presentation.type
-        if (mode != LayoutMode.USE || kind != LayoutKind.BACKPACK || !type.isCarried || type !in availableTypes ||
+        if (mode != LayoutMode.USE || !permitsCarried(type) || !type.isCarried || type !in availableTypes ||
             type.singleton && moduleInstances.any { it.type == type }) return null
         val variant = type.variants.firstOrNull { it.stableId == presentation.variantId } ?: return null
         val preview = createModulePreview(type)
@@ -205,7 +222,7 @@ class LayoutSession(
     /** Invoke only on a matching server success. A stale/invalid placement fails closed: end the server access. */
     fun activateCarriedContainer(placement: CarriedContainerPlacement): ModuleView? {
         val type = placement.type
-        if (placement.session !== this || mode != LayoutMode.USE || kind != LayoutKind.BACKPACK ||
+        if (placement.session !== this || mode != LayoutMode.USE || !permitsCarried(type) ||
             !type.isCarried || type !in availableTypes || type.singleton && moduleInstances.any { it.type == type }) return null
         val variant = type.variants.firstOrNull { it.stableId == placement.variantId } ?: return null
         val preview = createModulePreview(type)
@@ -223,6 +240,10 @@ class LayoutSession(
         recalculateLayout()
         return layoutCache.viewFor(instance)
     }
+
+    // Issue 14's transient chest host uses an exact preflight, not a saved public layout or editor.
+    private fun permitsCarried(type: ModuleType): Boolean = kind == LayoutKind.BACKPACK ||
+        kind == LayoutKind.SHARED_OVERLAY && type == ModuleType.CARRIED_SHULKER && moduleInstances.none { it.type.isCarried }
 
     /** Normal close/invalidity/collapse remembers a location; explicit removal does not. */
     fun endCarriedContainer(instanceId: String, rememberPosition: Boolean = true): Boolean {

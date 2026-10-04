@@ -144,6 +144,7 @@ enum class ModuleType(
     ),
     CARRIED_SHULKER(
         stableId = "carried_shulker",
+        allowedKinds = setOf(LayoutKind.BACKPACK, LayoutKind.SHARED_OVERLAY),
         titleTranslationKey = "screen.latticeui.module.carried_shulker",
         addTranslationKey = "screen.latticeui.module.carried_shulker",
         singleton = false,

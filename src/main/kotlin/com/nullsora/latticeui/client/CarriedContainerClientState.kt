@@ -7,8 +7,10 @@ import com.nullsora.latticeui.layout.LayoutScope
 import net.minecraft.client.Minecraft
 import net.minecraft.network.Connection
 import net.minecraft.world.entity.player.Player
+import net.minecraft.world.inventory.AbstractContainerMenu
 import net.neoforged.neoforge.network.PacketDistributor
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 internal data class CarriedContainerRestoreIntent(val previousToken: Long, val presentation: CarriedContainerPresentation)
 
@@ -17,11 +19,17 @@ object CarriedContainerClientState {
     private val active = linkedMapOf<Long, CarriedContainerPackets.State>()
     val accesses: List<CarriedContainerPackets.State> get() = active.values.toList()
     val readyTokens: List<Long> get() = active.keys.toList()
+    fun readyTokens(containerId: Int): List<Long> = active.values.filter { it.containerId == containerId }.map { it.token }
     private val closingTokens = mutableSetOf<Long>()
     private var pendingRequestId = 0L
     private enum class RequestKind { OPEN, SAVED }
     private var pendingRequestKind: RequestKind? = null
     private var pendingScreen: LatticeInventoryScreen? = null
+    private var pendingChest: ChestCarriedContainerOverlay? = null
+    private val ownedMenus = mutableMapOf<Long, AbstractContainerMenu>()
+    private val chestHosts = mutableMapOf<Long, ChestCarriedContainerOverlay>()
+    private val requestSequence = AtomicLong(System.currentTimeMillis() * 1000)
+    internal fun nextRequestId(): Long = requestSequence.incrementAndGet()
     private val restoreQueue = ArrayDeque<CarriedContainerRestoreIntent>()
     private data class RestoreScope(val connection: Connection, val layout: LayoutScope, val playerId: UUID, val player: Player)
     private var restoreScope: RestoreScope? = null
@@ -51,6 +59,14 @@ object CarriedContainerClientState {
         if (pendingRequestId == id && pendingRequestKind == RequestKind.OPEN) pendingScreen = screen
     }
 
+    internal fun openChestRequested(id: Long, host: ChestCarriedContainerOverlay): Boolean {
+        // Inventory restoration history stays queued; it is not this transient menu's authority.
+        if (!requestStarted(id)) return false
+        pendingRequestKind = RequestKind.OPEN
+        pendingChest = host
+        return true
+    }
+
     private fun requestStarted(id: Long): Boolean {
         if (awaitingOpen || awaitingClose || id <= 0L) return false
         pendingRequestId = id
@@ -62,6 +78,7 @@ object CarriedContainerClientState {
         pendingRequestId = 0L
         pendingRequestKind = null
         pendingScreen = null
+        pendingChest = null
     }
 
     /** Screen-independent history contains no placement owner and never crosses a disk boundary. */
@@ -116,6 +133,7 @@ object CarriedContainerClientState {
     }
 
     @JvmStatic fun checkLifecycle() {
+        ChestCarriedContainerOverlay.checkLifecycle()
         if (restoreScope == null) return
         val client = Minecraft.getInstance()
         val player = client.player
@@ -136,11 +154,24 @@ object CarriedContainerClientState {
 
     fun opened(state: CarriedContainerPackets.State) {
         check(state.status == 0 && state.token != 0L && state.bankId in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT)
-        check(state.token !in closingTokens && active.values.none { it.bankId == state.bankId })
+        check(state.token !in closingTokens && state.token !in active &&
+            active.values.none { it.containerId == state.containerId && it.bankId == state.bankId })
         active[state.token] = state
     }
 
-    fun invalidated(token: Long) { active.remove(token) }
+    fun invalidated(token: Long) {
+        active.remove(token)
+        ownedMenus.remove(token)
+        chestHosts.remove(token)
+    }
+
+    /** A delayed receipt for another host/bank never revokes a current occupant. */
+    fun invalidated(state: CarriedContainerPackets.State): Boolean {
+        val original = active[state.token] ?: return false
+        if (state.requestId != 0L || state.status == 0 || original.containerId != state.containerId || original.bankId != state.bankId) return false
+        invalidated(state.token)
+        return true
+    }
 
     /** Only a reply for this exact Close can release a closing barrier. */
     fun closed(closeToken: Long) {
@@ -171,6 +202,7 @@ object CarriedContainerClientState {
         } else screen.acceptSavedRestore(state)
         accepted.forEach { grant ->
             CarriedContainerAccess.setClientBank(menu!!, grant.bankId, grant.kind, grant.token)
+            ownedMenus[grant.token] = menu
             opened(grant)
         }
         closeSavedGrants(state)
@@ -200,7 +232,8 @@ object CarriedContainerClientState {
         state.status == 0 && state.token > 0 && state.token !in closingTokens && state.token !in active &&
             state.bankId in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT &&
             state.sourceInventoryIndex in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT &&
-            active.values.none { it.bankId == state.bankId || it.sourceInventoryIndex == state.sourceInventoryIndex }
+            active.values.none { it.containerId == state.containerId &&
+                (it.bankId == state.bankId || it.sourceInventoryIndex == state.sourceInventoryIndex) }
 
     /** Legacy replies cannot activate anything; the live GUI also uses the saved server catalog. */
     @JvmStatic fun acceptBatch(state: CarriedContainerPackets.BatchState) {
@@ -214,17 +247,26 @@ object CarriedContainerClientState {
 
     @JvmStatic fun accept(state: CarriedContainerPackets.State) {
         if (state.requestId == 0L) {
-            if (active[state.token]?.bankId != state.bankId) return
-            (Minecraft.getInstance().screen as? LatticeInventoryScreen)?.acceptCarriedContainerState(state)
-            val menu = Minecraft.getInstance().player?.inventoryMenu
-            if (menu != null && active.values.none { it.token != state.token && it.bankId == state.bankId })
+            val menu = ownedMenus[state.token]
+            val chest = chestHosts[state.token]
+            if (!invalidated(state)) return
+            if (chest != null) chest.invalidated(state)
+            else if (state.containerId == 0)
+                (Minecraft.getInstance().screen as? LatticeInventoryScreen)?.acceptCarriedContainerState(state)
+            if (menu != null && active.values.none { ownedMenus[it.token] === menu && it.bankId == state.bankId })
                 CarriedContainerAccess.setClientBank(menu, state.bankId, null)
-            invalidated(state.token)
+            ownedMenus.remove(state.token)
+            chestHosts.remove(state.token)
             return
         }
         val expected = pendingRequestKind == RequestKind.OPEN && state.requestId == pendingRequestId
+        val chest = if (expected) pendingChest else null
+        if (chest != null) {
+            acceptChest(state, chest)
+            return
+        }
         val screen = if (expected) pendingScreen else null
-        if (screen == null || !expected || !screen.mayAcceptCarriedContainerState(state.requestId)) {
+        if (screen == null || !expected || state.containerId != 0 || !screen.mayAcceptCarriedContainerState(state.requestId)) {
             if (expected) {
                 screen?.rejectCarriedContainerRequest(state.requestId)
                 openResolved(state.requestId)
@@ -251,20 +293,49 @@ object CarriedContainerClientState {
             if (state.status == 0 && state.token != 0L && state.token !in active) closeWithoutRestore(state.token)
             return
         }
-        Minecraft.getInstance().player?.inventoryMenu?.let { CarriedContainerAccess.setClientBank(it, state.bankId, state.kind, state.token) }
+        Minecraft.getInstance().player?.inventoryMenu?.let {
+            CarriedContainerAccess.setClientBank(it, state.bankId, state.kind, state.token)
+            ownedMenus[state.token] = it
+        }
         opened(state)
         // The first Ready permits the full table; subsequent Ready packets authorize only
         // their bank. Never send one for a stale response, incompatible menu or vanished screen.
         PacketDistributor.sendToServer(CarriedContainerPackets.Ready(state.token))
     }
 
+    private fun acceptChest(state: CarriedContainerPackets.State, host: ChestCarriedContainerOverlay) {
+        if (!host.mayAccept(state) || state.status == 0 && (!mayActivateBatchGrant(state) || state.bankId != 0 ||
+                state.kind != com.nullsora.latticeui.server.CarriedKind.SHULKER)) {
+            host.rejectRequest(state.requestId)
+            openResolved(state.requestId)
+            if (state.status == 0 && state.token > 0 && state.token !in active) closeWithoutRestore(state.token)
+            return
+        }
+        val accepted = host.acceptState(state)
+        openResolved(state.requestId)
+        if (!accepted) {
+            if (state.status == 0 && state.token > 0 && state.token !in active) closeWithoutRestore(state.token)
+            return
+        }
+        // Exact live host, visible placement and complete 27-slot mirror precede the only Ready.
+        CarriedContainerAccess.setClientBank(host.menu, 0, state.kind, state.token)
+        ownedMenus[state.token] = host.menu
+        chestHosts[state.token] = host
+        opened(state)
+        PacketDistributor.sendToServer(CarriedContainerPackets.Ready(state.token))
+    }
+
     @JvmStatic fun reset() {
+        ChestCarriedContainerOverlay.reset()
         pendingScreen?.rejectCarriedContainerRequest(pendingRequestId)
         active.clear()
         closingTokens.clear()
         pendingRequestId = 0L
         pendingRequestKind = null
         pendingScreen = null
+        pendingChest = null
+        ownedMenus.clear()
+        chestHosts.clear()
         restoreQueue.clear()
         restoreScope = null
         restoreDiscardNotice = false
