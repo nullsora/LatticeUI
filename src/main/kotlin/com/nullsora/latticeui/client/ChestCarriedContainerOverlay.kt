@@ -24,6 +24,7 @@ import net.minecraft.world.level.block.ShulkerBoxBlock
 import net.minecraft.network.chat.Component
 import net.neoforged.neoforge.network.PacketDistributor
 import org.lwjgl.glfw.GLFW
+import java.util.function.BooleanSupplier
 import kotlin.math.round
 
 /** Issue 14 only: one transient shulker beside the exact vanilla chest screen and menu. */
@@ -48,7 +49,6 @@ class ChestCarriedContainerOverlay private constructor(val screen: ContainerScre
     private var noticeUntil = 0L
     private var viewportWidth = -1
     private var viewportHeight = -1
-    private var deferredGestureCancel = false
 
     private fun live(): Boolean = !disposed && client.screen === screen && client.player === player &&
         client.level === world && client.connection?.connection === connection && connection?.isConnected == true &&
@@ -168,7 +168,7 @@ class ChestCarriedContainerOverlay private constructor(val screen: ContainerScre
     private fun endAccess(notifyServer: Boolean, cancelNativeGesture: Boolean = true) {
         val old = binding
         binding = null
-        if (cancelNativeGesture) cancelGesture() else deferredGestureCancel = true
+        if (cancelNativeGesture) cancelGesture()
         session.cancelInput()
         moduleId?.let { session.endCarriedContainer(it, false) }; moduleId = null
         display = InventorySlotDisplay(emptyList())
@@ -181,9 +181,11 @@ class ChestCarriedContainerOverlay private constructor(val screen: ContainerScre
 
     /** Return true to suppress vanilla. The original screen still owns every gesture. */
     fun slotClicked(slot: Slot?, slotId: Int, button: Int, type: ClickType): Boolean {
+        val index = slot?.index ?: slotId
+        if (binding == null && live() && pending == null &&
+            CarriedContainerClientState.mayContinueNativeClick(menu.containerId, index, firstSlot)) return false
         if (inputBlocked()) return true
         val state = binding
-        val index = slot?.index ?: slotId
         if (state == null) return index >= firstSlot
         if (type == ClickType.CLONE) return true
         val sourceTouched = slot?.container === player.inventory && slot.containerSlot == state.sourceInventoryIndex ||
@@ -192,15 +194,20 @@ class ChestCarriedContainerOverlay private constructor(val screen: ContainerScre
         // One prediction in the actual ChestMenu and one tokened packet, NEVER also a vanilla click.
         menu.clicked(index, button, type, player)
         PacketDistributor.sendToServer(CarriedContainerPackets.Click(listOf(state.token), index, button, type, menu.containerId))
-        if (sourceTouched && type != ClickType.QUICK_CRAFT) endAccess(true, cancelNativeGesture = false)
+        if (sourceTouched && type != ClickType.QUICK_CRAFT) {
+            val deferred = CarriedContainerClientState.sourceMovedWithinInput(menu.containerId, state.token)
+            endAccess(notifyServer = !deferred, cancelNativeGesture = !deferred)
+        }
         return true
     }
 
-    fun finishInput() {
-        // In touchscreen mouseReleased vanilla still dereferences clickedSlot after slotClicked.
-        // Reset only once the original gesture returns, not in the middle of its native sequence.
-        if (deferredGestureCancel) { deferredGestureCancel = false; cancelGesture() }
-    }
+    /** Mouse and keyboard cleanup runs at the originating native callback, including exceptional exits. */
+    fun nativeInput(input: BooleanSupplier): Boolean = CarriedContainerClientState.withNativeInput(menu.containerId, { token ->
+        try {
+            // The source token Click and any native continuation packets are already ordered ahead.
+            if (!lifecycleLost()) PacketDistributor.sendToServer(CarriedContainerPackets.Close(token))
+        } finally { cancelGesture() }
+    }) { input.asBoolean }
 
     private val firstSlot: Int get() = CarriedContainerAccess.nativeSlotCount(menu)
     fun isBankSlot(slot: Slot): Boolean = slot.index >= firstSlot
@@ -217,16 +224,14 @@ class ChestCarriedContainerOverlay private constructor(val screen: ContainerScre
 
     fun moduleAt(x: Double, y: Double): Boolean = session.hasVisibleModuleAt(x, y)
 
-    fun translateSlot(gui: GuiGraphics, slot: Slot): Boolean {
-        if (!isBankSlot(slot)) return false
-        val rect = display.rect(slot.index) ?: return true
+    fun renderSlot(gui: GuiGraphics, slot: Slot, render: Runnable) {
+        if (!isBankSlot(slot)) { render.run(); return }
+        val rect = display.rect(slot.index) ?: return // hidden: no invocation, no push
         gui.pose().pushPose()
-        gui.pose().translate((rect.left - screen.guiLeft - slot.x).toFloat(), (rect.top - screen.guiTop - slot.y).toFloat(), 0f)
-        return false
-    }
-
-    fun finishSlot(gui: GuiGraphics, slot: Slot) {
-        if (isBankSlot(slot) && display.rect(slot.index) != null) gui.pose().popPose()
+        try {
+            gui.pose().translate((rect.left - screen.guiLeft - slot.x).toFloat(), (rect.top - screen.guiTop - slot.y).toFloat(), 0f)
+            render.run()
+        } finally { gui.pose().popPose() }
     }
 
     fun snapbackCoordinate(slot: Slot, x: Boolean): Int = display.rect(slot.index)?.let {

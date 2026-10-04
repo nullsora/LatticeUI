@@ -25,7 +25,7 @@ public abstract class MenuClickGuardMixin {
     @Inject(method = "clicked", at = @At("HEAD"), cancellable = true)
     private void latticeui$guard(int slot, int button, ClickType type, Player player, CallbackInfo ci) {
         AbstractContainerMenu menu = (AbstractContainerMenu)(Object)this;
-        if (CarriedContainerAccess.supportsMenu(menu) && player instanceof ServerPlayer server
+        if (CarriedContainerAccess.ownsInteractions(menu) && player instanceof ServerPlayer server
                 && !CarriedContainerAccess.beforeClick(server, menu, slot, button, type)) ci.cancel();
     }
 
@@ -33,7 +33,7 @@ public abstract class MenuClickGuardMixin {
             target = "Lnet/minecraft/world/inventory/AbstractContainerMenu;doClick(IILnet/minecraft/world/inventory/ClickType;Lnet/minecraft/world/entity/player/Player;)V"))
     private void latticeui$stableOperation(AbstractContainerMenu menu, int slot, int button, ClickType type,
                                          Player player, Operation<Void> original) {
-        if (CarriedContainerAccess.supportsMenu(menu)) {
+        if (CarriedContainerAccess.ownsInteractions(menu)) {
             boolean server = player instanceof ServerPlayer;
             if (server) CarriedContainerAccess.beginOperation(menu);
             List<Slot> previous = latticeui$pickupAllSlots;

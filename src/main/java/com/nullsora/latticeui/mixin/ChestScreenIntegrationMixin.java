@@ -1,6 +1,9 @@
 package com.nullsora.latticeui.mixin;
 
 import com.nullsora.latticeui.client.ChestCarriedContainerOverlay;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
@@ -47,43 +50,31 @@ public abstract class ChestScreenIntegrationMixin implements ChestScreenInputAcc
         return isQuickCrafting || clickedSlot != null || !draggingItem.isEmpty();
     }
 
-    @Inject(method = "render", at = @At("HEAD"), require = 1, allow = 1)
-    private void latticeui$renderStart(GuiGraphics gui, int x, int y, float partialTick, CallbackInfo ci) {
+    @WrapMethod(method = "render", require = 1, allow = 1)
+    private void latticeui$render(GuiGraphics gui, int x, int y, float partialTick, Operation<Void> original) {
         var overlay = ChestCarriedContainerOverlay.find((Screen)(Object)this);
-        if (overlay != null) overlay.beginRender();
+        if (overlay == null) { original.call(gui, x, y, partialTick); return; }
+        overlay.beginRender();
+        try { original.call(gui, x, y, partialTick); }
+        finally { overlay.endRender(); }
     }
 
-    @Inject(method = "render", at = @At("RETURN"), require = 1, allow = 1)
-    private void latticeui$renderEnd(GuiGraphics gui, int x, int y, float partialTick, CallbackInfo ci) {
+    // Wrap the two actual native render-loop calls, not all renderSlot/highlight invocations globally.
+    @WrapOperation(method = "render", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/gui/screens/inventory/AbstractContainerScreen;renderSlot(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/world/inventory/Slot;)V"), require = 1, allow = 1)
+    private void latticeui$slot(AbstractContainerScreen<?> screen, GuiGraphics gui, Slot slot, Operation<Void> original) {
         var overlay = ChestCarriedContainerOverlay.find((Screen)(Object)this);
-        if (overlay != null) overlay.endRender();
+        if (overlay == null) original.call(screen, gui, slot);
+        else overlay.renderSlot(gui, slot, () -> { original.call(screen, gui, slot); });
     }
 
-    @Inject(method = "renderSlot", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
-    private void latticeui$slotStart(GuiGraphics gui, Slot slot, CallbackInfo ci) {
+    @WrapOperation(method = "render", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/gui/screens/inventory/AbstractContainerScreen;renderSlotHighlight(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/world/inventory/Slot;IIF)V"), require = 1, allow = 1)
+    private void latticeui$highlight(AbstractContainerScreen<?> screen, GuiGraphics gui, Slot slot, int x, int y,
+                                     float partialTick, Operation<Void> original) {
         var overlay = ChestCarriedContainerOverlay.find((Screen)(Object)this);
-        if (overlay != null && overlay.translateSlot(gui, slot)) ci.cancel();
-    }
-
-    // renderSlot has the quickcraft-single-slot early return and its ordinary return (1.21.1).
-    @Inject(method = "renderSlot", at = @At("RETURN"), require = 2, allow = 2)
-    private void latticeui$slotEnd(GuiGraphics gui, Slot slot, CallbackInfo ci) {
-        var overlay = ChestCarriedContainerOverlay.find((Screen)(Object)this);
-        if (overlay != null) overlay.finishSlot(gui, slot);
-    }
-
-    @Inject(method = "renderSlotHighlight(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/world/inventory/Slot;IIF)V",
-        at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
-    private void latticeui$highlightStart(GuiGraphics gui, Slot slot, int x, int y, float partialTick, CallbackInfo ci) {
-        var overlay = ChestCarriedContainerOverlay.find((Screen)(Object)this);
-        if (overlay != null && overlay.translateSlot(gui, slot)) ci.cancel();
-    }
-
-    @Inject(method = "renderSlotHighlight(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/world/inventory/Slot;IIF)V",
-        at = @At("RETURN"), require = 1, allow = 1)
-    private void latticeui$highlightEnd(GuiGraphics gui, Slot slot, int x, int y, float partialTick, CallbackInfo ci) {
-        var overlay = ChestCarriedContainerOverlay.find((Screen)(Object)this);
-        if (overlay != null) overlay.finishSlot(gui, slot);
+        if (overlay == null) original.call(screen, gui, slot, x, y, partialTick);
+        else overlay.renderSlot(gui, slot, () -> { original.call(screen, gui, slot, x, y, partialTick); });
     }
 
     @Inject(method = "hasClickedOutside", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
@@ -98,11 +89,28 @@ public abstract class ChestScreenIntegrationMixin implements ChestScreenInputAcc
         if (overlay != null && overlay.slotClicked(slot, slotId, button, type)) ci.cancel();
     }
 
-    // Pinned native returns: mouseClicked=3, mouseDragged=1, mouseReleased=3.
-    @Inject(method = {"mouseClicked", "mouseDragged", "mouseReleased"}, at = @At("RETURN"), require = 7, allow = 7)
-    private void latticeui$inputEnd(CallbackInfoReturnable<Boolean> cir) {
+    @WrapMethod(method = "mouseClicked", require = 1, allow = 1)
+    private boolean latticeui$mouseClicked(double x, double y, int button, Operation<Boolean> original) {
         var overlay = ChestCarriedContainerOverlay.find((Screen)(Object)this);
-        if (overlay != null) overlay.finishInput();
+        return overlay == null ? original.call(x, y, button) : overlay.nativeInput(() -> original.call(x, y, button));
+    }
+
+    @WrapMethod(method = "mouseDragged", require = 1, allow = 1)
+    private boolean latticeui$mouseDragged(double x, double y, int button, double dx, double dy, Operation<Boolean> original) {
+        var overlay = ChestCarriedContainerOverlay.find((Screen)(Object)this);
+        return overlay == null ? original.call(x, y, button, dx, dy) : overlay.nativeInput(() -> original.call(x, y, button, dx, dy));
+    }
+
+    @WrapMethod(method = "mouseReleased", require = 1, allow = 1)
+    private boolean latticeui$mouseReleased(double x, double y, int button, Operation<Boolean> original) {
+        var overlay = ChestCarriedContainerOverlay.find((Screen)(Object)this);
+        return overlay == null ? original.call(x, y, button) : overlay.nativeInput(() -> original.call(x, y, button));
+    }
+
+    @WrapMethod(method = "keyPressed", require = 1, allow = 1)
+    private boolean latticeui$keyPressed(int keyCode, int scanCode, int modifiers, Operation<Boolean> original) {
+        var overlay = ChestCarriedContainerOverlay.find((Screen)(Object)this);
+        return overlay == null ? original.call(keyCode, scanCode, modifiers) : overlay.nativeInput(() -> original.call(keyCode, scanCode, modifiers));
     }
 
     @Inject(method = {"onClose", "removed"}, at = @At("HEAD"), require = 2, allow = 2)

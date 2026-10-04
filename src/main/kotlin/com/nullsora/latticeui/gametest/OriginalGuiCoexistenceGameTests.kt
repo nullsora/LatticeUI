@@ -4,6 +4,7 @@ import com.mojang.authlib.GameProfile
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedContainerConfig
+import com.nullsora.latticeui.mixin.MenuSlotAccess
 import io.netty.channel.embedded.EmbeddedChannel
 import io.netty.buffer.Unpooled
 import net.minecraft.core.BlockPos
@@ -582,6 +583,92 @@ object OriginalGuiCoexistenceGameTests {
                     CarriedContainerAccess.accesses(player).single().token == decodedState.token,
                     "all illegal wire/API intents leave every real chest/player/bank stack, source components, cursor and binding unchanged")
             } finally { buf.release() }
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun unownedModifiedChestRetainsVanillaSlotsWhileModifiedOwnedChestStaysGuarded(helper: GameTestHelper) {
+        withChest(helper) { player, menu, chest ->
+            player.inventory.setItem(9, box(0 to ItemStack(Items.APPLE, 6)))
+            val extra = SimpleContainer(1).apply { setItem(0, ItemStack(Items.DIAMOND, 4)) }
+            val extraSlot = (menu as AbstractContainerMenu as MenuSlotAccess).`latticeui$addSlot`(Slot(extra, 0, 200, 18))
+            val rejected = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1, 7))
+            check(rejected.token == 0L && rejected.status == 4 && menu.slots.size == 64,
+                "an ordinary appended slot makes this third-party-modified chest ineligible for the prototype")
+            menu.clicked(extraSlot.index, 0, ClickType.PICKUP, player)
+            check(extra.getItem(0).isEmpty && menu.carried.`is`(Items.DIAMOND) && menu.carried.count == 4,
+                "rejected overlay initialization must not intercept native pickup from an unowned appended ordinary Slot")
+            menu.clicked(1, 0, ClickType.PICKUP, player)
+            menu.clicked(1, 0, ClickType.PICKUP, player)
+            menu.clicked(extraSlot.index, 1, ClickType.PICKUP, player)
+            check(extra.getItem(0).count == 1 && menu.carried.count == 3 && chest.getItem(1).isEmpty,
+                "vanilla native clicks use the same cursor for chest pickup and single-item placement into the ordinary appended slot")
+            menu.clicked(extraSlot.index, 0, ClickType.PICKUP, player)
+            check(extra.getItem(0).count == 4 && menu.carried.isEmpty && CarriedContainerAccess.accesses(player).isEmpty() &&
+                player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 6,
+                "unowned native transfers conserve all four diamonds and leave the rejected carried source untouched")
+        }
+        withChest(helper) { player, menu, chest ->
+            player.inventory.setItem(9, box(0 to ItemStack(Items.APPLE, 6)))
+            chest.setItem(0, ItemStack(Items.STONE, 3))
+            val capture = Capture(); menu.setSynchronizer(capture)
+            val opened = open(player)
+            val extra = SimpleContainer(1).apply { setItem(0, ItemStack(Items.GOLD_INGOT, 2)) }
+            val extraSlot = (menu as AbstractContainerMenu as MenuSlotAccess).`latticeui$addSlot`(Slot(extra, 0, 200, 18))
+            menu.clicked(0, 0, ClickType.PICKUP, player)
+            check(CarriedContainerAccess.accesses(player).isEmpty() && menu.carried.isEmpty && chest.getItem(0).count == 3 &&
+                menu.getSlot(63).item.isEmpty && !menu.getSlot(63).mayPickup(player),
+                "a modified already-owned host revokes its source and fails closed even for a native-target unversioned click")
+            menu.clicked(extraSlot.index, 0, ClickType.PICKUP, player)
+            CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(opened.token))
+            menu.clicked(extraSlot.index, 0, ClickType.PICKUP, player)
+            check(extra.getItem(0).count == 2 && menu.carried.isEmpty &&
+                player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 6 &&
+                !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(opened.token)),
+                "confirmed owned banks remain guarded after revocation/Close even when the later slot table is malformed")
+            menu.broadcastFullState()
+            check(capture.snapshots.last().second.size == 90 && capture.snapshots.last().second.drop(63).all { it.isEmpty },
+                "rejection resynchronizes only the already confirmed table, never an unknown extra slot or revoked bank contents")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun compoundNativeSourcePickupDestinationAndOptionalReturnSurviveDeferredClose(helper: GameTestHelper) {
+        // Server intent sequence only: actual touchscreen callback routing/gating still
+        // requires the client regression and human acceptance, not this GameTest.
+        for (returnSource in listOf(false, true)) withChest(helper) { player, menu, chest ->
+            player.inventory.setItem(9, box(0 to ItemStack(Items.CARROT, 6)))
+            val opened = open(player)
+            menu.carried = ItemStack(Items.EMERALD, 2)
+            click(player, opened.token, 64, 0, ClickType.PICKUP)
+            val committed = player.inventory.getItem(9).copy()
+            // An identical full one-item shulker stack cannot accept another shulker;
+            // vanilla must retain the cursor for the optional return-to-source intent.
+            if (returnSource) chest.setItem(0, committed.copy())
+            click(player, opened.token, 27, 0, ClickType.PICKUP)
+            check(CarriedContainerAccess.accesses(player).isEmpty() && player.inventory.getItem(9).isEmpty &&
+                ItemStack.matches(menu.carried, committed) && menu.getSlot(63).item.isEmpty && !menu.getSlot(63).mayPickup(player),
+                "tokened source pickup first revokes its bank, then transfers the committed source into the native host cursor")
+            menu.clicked(0, 0, ClickType.PICKUP, player)
+            if (returnSource) {
+                check(ItemStack.matches(menu.carried, committed) && ItemStack.matches(chest.getItem(0), committed),
+                    "full identical native destination retains the source on the same cursor without modifying either stack")
+                menu.clicked(27, 0, ClickType.PICKUP, player)
+            }
+            val beforeClose = menu.slots.map { it.item.copy() }
+            CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(opened.token, returnSource))
+            check(menu.carried.isEmpty && player.inventoryMenu.carried.isEmpty &&
+                beforeClose.indices.all { ItemStack.matches(beforeClose[it], menu.getSlot(it).item) } &&
+                ItemStack.matches(chest.getItem(0), committed) &&
+                (if (returnSource) ItemStack.matches(player.inventory.getItem(9), committed) else player.inventory.getItem(9).isEmpty) &&
+                menu.slots.drop(63).all { it.item.isEmpty && !it.mayPickup(player) },
+                "Close after the native compound callback preserves exactly one transferred source or both pre-existing sources, with no cursor duplication/loss")
+            check(CarriedContainerAccess.accesses(player).isEmpty() &&
+                !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(opened.token)) &&
+                !CarriedContainerAccess.click(player, listOf(opened.token), 63, 0, ClickType.PICKUP, 7),
+                "even returning the same source and a delayed restore-requesting Close cannot revive the old transient authority")
         }
         helper.succeed()
     }

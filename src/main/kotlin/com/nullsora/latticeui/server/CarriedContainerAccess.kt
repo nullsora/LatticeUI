@@ -63,6 +63,18 @@ object CarriedContainerAccess {
     @JvmStatic fun supportsMenu(menu: AbstractContainerMenu): Boolean =
         menu is InventoryMenu || menu.javaClass == ChestMenu::class.java && (menu as ChestMenu).rowCount in 1..6
 
+    /** Capability is not ownership: rejected/unopened chest integrations keep vanilla clicks.
+     * Confirmation stays sticky for this exact host, so malformed or closed banks cannot
+     * fall back to unguarded native interaction. Client mirrors own their appended table too. */
+    @JvmStatic fun ownsInteractions(menu: AbstractContainerMenu): Boolean {
+        if (menu is InventoryMenu) return true
+        if (!supportsMenu(menu)) return false
+        val access = controller(menu)
+        return access.tableConfirmed || access.banks.any {
+            it.session != null || it.finishing != null || it.clientKind != null
+        } || hasAttachedSlots(menu)
+    }
+
     @JvmStatic fun nativeSlotCount(menu: AbstractContainerMenu): Int = when {
         menu is InventoryMenu -> FIRST_SLOT
         supportsMenu(menu) -> (menu as ChestMenu).rowCount * 9 + SOURCE_SLOT_COUNT
@@ -149,7 +161,9 @@ object CarriedContainerAccess {
     ) : ContainerSynchronizer {
         override fun sendInitialData(menu: AbstractContainerMenu, items: NonNullList<ItemStack>, carried: ItemStack, data: IntArray) {
             val visible = NonNullList.create<ItemStack>()
-            val count = if (access.tableConfirmed) items.size else minOf(firstSlot, items.size)
+            // A later unsupported host mutation must not expose an unconfirmed table or
+            // index beyond this controller's banks when rejection sends a full snapshot.
+            val count = minOf(items.size, firstSlot + if (access.tableConfirmed) SLOT_COUNT * access.banks.size else 0)
             for (index in 0 until count) visible.add(if (index < firstSlot || access.banks[(index - firstSlot) / SLOT_COUNT].session?.ready == true)
                 items[index] else ItemStack.EMPTY)
             delegate.sendInitialData(menu, visible, carried, data)
@@ -683,10 +697,10 @@ object CarriedContainerAccess {
 
     /** At the vanilla click boundary; source movement closes before pickup/shift/swap/throw executes. */
     @JvmStatic fun beforeClick(player: ServerPlayer, menu: AbstractContainerMenu, slot: Int, button: Int, type: ClickType): Boolean {
-        if (!supportsMenu(menu)) return true
+        if (!ownsInteractions(menu)) return true
         val access = controller(menu)
         check(player)
-        if (player.containerMenu !== menu || access.retired) return false
+        if (player.containerMenu !== menu || access.retired || menu is ChestMenu && !hasNativeShape(menu, player.inventory)) return false
         // Reject before source revocation: an unversioned source-target implicit scan must
         // not remove the last session and then pass as an ordinary native packet.
         if (menu is ChestMenu && !access.authorized && access.banks.any { it.session != null }) return false

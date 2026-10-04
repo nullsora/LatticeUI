@@ -10,6 +10,91 @@ import org.junit.jupiter.api.Test
 
 class CarriedContainerClientStateTest {
     @Test
+    fun `one native source pickup destination and optional return finish before Close without reauthorizing a bank`() {
+        CarriedContainerClientState.reset()
+        try {
+            val state = CarriedContainerPackets.State(900, 901, 0, 0, bankId = 0, containerId = 7)
+            CarriedContainerClientState.opened(state)
+            val wire = mutableListOf<String>()
+            CarriedContainerClientState.withNativeInput(7, { token -> wire += "Close $token"; wire += "cleanup" }) {
+                assertEquals(listOf(901L), CarriedContainerClientState.readyTokens(7))
+                wire += "token pickup 54"
+                assertTrue(CarriedContainerClientState.sourceMovedWithinInput(7, 901))
+                assertTrue(CarriedContainerClientState.readyTokens(7).isEmpty())
+                assertFalse(CarriedContainerClientState.openRequested(902))
+                assertFalse(CarriedContainerClientState.maySendVanillaClick) // other gestures remain blocked
+                assertTrue(CarriedContainerClientState.mayContinueNativeClick(7, 0, 63))
+                wire += "native destination 0"
+                assertTrue(CarriedContainerClientState.mayContinueNativeClick(7, 54, 63))
+                wire += "native return 54"
+                assertFalse(CarriedContainerClientState.mayContinueNativeClick(7, 63, 63))
+                assertFalse(CarriedContainerClientState.mayContinueNativeClick(8, 0, 63))
+                assertEquals(listOf("token pickup 54", "native destination 0", "native return 54"), wire)
+            }
+            assertEquals(listOf("token pickup 54", "native destination 0", "native return 54", "Close 901", "cleanup"), wire)
+            assertFalse(CarriedContainerClientState.mayContinueNativeClick(7, 0, 63))
+            assertFalse(CarriedContainerClientState.maySendVanillaClick)
+            CarriedContainerClientState.closed(900)
+            assertFalse(CarriedContainerClientState.maySendVanillaClick)
+            CarriedContainerClientState.closed(901)
+            assertTrue(CarriedContainerClientState.maySendVanillaClick)
+        } finally { CarriedContainerClientState.reset() }
+    }
+
+    @Test
+    fun `source keyboard cleanup belongs to its callback and cannot reset the next mouse gesture after Closed`() {
+        CarriedContainerClientState.reset()
+        try {
+            CarriedContainerClientState.opened(CarriedContainerPackets.State(910, 911, 0, 0, bankId = 0, containerId = 7))
+            val events = mutableListOf<String>()
+            CarriedContainerClientState.withNativeInput(7, { token -> events += "Close $token"; events += "keyboard cleanup" }) {
+                events += "token Q"
+                assertTrue(CarriedContainerClientState.sourceMovedWithinInput(7, 911))
+                assertEquals(listOf("token Q"), events)
+            }
+            assertEquals(listOf("token Q", "Close 911", "keyboard cleanup"), events)
+            assertFalse(CarriedContainerClientState.mayContinueNativeClick(7, 0, 63))
+            assertFalse(CarriedContainerClientState.openRequested(912))
+            CarriedContainerClientState.closed(911)
+            CarriedContainerClientState.withNativeInput(7, { events += "unexpected delayed cleanup" }) {
+                assertTrue(CarriedContainerClientState.maySendVanillaClick)
+                events += "new mouse press"
+            }
+            CarriedContainerClientState.withNativeInput(7, { events += "unexpected delayed cleanup" }) {
+                assertTrue(CarriedContainerClientState.maySendVanillaClick)
+                events += "new mouse double click"
+            }
+            assertEquals(listOf("token Q", "Close 911", "keyboard cleanup", "new mouse press", "new mouse double click"), events)
+        } finally { CarriedContainerClientState.reset() }
+    }
+
+    @Test
+    fun `exceptional native source callback still closes and cleans up without lending continuation to nested or later callbacks`() {
+        CarriedContainerClientState.reset()
+        try {
+            CarriedContainerClientState.opened(CarriedContainerPackets.State(920, 921, 0, 0, bankId = 0, containerId = 7))
+            val events = mutableListOf<String>()
+            assertThrows(IllegalStateException::class.java) {
+                CarriedContainerClientState.withNativeInput(7, { token -> events += "Close $token"; events += "cleanup" }) {
+                    assertTrue(CarriedContainerClientState.sourceMovedWithinInput(7, 921))
+                    CarriedContainerClientState.withNativeInput(7, { events += "unexpected nested close" }) {
+                        assertFalse(CarriedContainerClientState.mayContinueNativeClick(7, 0, 63))
+                    }
+                    assertTrue(CarriedContainerClientState.mayContinueNativeClick(7, 0, 63))
+                    throw IllegalStateException("native callback failed")
+                }
+            }
+            assertEquals(listOf("Close 921", "cleanup"), events)
+            assertFalse(CarriedContainerClientState.mayContinueNativeClick(7, 0, 63))
+            assertTrue(CarriedContainerClientState.awaitingClose)
+            CarriedContainerClientState.closed(921)
+            CarriedContainerClientState.withNativeInput(7, { events += "unexpected late close" }) {
+                assertTrue(CarriedContainerClientState.maySendVanillaClick)
+            }
+            assertEquals(listOf("Close 921", "cleanup"), events)
+        } finally { CarriedContainerClientState.reset() }
+    }
+    @Test
     fun `chest and inventory banks keep separate receipts and stale host invalidation cannot revoke either`() {
         CarriedContainerClientState.reset()
         try {

@@ -39,6 +39,41 @@ object CarriedContainerClientState {
     val awaitingClose: Boolean get() = closingTokens.isNotEmpty()
     val awaitingOpen: Boolean get() = pendingRequestId != 0L
 
+    private class NativeInputFrame(val containerId: Int, val mayRetireSource: Boolean) {
+        val retiredTokens = linkedSetOf<Long>()
+    }
+    private var nativeInputFrame: NativeInputFrame? = null
+
+    /** One original native callback. Source Close packets and gesture cleanup belong to its finally. */
+    fun <T> withNativeInput(containerId: Int, finishSourceMove: (Long) -> Unit, input: () -> T): T {
+        val previous = nativeInputFrame
+        val frame = NativeInputFrame(containerId, previous == null && !awaitingOpen && !awaitingClose)
+        nativeInputFrame = frame
+        try {
+            return input()
+        } finally {
+            if (nativeInputFrame === frame) nativeInputFrame = previous
+            frame.retiredTokens.forEach(finishSourceMove)
+        }
+    }
+
+    /** Revoke authorization now; emit Close only after the rest of this same native callback. */
+    fun sourceMovedWithinInput(containerId: Int, token: Long): Boolean {
+        val frame = nativeInputFrame ?: return false
+        if (!frame.mayRetireSource || frame.containerId != containerId || active[token]?.containerId != containerId ||
+            !beginClosing(token)) return false
+        frame.retiredTokens += token
+        return true
+    }
+
+    /** A continuation is never another gesture, another menu, an appended slot or an old token click. */
+    fun mayContinueNativeClick(containerId: Int, slot: Int, nativeSlotCount: Int): Boolean {
+        val frame = nativeInputFrame ?: return false
+        return frame.mayRetireSource && frame.containerId == containerId && frame.retiredTokens.isNotEmpty() &&
+            closingTokens.all { it in frame.retiredTokens } && active.values.none { it.containerId == containerId } &&
+            !awaitingOpen && (slot in 0 until nativeSlotCount || slot == -999)
+    }
+
     fun openRequested(id: Long): Boolean {
         if (awaitingRestore) return false
         if (!requestStarted(id)) return false
@@ -336,6 +371,7 @@ object CarriedContainerClientState {
         pendingChest = null
         ownedMenus.clear()
         chestHosts.clear()
+        nativeInputFrame = null
         restoreQueue.clear()
         restoreScope = null
         restoreDiscardNotice = false

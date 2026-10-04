@@ -305,3 +305,5 @@ Minecraft 1.21.1 的 `GuiGraphics.blitSprite` 可按 GUI sprite 缩放元数据�
 所有库存点击由原 Screen 产生，在活动原型的 `slotClicked` 边界一次预测、一次 token Click，抑制重复原版包。高级操作保留原生算法：普通双击按原菜单槽序再附加潜影盒 `0～26` 的两轮扫描，Shift＋双击维持同一真实库存。箱子原 `quickMoveStack` 仅限定其 `slots.size` 上界，附加槽 Shift 另回玩家主物品栏／快捷栏，不劫持原箱子路线。来源写入／移动复用已有原生守卫；箱子 `removed` 在 cursor 原生处置前撤销附加访问。背包持久恢复仍限定 `InventoryMenu`，箱子原型不记录恢复意图。
 
 必要 client Mixin 限定活动原版箱子宿主，负责附加槽绘制／高亮、私有命中、整模块界面内判断、点击路由、手势清理及浮动物／snapback；初始化、背景和输入预处理优先 NeoForge 事件。菜单绑定、同步屏障、输入路由和来源守卫可复用到 P4；单盒／固定右侧／箱子形状限制不是 P4 通用方案。服务端自动化已有证据，真实客户端共存可行结论须玩家验收后明确；详细运行记录、复审和完整生存操作清单见 [Issue 14 验证记录](verification/issue-14-original-gui-coexistence-prototype.md)。
+
+复审修正将“支持该菜单类型”与“本体实际接管交互”分离：无访问且未附加本体 bank 的箱子保持原点击，即使别的集成追加槽也不会被原生槽数守卫吞掉。已接管表后续变形则失效、拒绝，纠正完整同步限定已确认容量。附加绘制包围原 render-loop 调用并在 `finally` 清理。来源触屏移动可能在一次 `mouseReleased` 中产生 pickup／destination／可选 return，因此每个原生鼠标／键盘 callback 用独立输入边界：先发源 token Click、撤销本地 bank 并建立关闭屏障；仅同一 callback 中的后续原槽操作可按原版包顺序完成，最后 Close／清理。例外不能用于附加槽、另一菜单、嵌套或下一手势，键盘来源操作也在本次 `keyPressed` 结束时清理，不破坏下一次双击。
