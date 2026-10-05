@@ -314,7 +314,7 @@ v0.9 中，箱子显式打开同一潜影盒不再替换已有背包恢复意图
 
 普通客户端桥接接口 `ChestScreenInputAccess` 放在 `client` 包，由 client-only Mixin 实现；不能放进配置的 Mixin 专用包。玩家实际启动曾因该接口误放 `mixin` 包被 Mixin 类加载守卫拒绝，已移动并用真实 transforming-classloader 探针 RED→GREEN 核验；服务端库存测试或普通 JUnit 不自动覆盖客户端类型转换，客户端验收以验证记录中的玩家确认为准。
 
-## 16. Issue 15：标准容器上的独立公共布局（代码候选）
+## 16. Issue 15：标准容器上的独立公共布局（待玩家验收）
 
 `SharedOverlayHost` 接入精确原版 `ContainerScreen`／`ChestMenu`（1～6 行）与 `FurnaceScreen`／`FurnaceMenu`，不替换 Screen、菜单或原 Slot，不改变原槽坐标。箱子原型宿主与桥接已移除；普通桥接 `SharedOverlayScreenAccess` 仍位于 `client` 包。其他机器、第三方子类与不符合原槽表的宿主不获得本票支持。
 

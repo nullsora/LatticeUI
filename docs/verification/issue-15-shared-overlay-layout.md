@@ -1,6 +1,6 @@
 # Issue 15：标准容器上的独立公共布局
 
-日期：2026-10-05。当前为代码候选，完整自动化通过，待独立复审和玩家客户端验收；未结案。
+日期：2026-10-05。代码实现、完整自动化与独立复审已完成，当前 `ready-for-human`，待玩家客户端验收；未结案。最新产物与验证以“最终完整验证与交付”节为准。
 
 ## 范围与测试边界
 
@@ -42,9 +42,9 @@ winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --rerun --off
 | S15-01／Standards，P2 | 公共控制模块窗口越界会走背包永久找回逻辑并保存新位置；违反技术设计第 16 节临时入口、不搬保存位置约定。现持久化测试反而锁定这种公共迁移。 | `BLOCKER`，有效。保留背包已验收找回行为，只取消公共层隐式迁移。 | 第 1 轮 RED→GREEN 和原 Standards 核验确认解决。 |
 | P15-01／Spec，P2 | 同一控制位置漂移：800×600 下 `TOP_LEFT/(41,1)` 缩到320×240、熔炉主体 `(72,37,176,166)` 时保存成 `(1,1)`，再放大不恢复；违反 spec:131。 | `BLOCKER`，与 S15-01 同源，保留本轴独立发现，由同一最小修复解决。 | 第 1 轮同源修复和原 Spec 核验确认解决。 |
 | P15-02／Spec，P2 | Init 后未打开来源，外部追加 Slot 使形状失配，客户端 Pre 与 slotClicked 一律阻断；服务端 `ownsInteractions=false` 仍允许原生。违反 Issue15 普通原 GUI 输入不劫持和 ADR0001 限定接管。 | `BLOCKER`，有效。按真实库存接管状态区分：未接管退出公共宿主、原生处理当前输入；已接管异常保持 fail-closed。 | 第 1 轮 RED→GREEN 和原 Spec 核验确认原复现场景解决；回调内命中回归另记 P15-03。 |
-| P15-03／Spec 第 1 轮定向新增，P2 | 未接管宿主在 native callback 内、原生 findSlot 之前追加外部槽，slotHit 仍按 bank 空映射漏掉该槽，直到 slotClicked 才撤出并放行 `-999`，持有物可能误丢。原生目标解析前未做同一撤出判断，违反 Issue15 普通原界面不劫持与原容器规则。 | `BLOCKER`，接受。这是第 1 轮回退引入的具体物品正确性回归，符合定向新增阻塞条件；不能仅以原 P15-02 已解而忽略。 | 第 2 轮最小修复与 RED→GREEN 完成，待原代理最终定向核验。 |
+| P15-03／Spec 第 1 轮定向新增，P2 | 未接管宿主在 native callback 内、原生 findSlot 之前追加外部槽，slotHit 仍按 bank 空映射漏掉该槽，直到 slotClicked 才撤出并放行 `-999`，持有物可能误丢。原生目标解析前未做同一撤出判断，违反 Issue15 普通原界面不劫持与原容器规则。 | `BLOCKER`，接受。这是第 1 轮回退引入的具体物品正确性回归，符合定向新增阻塞条件；不能仅以原 P15-02 已解而忽略。 | 第 2 轮 RED→GREEN 和原双轴最终定向核验确认解决，无新增阻塞。 |
 
-Standards 无其他可行动 smell；Spec 无独立需求遗漏／scope creep。主代理批量接受上述阻塞，修复预算仍为最多两轮；当前修复第 1 轮，不重新审查已接受 Issue 14 历史。
+Standards 无其他可行动 smell；Spec 无独立需求遗漏／scope creep。主代理保留所有发现和裁定，实际使用一次广度复审、两轮修复与同代理定向核验收敛；未重新审查已接受 Issue 14 历史。
 
 ### 第 1 轮集中修复证据
 
@@ -58,7 +58,17 @@ Standards 无其他可行动 smell；Spec 无独立需求遗漏／scope creep。
 - 复用原客户端代理，仅改 Host／Routing／槽位显示 Mixin 与高层路由测试。私有 `findSlot(DD)` 的限定入口在原生 hover 遍历前核验宿主：未接管失配先撤出再运行原生命中，nullable hover 不再覆盖原函数，原 outside 判定和真实外部槽编号保留；已接管或 pending 异常仍拒绝，不放行伪造目标。
 - 完整表校验在目标／帧入口；逐槽 hover／render 做 O(1) 槽数检查，数量变化才重验，不在 972 个附加槽上逐个完整扫描。不据此宣称实际帧率改善。
 - `/tmp/opencode/issue15-fix2-client-01-red.log` 实际记录目标“预期63，实际-999”；`01-green.log` 验证箱子／熔炉 callback 内追加外部槽后仍是原生放置目标，不误变外丢。四类最终回归 44/44（Routing 5、State 13、SlotDisplay 14、Panel 12），日志 `issue15-fix2-client-final-<TestClass>.log`；源码／字节码核对见 `issue15-fix2-client-call-sites.log`、`issue15-fix2-client-mixin-targets.log`。不是实际游戏操作结果。
-- 本轮为默认预算的第 2／最后修复轮；原双轴代理仅定向核验此修复、原阻塞与受影响回归，不重新扫描全票。后续结论与最终产物按实际结果追加。
+- 本轮提交 `666b8f9`，原双轴代理限定 `git diff 3aa5123...666b8f9` 核验，确认 P15-03 真正先撤出再解析原生目标、原阻塞不回归，无新 `BLOCKER`／`FOLLOW_UP`；没有重新扫描全票或新增审查代理。Standards 历史 1 项解决、0 未解决，当前最严重 `NONE`；Spec 历史 3 项解决、0 未解决，当前最严重 `NONE`。主代理接受两轴结论；所有旧失败与裁定保留。
+
+## 最终完整验证与交付
+
+- 代码：`3f68723` 实现候选、`3aa5123` 第 1 轮修复、`666b8f9` 第 2 轮命中修复，均提交在当前 `main`；未推送。
+- 最后一轮完整命令沿用上方 Windows `build runGameTestServer --rerun --offline --no-daemon --console=plain`。`/tmp/opencode/issue15-final-verified-build-2026-10-05.log` 虽 141/141 断言通过，但关服保存超过 300 秒，**不算构建成功**。线程证据 `issue15-final-shutdown-threads-2026-10-05.log`：Server thread 在原生 `CompletableFuture.postComplete → ChunkMap.processUnloads → MinecraftServer.stopServer` 高 CPU 执行，未定位完整根因；不是本体测试失败，也不声称已修复原生卸载问题。
+- 仅终止经 PID／父 PID／项目路径和 GameTest 参数核实的本次超时测试子进程，未终止其他 Java 或客户端、未删除测试世界／用户文件；清理日志 `issue15-final-shutdown-cleanup-2026-10-05.log`。不修改功能代码、测试断言或运行参数掩盖超时，同一完整命令重跑：`/tmp/opencode/issue15-final-retry-build-2026-10-05.log` 退出 **0**，`BUILD SUCCESSFUL in 27s`，**141/141 required GameTest**，正常关服。
+- 该重跑的生产编译／jar／JUnit 为 UP-TO-DATE；它们对应同一最终代码，不冒称 JUnit 再执行。因此另前台执行 `winpwsh -NoProfile -Command './gradlew.bat test --rerun --offline --no-daemon --console=plain; exit $LASTEXITCODE'`：`/tmp/opencode/issue15-final-junit-2026-10-05.log` 退出 **0**，`BUILD SUCCESSFUL in 14s`，普通 test 实际执行。
+- 最终 15 份 JUnit XML：**202 项、199 通过、0 失败／错误、3 既有 Windows 符号链接权限跳过**，时间 `2026-10-05T11:17:38.906Z`～`11:17:41Z`；跳过边界仍为上方两项 LayoutPersistence／一项 LayoutTransfer，未转为通过。
+- 最终 **`build/libs/latticeui-1.0.0.jar`**：**875306 字节**，SHA-256 **`6dd04bc6272465fe667fcaf6b1530f931820531749e68c45576f77c50177ff9c`**。全部 **229** 个编译 class 与 jar 字节一致，无缺失／差异／多余类，无旧原型类；两个普通桥接都在 client 包，Mixin 和双语 JSON 可解析。协议 **8**，须双端同时换 jar。
+- 主代理最终判断：本票代码、自动化和预算内复审完成，无未解决代码阻塞；**原生 GameTest 关服偶发超时记为运行环境 `FOLLOW_UP`，根因未确定**，保留失败证据而不因此伪造成功。尚无真实客户端启动／GL／命中／完整手势证据，故仅转 `ready-for-human`，不填 `Completion: completed`、不解除本票完成依赖、不启动 Issue 16～19，也不宣称 P4 整体完成。
 
 ## 玩家验收
 
