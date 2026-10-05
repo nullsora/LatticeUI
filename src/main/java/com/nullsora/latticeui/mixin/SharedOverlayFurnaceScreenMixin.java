@@ -25,7 +25,7 @@ public abstract class SharedOverlayFurnaceScreenMixin<T extends AbstractFurnaceM
     private void latticeui$render(GuiGraphics gui, int x, int y, float partialTick, Operation<Void> original) {
         var overlay = SharedOverlayHost.find(this);
         original.call(gui, x, y, partialTick);
-        if (overlay != null) overlay.renderFurnaceOverlay(gui, x, y, partialTick);
+        if (overlay != null && SharedOverlayHost.find(this) == overlay) overlay.renderFurnaceOverlay(gui, x, y, partialTick);
     }
 
     @WrapMethod(method = "mouseClicked", require = 1, allow = 1)

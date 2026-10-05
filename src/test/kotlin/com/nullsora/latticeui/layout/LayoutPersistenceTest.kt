@@ -49,10 +49,69 @@ class LayoutPersistenceTest {
 
         session.setProtectedBounds(null)
         session.resize(321, 240)
-        assertEquals(UiRect(9.0, 9.0, 36.0, 63.0), session.moduleViews.single().displayBounds)
-        assertTrue(store.saveIfChanged(session), "existing offscreen control recovery remains persistent")
+        assertTrue(session.moduleViews.single().isTemporarilyCollapsed)
+        assertNull(session.moduleViews.single().displayBounds)
+        assertEquals(GridOffset(41, 1), session.moduleViews.single().gridOffset)
+        assertEquals(LayoutAnchor.TOP_LEFT, session.moduleViews.single().anchor)
+        assertFalse(store.saveIfChanged(session))
         val reopened = LayoutStore(directory).open(world, LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
-        assertEquals(GridOffset(1, 1), reopened.moduleViews.single().gridOffset)
+        assertEquals(GridOffset(41, 1), reopened.moduleViews.single().gridOffset)
+        assertEquals(LayoutAnchor.TOP_LEFT, reopened.moduleViews.single().anchor)
+        assertEquals(UiRect(369.0, 9.0, 36.0, 63.0), reopened.moduleViews.single().displayBounds)
+        assertEquals(original, Files.readString(store.path(world, LayoutKind.SHARED_OVERLAY)))
+    }
+
+    @Test
+    fun `public control shrink expand and normal close preserve saved position even with a free fallback location`() {
+        val store = LayoutStore(directory)
+        val world = scope("public-control-resize")
+        val session = store.open(world, LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
+        session.setProtectedBounds(UiRect(312.0, 217.0, 176.0, 166.0))
+        session.setMode(LayoutMode.EDIT)
+        assertTrue(session.mouseClicked(10.0, 10.0, 0))
+        assertTrue(session.mouseReleased(370.0, 10.0, 0))
+        assertEquals(LayoutAnchor.TOP_LEFT, session.moduleViews.single().anchor)
+        assertEquals(GridOffset(41, 1), session.moduleViews.single().gridOffset)
+        assertEquals(UiRect(369.0, 9.0, 36.0, 63.0), session.moduleViews.single().displayBounds)
+        session.setMode(LayoutMode.USE)
+        assertTrue(store.saveIfChanged(session))
+        val file = store.path(world, LayoutKind.SHARED_OVERLAY)
+        val original = Files.readAllBytes(file)
+
+        session.setProtectedBounds(UiRect(72.0, 37.0, 176.0, 166.0))
+        session.resize(320, 240)
+        val collapsed = session.moduleViews.single()
+        assertEquals(LayoutAnchor.TOP_LEFT, collapsed.anchor)
+        assertEquals(GridOffset(41, 1), collapsed.gridOffset)
+        assertTrue(collapsed.isOffscreen)
+        assertTrue(collapsed.isTemporarilyCollapsed)
+        assertNull(collapsed.displayBounds)
+        assertTrue(session.visibleModuleViews.isEmpty(), "host uses its runtime management fallback, not a saved relocation")
+        assertFalse(store.saveIfChanged(session))
+        assertTrue(original.contentEquals(Files.readAllBytes(file)))
+
+        session.setProtectedBounds(UiRect(312.0, 217.0, 176.0, 166.0))
+        session.resize(800, 600)
+        assertEquals(LayoutAnchor.TOP_LEFT, session.moduleViews.single().anchor)
+        assertEquals(GridOffset(41, 1), session.moduleViews.single().gridOffset)
+        assertEquals(UiRect(369.0, 9.0, 36.0, 63.0), session.moduleViews.single().displayBounds)
+        session.close()
+        assertFalse(store.saveIfChanged(session))
+        assertTrue(original.contentEquals(Files.readAllBytes(file)))
+
+        val reopenedStore = LayoutStore(directory)
+        val reopened = reopenedStore.open(world, LayoutKind.SHARED_OVERLAY)
+        reopened.setProtectedBounds(UiRect(72.0, 37.0, 176.0, 166.0))
+        reopened.resize(320, 240)
+        assertEquals(LayoutAnchor.TOP_LEFT, reopened.moduleViews.single().anchor)
+        assertEquals(GridOffset(41, 1), reopened.moduleViews.single().gridOffset)
+        assertTrue(reopened.moduleViews.single().isTemporarilyCollapsed)
+        reopened.setProtectedBounds(UiRect(312.0, 217.0, 176.0, 166.0))
+        reopened.resize(800, 600)
+        assertEquals(UiRect(369.0, 9.0, 36.0, 63.0), reopened.moduleViews.single().displayBounds)
+        reopened.close()
+        assertFalse(reopenedStore.saveIfChanged(reopened))
+        assertTrue(original.contentEquals(Files.readAllBytes(file)))
     }
 
     @Test

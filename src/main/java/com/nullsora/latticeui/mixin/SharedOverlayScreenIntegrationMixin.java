@@ -76,7 +76,10 @@ public abstract class SharedOverlayScreenIntegrationMixin extends Screen impleme
     }
     @Override public void latticeui$clearSharedHover() { hoveredSlot = null; }
     @Override public void latticeui$addSharedWidget(Button button) { addWidget(button); }
-    @Override public void latticeui$removeSharedWidget(Button button) { removeWidget(button); }
+    @Override public void latticeui$removeSharedWidget(Button button) {
+        if (getFocused() == button) { clearFocus(); setDragging(false); }
+        removeWidget(button);
+    }
     @Override public boolean latticeui$sharedMayEnroll(Slot slot) {
         var menu = ((AbstractContainerScreen<?>)(Object)this).getMenu();
         var carried = menu.getCarried();
@@ -149,7 +152,7 @@ public abstract class SharedOverlayScreenIntegrationMixin extends Screen impleme
     private void latticeui$render(GuiGraphics gui, int x, int y, float partialTick, Operation<Void> original) {
         var overlay = SharedOverlayHost.find((Screen)(Object)this);
         if (overlay == null) { original.call(gui, x, y, partialTick); return; }
-        overlay.beginRender(partialTick);
+        if (!overlay.beginRender(partialTick)) { original.call(gui, x, y, partialTick); return; }
         try { original.call(gui, x, y, partialTick); }
         finally { overlay.endRender(); }
     }

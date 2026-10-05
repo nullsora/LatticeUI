@@ -97,8 +97,23 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         },
         endCarriedContainer = { id, remember -> endAccess(id, remember, true) },
     )
+    private val routing = SharedOverlayHostRouting(::routingContext, ::relinquishHost)
 
-    private fun live(): Boolean = !disposed && client.screen === screen && client.player === player &&
+    private fun routingContext(): SharedOverlayHostRouting.Context {
+        nativeShapeValid = CarriedContainerAccess.hasNativeShape(menu, player.inventory)
+        return SharedOverlayHostRouting.Context(sameNativeHost(), nativeShapeValid,
+            CarriedContainerAccess.ownsInteractions(menu),
+            pending != null || CarriedContainerClientState.awaitingOpen || CarriedContainerClientState.awaitingClose)
+    }
+
+    private fun relinquishHost() {
+        dispose(notifyServer = true)
+        if (current === this) current = null
+    }
+
+    private fun live(): Boolean = !disposed && sameNativeHost()
+
+    private fun sameNativeHost(): Boolean = client.screen === screen && client.player === player &&
         client.level === world && client.connection?.connection === connection && connection?.isConnected == true &&
         player.containerMenu === menu && player.isAlive && !player.isRemoved && !player.isSpectator &&
         client.gameMode?.hasInfiniteItems() == false
@@ -110,8 +125,10 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     fun inputBlocked(): Boolean = !live() || !nativeShapeValid ||
         pending != null || CarriedContainerClientState.awaitingOpen || CarriedContainerClientState.awaitingClose
 
-    fun auxiliaryInputBlocked(): Boolean {
-        synchronizeGeometry()
+    fun auxiliaryInputBlocked(): Boolean = routing.preInput { auxiliaryInputBlockedAttached() }
+
+    private fun auxiliaryInputBlockedAttached(): Boolean {
+        if (!synchronizeGeometry()) return false
         updatePointer()
         return inputBlocked() || session.mode == LayoutMode.EDIT || panel.hasPointerCapture || overlayAt(pointerX, pointerY)
     }
@@ -125,11 +142,11 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     }
 
     /** Recipe-book movement changes the body rectangle without necessarily calling Screen.init. */
-    private fun synchronizeGeometry(force: Boolean = false) {
-        // Validate once per render/event/tick, not once for every appended slot's hover query.
-        nativeShapeValid = CarriedContainerAccess.hasNativeShape(menu, player.inventory)
+    private fun synchronizeGeometry(force: Boolean = false): Boolean {
+        // Validate scope at the callback/frame boundary, not per appended slot's hover query.
+        if (!routing.attachedFrame()) return false
         val bounds = UiRect(screen.guiLeft.toDouble(), screen.guiTop.toDouble(), screen.xSize.toDouble(), screen.ySize.toDouble())
-        if (!force && viewportWidth == screen.width && viewportHeight == screen.height && nativeBounds == bounds) return
+        if (!force && viewportWidth == screen.width && viewportHeight == screen.height && nativeBounds == bounds) return true
         pending = null // A pre-change grant must never activate against a stale placement.
         capturedButton = null
         panel.cancelInput()
@@ -143,6 +160,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         session.collapsedCarriedContainerIds.toList().forEach { endAccess(it, true, true, rebuild = false) }
         refreshDisplay()
         rebuildWidgets()
+        return true
     }
 
     private fun refreshDisplay() {
@@ -194,8 +212,12 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         if (rebuild) rebuildWidgets()
     }
 
-    fun keyPressed(keyCode: Int, scanCode: Int): Boolean {
-        synchronizeGeometry()
+    fun keyPressed(keyCode: Int, scanCode: Int): Boolean = routing.preInput(
+        allowBlocked = keyCode == GLFW.GLFW_KEY_ESCAPE || client.options.keyInventory.isActiveAndMatches(InputConstants.getKey(keyCode, scanCode)),
+    ) { keyPressedAttached(keyCode, scanCode) }
+
+    private fun keyPressedAttached(keyCode: Int, scanCode: Int): Boolean {
+        if (!synchronizeGeometry()) return false
         val key = InputConstants.getKey(keyCode, scanCode)
         if (keyCode == GLFW.GLFW_KEY_ESCAPE || client.options.keyInventory.isActiveAndMatches(key)) {
             screen.onClose(); return true
@@ -239,8 +261,10 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         return true
     }
 
-    fun mousePressed(x: Double, y: Double, button: Int): Boolean {
-        synchronizeGeometry()
+    fun mousePressed(x: Double, y: Double, button: Int): Boolean = routing.preInput { mousePressedAttached(x, y, button) }
+
+    private fun mousePressedAttached(x: Double, y: Double, button: Int): Boolean {
+        if (!synchronizeGeometry()) return false
         if (inputBlocked()) return true
         if (session.hasInputConsumption || panel.hasPointerCapture || capturedButton != null) return true
         // Banners paint above panel/widgets, so they must own the press before either target.
@@ -278,8 +302,10 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         return false // In particular: original furnace widgets/recipe-book input remain original.
     }
 
-    fun mouseDragged(x: Double, y: Double, button: Int): Boolean {
-        synchronizeGeometry()
+    fun mouseDragged(x: Double, y: Double, button: Int): Boolean = routing.preInput { mouseDraggedAttached(x, y, button) }
+
+    private fun mouseDraggedAttached(x: Double, y: Double, button: Int): Boolean {
+        if (!synchronizeGeometry()) return false
         if (inputBlocked()) return true
         if (session.mode == LayoutMode.EDIT || session.hasInputConsumption) {
             session.mouseDragged(x, y, button)
@@ -299,8 +325,10 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         return moduleAt(x, y) && !display.visibleSlotIndices.any { display.hits(it, x, y) }
     }
 
-    fun mouseReleased(x: Double, y: Double, button: Int): Boolean {
-        synchronizeGeometry()
+    fun mouseReleased(x: Double, y: Double, button: Int): Boolean = routing.preInput(allowBlocked = true) { mouseReleasedAttached(x, y, button) }
+
+    private fun mouseReleasedAttached(x: Double, y: Double, button: Int): Boolean {
+        if (!synchronizeGeometry()) return false
         if (inputBlocked()) {
             capturedButton = null
             panel.cancelInput()
@@ -330,16 +358,18 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         return false
     }
 
-    fun mouseScrolled(x: Double, y: Double, amount: Double): Boolean {
-        synchronizeGeometry()
+    fun mouseScrolled(x: Double, y: Double, amount: Double): Boolean = routing.preInput { mouseScrolledAttached(x, y, amount) }
+
+    private fun mouseScrolledAttached(x: Double, y: Double, amount: Double): Boolean {
+        if (!synchronizeGeometry()) return false
         if (inputBlocked() || bannerAt(x, y)) return true
         if (panel.mouseScrolled(x, y, amount)) return true
         return session.mode == LayoutMode.EDIT || overlayAt(x, y) || moduleAt(x, y)
     }
 
-    internal fun mayAccept(state: CarriedContainerPackets.State): Boolean = live() &&
+    internal fun mayAccept(state: CarriedContainerPackets.State): Boolean = routing.grant { live() &&
         state.requestId == pending?.requestId && state.containerId == menu.containerId &&
-        CarriedContainerAccess.hasNativeShape(menu, player.inventory)
+        CarriedContainerAccess.hasNativeShape(menu, player.inventory) }
 
     internal fun rejectRequest(requestId: Long) {
         if (pending?.requestId != requestId) return
@@ -348,7 +378,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     }
 
     internal fun acceptState(state: CarriedContainerPackets.State): Boolean {
-        synchronizeGeometry()
+        if (!synchronizeGeometry()) return false
         val request = pending ?: return false
         if (!mayAccept(state)) return false
         pending = null
@@ -378,6 +408,9 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             session.endCarriedContainer(view.instanceId, false)
             showNotice("screen.latticeui.carried_container.unavailable"); return false
         }
+        // Pin actual ownership for this exact host before a later Close can clear its mirror.
+        // Never infer it merely from supportsMenu or the presence of layout controls.
+        routing.attachedFrame()
         bindings[view.instanceId] = state
         bindingRevision++
         rebuildWidgets()
@@ -393,7 +426,9 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     }
 
     /** Return true to suppress vanilla. Only the original Screen generates inventory gestures. */
-    fun slotClicked(slot: Slot?, slotId: Int, button: Int, type: ClickType): Boolean {
+    fun slotClicked(slot: Slot?, slotId: Int, button: Int, type: ClickType): Boolean = routing.preInput { slotClickedAttached(slot, slotId, button, type) }
+
+    private fun slotClickedAttached(slot: Slot?, slotId: Int, button: Int, type: ClickType): Boolean {
         val index = slot?.index ?: slotId
         if (session.mode == LayoutMode.EDIT || !live() || !CarriedContainerAccess.hasNativeShape(menu, player.inventory)) return true
         val continuation = CarriedContainerClientState.mayContinueNativeClick(menu.containerId, index, firstSlot)
@@ -416,10 +451,12 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         return true
     }
 
-    fun nativeInput(input: BooleanSupplier): Boolean = CarriedContainerClientState.withNativeInput(menu.containerId, { token ->
-        try { if (!lifecycleLost()) PacketDistributor.sendToServer(CarriedContainerPackets.Close(token)) }
-        finally { cancelGesture() }
-    }) { input.asBoolean }
+    fun nativeInput(input: BooleanSupplier): Boolean = routing.nativeCallback({ input.asBoolean }) { native ->
+        CarriedContainerClientState.withNativeInput(menu.containerId, { token ->
+            try { if (!lifecycleLost()) PacketDistributor.sendToServer(CarriedContainerPackets.Close(token)) }
+            finally { cancelGesture() }
+        }, native)
+    }
 
     fun nativeRelease(button: Int, input: BooleanSupplier): Boolean = try { nativeInput(input) }
         finally { if (nativePressedButton == button) nativePressedButton = null }
@@ -442,20 +479,21 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         return x >= rect.left - 1 && x < rect.right + 1 && y >= rect.top - 1 && y < rect.bottom + 1
     }
 
-    fun moduleAt(x: Double, y: Double): Boolean = session.hasVisibleModuleAt(x, y) || overlayAt(x, y)
+    fun moduleAt(x: Double, y: Double): Boolean = !disposed && (session.hasVisibleModuleAt(x, y) || overlayAt(x, y))
     fun bankSlotAt(x: Double, y: Double): Boolean = !inputBlocked() && session.mode == LayoutMode.USE &&
         !overlayAt(x, y) && display.visibleSlotIndices.any { display.hits(it, x, y) }
     fun bankAtPointer(): Boolean { updatePointer(); return bankSlotAt(pointerX, pointerY) }
-    fun blocksNativeTooltip(): Boolean = session.mode == LayoutMode.EDIT || inputBlocked() || moduleAt(pointerX, pointerY)
-    fun suppressSlotTooltip(): Boolean = session.mode == LayoutMode.EDIT || inputBlocked() || overlayAt(pointerX, pointerY)
+    fun blocksNativeTooltip(): Boolean = !disposed && (session.mode == LayoutMode.EDIT || inputBlocked() || moduleAt(pointerX, pointerY))
+    fun suppressSlotTooltip(): Boolean = !disposed && (session.mode == LayoutMode.EDIT || inputBlocked() || overlayAt(pointerX, pointerY))
     fun nativeBodyHidden(): Boolean = screen is FurnaceScreen && screen.width < 379 && screen.recipeBookComponent.isVisible
-    fun defersOverlayRender(): Boolean = screen is FurnaceScreen
+    fun defersOverlayRender(): Boolean = !disposed && screen is FurnaceScreen
+    fun deferNativeCursor(): Boolean = synchronizeGeometry() && defersOverlayRender()
     private val overlayRenderZ: Float get() = if (defersOverlayRender()) 2000f else 0f
 
     /** Furnace renders its recipe book after the base Screen. Defer only OUR slots/controls and
      * the native cursor until that native pass finishes, so paint and hit precedence agree. */
     fun renderFurnaceOverlay(gui: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
-        beginRender(partialTick)
+        if (!beginRender(partialTick)) return
         gui.flush()
         gui.pose().pushPose()
         renderingDeferredSlots = true
@@ -474,6 +512,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     private fun noticeBounds() = UiRect(0.0, (screen.height - 38).coerceAtLeast(0).toDouble(), screen.width.toDouble(), 19.0)
 
     fun renderSlot(gui: GuiGraphics, slot: Slot, render: Runnable) {
+        if (disposed) { render.run(); return }
         if (!isBankSlot(slot)) { render.run(); return }
         if (defersOverlayRender() && !renderingDeferredSlots) return
         val rect = display.rect(slot.index) ?: return
@@ -497,11 +536,16 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         pointerX = client.mouseHandler.xpos() * window.guiScaledWidth.toDouble() / window.screenWidth.coerceAtLeast(1)
         pointerY = client.mouseHandler.ypos() * window.guiScaledHeight.toDouble() / window.screenHeight.coerceAtLeast(1)
     }
-    fun beginRender(partialTick: Float) { synchronizeGeometry(); refreshDisplay(); updatePointer(); this.partialTick = partialTick; rendering = true }
+    fun beginRender(partialTick: Float): Boolean {
+        if (!synchronizeGeometry()) return false
+        refreshDisplay(); updatePointer(); this.partialTick = partialTick; rendering = true
+        return true
+    }
     fun endRender() { rendering = false }
     fun cursorFraction(x: Boolean, integerMouse: Int): Float = ((if (x) pointerX else pointerY) - integerMouse).toFloat()
 
     fun renderBackground(gui: GuiGraphics) {
+        if (disposed) return
         if (!defersOverlayRender()) renderModules(gui)
         // Native source markers remain in the background, underneath native item icons.
         bindings.values.forEach { state ->
@@ -514,6 +558,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     }
 
     private fun renderModules(gui: GuiGraphics) {
+        if (disposed) return
         val modules = session.visibleModuleViews
         LatticeModuleRenderer.render(gui, screen.width, screen.height, session.mode,
             if (session.mode == LayoutMode.EDIT) session.editGridGuide(panel.gridReferenceInstanceId) else null,
@@ -536,6 +581,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
 
     /** Native foreground event: local pose, after slots/labels but BEFORE the original cursor. */
     fun renderForeground(gui: GuiGraphics, mouseX: Int, mouseY: Int) {
+        if (disposed) return
         if (defersOverlayRender() && !renderingDeferredSlots) return
         gui.flush()
         gui.pose().pushPose()
@@ -561,6 +607,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     }
 
     fun renderPost(gui: GuiGraphics, mouseX: Int, mouseY: Int) {
+        if (disposed) return
         if (session.mode != LayoutMode.USE || overlayAt(pointerX, pointerY) || !menu.carried.isEmpty) return
         gui.pose().pushPose()
         try {
@@ -578,6 +625,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
      * path/positioner, but elevate only our hovered widget and discard covered native tooltips.
      * Tooltip z=400 stays above controls z=350 and below the native cursor's additional z=600. */
     fun renderDeferredTooltip(gui: GuiGraphics, lines: List<FormattedCharSequence>, render: Runnable) {
+        if (disposed) { render.run(); return }
         val widgets = when {
             bannerAt(pointerX, pointerY) -> emptyList()
             panel.blocksPointer(pointerX, pointerY) -> panelButtons
@@ -638,18 +686,30 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
 
     private fun dispose(notifyServer: Boolean) {
         if (disposed) return
+        routing.close()
         capturedButton = null
         panel.cancelInput()
         endAll(true, notifyServer)
         session.close()
         persistCommitted()
+        // Unowned relinquishment must not reset the native gesture/hover: this same key or
+        // release may still need its original native target. Remove ONLY our widgets/focus.
+        (controlButtons + panelButtons).forEach { button ->
+            button.tooltip?.toCharSequence(client)?.let { (screen as SharedOverlayTooltipAccess).`latticeui$discardSharedTooltip`(it) }
+            button.setTooltip(null)
+            bridge.`latticeui$removeSharedWidget`(button)
+        }
+        controlButtons.clear(); panelButtons.clear()
+        controlsBounds = null; controlGeometry = null; nativePressedButton = null
+        rendering = false; renderingDeferredSlots = false
+        display = InventorySlotDisplay(emptyList())
         warningKey()?.let { client.gui.setOverlayMessage(Component.translatable(it), false) }
         disposed = true
     }
 
     companion object {
         private var current: SharedOverlayHost? = null
-        @JvmStatic fun find(screen: Screen): SharedOverlayHost? = current?.takeIf { it.screen === screen }
+        @JvmStatic fun find(screen: Screen): SharedOverlayHost? = current?.takeIf { !it.disposed && it.screen === screen }
         @JvmStatic fun initialized(screen: Screen) {
             val client = Minecraft.getInstance()
             val exactHost = screen.javaClass == ContainerScreen::class.java && (screen as ContainerScreen).menu.javaClass == ChestMenu::class.java ||

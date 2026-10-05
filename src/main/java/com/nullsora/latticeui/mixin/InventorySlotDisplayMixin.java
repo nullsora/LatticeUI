@@ -68,7 +68,11 @@ public abstract class InventorySlotDisplayMixin {
                 latticeui$renderFloatingItem(graphics, stack, x, y, count);
                 return;
             }
-            if (overlay.defersOverlayRender()) return;
+            if (overlay.deferNativeCursor()) return;
+            if (SharedOverlayHost.find((Screen)(Object)this) != overlay) {
+                latticeui$renderFloatingItem(graphics, stack, x, y, count);
+                return;
+            }
             float progress = Math.min(1f, (Util.getMillis() - this.snapbackTime) / 100f);
             graphics.pose().pushPose();
             try {
@@ -87,7 +91,11 @@ public abstract class InventorySlotDisplayMixin {
             latticeui$renderFloatingItem(graphics, stack, x, y, count);
             return;
         }
-        if (overlay.defersOverlayRender()) return;
+        if (overlay.deferNativeCursor()) return;
+        if (SharedOverlayHost.find((Screen)(Object)this) != overlay) {
+            latticeui$renderFloatingItem(graphics, stack, x, y, count);
+            return;
+        }
         graphics.pose().pushPose();
         try {
             graphics.pose().translate(overlay.cursorFraction(true, x + screen.getGuiLeft() + 8),

@@ -871,6 +871,8 @@ class LayoutSession(
     }
 
     private fun ensureControlOnScreen() {
+        // Public hosts provide a runtime fallback; only backpack recovery rewrites saved placement.
+        if (kind == LayoutKind.SHARED_OVERLAY) return
         val control = moduleInstances.firstOrNull(::isRequiredControl) ?: return
         if (viewportWidth < control.size.width || viewportHeight < control.size.height) return
         val bounds = LayoutGeometry.bounds(viewportWidth, viewportHeight, control.gridOffset, control.size, control.anchor)
