@@ -1,7 +1,7 @@
 package com.nullsora.latticeui.mixin;
 
 import com.nullsora.latticeui.client.LatticeInventoryScreen;
-import com.nullsora.latticeui.client.ChestCarriedContainerOverlay;
+import com.nullsora.latticeui.client.SharedOverlayHost;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.Util;
 import net.minecraft.client.gui.GuiGraphics;
@@ -16,7 +16,7 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import org.spongepowered.asm.mixin.gen.Invoker;
 
-/** Display-coordinate adapters for the survival host and the exact vanilla chest prototype. */
+/** Display-coordinate adapters for the survival host and exact native shared hosts. */
 @Mixin(AbstractContainerScreen.class)
 public abstract class InventorySlotDisplayMixin {
     @Shadow private Slot snapbackEnd;
@@ -31,7 +31,7 @@ public abstract class InventorySlotDisplayMixin {
         if ((Object)this instanceof LatticeInventoryScreen inventory) {
             cir.setReturnValue(inventory.latticeuiSlotHit(slot, mouseX, mouseY));
         } else {
-            var overlay = ChestCarriedContainerOverlay.find((Screen)(Object)this);
+            var overlay = SharedOverlayHost.find((Screen)(Object)this);
             if (overlay != null) cir.setReturnValue(overlay.slotHit(slot, mouseX, mouseY));
         }
     }
@@ -39,14 +39,14 @@ public abstract class InventorySlotDisplayMixin {
     @Redirect(method = "render", at = @At(value = "FIELD", target = "Lnet/minecraft/world/inventory/Slot;x:I"), require = 1, allow = 1)
     private int latticeui$snapbackX(Slot slot) {
         if ((Object)this instanceof LatticeInventoryScreen inventory) return inventory.latticeuiSnapbackCoordinate(slot, true);
-        var overlay = ChestCarriedContainerOverlay.find((Screen)(Object)this);
+        var overlay = SharedOverlayHost.find((Screen)(Object)this);
         return overlay == null ? slot.x : overlay.snapbackCoordinate(slot, true);
     }
 
     @Redirect(method = "render", at = @At(value = "FIELD", target = "Lnet/minecraft/world/inventory/Slot;y:I"), require = 1, allow = 1)
     private int latticeui$snapbackY(Slot slot) {
         if ((Object)this instanceof LatticeInventoryScreen inventory) return inventory.latticeuiSnapbackCoordinate(slot, false);
-        var overlay = ChestCarriedContainerOverlay.find((Screen)(Object)this);
+        var overlay = SharedOverlayHost.find((Screen)(Object)this);
         return overlay == null ? slot.y : overlay.snapbackCoordinate(slot, false);
     }
 
@@ -63,16 +63,17 @@ public abstract class InventorySlotDisplayMixin {
                 graphics.pose().popPose();
             }
         } else {
-            var overlay = ChestCarriedContainerOverlay.find((Screen)(Object)this);
+            var overlay = SharedOverlayHost.find((Screen)(Object)this);
             if (overlay == null) {
                 latticeui$renderFloatingItem(graphics, stack, x, y, count);
                 return;
             }
+            if (overlay.defersOverlayRender()) return;
             float progress = Math.min(1f, (Util.getMillis() - this.snapbackTime) / 100f);
             graphics.pose().pushPose();
             try {
                 graphics.pose().translate(overlay.snapbackFraction(this.snapbackEnd, true) * progress,
-                    overlay.snapbackFraction(this.snapbackEnd, false) * progress, 0f);
+                    overlay.snapbackFraction(this.snapbackEnd, false) * progress, 600f);
                 latticeui$renderFloatingItem(graphics, stack, x, y, count);
             } finally { graphics.pose().popPose(); }
         }
@@ -80,16 +81,17 @@ public abstract class InventorySlotDisplayMixin {
 
     // The original screen renders the sole carried/dragging visual; only its subpixel origin changes.
     @Redirect(method = "render", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/screens/inventory/AbstractContainerScreen;renderFloatingItem(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/world/item/ItemStack;IILjava/lang/String;)V", ordinal = 0), require = 1, allow = 1)
-    private void latticeui$chestCursor(AbstractContainerScreen<?> screen, GuiGraphics graphics, ItemStack stack, int x, int y, String count) {
-        var overlay = ChestCarriedContainerOverlay.find((Screen)(Object)this);
+    private void latticeui$sharedCursor(AbstractContainerScreen<?> screen, GuiGraphics graphics, ItemStack stack, int x, int y, String count) {
+        var overlay = SharedOverlayHost.find((Screen)(Object)this);
         if (overlay == null) {
             latticeui$renderFloatingItem(graphics, stack, x, y, count);
             return;
         }
+        if (overlay.defersOverlayRender()) return;
         graphics.pose().pushPose();
         try {
             graphics.pose().translate(overlay.cursorFraction(true, x + screen.getGuiLeft() + 8),
-                overlay.cursorFraction(false, y + screen.getGuiTop() + (draggingItem.isEmpty() ? 8 : 16)), 0f);
+                overlay.cursorFraction(false, y + screen.getGuiTop() + (draggingItem.isEmpty() ? 8 : 16)), 600f);
             latticeui$renderFloatingItem(graphics, stack, x, y, count);
         } finally { graphics.pose().popPose(); }
     }

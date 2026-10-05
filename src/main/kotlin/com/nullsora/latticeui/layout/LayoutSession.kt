@@ -1,7 +1,5 @@
 package com.nullsora.latticeui.layout
 
-import kotlin.math.ceil
-
 internal const val SHULKER_POSITION_HISTORY_CAPACITY = 16
 
 /** A location preference only; neither this nor a preflight grants inventory access. */
@@ -60,6 +58,7 @@ class LayoutSession(
     private fun positionPool(type: ModuleType) = if (type == ModuleType.CARRIED_ENDER) enderPositionHistory else shulkerPositionHistory
     private var viewportWidth = 0
     private var viewportHeight = 0
+    private var protectedBounds: UiRect? = null
     private var nextInstanceNumber = 1
     internal var layoutRevision = 0L
         private set
@@ -147,13 +146,25 @@ class LayoutSession(
         recalculateWhenPreviewCleared(hadDragPreview)
     }
 
+    /** Runtime native-GUI rectangle only; never persisted or used to rewrite saved offsets. */
+    fun setProtectedBounds(bounds: UiRect?) {
+        require(bounds == null || (bounds.left.isFinite() && bounds.top.isFinite() &&
+            bounds.width > 0.0 && bounds.height > 0.0 && bounds.right.isFinite() && bounds.bottom.isFinite())) {
+            "Protected bounds must be a finite positive rectangle"
+        }
+        val hadDragPreview = clearInput()
+        if (protectedBounds == bounds && !hadDragPreview) return
+        protectedBounds = bounds
+        recalculateLayout()
+    }
+
     fun toggleMode() {
         setMode(if (mode == LayoutMode.USE) LayoutMode.EDIT else LayoutMode.USE)
     }
 
     /** Call in USE before requesting server access. No module, inventory, or authorization is created. */
     fun planCarriedContainerOpen(showTitle: Boolean, type: ModuleType = ModuleType.CARRIED_SHULKER): CarriedContainerPlacement? {
-        if (mode != LayoutMode.USE || kind != LayoutKind.BACKPACK || !type.isCarried || type !in availableTypes ||
+        if (mode != LayoutMode.USE || !permitsCarried(type) || !type.isCarried || type !in availableTypes ||
             type.singleton && moduleInstances.any { it.type == type }) return null
         val variant = type.variants[if (showTitle) 0 else 1]
         val preview = createModulePreview(type).apply {
@@ -197,16 +208,6 @@ class LayoutSession(
         return planExactCarriedContainer(presentation)
     }
 
-    /** One fixed right-hand shulker for Issue 14; never restores a saved inventory presentation. */
-    fun planChestPrototypeShulker(nativeBounds: UiRect, showTitle: Boolean): CarriedContainerPlacement? {
-        if (kind != LayoutKind.SHARED_OVERLAY) return null
-        val variant = ModuleType.CARRIED_SHULKER.variants[if (showTitle) 0 else 1]
-        val x = ceil((nativeBounds.right + GRID_SIZE) / GRID_SIZE).toInt()
-        val y = ceil(nativeBounds.top.coerceAtLeast(0.0) / GRID_SIZE).toInt()
-        return planExactCarriedContainer(CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
-            CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(x, y)), variant.stableId))
-    }
-
     private fun planExactCarriedContainer(presentation: CarriedContainerPresentation): CarriedContainerPlacement? {
         val type = presentation.type
         if (mode != LayoutMode.USE || !permitsCarried(type) || !type.isCarried || type !in availableTypes ||
@@ -241,9 +242,7 @@ class LayoutSession(
         return layoutCache.viewFor(instance)
     }
 
-    // Issue 14's transient chest host uses an exact preflight, not a saved public layout or editor.
-    private fun permitsCarried(type: ModuleType): Boolean = kind == LayoutKind.BACKPACK ||
-        kind == LayoutKind.SHARED_OVERLAY && type == ModuleType.CARRIED_SHULKER && moduleInstances.none { it.type.isCarried }
+    private fun permitsCarried(type: ModuleType): Boolean = kind in type.allowedKinds
 
     /** Normal close/invalidity/collapse remembers a location; explicit removal does not. */
     fun endCarriedContainer(instanceId: String, rememberPosition: Boolean = true): Boolean {
@@ -386,9 +385,10 @@ class LayoutSession(
             ),
             anchor = anchor,
         )
+        if (intersectsProtectedBounds(proposed)) return failedMutation(hadDragPreview)
         if (!instance.hidden) {
             val accepted = evaluatePlacement {
-                val resolution = LayoutGeometry.resolve(viewportWidth, viewportHeight, participantsWith(instance, proposed))
+                val resolution = LayoutGeometry.resolve(viewportWidth, viewportHeight, participantsWith(instance, proposed), protectedBounds)
                 LayoutGeometry.preservesAccepted(layoutCache.committedResolution, resolution, instance.instanceId) &&
                     (!layoutCache.committedResolution.isAccepted(instance.instanceId) || resolution.isAccepted(instance.instanceId))
             }
@@ -740,10 +740,14 @@ class LayoutSession(
         else -> {
             // A collapsed module may still be outside the viewport after this step. Only
             // already expanded modules need protection until it can fit again.
-            val resolution = LayoutGeometry.resolve(viewportWidth, viewportHeight, participantsWith(instance, proposed))
-            LayoutGeometry.preservesAccepted(layoutCache.committedResolution, resolution)
+            val resolution = LayoutGeometry.resolve(viewportWidth, viewportHeight, participantsWith(instance, proposed), protectedBounds)
+            !intersectsProtectedBounds(proposed) && LayoutGeometry.preservesAccepted(layoutCache.committedResolution, resolution)
         }
     }
+
+    private fun intersectsProtectedBounds(participant: LayoutParticipant): Boolean = protectedBounds?.intersects(
+        LayoutGeometry.bounds(viewportWidth, viewportHeight, participant.gridOffset, participant.size, participant.anchor),
+    ) == true
 
     private inline fun <T> evaluatePlacement(block: () -> T): T {
         val startedAt = System.nanoTime()
@@ -792,6 +796,7 @@ class LayoutSession(
             layoutCache.committedResolution,
             participants,
             requireCandidateAccepted = !target.hidden,
+            protectedBounds = protectedBounds,
         )
     }
 
@@ -799,7 +804,7 @@ class LayoutSession(
         layoutCache.hit(screenX, screenY)
 
     private fun recalculateLayout() {
-        layoutCache.recalculate(viewportWidth, viewportHeight, moduleInstances, currentDragPreview())
+        layoutCache.recalculate(viewportWidth, viewportHeight, moduleInstances, currentDragPreview(), protectedBounds)
     }
 
     private fun currentDragPreview(): DragPreview? = (inputCapture as? InputCapture.Edit)?.let { capture ->
@@ -822,12 +827,11 @@ class LayoutSession(
         dormantModules.clear()
         savedOrder.clear()
         // A reset replaces modules, not the allocation history (including removed instance IDs).
-        if (kind != LayoutKind.BACKPACK) return
-        installInventoryDefaults()
+        ensureControlPresent()
+        if (kind == LayoutKind.BACKPACK) installInventoryDefaults()
     }
 
     private fun installInventoryDefaults() {
-        ensureControlPresent()
         // Center anchors connect to each module's top-left corner; these grid displacements
         // preserve the existing visible arrangement at both even and odd viewport sizes.
         if (ModuleType.INVENTORY_MAIN in availableTypes) {
@@ -851,10 +855,10 @@ class LayoutSession(
     }
 
     private fun isRequiredControl(instance: ModuleInstance): Boolean =
-        kind == LayoutKind.BACKPACK && instance.type == ModuleType.INVENTORY_CONTROLS
+        instance.type == ModuleType.INVENTORY_CONTROLS
 
     private fun ensureControlPresent() {
-        if (kind != LayoutKind.BACKPACK || ModuleType.INVENTORY_CONTROLS !in availableTypes) return
+        if (kind !in ModuleType.INVENTORY_CONTROLS.allowedKinds || ModuleType.INVENTORY_CONTROLS !in availableTypes) return
         val control = moduleInstances.firstOrNull(::isRequiredControl)
             ?: createInstance(ModuleType.INVENTORY_CONTROLS, GridOffset(1, 1)).also {
                 it.anchor = LayoutAnchor.TOP_LEFT
@@ -872,10 +876,15 @@ class LayoutSession(
         val bounds = LayoutGeometry.bounds(viewportWidth, viewportHeight, control.gridOffset, control.size, control.anchor)
         if (LayoutGeometry.isFullyInViewport(bounds, viewportWidth, viewportHeight)) return
         // Preserve the user's position on normal resizes; only recover an unreachable control.
-        control.anchor = LayoutAnchor.TOP_LEFT
-        control.gridOffset = if (viewportWidth >= control.size.width + GRID_SIZE && viewportHeight >= control.size.height + GRID_SIZE) {
+        val preferredOffset = if (viewportWidth >= control.size.width + GRID_SIZE && viewportHeight >= control.size.height + GRID_SIZE) {
             GridOffset(1, 1)
         } else GridOffset(0, 0)
+        val proposed = control.toLayoutParticipant().copy(anchor = LayoutAnchor.TOP_LEFT)
+        val placement = (sequenceOf(preferredOffset) + LayoutGeometry.candidateOffsets(viewportWidth, viewportHeight))
+            .firstOrNull { offset -> LayoutGeometry.isPlacementValid(viewportWidth, viewportHeight,
+                proposed.copy(gridOffset = offset), emptyList(), protectedBounds) } ?: return
+        control.anchor = LayoutAnchor.TOP_LEFT
+        control.gridOffset = placement
         layoutRevision++
     }
 

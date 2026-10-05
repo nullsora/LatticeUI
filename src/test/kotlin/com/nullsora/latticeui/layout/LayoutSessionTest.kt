@@ -11,29 +11,6 @@ import org.junit.jupiter.api.Test
 
 class LayoutSessionTest {
     @Test
-    fun `transient public overlay can expand one shulker beside native chest without duplicating backpack input`() {
-        val session = LayoutSession(LayoutKind.SHARED_OVERLAY)
-        session.resize(540, 320)
-        assertTrue(session.moduleViews.isEmpty())
-        val nativeBounds = UiRect(182.0, 54.0, 176.0, 168.0)
-        val placement = session.planChestPrototypeShulker(nativeBounds, true)
-        assertNotNull(placement)
-        val view = session.activateCarriedContainer(placement!!)!!
-        assertEquals(UiRect(369.0, 54.0, 162.0, 63.0), view.displayBounds)
-        assertFalse(view.displayBounds!!.intersects(nativeBounds))
-        assertTrue(session.hasVisibleModuleAt(370.25, 55.75)) // blank title belongs to the module, not outside-drop
-        assertFalse(session.hasVisibleModuleAt(368.75, 55.75))
-        assertFalse(session.mouseClicked(370.25, 55.75, 0)) // vanilla owns inventory gestures
-        assertFalse(session.hasInputConsumption)
-        assertNull(session.planChestPrototypeShulker(nativeBounds, true))
-        session.resize(320, 240)
-        assertEquals(listOf(view.instanceId), session.collapsedCarriedContainerIds)
-        assertFalse(session.hasVisibleModuleAt(370.25, 55.75))
-        session.close()
-        assertTrue(session.moduleViews.isEmpty())
-        assertNull(session.planChestPrototypeShulker(UiRect(72.0, 36.0, 176.0, 168.0), true), "no invisible offscreen access")
-    }
-    @Test
     fun `variant definitions require the native slot count and complete cells inside their footprint`() {
         fun define(grid: ModuleGridSize, offsets: List<ModuleSlotOffset>) =
             ModuleVariant("example", "example", grid, 4, offsets)
@@ -276,16 +253,145 @@ class LayoutSessionTest {
     }
 
     @Test
-    fun `overlay has no backpack defaults or addable inventory modules`() {
+    fun `overlay defaults to mandatory management controls without duplicated backpack modules`() {
         val overlay = LayoutSession(LayoutKind.SHARED_OVERLAY)
         overlay.resize(800, 600)
-        assertTrue(overlay.moduleViews.isEmpty())
+        val control = overlay.moduleViews.single()
+        assertEquals(ModuleType.INVENTORY_CONTROLS, control.type)
+        assertEquals(LayoutAnchor.TOP_LEFT, control.anchor)
+        assertEquals(GridOffset(1, 1), control.gridOffset)
+        assertEquals(UiRect(9.0, 9.0, 36.0, 63.0), control.displayBounds)
         overlay.setMode(LayoutMode.EDIT)
-        assertFalse(overlay.canAdd(ModuleType.INVENTORY_HOTBAR))
-        assertNull(overlay.addModule(ModuleType.INVENTORY_HOTBAR))
-        assertNull(overlay.addModule(ModuleType.INVENTORY_HOTBAR))
+        assertTrue(overlay.moduleTypes.isEmpty())
+        for (type in ModuleType.entries) {
+            assertFalse(overlay.canAdd(type))
+            assertNull(overlay.addModule(type))
+        }
+        assertFalse(overlay.hideModule(control.instanceId))
+        assertFalse(overlay.removeModule(control.instanceId))
         overlay.resetToDefaultLayout()
-        assertTrue(overlay.moduleViews.isEmpty())
+        assertEquals(listOf(ModuleType.INVENTORY_CONTROLS), overlay.moduleViews.map { it.type })
+    }
+
+    @Test
+    fun `overlay uses ordinary parallel carried preflights and the same grid anchor and variant editor`() {
+        val overlay = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(900, 594) }
+        val firstPlan = requireNotNull(overlay.planCarriedContainerOpen(true))
+        assertEquals(CarriedContainerPosition(LayoutAnchor.CENTER, GridOffset(0, 0)), firstPlan.position)
+        assertEquals(listOf(ModuleType.INVENTORY_CONTROLS), overlay.moduleViews.map { it.type })
+        val first = requireNotNull(overlay.activateCarriedContainer(firstPlan))
+        val second = requireNotNull(overlay.activateCarriedContainer(requireNotNull(overlay.planCarriedContainerOpen(true))))
+        val ender = requireNotNull(overlay.activateCarriedContainer(requireNotNull(
+            overlay.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER))))
+        assertEquals(3, overlay.visibleModuleViews.count { it.type.isCarried })
+        assertNull(overlay.planCarriedContainerOpen(false, ModuleType.CARRIED_ENDER))
+        val neighbors = overlay.moduleViews.filter { it.instanceId != first.instanceId }
+            .associate { it.instanceId to it.displayBounds }
+
+        overlay.setMode(LayoutMode.EDIT)
+        assertNull(overlay.planCarriedContainerOpen(true))
+        assertFalse(overlay.hideModule(first.instanceId))
+        val bounds = first.displayBounds!!
+        assertTrue(overlay.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
+        assertTrue(overlay.mouseReleased(bounds.left + 10, bounds.top + 1, 0))
+        assertEquals(bounds.translated(9.0, 0.0), overlay.moduleViews.single { it.instanceId == first.instanceId }.displayBounds)
+        assertTrue(overlay.setAnchor(first.instanceId, LayoutAnchor.BOTTOM_RIGHT))
+        assertTrue(overlay.setVariant(first.instanceId, "untitled"))
+        val edited = overlay.moduleViews.single { it.instanceId == first.instanceId }
+        assertEquals(LayoutAnchor.BOTTOM_RIGHT, edited.anchor)
+        assertEquals(ModuleSize(162, 54), edited.size)
+        assertEquals("untitled", edited.variantId)
+        assertEquals(EditGridGuide(738.0, 540.0, 900.0, 594.0), overlay.editGridGuide(first.instanceId))
+        assertEquals(neighbors, overlay.moduleViews.filter { it.instanceId != first.instanceId }
+            .associate { it.instanceId to it.displayBounds })
+        assertTrue(overlay.endCarriedContainer(second.instanceId))
+        assertTrue(overlay.shulkerPositions.isNotEmpty())
+        assertNull(overlay.enderPosition)
+        assertTrue(overlay.endCarriedContainer(ender.instanceId))
+        assertNotNull(overlay.enderPosition)
+    }
+
+    @Test
+    fun `overlay native bounds reject stale activation and illegal drag without changing saved placement`() {
+        val overlay = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(900, 594) }
+        val stalePlan = requireNotNull(overlay.planCarriedContainerOpen(true))
+        val nativeBounds = UiRect(405.0, 252.0, 180.0, 180.0)
+        overlay.setProtectedBounds(nativeBounds)
+        assertNull(overlay.activateCarriedContainer(stalePlan))
+        val active = requireNotNull(overlay.activateCarriedContainer(requireNotNull(overlay.planCarriedContainerOpen(true))))
+        val bounds = active.displayBounds!!
+        assertFalse(bounds.intersects(nativeBounds))
+        overlay.setMode(LayoutMode.EDIT)
+        assertTrue(overlay.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
+        assertTrue(overlay.mouseDragged(451.0, 298.0, 0))
+        val invalid = overlay.moduleViews.single { it.instanceId == active.instanceId }
+        assertFalse(invalid.isDragPreviewValid)
+        assertEquals(active.gridOffset, invalid.gridOffset)
+        assertTrue(overlay.mouseReleased(451.0, 298.0, 0))
+        val restored = overlay.moduleViews.single { it.instanceId == active.instanceId }
+        assertEquals(active.gridOffset, restored.gridOffset)
+        assertEquals(bounds, restored.displayBounds)
+        overlay.setMode(LayoutMode.USE)
+        assertFalse(overlay.hasVisibleModuleAt(451.0, 298.0))
+
+        overlay.setProtectedBounds(bounds)
+        val collapsed = overlay.moduleViews.single { it.instanceId == active.instanceId }
+        assertTrue(collapsed.isTemporarilyCollapsed)
+        assertEquals(active.gridOffset, collapsed.gridOffset)
+        assertEquals(listOf(active.instanceId), overlay.collapsedCarriedContainerIds)
+        assertFalse(overlay.hasVisibleModuleAt(bounds.left + 1, bounds.top + 1))
+        overlay.setProtectedBounds(null)
+        assertEquals(bounds, overlay.moduleViews.single { it.instanceId == active.instanceId }.displayBounds)
+    }
+
+    @Test
+    fun `overlay anchor snapping refuses native overlap while variant and recovery find legal positions`() {
+        val overlay = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(901, 595) }
+        val active = requireNotNull(overlay.activateCarriedContainer(requireNotNull(overlay.planCarriedContainerOpen(false))))
+        assertEquals(UiRect(450.5, 297.5, 162.0, 54.0), active.displayBounds)
+        val nativeBounds = UiRect(450.0, 296.0, 180.0, 1.4)
+        overlay.setProtectedBounds(nativeBounds)
+        overlay.setMode(LayoutMode.EDIT)
+        assertFalse(overlay.setAnchor(active.instanceId, LayoutAnchor.TOP_LEFT), "rounding up cannot expand into the native GUI")
+        assertEquals(active, overlay.moduleViews.single { it.instanceId == active.instanceId })
+
+        val growthBlocker = UiRect(450.0, 351.5, 180.0, 180.0)
+        overlay.setProtectedBounds(growthBlocker)
+        assertTrue(overlay.setVariant(active.instanceId, "titled"))
+        val titled = overlay.moduleViews.single { it.instanceId == active.instanceId }
+        assertFalse(titled.displayBounds!!.intersects(growthBlocker))
+        assertEquals(ModuleSize(162, 63), titled.size)
+
+        overlay.setProtectedBounds(UiRect(0.0, 0.0, 901.0, 595.0))
+        assertFalse(overlay.setAnchor(active.instanceId, LayoutAnchor.BOTTOM_RIGHT))
+        assertFalse(overlay.recoverModule(active.instanceId))
+        assertEquals(titled.gridOffset, overlay.moduleViews.single { it.instanceId == active.instanceId }.gridOffset)
+        overlay.setProtectedBounds(titled.displayBounds)
+        assertTrue(overlay.recoverModule(active.instanceId))
+        val recovered = overlay.moduleViews.single { it.instanceId == active.instanceId }
+        assertFalse(recovered.displayBounds!!.intersects(titled.displayBounds))
+        assertEquals("titled", recovered.variantId)
+    }
+
+    @Test
+    fun `overlay ordinary placement covers thirty six direct sources without a single box limit`() {
+        val overlay = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(3600, 2400) }
+        val boxes = (0 until 35).map {
+            requireNotNull(overlay.activateCarriedContainer(requireNotNull(overlay.planCarriedContainerOpen(true))))
+        }
+        val ender = requireNotNull(overlay.activateCarriedContainer(requireNotNull(
+            overlay.planCarriedContainerOpen(false, ModuleType.CARRIED_ENDER))))
+        assertEquals(36, overlay.visibleModuleViews.count { it.type.isCarried })
+        assertEquals(36, (boxes + ender).map { it.instanceId }.distinct().size)
+        assertNull(overlay.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER))
+        val expanded = overlay.visibleModuleViews
+        expanded.forEachIndexed { index, view ->
+            assertTrue(expanded.drop(index + 1).none { it.displayBounds!!.intersects(view.displayBounds!!) })
+        }
+        overlay.close()
+        assertEquals(listOf(ModuleType.INVENTORY_CONTROLS), overlay.moduleViews.map { it.type })
+        assertEquals(16, overlay.shulkerPositions.size)
+        assertEquals(CarriedContainerPosition(ender.anchor, ender.gridOffset), overlay.enderPosition)
     }
 
     @Test

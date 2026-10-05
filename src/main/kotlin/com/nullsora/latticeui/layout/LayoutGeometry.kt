@@ -65,6 +65,7 @@ internal object LayoutGeometry {
         viewportHeight: Int,
         candidate: LayoutParticipant,
         blockers: List<ResolvedPlacement>,
+        protectedBounds: UiRect? = null,
     ): Boolean {
         val candidateBounds = bounds(
             viewportWidth,
@@ -74,6 +75,7 @@ internal object LayoutGeometry {
             candidate.anchor,
         )
         return isFullyInViewport(candidateBounds, viewportWidth, viewportHeight) &&
+            protectedBounds?.intersects(candidateBounds) != true &&
             blockers.none { candidateBounds.intersects(it.bounds) }
     }
 
@@ -81,6 +83,7 @@ internal object LayoutGeometry {
         viewportWidth: Int,
         viewportHeight: Int,
         participants: List<LayoutParticipant>,
+        protectedBounds: UiRect? = null,
     ): GeometryResolution {
         val accepted = mutableListOf<ResolvedPlacement>()
         val collapsed = mutableSetOf<String>()
@@ -93,7 +96,8 @@ internal object LayoutGeometry {
                     participant.size,
                     participant.anchor,
                 )
-                if (isFullyInViewport(bounds, viewportWidth, viewportHeight) && accepted.none { it.bounds.intersects(bounds) }) {
+                if (isFullyInViewport(bounds, viewportWidth, viewportHeight) &&
+                    protectedBounds?.intersects(bounds) != true && accepted.none { it.bounds.intersects(bounds) }) {
                     accepted += ResolvedPlacement(participant.instanceId, bounds)
                 } else {
                     collapsed += participant.instanceId
@@ -111,12 +115,13 @@ internal object LayoutGeometry {
         currentResolution: GeometryResolution,
         prospectiveParticipants: List<LayoutParticipant>,
         requireCandidateAccepted: Boolean,
+        protectedBounds: UiRect? = null,
     ): Boolean {
-        if (!isPlacementValid(viewportWidth, viewportHeight, candidate, blockers)) {
+        if (!isPlacementValid(viewportWidth, viewportHeight, candidate, blockers, protectedBounds)) {
             return false
         }
 
-        val prospective = resolve(viewportWidth, viewportHeight, prospectiveParticipants)
+        val prospective = resolve(viewportWidth, viewportHeight, prospectiveParticipants, protectedBounds)
         return preservesAccepted(currentResolution, prospective) &&
             (!requireCandidateAccepted || prospective.isAccepted(candidate.instanceId))
     }

@@ -5,6 +5,7 @@ import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.LayoutTransferFailure
 import com.nullsora.latticeui.layout.LayoutTransferResult
 import com.nullsora.latticeui.layout.ModuleView
+import com.nullsora.latticeui.layout.ModuleType
 import com.nullsora.latticeui.layout.UiRect
 import net.minecraft.Util
 import net.minecraft.client.gui.Font
@@ -48,6 +49,23 @@ internal class ManagementPanel(
     val hasPointerCapture: Boolean get() = capturedButton != null
     val gridReferenceInstanceId: String? get() = if (open) settings?.selectedModule?.instanceId else null
 
+    /** Runtime fallback only; the collapsed control's saved anchor/offset are not relocated. */
+    fun sharedControlsBounds(): UiRect = session.visibleModuleViews.firstOrNull { it.type == ModuleType.INVENTORY_CONTROLS }?.displayBounds
+        ?: UiRect(0.0, 0.0, ModuleType.INVENTORY_CONTROLS.defaultSize.width.toDouble(), ModuleType.INVENTORY_CONTROLS.defaultSize.height.toDouble())
+
+    fun toggleEditMode(cursorEmpty: Boolean, nativeGestureActive: Boolean): Boolean {
+        if (session.mode == LayoutMode.USE && (!cursorEmpty || nativeGestureActive)) {
+            showNotice(Component.translatable("screen.latticeui.inventory.edit_requires_empty_cursor"))
+            return false
+        }
+        session.toggleMode()
+        cancelInput()
+        clearNotice()
+        clearNativeInput()
+        requestRebuild()
+        return true
+    }
+
     fun toggleOpen() {
         cancelInput() // The control module cancels input before changing surfaces.
         open = !open
@@ -79,6 +97,8 @@ internal class ManagementPanel(
     }
 
     fun blocksPointer(mouseX: Double, mouseY: Double): Boolean = bounds?.contains(mouseX, mouseY) == true
+
+    fun blocksInventoryInput(mouseX: Double, mouseY: Double): Boolean = session.mode == LayoutMode.EDIT || blocksPointer(mouseX, mouseY)
 
     fun capturePointerIfInside(mouseX: Double, mouseY: Double, button: Int): Boolean {
         if (!blocksPointer(mouseX, mouseY)) return false

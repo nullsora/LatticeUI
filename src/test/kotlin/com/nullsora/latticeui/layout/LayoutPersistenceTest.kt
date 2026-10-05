@@ -22,6 +22,138 @@ class LayoutPersistenceTest {
         types: List<ModuleType> = inventoryTypes): LayoutSession = open(scope, kind, types)
 
     @Test
+    fun `overlay control geometry changes preserve saved offsets when no legal recovery fits`() {
+        val store = LayoutStore(directory)
+        val world = scope("overlay-controls")
+        val session = store.open(world, LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
+        session.setMode(LayoutMode.EDIT)
+        val bounds = session.moduleViews.single().displayBounds!!
+        assertTrue(session.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
+        assertTrue(session.mouseReleased(bounds.left + 361, bounds.top + 1, 0))
+        val saved = session.moduleViews.single()
+        assertEquals(GridOffset(41, 1), saved.gridOffset)
+        assertTrue(store.saveIfChanged(session))
+        val original = Files.readString(store.path(world, LayoutKind.SHARED_OVERLAY))
+
+        session.setProtectedBounds(saved.displayBounds)
+        assertTrue(session.moduleViews.single().isTemporarilyCollapsed)
+        assertTrue(session.visibleModuleViews.isEmpty(), "host must expose management fallback while controls are collapsed")
+        assertEquals(saved.gridOffset, session.moduleViews.single().gridOffset)
+        assertFalse(store.saveIfChanged(session))
+        session.setProtectedBounds(UiRect(0.0, 0.0, 320.0, 240.0))
+        session.resize(320, 240)
+        assertEquals(saved.gridOffset, session.moduleViews.single().gridOffset)
+        assertFalse(session.recoverModule(saved.instanceId))
+        assertFalse(store.saveIfChanged(session))
+        assertEquals(original, Files.readString(store.path(world, LayoutKind.SHARED_OVERLAY)))
+
+        session.setProtectedBounds(null)
+        session.resize(321, 240)
+        assertEquals(UiRect(9.0, 9.0, 36.0, 63.0), session.moduleViews.single().displayBounds)
+        assertTrue(store.saveIfChanged(session), "existing offscreen control recovery remains persistent")
+        val reopened = LayoutStore(directory).open(world, LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
+        assertEquals(GridOffset(1, 1), reopened.moduleViews.single().gridOffset)
+    }
+
+    @Test
+    fun `public layouts reopen independently and transfer only presentation without access or position pools`() {
+        val store = LayoutStore(directory)
+        val world = scope("public-layout-world")
+        val player = UUID.fromString("00000000-0000-0000-0000-000000000015")
+        val backpack = store.open(world, LayoutKind.BACKPACK, playerId = player).also { it.resize(900, 594) }
+        backpack.setMode(LayoutMode.EDIT)
+        assertTrue(backpack.removeModule(backpack.moduleViews.single { it.type == ModuleType.PLAYER_PREVIEW }.instanceId))
+        val backpackControl = backpack.moduleViews.first().displayBounds!!
+        assertTrue(backpack.mouseClicked(backpackControl.left + 1, backpackControl.top + 1, 0))
+        assertTrue(backpack.mouseReleased(backpackControl.left + 10, backpackControl.top + 1, 0))
+        backpack.setMode(LayoutMode.USE)
+        val backpackBox = requireNotNull(backpack.activateCarriedContainer(requireNotNull(backpack.planCarriedContainerOpen(true))))
+        val backpackEnder = requireNotNull(backpack.activateCarriedContainer(requireNotNull(
+            backpack.planCarriedContainerOpen(false, ModuleType.CARRIED_ENDER))))
+        backpack.close()
+        assertEquals(listOf(CarriedContainerPosition(backpackBox.anchor, backpackBox.gridOffset)), backpack.shulkerPositions)
+        assertEquals(CarriedContainerPosition(backpackEnder.anchor, backpackEnder.gridOffset), backpack.enderPosition)
+        assertTrue(store.saveIfChanged(backpack))
+        val backpackBytes = Files.readAllBytes(store.path(world, LayoutKind.BACKPACK))
+
+        val overlay = store.open(world, LayoutKind.SHARED_OVERLAY, playerId = player).also { it.resize(900, 594) }
+        overlay.setMode(LayoutMode.EDIT)
+        val control = overlay.moduleViews.single()
+        assertTrue(overlay.mouseClicked(10.0, 10.0, 0))
+        assertTrue(overlay.mouseReleased(100.0, 10.0, 0))
+        assertTrue(overlay.setAnchor(control.instanceId, LayoutAnchor.BOTTOM_RIGHT))
+        val publicControl = overlay.moduleViews.single()
+        assertEquals(GridOffset(-85, -58), publicControl.gridOffset)
+        overlay.setProtectedBounds(UiRect(405.0, 252.0, 180.0, 180.0))
+        overlay.setMode(LayoutMode.USE)
+        val boxes = (0..1).map { overlay.activateCarriedContainer(requireNotNull(overlay.planCarriedContainerOpen(it == 0)))!! }
+        val ender = overlay.activateCarriedContainer(requireNotNull(overlay.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)))!!
+        assertTrue(store.saveIfChanged(overlay))
+        val localRoot = JsonParser.parseString(Files.readString(store.path(world, LayoutKind.SHARED_OVERLAY))).asJsonObject
+        assertEquals(setOf("version", "kind", "nextInstanceNumber", "modules", "shulkerPositions"), localRoot.keySet())
+        assertEquals(1, localRoot.getAsJsonArray("modules").size())
+        assertTrue(localRoot.getAsJsonArray("shulkerPositions").isEmpty)
+        assertTrue(store.carriedContainerPresentations(overlay).isEmpty())
+
+        val export = store.exportLayout(overlay) as LayoutTransferResult.Exported
+        assertEquals(1, export.moduleCount)
+        val transferRoot = JsonParser.parseString(Files.readString(export.path)).asJsonObject
+        assertEquals(setOf("version", "kind", "nextInstanceNumber", "modules"), transferRoot.keySet())
+        val exportedControl = transferRoot.getAsJsonArray("modules").single().asJsonObject
+        assertEquals(setOf("type", "instanceId", "gridX", "gridY", "anchor", "width", "height", "hidden"), exportedControl.keySet())
+        assertEquals("inventory_controls", exportedControl.get("type").asString)
+        overlay.close()
+        assertTrue(store.saveIfChanged(overlay))
+
+        val reload = LayoutStore(directory)
+        val reopened = reload.open(world, LayoutKind.SHARED_OVERLAY, playerId = player).also { it.resize(900, 594) }
+        assertEquals(publicControl, reopened.moduleViews.single())
+        assertEquals(boxes.reversed().map { CarriedContainerPosition(it.anchor, it.gridOffset) }, reopened.shulkerPositions)
+        assertEquals(CarriedContainerPosition(ender.anchor, ender.gridOffset), reopened.enderPosition)
+        val otherWorld = reload.open(scope("another-public-world"), LayoutKind.SHARED_OVERLAY).also { it.resize(900, 594) }
+        assertEquals(GridOffset(1, 1), otherWorld.moduleViews.single().gridOffset)
+        assertTrue(otherWorld.shulkerPositions.isEmpty())
+        assertNull(otherWorld.enderPosition)
+        val remote = reload.open(LayoutScope.multiplayer("public-layout.example"), LayoutKind.SHARED_OVERLAY)
+        assertEquals(GridOffset(1, 1), remote.moduleViews.single().gridOffset)
+        assertTrue(remote.shulkerPositions.isEmpty())
+        assertNull(remote.enderPosition)
+
+        val nextBox = reopened.planCarriedContainerOpen(false)!!
+        assertEquals(reopened.shulkerPositions.first(), nextBox.position)
+        assertEquals("untitled", nextBox.variantId)
+        assertTrue(reopened.activateCarriedContainer(nextBox) != null)
+        val nextEnder = reopened.planCarriedContainerOpen(false, ModuleType.CARRIED_ENDER)!!
+        assertEquals(reopened.enderPosition, nextEnder.position)
+        assertTrue(reopened.activateCarriedContainer(nextEnder) != null)
+        reopened.setMode(LayoutMode.EDIT)
+        assertEquals(LayoutTransferResult.Imported(1, 0, emptyList<String>()), reload.importLayout(reopened, export.path.fileName.toString()))
+        assertEquals(publicControl, reopened.moduleViews.single())
+        assertTrue(reopened.shulkerPositions.isEmpty())
+        assertNull(reopened.enderPosition)
+        val imported = LayoutStore(directory).open(world, LayoutKind.SHARED_OVERLAY).also { it.resize(900, 594) }
+        assertEquals(publicControl, imported.moduleViews.single())
+        assertTrue(imported.shulkerPositions.isEmpty())
+        assertNull(imported.enderPosition)
+        reopened.setMode(LayoutMode.USE)
+        reopened.activateCarriedContainer(reopened.planCarriedContainerOpen(true)!!)!!
+        reopened.activateCarriedContainer(reopened.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
+        reopened.close()
+        reopened.resetToDefaultLayout()
+        assertTrue(reopened.shulkerPositions.isEmpty())
+        assertNull(reopened.enderPosition)
+        assertEquals(GridOffset(1, 1), reopened.moduleViews.single().gridOffset)
+        assertTrue(reload.saveIfChanged(reopened))
+
+        assertTrue(backpackBytes.contentEquals(Files.readAllBytes(store.path(world, LayoutKind.BACKPACK))))
+        val unchangedBackpack = LayoutStore(directory).open(world, LayoutKind.BACKPACK).also { it.resize(900, 594) }
+        assertTrue(unchangedBackpack.moduleViews.none { it.type == ModuleType.PLAYER_PREVIEW || it.type.isCarried })
+        assertEquals(GridOffset(2, 1), unchangedBackpack.moduleViews.first().gridOffset)
+        assertEquals(backpack.shulkerPositions, unchangedBackpack.shulkerPositions)
+        assertEquals(backpack.enderPosition, unchangedBackpack.enderPosition)
+    }
+
+    @Test
     fun `committed presentations for all direct sources survive a new store in original slot order`() {
         val world = scope("source-presentations")
         val player = UUID.fromString("00000000-0000-0000-0000-000000000001")
@@ -432,7 +564,7 @@ class LayoutPersistenceTest {
     }
 
     @Test
-    fun `scope and kind isolate inventory edits including default-less overlay`() {
+    fun `scope and kind isolate inventory edits when overlay control definition is unavailable`() {
         val store = LayoutStore(directory)
         val one = scope("one")
         val remote = LayoutScope.multiplayer("Example.Org:25565")

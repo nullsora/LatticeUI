@@ -1,6 +1,7 @@
 package com.nullsora.latticeui.client
 
 import com.nullsora.latticeui.layout.LayoutMode
+import com.nullsora.latticeui.layout.LayoutKind
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.ModuleType
 import com.nullsora.latticeui.layout.UiRect
@@ -12,6 +13,75 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class ManagementPanelTest {
+    @Test
+    fun `public management stays reachable when its saved control conflicts with a host without rewriting the control`() {
+        val session = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
+        val before = session.moduleViews.single()
+        val panel = ManagementPanel(session, {}, {})
+        assertEquals(before.displayBounds, panel.sharedControlsBounds())
+        session.setProtectedBounds(UiRect(0.0, 0.0, 176.0, 166.0))
+        val collapsed = session.moduleViews.single()
+        assertTrue(collapsed.isTemporarilyCollapsed)
+        assertEquals(UiRect(0.0, 0.0, 36.0, 63.0), panel.sharedControlsBounds())
+        panel.toggleOpen()
+        val buttons = mutableListOf<Button>()
+        panel.rebuild(800, 600, controls = panel.sharedControlsBounds()) { it.also(buttons::add) }
+        assertTrue(panel.blocksPointer(100.0, 20.0))
+        assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.reset") })
+        assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.close") })
+        assertEquals(before.gridOffset, session.moduleViews.single().gridOffset)
+        assertEquals(before.anchor, session.moduleViews.single().anchor)
+        session.setProtectedBounds(UiRect(312.0, 217.0, 176.0, 166.0))
+        assertEquals(before.displayBounds, panel.sharedControlsBounds())
+        assertEquals(before, session.moduleViews.single())
+    }
+
+    @Test
+    fun `public editing blocks inventory everywhere while use leaves unrelated native GUI and panel blank has one target`() {
+        val session = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
+        val panel = ManagementPanel(session, {}, {})
+        assertFalse(panel.blocksInventoryInput(400.0, 300.0))
+        panel.toggleOpen()
+        panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it }
+        assertTrue(panel.blocksInventoryInput(100.0, 15.0)) // opaque panel, including blank header
+        assertTrue(panel.capturePointerIfInside(100.0, 15.0, 0))
+        assertTrue(panel.hasPointerCapture)
+        assertFalse(panel.capturePointerIfInside(400.0, 300.0, 0))
+        panel.releasePointerCapture(0)
+        assertFalse(panel.blocksInventoryInput(400.0, 300.0))
+        assertTrue(panel.toggleEditMode(cursorEmpty = true, nativeGestureActive = false))
+        assertTrue(panel.blocksInventoryInput(400.0, 300.0)) // native slots
+        assertTrue(panel.blocksInventoryInput(600.0, 200.0)) // native widget/recipe-book
+        assertTrue(panel.blocksInventoryInput(799.0, 599.0)) // outside-drop path
+        panel.cancelInput()
+        assertTrue(panel.blocksInventoryInput(400.0, 300.0))
+        panel.toggleEditMode(cursorEmpty = true, nativeGestureActive = false)
+        assertFalse(panel.blocksInventoryInput(400.0, 300.0))
+    }
+
+    @Test
+    fun `public layout edit entry requires empty cursor and a completed native gesture without changing active modules`() {
+        val session = LayoutSession(LayoutKind.SHARED_OVERLAY).also {
+            it.setProtectedBounds(UiRect(312.0, 217.0, 176.0, 166.0))
+            it.resize(800, 600)
+        }
+        val box = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
+        val before = session.moduleViews
+        var nativeInputCleared = 0
+        val panel = ManagementPanel(session, {}, { nativeInputCleared++ })
+        assertFalse(panel.toggleEditMode(cursorEmpty = false, nativeGestureActive = false))
+        assertFalse(panel.toggleEditMode(cursorEmpty = true, nativeGestureActive = true))
+        assertEquals(LayoutMode.USE, session.mode)
+        assertEquals(before, session.moduleViews)
+        assertEquals(0, nativeInputCleared)
+        assertTrue(panel.toggleEditMode(cursorEmpty = true, nativeGestureActive = false))
+        assertEquals(LayoutMode.EDIT, session.mode)
+        assertEquals(box, session.moduleViews.single { it.instanceId == box.instanceId })
+        assertTrue(panel.toggleEditMode(cursorEmpty = false, nativeGestureActive = true)) // exit is always safe
+        assertEquals(LayoutMode.USE, session.mode)
+        assertEquals(before, session.moduleViews)
+    }
+
     @Test
     fun `management keeps module and instance settings without global carried title switches`() {
         val session = LayoutSession(availableTypes = listOf(

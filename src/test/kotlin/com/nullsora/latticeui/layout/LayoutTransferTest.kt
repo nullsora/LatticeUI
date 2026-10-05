@@ -123,12 +123,13 @@ class LayoutTransferTest {
         Files.writeString(local, root.toString())
         val overlay = store.open(scope, LayoutKind.SHARED_OVERLAY, ModuleType.entries).also { it.resize(800, 600) }
         assertEquals(null, store.warning(overlay))
-        assertTrue(overlay.moduleViews.isEmpty())
+        assertEquals(listOf(ModuleType.INVENTORY_CONTROLS), overlay.moduleViews.map { it.type })
         overlay.setMode(LayoutMode.EDIT)
         val ignored = root.getAsJsonArray("modules").map { it.asJsonObject.get("type").asString }
-        assertEquals(LayoutTransferResult.Imported(0, 7, ignored), store.importLayout(overlay, path.fileName.toString()))
-        assertTrue(overlay.moduleViews.isEmpty())
-        assertTrue(store.open(scope, LayoutKind.SHARED_OVERLAY).moduleViews.isEmpty())
+            .filter { it != ModuleType.INVENTORY_CONTROLS.stableId }
+        assertEquals(LayoutTransferResult.Imported(1, 6, ignored), store.importLayout(overlay, path.fileName.toString()))
+        assertEquals(listOf(ModuleType.INVENTORY_CONTROLS), overlay.moduleViews.map { it.type })
+        assertEquals(listOf(ModuleType.INVENTORY_CONTROLS), store.open(scope, LayoutKind.SHARED_OVERLAY).moduleViews.map { it.type })
     }
 
     @Test
@@ -421,8 +422,8 @@ class LayoutTransferTest {
         failure(store.importLayout(backpack, export.fileName.toString()), LayoutTransferFailure.UNSUPPORTED_FORMAT)
         val other = store.open(LayoutScope.singleplayer(directory.resolve("other")), LayoutKind.SHARED_OVERLAY)
         other.setMode(LayoutMode.EDIT)
-        assertEquals(LayoutTransferResult.Imported(0, 0, emptyList<String>()), store.importLayout(other, export.fileName.toString()))
-        assertTrue(other.moduleViews.isEmpty())
+        assertEquals(LayoutTransferResult.Imported(1, 0, emptyList<String>()), store.importLayout(other, export.fileName.toString()))
+        assertEquals(listOf(ModuleType.INVENTORY_CONTROLS), other.moduleViews.map { it.type })
     }
 
     @Test

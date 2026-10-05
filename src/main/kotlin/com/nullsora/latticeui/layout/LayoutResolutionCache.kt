@@ -35,6 +35,7 @@ internal class LayoutResolutionCache {
         viewportHeight: Int,
         instances: List<ModuleInstance>,
         dragPreview: DragPreview?,
+        protectedBounds: UiRect? = null,
     ) {
         val startedAt = System.nanoTime()
         this.viewportWidth = viewportWidth
@@ -46,6 +47,7 @@ internal class LayoutResolutionCache {
             viewportWidth,
             viewportHeight,
             instances.map { it.toLayoutParticipant() },
+            protectedBounds,
         )
         val instancesById = instances.associateBy(ModuleInstance::instanceId)
         resolvedModules = committedResolution.accepted.mapNotNull { placement ->

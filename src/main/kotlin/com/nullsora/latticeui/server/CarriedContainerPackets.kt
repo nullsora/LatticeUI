@@ -123,7 +123,6 @@ object CarriedContainerPackets {
             kind != null && !kind.enabled() -> 1
             player.isSpectator -> 4
             !matchingHost -> 4
-            menu is net.minecraft.world.inventory.ChestMenu && kind != CarriedKind.SHULKER -> 2
             kind == null -> 2
             kind == CarriedKind.SHULKER && CarriedContainerAccess.hasUnmaterializedLoot(player.inventory.getItem(request.sourceInventoryIndex)) -> 6
             accesses.any { it.sourceInventoryIndex == request.sourceInventoryIndex || kind == CarriedKind.ENDER && it.kind == kind } -> 3
@@ -330,7 +329,7 @@ object CarriedContainerPackets {
     }
 
     @JvmStatic fun register(event: RegisterPayloadHandlersEvent) {
-        val registrar = event.registrar("7")
+        val registrar = event.registrar("8")
         registrar.playToServer(Open.TYPE, Open.CODEC) { request, context ->
             val player = context.player() as ServerPlayer
             context.reply(openOnServer(player, request))

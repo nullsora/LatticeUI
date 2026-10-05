@@ -51,7 +51,7 @@ enum class ModuleType(
     val defaultGridSize: ModuleGridSize,
     val variants: List<ModuleVariant> = emptyList(),
     private val nativeSlotCount: Int = 0,
-    /** Explicit layout contexts; this release has only backpack module definitions. */
+    /** Explicit layout contexts; native player inventory views remain backpack-only. */
     val allowedKinds: Set<LayoutKind> = setOf(LayoutKind.BACKPACK),
 ) {
     INVENTORY_MAIN(
@@ -76,6 +76,7 @@ enum class ModuleType(
     ),
     INVENTORY_CONTROLS(
         stableId = "inventory_controls",
+        allowedKinds = setOf(LayoutKind.BACKPACK, LayoutKind.SHARED_OVERLAY),
         titleTranslationKey = "screen.latticeui.module.inventory_controls",
         addTranslationKey = "screen.latticeui.module.inventory_controls",
         singleton = true,
@@ -163,6 +164,7 @@ enum class ModuleType(
 
     CARRIED_ENDER(
         stableId = "carried_ender",
+        allowedKinds = setOf(LayoutKind.BACKPACK, LayoutKind.SHARED_OVERLAY),
         titleTranslationKey = "screen.latticeui.module.carried_ender",
         addTranslationKey = "screen.latticeui.module.carried_ender",
         singleton = true,

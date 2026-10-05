@@ -10,6 +10,51 @@ import org.junit.jupiter.api.Test
 
 class CarriedContainerClientStateTest {
     @Test
+    fun `shared host accepts separate shulker banks and one ender but cannot grant a duplicate ender view`() {
+        CarriedContainerClientState.reset()
+        try {
+            val a = CarriedContainerPackets.State(1000, 1001, 9, 0, CarriedKind.SHULKER, 0, 7)
+            val b = CarriedContainerPackets.State(1002, 1003, 10, 0, CarriedKind.SHULKER, 35, 7)
+            val ender = CarriedContainerPackets.State(1004, 1005, 11, 0, CarriedKind.ENDER, 2, 7)
+            for (grant in listOf(a, b, ender)) {
+                assertTrue(CarriedContainerClientState.mayActivateBatchGrant(grant))
+                CarriedContainerClientState.opened(grant)
+            }
+            assertEquals(listOf(1001L, 1003L, 1005L), CarriedContainerClientState.readyTokens(7))
+            assertFalse(CarriedContainerClientState.mayActivateBatchGrant(ender.copy(requestId = 1006, token = 1007,
+                sourceInventoryIndex = 12, bankId = 3)))
+            assertTrue(CarriedContainerClientState.mayActivateBatchGrant(ender.copy(requestId = 1006, token = 1007,
+                sourceInventoryIndex = 12, bankId = 3, containerId = 8)))
+            assertTrue(CarriedContainerClientState.beginClosing(ender.token))
+            assertEquals(listOf(a.token, b.token), CarriedContainerClientState.readyTokens(7))
+        } finally { CarriedContainerClientState.reset() }
+    }
+
+    @Test
+    fun `a retired public source permits only its same native callback to finish through surviving sibling tokens`() {
+        CarriedContainerClientState.reset()
+        try {
+            val a = CarriedContainerPackets.State(1100, 1101, 9, 0, bankId = 0, containerId = 7)
+            val b = CarriedContainerPackets.State(1102, 1103, 10, 0, bankId = 35, containerId = 7)
+            CarriedContainerClientState.opened(a)
+            CarriedContainerClientState.opened(b)
+            val closed = mutableListOf<Long>()
+            CarriedContainerClientState.withNativeInput(7, { closed += it }) {
+                assertTrue(CarriedContainerClientState.sourceMovedWithinInput(7, a.token))
+                assertEquals(listOf(b.token), CarriedContainerClientState.readyTokens(7))
+                assertTrue(CarriedContainerClientState.mayContinueNativeClick(7, 0, 63))
+                assertFalse(CarriedContainerClientState.mayContinueNativeClick(7, 63, 63))
+                assertFalse(CarriedContainerClientState.mayContinueNativeClick(8, 0, 63))
+                assertFalse(CarriedContainerClientState.maySendVanillaClick)
+            }
+            assertEquals(listOf(a.token), closed)
+            assertFalse(CarriedContainerClientState.mayContinueNativeClick(7, 0, 63))
+            CarriedContainerClientState.closed(a.token)
+            assertEquals(listOf(b.token), CarriedContainerClientState.readyTokens(7))
+        } finally { CarriedContainerClientState.reset() }
+    }
+
+    @Test
     fun `one native source pickup destination and optional return finish before Close without reauthorizing a bank`() {
         CarriedContainerClientState.reset()
         try {

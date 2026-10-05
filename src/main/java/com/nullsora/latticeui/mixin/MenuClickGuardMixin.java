@@ -7,6 +7,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ClickType;
+import net.minecraft.world.inventory.FurnaceMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.core.NonNullList;
 import org.spongepowered.asm.mixin.Mixin;
@@ -21,6 +22,15 @@ import java.util.List;
 @Mixin(AbstractContainerMenu.class)
 public abstract class MenuClickGuardMixin {
     @Unique private List<Slot> latticeui$pickupAllSlots;
+
+    // FurnaceMenu inherits removed directly from AbstractContainerMenu. Revoke every
+    // bank before that method performs its one native carried-stack cleanup.
+    @Inject(method = "removed", at = @At("HEAD"))
+    private void latticeui$closeFurnace(Player player, CallbackInfo ci) {
+        AbstractContainerMenu menu = (AbstractContainerMenu)(Object)this;
+        if (menu.getClass() == FurnaceMenu.class && player instanceof ServerPlayer server)
+            CarriedContainerAccess.closeHostMenu(server, menu);
+    }
 
     @Inject(method = "clicked", at = @At("HEAD"), cancellable = true)
     private void latticeui$guard(int slot, int button, ClickType type, Player player, CallbackInfo ci) {

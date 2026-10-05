@@ -42,68 +42,74 @@ public final class LatticeUIClientEvents {
         // installed, before removed(); a canceled/replaced opening must not mark ordinary closes.
         if (event.getNewScreen() instanceof DeathScreen
             && (event.getCurrentScreen() instanceof LatticeInventoryScreen
-                || event.getCurrentScreen() != null && ChestCarriedContainerOverlay.find(event.getCurrentScreen()) != null)) {
+                 || event.getCurrentScreen() != null && SharedOverlayHost.find(event.getCurrentScreen()) != null)) {
             CarriedContainerClientState.resetForLifecycle();
         }
     }
 
     @SubscribeEvent
-    public static void chestInitialized(ScreenEvent.Init.Post event) {
-        ChestCarriedContainerOverlay.initialized(event.getScreen());
+    public static void sharedInitialized(ScreenEvent.Init.Post event) {
+        SharedOverlayHost.initialized(event.getScreen());
     }
 
     @SubscribeEvent
-    public static void chestBackground(ContainerScreenEvent.Render.Background event) {
-        var overlay = ChestCarriedContainerOverlay.find(event.getContainerScreen());
+    public static void sharedBackground(ContainerScreenEvent.Render.Background event) {
+        var overlay = SharedOverlayHost.find(event.getContainerScreen());
         if (overlay != null) overlay.renderBackground(event.getGuiGraphics());
     }
 
     @SubscribeEvent
-    public static void chestPostRender(ScreenEvent.Render.Post event) {
-        var overlay = ChestCarriedContainerOverlay.find(event.getScreen());
+    public static void sharedForeground(ContainerScreenEvent.Render.Foreground event) {
+        var overlay = SharedOverlayHost.find(event.getContainerScreen());
+        if (overlay != null) overlay.renderForeground(event.getGuiGraphics(), event.getMouseX(), event.getMouseY());
+    }
+
+    @SubscribeEvent
+    public static void sharedPostRender(ScreenEvent.Render.Post event) {
+        var overlay = SharedOverlayHost.find(event.getScreen());
         if (overlay != null) overlay.renderPost(event.getGuiGraphics(), event.getMouseX(), event.getMouseY());
     }
 
-    @SubscribeEvent
-    public static void chestKey(ScreenEvent.KeyPressed.Pre event) {
-        var overlay = ChestCarriedContainerOverlay.find(event.getScreen());
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void sharedKey(ScreenEvent.KeyPressed.Pre event) {
+        var overlay = SharedOverlayHost.find(event.getScreen());
         if (overlay != null && overlay.keyPressed(event.getKeyCode(), event.getScanCode())) event.setCanceled(true);
     }
 
-    @SubscribeEvent
-    public static void chestPress(ScreenEvent.MouseButtonPressed.Pre event) {
-        var overlay = ChestCarriedContainerOverlay.find(event.getScreen());
-        if (overlay != null && overlay.inputBlocked()) event.setCanceled(true);
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void sharedPress(ScreenEvent.MouseButtonPressed.Pre event) {
+        var overlay = SharedOverlayHost.find(event.getScreen());
+        if (overlay != null && overlay.mousePressed(event.getMouseX(), event.getMouseY(), event.getButton())) event.setCanceled(true);
     }
 
-    @SubscribeEvent
-    public static void chestRelease(ScreenEvent.MouseButtonReleased.Pre event) {
-        var overlay = ChestCarriedContainerOverlay.find(event.getScreen());
-        if (overlay != null && overlay.inputBlocked()) event.setCanceled(true);
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void sharedRelease(ScreenEvent.MouseButtonReleased.Pre event) {
+        var overlay = SharedOverlayHost.find(event.getScreen());
+        if (overlay != null && overlay.mouseReleased(event.getMouseX(), event.getMouseY(), event.getButton())) event.setCanceled(true);
     }
 
-    @SubscribeEvent
-    public static void chestDrag(ScreenEvent.MouseDragged.Pre event) {
-        var overlay = ChestCarriedContainerOverlay.find(event.getScreen());
-        if (overlay != null && overlay.inputBlocked()) event.setCanceled(true);
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void sharedDrag(ScreenEvent.MouseDragged.Pre event) {
+        var overlay = SharedOverlayHost.find(event.getScreen());
+        if (overlay != null && overlay.mouseDragged(event.getMouseX(), event.getMouseY(), event.getMouseButton())) event.setCanceled(true);
     }
 
-    @SubscribeEvent
-    public static void chestScroll(ScreenEvent.MouseScrolled.Pre event) {
-        var overlay = ChestCarriedContainerOverlay.find(event.getScreen());
-        if (overlay != null && overlay.inputBlocked()) event.setCanceled(true);
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void sharedScroll(ScreenEvent.MouseScrolled.Pre event) {
+        var overlay = SharedOverlayHost.find(event.getScreen());
+        if (overlay != null && overlay.mouseScrolled(event.getMouseX(), event.getMouseY(), event.getScrollDeltaY())) event.setCanceled(true);
     }
 
-    @SubscribeEvent
-    public static void chestKeyRelease(ScreenEvent.KeyReleased.Pre event) {
-        var overlay = ChestCarriedContainerOverlay.find(event.getScreen());
-        if (overlay != null && overlay.inputBlocked()) event.setCanceled(true);
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void sharedKeyRelease(ScreenEvent.KeyReleased.Pre event) {
+        var overlay = SharedOverlayHost.find(event.getScreen());
+        if (overlay != null && overlay.auxiliaryInputBlocked()) event.setCanceled(true);
     }
 
-    @SubscribeEvent
-    public static void chestCharacter(ScreenEvent.CharacterTyped.Pre event) {
-        var overlay = ChestCarriedContainerOverlay.find(event.getScreen());
-        if (overlay != null && overlay.inputBlocked()) event.setCanceled(true);
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void sharedCharacter(ScreenEvent.CharacterTyped.Pre event) {
+        var overlay = SharedOverlayHost.find(event.getScreen());
+        if (overlay != null && overlay.auxiliaryInputBlocked()) event.setCanceled(true);
     }
 
     @SubscribeEvent

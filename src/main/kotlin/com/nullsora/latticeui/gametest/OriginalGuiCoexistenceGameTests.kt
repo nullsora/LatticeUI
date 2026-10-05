@@ -104,6 +104,33 @@ object OriginalGuiCoexistenceGameTests {
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun chestSharesItsNativeCursorWithTwoShulkersAndOneRealEnderInventory(helper: GameTestHelper) {
+        withChest(helper) { player, menu, chest ->
+            player.inventory.setItem(9, box())
+            player.inventory.setItem(10, box())
+            player.inventory.setItem(11, ItemStack(Items.ENDER_CHEST))
+            chest.setItem(0, ItemStack(Items.APPLE, 7))
+            val opened = listOf(open(player, 9, 1), open(player, 10, 2), open(player, 11, 3))
+            val tokens = opened.map { it.token }
+            fun pickup(slot: Int, button: Int = 0) = check(
+                CarriedContainerAccess.click(player, tokens, slot, button, ClickType.PICKUP, 7), "parallel chest pickup $slot")
+            pickup(0)
+            pickup(63, 1)
+            pickup(90, 1)
+            pickup(117)
+            pickup(117)
+            pickup(30)
+            check(menu.carried.isEmpty && player.inventoryMenu.carried.isEmpty && chest.getItem(0).isEmpty &&
+                player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 1 &&
+                player.inventory.getItem(10).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 1 &&
+                player.enderChestInventory.getItem(0).isEmpty && player.inventory.getItem(12).count == 5 &&
+                CarriedContainerAccess.accesses(player).size == 3,
+                "two independent real boxes and the player's ender inventory transfer seven apples through one native chest cursor")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
     fun nativeChestKeepsItsSlotsAndSharesOneCursorWithOneRealShulker(helper: GameTestHelper) {
         withChest(helper) { player, menu, chest ->
             player.inventory.setItem(9, box())
@@ -113,10 +140,10 @@ object OriginalGuiCoexistenceGameTests {
             val token = CarriedContainerAccess.open(player, 9)
             check(token > 0, "a carried shulker authorizes on the actual vanilla ChestMenu")
             val opened = CarriedContainerAccess.accesses(player).single()
-            check(menu.slots.size == 90 && opened.firstSlot == 63 && native.indices.all {
+            check(menu.slots.size == 1035 && opened.firstSlot == 63 && native.indices.all {
                 menu.getSlot(it) === native[it] && menu.getSlot(it).index == it &&
                     (menu.getSlot(it).x to menu.getSlot(it).y) == coordinates[it]
-            }, "exactly 27 real appended cells leave every native index, object and coordinate intact")
+            }, "36 stable banks leave every native index, object and coordinate intact")
             fun pickup(slot: Int, button: Int) = check(CarriedContainerAccess.click(player, listOf(token), slot, button, ClickType.PICKUP, menu.containerId), "native pickup $slot")
             pickup(0, 1)
             pickup(opened.firstSlot, 1)
@@ -145,12 +172,16 @@ object OriginalGuiCoexistenceGameTests {
             check(!CarriedContainerAccess.click(player, listOf(pending.token), 0, 0, ClickType.PICKUP, 7) &&
                 !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(Long.MAX_VALUE)), "pending and foreign Ready cannot operate")
             check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(pending.token)) &&
-                capture.snapshots.last().first == 7 && capture.snapshots.last().second.size == 90 &&
-                capture.snapshots.last().second[63].count == 6, "Ready confirms exactly one bank via the actual chest synchronizer")
-            check(CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(10, 2, 7)).token == 0L &&
-                CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(11, 3, 7)).token == 0L &&
+                capture.snapshots.last().first == 7 && capture.snapshots.last().second.size == 1035 &&
+                capture.snapshots.last().second[63].count == 6 && capture.snapshots.last().second.drop(90).all { it.isEmpty },
+                "one Ready confirms the full bank table but exposes only the accepted bank's contents")
+            val second = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(10, 2, 7))
+            val ender = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(11, 3, 7))
+            check(second.token > 0 && second.bankId == 1 && ender.token > 0 && ender.bankId == 2 &&
                 CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1, 7)).token == 0L,
-                "server enforces prototype one-shulker-only and rejects replay")
+                "parallel sources reserve independent pending banks and replay is rejected")
+            CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(second.token))
+            CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(ender.token))
             check(!CarriedContainerAccess.click(player, listOf(pending.token), 0, 0, ClickType.PICKUP, 0), "inventory ID cannot authorize a chest")
             menu.carried = ItemStack(Items.APPLE, 1)
             // A source-target unversioned collect must not first revoke and thereby evade the token guard.
@@ -463,7 +494,7 @@ object OriginalGuiCoexistenceGameTests {
                     CarriedContainerAccess.accesses(player).isEmpty(), "native stillValid=false revokes pending and Ready authority")
                 menu.broadcastFullState()
                 val snapshot = capture.snapshots.last()
-                check(snapshot.first == 7 && snapshot.second.size == if (alreadyReady) 90 else 63,
+                check(snapshot.first == 7 && snapshot.second.size == if (alreadyReady) 1035 else 63,
                     "invalid-host resync retains only the previously confirmed table and the real container ID")
                 check(snapshot.second.drop(63).all { it.isEmpty } && menu.carried.count == 2 && chest.getItem(0).count == 4 &&
                     player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 6,
@@ -639,7 +670,7 @@ object OriginalGuiCoexistenceGameTests {
                 !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(opened.token)),
                 "confirmed owned banks remain guarded after revocation/Close even when the later slot table is malformed")
             menu.broadcastFullState()
-            check(capture.snapshots.last().second.size == 90 && capture.snapshots.last().second.drop(63).all { it.isEmpty },
+            check(capture.snapshots.last().second.size == 1035 && capture.snapshots.last().second.drop(63).all { it.isEmpty },
                 "rejection resynchronizes only the already confirmed table, never an unknown extra slot or revoked bank contents")
         }
         helper.succeed()

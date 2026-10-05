@@ -16,13 +16,18 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-/** P3 prototype: one bank, and only the exact vanilla ChestMenu native table. */
+/** Shared overlay banks on the exact vanilla ChestMenu native table only. */
 @Mixin(ChestMenu.class)
 public abstract class ChestCarriedContainerMixin implements CarriedContainerSlots {
     @Unique private final CarriedContainerAccess.MenuAccessController latticeui$carriedAccess =
-            new CarriedContainerAccess.MenuAccessController(1);
+            new CarriedContainerAccess.MenuAccessController();
 
     @Override public CarriedContainerAccess.MenuAccessController latticeui$carriedAccess() { return latticeui$carriedAccess; }
+
+    @Inject(method = "<init>*", at = @At("RETURN"))
+    private void latticeui$pinNativeSlots(CallbackInfo ci) {
+        CarriedContainerAccess.pinNativeSlots((ChestMenu)(Object)this);
+    }
 
     @Inject(method = "removed", at = @At("HEAD"))
     private void latticeui$close(Player player, CallbackInfo ci) {

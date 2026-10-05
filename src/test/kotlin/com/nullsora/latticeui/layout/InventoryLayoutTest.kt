@@ -190,10 +190,10 @@ class InventoryLayoutTest {
             assertFalse(shared.canAdd(type))
             assertNull(shared.addModule(type))
         }
-        assertTrue(shared.moduleViews.isEmpty())
+        assertEquals(listOf(ModuleType.INVENTORY_CONTROLS), shared.moduleViews.map { it.type })
         val records = LayoutSession().savedModules()
         shared.loadSaved(records)
-        assertTrue(shared.moduleViews.isEmpty())
+        assertEquals(listOf(ModuleType.INVENTORY_CONTROLS), shared.moduleViews.map { it.type })
         assertEquals(records, shared.savedModules()) // Dormant local records must not become inventory slots.
         assertEquals(defaultBackpackTypes,
             LayoutSession(LayoutKind.BACKPACK).moduleViews.map { it.type }.sortedBy { it.ordinal })
@@ -301,7 +301,7 @@ class InventoryLayoutTest {
     }
 
     @Test
-    fun `inventory definitions are fixed-size singletons and overlay has no default modules`() {
+    fun `inventory definitions are fixed-size singletons and overlay omits unavailable controls`() {
         assertEquals(listOf("inventory_main", "inventory_hotbar"), inventoryTypes.map { it.stableId })
         inventoryTypes.zip(listOf(ModuleSize(162, 54), ModuleSize(162, 18))).forEach { (type, size) ->
             assertTrue(type.singleton)
@@ -461,7 +461,7 @@ class InventoryLayoutTest {
     }
 
     @Test
-    fun `overlay does not offer backpack controls`() {
+    fun `overlay mandatory controls cannot be manually added`() {
         val overlay = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
         overlay.setMode(LayoutMode.EDIT)
         assertFalse(ModuleType.INVENTORY_CONTROLS in overlay.moduleTypes)

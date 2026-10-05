@@ -25,9 +25,9 @@ object CarriedContainerClientState {
     private enum class RequestKind { OPEN, SAVED }
     private var pendingRequestKind: RequestKind? = null
     private var pendingScreen: LatticeInventoryScreen? = null
-    private var pendingChest: ChestCarriedContainerOverlay? = null
+    private var pendingShared: SharedOverlayHost? = null
     private val ownedMenus = mutableMapOf<Long, AbstractContainerMenu>()
-    private val chestHosts = mutableMapOf<Long, ChestCarriedContainerOverlay>()
+    private val sharedHosts = mutableMapOf<Long, SharedOverlayHost>()
     private val requestSequence = AtomicLong(System.currentTimeMillis() * 1000)
     internal fun nextRequestId(): Long = requestSequence.incrementAndGet()
     private val restoreQueue = ArrayDeque<CarriedContainerRestoreIntent>()
@@ -66,11 +66,12 @@ object CarriedContainerClientState {
         return true
     }
 
-    /** A continuation is never another gesture, another menu, an appended slot or an old token click. */
+    /** A continuation is never another gesture, another menu or an appended slot. Surviving
+     * siblings still require their tokened route; this is NOT permission to send a vanilla packet. */
     fun mayContinueNativeClick(containerId: Int, slot: Int, nativeSlotCount: Int): Boolean {
         val frame = nativeInputFrame ?: return false
         return frame.mayRetireSource && frame.containerId == containerId && frame.retiredTokens.isNotEmpty() &&
-            closingTokens.all { it in frame.retiredTokens } && active.values.none { it.containerId == containerId } &&
+            closingTokens.all { it in frame.retiredTokens } &&
             !awaitingOpen && (slot in 0 until nativeSlotCount || slot == -999)
     }
 
@@ -94,11 +95,11 @@ object CarriedContainerClientState {
         if (pendingRequestId == id && pendingRequestKind == RequestKind.OPEN) pendingScreen = screen
     }
 
-    internal fun openChestRequested(id: Long, host: ChestCarriedContainerOverlay): Boolean {
-        // Inventory restoration history stays queued; it is not this transient menu's authority.
+    internal fun openSharedRequested(id: Long, host: SharedOverlayHost): Boolean {
+        // Inventory restoration history stays queued; it is not this public layout's authority.
         if (!requestStarted(id)) return false
         pendingRequestKind = RequestKind.OPEN
-        pendingChest = host
+        pendingShared = host
         return true
     }
 
@@ -113,7 +114,7 @@ object CarriedContainerClientState {
         pendingRequestId = 0L
         pendingRequestKind = null
         pendingScreen = null
-        pendingChest = null
+        pendingShared = null
     }
 
     /** Screen-independent history contains no placement owner and never crosses a disk boundary. */
@@ -168,7 +169,7 @@ object CarriedContainerClientState {
     }
 
     @JvmStatic fun checkLifecycle() {
-        ChestCarriedContainerOverlay.checkLifecycle()
+        SharedOverlayHost.checkLifecycle()
         if (restoreScope == null) return
         val client = Minecraft.getInstance()
         val player = client.player
@@ -197,7 +198,7 @@ object CarriedContainerClientState {
     fun invalidated(token: Long) {
         active.remove(token)
         ownedMenus.remove(token)
-        chestHosts.remove(token)
+        sharedHosts.remove(token)
     }
 
     /** A delayed receipt for another host/bank never revokes a current occupant. */
@@ -268,7 +269,8 @@ object CarriedContainerClientState {
             state.bankId in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT &&
             state.sourceInventoryIndex in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT &&
             active.values.none { it.containerId == state.containerId &&
-                (it.bankId == state.bankId || it.sourceInventoryIndex == state.sourceInventoryIndex) }
+                (it.bankId == state.bankId || it.sourceInventoryIndex == state.sourceInventoryIndex ||
+                    it.kind == com.nullsora.latticeui.server.CarriedKind.ENDER && it.kind == state.kind) }
 
     /** Legacy replies cannot activate anything; the live GUI also uses the saved server catalog. */
     @JvmStatic fun acceptBatch(state: CarriedContainerPackets.BatchState) {
@@ -283,21 +285,21 @@ object CarriedContainerClientState {
     @JvmStatic fun accept(state: CarriedContainerPackets.State) {
         if (state.requestId == 0L) {
             val menu = ownedMenus[state.token]
-            val chest = chestHosts[state.token]
+            val shared = sharedHosts[state.token]
             if (!invalidated(state)) return
-            if (chest != null) chest.invalidated(state)
+            if (shared != null) shared.invalidated(state)
             else if (state.containerId == 0)
                 (Minecraft.getInstance().screen as? LatticeInventoryScreen)?.acceptCarriedContainerState(state)
             if (menu != null && active.values.none { ownedMenus[it.token] === menu && it.bankId == state.bankId })
                 CarriedContainerAccess.setClientBank(menu, state.bankId, null)
             ownedMenus.remove(state.token)
-            chestHosts.remove(state.token)
+            sharedHosts.remove(state.token)
             return
         }
         val expected = pendingRequestKind == RequestKind.OPEN && state.requestId == pendingRequestId
-        val chest = if (expected) pendingChest else null
-        if (chest != null) {
-            acceptChest(state, chest)
+        val shared = if (expected) pendingShared else null
+        if (shared != null) {
+            acceptShared(state, shared)
             return
         }
         val screen = if (expected) pendingScreen else null
@@ -338,9 +340,8 @@ object CarriedContainerClientState {
         PacketDistributor.sendToServer(CarriedContainerPackets.Ready(state.token))
     }
 
-    private fun acceptChest(state: CarriedContainerPackets.State, host: ChestCarriedContainerOverlay) {
-        if (!host.mayAccept(state) || state.status == 0 && (!mayActivateBatchGrant(state) || state.bankId != 0 ||
-                state.kind != com.nullsora.latticeui.server.CarriedKind.SHULKER)) {
+    private fun acceptShared(state: CarriedContainerPackets.State, host: SharedOverlayHost) {
+        if (!host.mayAccept(state) || state.status == 0 && !mayActivateBatchGrant(state)) {
             host.rejectRequest(state.requestId)
             openResolved(state.requestId)
             if (state.status == 0 && state.token > 0 && state.token !in active) closeWithoutRestore(state.token)
@@ -352,25 +353,24 @@ object CarriedContainerClientState {
             if (state.status == 0 && state.token > 0 && state.token !in active) closeWithoutRestore(state.token)
             return
         }
-        // Exact live host, visible placement and complete 27-slot mirror precede the only Ready.
-        CarriedContainerAccess.setClientBank(host.menu, 0, state.kind, state.token)
+        // Exact live host, visible placement and the complete bank table precede the only Ready.
         ownedMenus[state.token] = host.menu
-        chestHosts[state.token] = host
+        sharedHosts[state.token] = host
         opened(state)
         PacketDistributor.sendToServer(CarriedContainerPackets.Ready(state.token))
     }
 
     @JvmStatic fun reset() {
-        ChestCarriedContainerOverlay.reset()
+        SharedOverlayHost.reset()
         pendingScreen?.rejectCarriedContainerRequest(pendingRequestId)
         active.clear()
         closingTokens.clear()
         pendingRequestId = 0L
         pendingRequestKind = null
         pendingScreen = null
-        pendingChest = null
+        pendingShared = null
         ownedMenus.clear()
-        chestHosts.clear()
+        sharedHosts.clear()
         nativeInputFrame = null
         restoreQueue.clear()
         restoreScope = null
