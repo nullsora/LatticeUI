@@ -39,6 +39,12 @@ internal class SharedOverlayHostRouting(
         Route.HOST -> scoped(native)
     }
 
+    /** The original Screen resolves slots; this boundary must run before its hover loop. */
+    fun <T : Any> resolveTarget(resolve: () -> T?): T? = when (route()) {
+        Route.BLOCKED -> null
+        Route.HOST, Route.NATIVE -> resolve()
+    }
+
     fun grant(accept: () -> Boolean): Boolean = route() == Route.HOST && accept()
 
     /** BLOCKED still has an attached host (including its native cursor); relinquished does not. */

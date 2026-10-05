@@ -2,6 +2,8 @@ package com.nullsora.latticeui.mixin;
 
 import com.nullsora.latticeui.client.LatticeInventoryScreen;
 import com.nullsora.latticeui.client.SharedOverlayHost;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.Util;
 import net.minecraft.client.gui.GuiGraphics;
@@ -26,13 +28,23 @@ public abstract class InventorySlotDisplayMixin {
     @Invoker("renderFloatingItem")
     abstract void latticeui$renderFloatingItem(GuiGraphics graphics, ItemStack stack, int x, int y, String count);
 
+    @WrapMethod(method = "findSlot(DD)Lnet/minecraft/world/inventory/Slot;", require = 1, allow = 1)
+    private Slot latticeui$resolveTarget(double mouseX, double mouseY, Operation<Slot> original) {
+        var overlay = SharedOverlayHost.find((Screen)(Object)this);
+        return overlay == null ? original.call(mouseX, mouseY)
+            : overlay.resolveSlotTarget(() -> original.call(mouseX, mouseY));
+    }
+
     @Inject(method = "isHovering(Lnet/minecraft/world/inventory/Slot;DD)Z", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     private void latticeui$slotHover(Slot slot, double mouseX, double mouseY, CallbackInfoReturnable<Boolean> cir) {
         if ((Object)this instanceof LatticeInventoryScreen inventory) {
             cir.setReturnValue(inventory.latticeuiSlotHit(slot, mouseX, mouseY));
         } else {
             var overlay = SharedOverlayHost.find((Screen)(Object)this);
-            if (overlay != null) cir.setReturnValue(overlay.slotHit(slot, mouseX, mouseY));
+            if (overlay != null) {
+                var hit = overlay.slotHitOverride(slot, mouseX, mouseY);
+                if (hit != null) cir.setReturnValue(hit);
+            }
         }
     }
 

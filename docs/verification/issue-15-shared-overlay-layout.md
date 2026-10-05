@@ -39,9 +39,10 @@ winpwsh -NoProfile -Command './gradlew.bat build runGameTestServer --rerun --off
 
 | ID／轴 | 发现与依据 | 主代理裁定 | 修复／核验状态 |
 | --- | --- | --- | --- |
-| S15-01／Standards，P2 | 公共控制模块窗口越界会走背包永久找回逻辑并保存新位置；违反技术设计第 16 节临时入口、不搬保存位置约定。现持久化测试反而锁定这种公共迁移。 | `BLOCKER`，有效。保留背包已验收找回行为，只取消公共层隐式迁移。 | 第 1 轮最小修复和 RED→GREEN 完成，待原代理核验。 |
-| P15-01／Spec，P2 | 同一控制位置漂移：800×600 下 `TOP_LEFT/(41,1)` 缩到320×240、熔炉主体 `(72,37,176,166)` 时保存成 `(1,1)`，再放大不恢复；违反 spec:131。 | `BLOCKER`，与 S15-01 同源，保留本轴独立发现，由同一最小修复解决。 | 第 1 轮同源修复完成，待原代理核验。 |
-| P15-02／Spec，P2 | Init 后未打开来源，外部追加 Slot 使形状失配，客户端 Pre 与 slotClicked 一律阻断；服务端 `ownsInteractions=false` 仍允许原生。违反 Issue15 普通原 GUI 输入不劫持和 ADR0001 限定接管。 | `BLOCKER`，有效。按真实库存接管状态区分：未接管退出公共宿主、原生处理当前输入；已接管异常保持 fail-closed。 | 第 1 轮路由／撤出修复和 RED→GREEN 完成，待原代理核验。 |
+| S15-01／Standards，P2 | 公共控制模块窗口越界会走背包永久找回逻辑并保存新位置；违反技术设计第 16 节临时入口、不搬保存位置约定。现持久化测试反而锁定这种公共迁移。 | `BLOCKER`，有效。保留背包已验收找回行为，只取消公共层隐式迁移。 | 第 1 轮 RED→GREEN 和原 Standards 核验确认解决。 |
+| P15-01／Spec，P2 | 同一控制位置漂移：800×600 下 `TOP_LEFT/(41,1)` 缩到320×240、熔炉主体 `(72,37,176,166)` 时保存成 `(1,1)`，再放大不恢复；违反 spec:131。 | `BLOCKER`，与 S15-01 同源，保留本轴独立发现，由同一最小修复解决。 | 第 1 轮同源修复和原 Spec 核验确认解决。 |
+| P15-02／Spec，P2 | Init 后未打开来源，外部追加 Slot 使形状失配，客户端 Pre 与 slotClicked 一律阻断；服务端 `ownsInteractions=false` 仍允许原生。违反 Issue15 普通原 GUI 输入不劫持和 ADR0001 限定接管。 | `BLOCKER`，有效。按真实库存接管状态区分：未接管退出公共宿主、原生处理当前输入；已接管异常保持 fail-closed。 | 第 1 轮 RED→GREEN 和原 Spec 核验确认原复现场景解决；回调内命中回归另记 P15-03。 |
+| P15-03／Spec 第 1 轮定向新增，P2 | 未接管宿主在 native callback 内、原生 findSlot 之前追加外部槽，slotHit 仍按 bank 空映射漏掉该槽，直到 slotClicked 才撤出并放行 `-999`，持有物可能误丢。原生目标解析前未做同一撤出判断，违反 Issue15 普通原界面不劫持与原容器规则。 | `BLOCKER`，接受。这是第 1 轮回退引入的具体物品正确性回归，符合定向新增阻塞条件；不能仅以原 P15-02 已解而忽略。 | 第 2 轮最小修复与 RED→GREEN 完成，待原代理最终定向核验。 |
 
 Standards 无其他可行动 smell；Spec 无独立需求遗漏／scope creep。主代理批量接受上述阻塞，修复预算仍为最多两轮；当前修复第 1 轮，不重新审查已接受 Issue 14 历史。
 
@@ -49,7 +50,15 @@ Standards 无其他可行动 smell；Spec 无独立需求遗漏／scope creep。
 
 - 原布局代理修复公共层永久回迁，仅 `SHARED_OVERLAY` 跳过保存位置找回，背包行为不变。`/tmp/opencode/issue15-fix1-layout-red.log` 真实复现 `(41,1)→(1,1)`；`green.log` 成功。`persistence.log` 30 通过、2 既有权限跳过；`backpack-regression.log` 21/21，`session-regression.log` 22/22，`compile.log` 编译通过。新测试覆盖存在空闲位置的真实熔炉矩形、缩小／放大／关闭／重开，保存字段和文件字节均不变。
 - 原客户端代理修复未接管形变：最小屏幕独立 `SharedOverlayHostRouting` 观察真实宿主身份、槽表、库存接管与 pending 屏障，撤出时清本体控件／捕获／待绘 tooltip，当前输入直接交原生。已获得库存接管的宿主保持安全拒绝，迟到 grant 不 Ready，不附表；同帧熔炉延后绘制及 cursor 回退也按是否仍附着处理。`/tmp/opencode/issue15-fix1-client-01-red.log` → `01b-green.log` 有真实回调序列 RED→GREEN；最终五个受影响类共 46/46（Routing 4、State 13、Panel 12、SlotDisplay 14、PanelWarning 3），日志 `issue15-fix1-client-final-<TestClass>.log`。实际生产调用点／编译字节码核对见 `issue15-fix1-client-call-sites.log`、`issue15-fix1-client-mixin-targets.log`。普通 tooltip 桥接仍在 client 包；测试不声称实际 GUI 已运行。
-- 未增加审查代理。原审查代理的定向结论与主代理最终完整验证将在实际运行后追加。
+- 原 Standards 定向确认 S15-01 解决且修复范围无新增规范／关键正确性发现；原 Spec 确认 P15-01、P15-02 原场景解决，但发现回调内目标解析晚于撤出的 P15-03。主代理接受此修复引入的回归为 `BLOCKER`，进入第 2 轮，不新开广度扫描、不增加审查代理。
+- 修复提交 `3aa5123` 的主代理前台完整构建 `/tmp/opencode/issue15-final-build-2026-10-05.log` 退出 0，`BUILD SUCCESSFUL in 30s`，141/141 GameTest；此时尚有新接受 P15-03，因此是修复中间证据，不代表最终无阻塞交付。
+
+### 第 2 轮命中解析修复证据
+
+- 复用原客户端代理，仅改 Host／Routing／槽位显示 Mixin 与高层路由测试。私有 `findSlot(DD)` 的限定入口在原生 hover 遍历前核验宿主：未接管失配先撤出再运行原生命中，nullable hover 不再覆盖原函数，原 outside 判定和真实外部槽编号保留；已接管或 pending 异常仍拒绝，不放行伪造目标。
+- 完整表校验在目标／帧入口；逐槽 hover／render 做 O(1) 槽数检查，数量变化才重验，不在 972 个附加槽上逐个完整扫描。不据此宣称实际帧率改善。
+- `/tmp/opencode/issue15-fix2-client-01-red.log` 实际记录目标“预期63，实际-999”；`01-green.log` 验证箱子／熔炉 callback 内追加外部槽后仍是原生放置目标，不误变外丢。四类最终回归 44/44（Routing 5、State 13、SlotDisplay 14、Panel 12），日志 `issue15-fix2-client-final-<TestClass>.log`；源码／字节码核对见 `issue15-fix2-client-call-sites.log`、`issue15-fix2-client-mixin-targets.log`。不是实际游戏操作结果。
+- 本轮为默认预算的第 2／最后修复轮；原双轴代理仅定向核验此修复、原阻塞与受影响回归，不重新扫描全票。后续结论与最终产物按实际结果追加。
 
 ## 玩家验收
 

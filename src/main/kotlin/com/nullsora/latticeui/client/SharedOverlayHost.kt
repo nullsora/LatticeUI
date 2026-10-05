@@ -35,6 +35,7 @@ import net.minecraft.world.level.block.ShulkerBoxBlock
 import net.neoforged.neoforge.network.PacketDistributor
 import org.lwjgl.glfw.GLFW
 import java.util.function.BooleanSupplier
+import java.util.function.Supplier
 import kotlin.math.round
 
 /** Additional layout only. The exact native Screen/menu still own slots, widgets and the sole cursor. */
@@ -71,6 +72,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     private var viewportHeight = -1
     private var nativeBounds: UiRect? = null
     private var nativeShapeValid = true
+    private var validatedSlotCount = -1
     private var nativePressedButton: Int? = null
     private var capturedButton: Int? = null
     private var controlsBounds: UiRect? = null
@@ -101,6 +103,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
 
     private fun routingContext(): SharedOverlayHostRouting.Context {
         nativeShapeValid = CarriedContainerAccess.hasNativeShape(menu, player.inventory)
+        validatedSlotCount = menu.slots.size
         return SharedOverlayHostRouting.Context(sameNativeHost(), nativeShapeValid,
             CarriedContainerAccess.ownsInteractions(menu),
             pending != null || CarriedContainerClientState.awaitingOpen || CarriedContainerClientState.awaitingClose)
@@ -461,6 +464,21 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     fun nativeRelease(button: Int, input: BooleanSupplier): Boolean = try { nativeInput(input) }
         finally { if (nativePressedButton == button) nativePressedButton = null }
 
+    fun resolveSlotTarget(resolve: Supplier<Slot?>): Slot? = routing.resolveTarget { resolve.get() }
+
+    /** findSlot and frame entry validate the complete table once. Its per-slot hover/render
+     * callbacks only check the count, so an append during that callback is noticed without
+     * scanning all 972 appended slots again for each individual slot. */
+    private fun slotTargetsAttached(): Boolean {
+        if (disposed) return false
+        return menu.slots.size == validatedSlotCount || routing.attachedFrame()
+    }
+
+    /** null means no overlay override: the private native isHovering must run unchanged.
+     * A still-owned/pending malformed table returns false, never a fabricated hit. */
+    fun slotHitOverride(slot: Slot, mouseX: Double, mouseY: Double): Boolean? =
+        if (slotTargetsAttached()) slotHit(slot, mouseX, mouseY) else null
+
     private val firstSlot: Int get() = CarriedContainerAccess.nativeSlotCount(menu)
     fun isBankSlot(slot: Slot): Boolean = slot.index >= firstSlot
     private fun sourceSlot(state: CarriedContainerPackets.State): Slot? = menu.slots.firstOrNull {
@@ -470,6 +488,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         UiRect((screen.guiLeft + slot.x).toDouble(), (screen.guiTop + slot.y).toDouble(), 16.0, 16.0)
 
     fun slotHit(slot: Slot, mouseX: Double, mouseY: Double): Boolean {
+        if (!slotTargetsAttached()) return false
         val x = if (rendering) pointerX else mouseX
         val y = if (rendering) pointerY else mouseY
         if (panel.blocksInventoryInput(x, y) || inputBlocked() || overlayAt(x, y)) return false
@@ -512,8 +531,9 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     private fun noticeBounds() = UiRect(0.0, (screen.height - 38).coerceAtLeast(0).toDouble(), screen.width.toDouble(), 19.0)
 
     fun renderSlot(gui: GuiGraphics, slot: Slot, render: Runnable) {
-        if (disposed) { render.run(); return }
+        if (!slotTargetsAttached()) { render.run(); return }
         if (!isBankSlot(slot)) { render.run(); return }
+        if (!nativeShapeValid) return
         if (defersOverlayRender() && !renderingDeferredSlots) return
         val rect = display.rect(slot.index) ?: return
         gui.pose().pushPose()

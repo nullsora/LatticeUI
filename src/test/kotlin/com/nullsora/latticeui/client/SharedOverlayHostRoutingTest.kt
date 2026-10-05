@@ -7,10 +7,54 @@ import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.server.CarriedContainerPackets
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class SharedOverlayHostRoutingTest {
+    @Test
+    fun `carried release withdraws before native hit resolution so outside body foreign slot remains the placement target`() {
+        // Three-row chest and furnace: a foreign slot is NOT an appended carried bank.
+        for (foreignIndex in listOf(63, 39)) {
+            var shapeValid = true
+            var overlayPresent = true
+            var releaseTarget: Int? = null
+            val calls = mutableListOf<String>()
+            val routing = SharedOverlayHostRouting(
+                observe = { SharedOverlayHostRouting.Context(true, shapeValid, false, false) },
+                relinquish = { overlayPresent = false; calls += "withdraw" },
+            )
+            assertTrue(routing.attachedFrame())
+            assertTrue(routing.nativeCallback(
+                native = {
+                    calls += "native release"
+                    shapeValid = false
+                    calls += "foreign append $foreignIndex"
+                    val slot = routing.resolveTarget {
+                        calls += "native findSlot"
+                        // The native hit callback knows this outside-body slot. Before withdrawal
+                        // the old overlay's empty bank display wrongly suppresses that callback.
+                        if (overlayPresent) null else foreignIndex.also { calls += "native hit $it" }
+                    }
+                    // Native release's existing contract: a non-null Slot overrides outside-drop.
+                    // Record its carried-item intent, without predicting any inventory mutation.
+                    val nativeReleaseId = slot ?: -999
+                    if (!routing.preInput { calls += "overlay slotClicked"; true }) {
+                        releaseTarget = nativeReleaseId
+                        calls += "native slotClicked $nativeReleaseId"
+                    }
+                    true
+                },
+                scoped = { native -> try { native() } finally { calls += "native finally" } },
+            ))
+            assertEquals(foreignIndex, releaseTarget, "carried item must target the foreign Slot, not outside-drop (-999)")
+            assertEquals(listOf("native release", "foreign append $foreignIndex", "withdraw", "native findSlot",
+                "native hit $foreignIndex", "native slotClicked $foreignIndex", "native finally"), calls)
+            assertFalse(routing.grant { calls += "stale append and Ready"; true })
+            assertFalse(routing.attachedFrame())
+        }
+    }
+
     @Test
     fun `shape change inside native callback keeps current original slot and ends revoked overlay frame`() {
         var shapeValid = true
@@ -54,11 +98,13 @@ class SharedOverlayHostRoutingTest {
         assertTrue(routing.attachedFrame()) // An actual accepted/attached inventory table, not Init.
         shapeValid = false
         for (input in listOf("press", "key", "slot", "drag", "scroll")) {
+            assertNull(routing.resolveTarget { calls += "native owned target"; 63 })
             assertTrue(routing.preInput { calls += "overlay $input"; false })
             assertTrue(routing.nativeCallback({ calls += "native $input"; false }, { it() }))
         }
         assertFalse(routing.grant { calls += "append and Ready"; true })
         owned = false // Sticky confirmation remains for this same host, not a new capability guess.
+        assertNull(routing.resolveTarget { calls += "native target after close"; 63 })
         assertTrue(routing.preInput { calls += "native after close"; false })
         assertTrue(routing.attachedFrame())
         assertTrue(calls.isEmpty())
@@ -83,6 +129,7 @@ class SharedOverlayHostRoutingTest {
             assertTrue(routing.attachedFrame())
             assertTrue(CarriedContainerClientState.openRequested(2001))
             shapeValid = false
+            assertNull(routing.resolveTarget { calls += "native pending target"; 63 })
             assertTrue(routing.preInput { calls += "overlay press"; false })
             assertTrue(routing.nativeCallback({ calls += "native press"; false }, { it() }))
             assertTrue(routing.attachedFrame())
@@ -99,8 +146,10 @@ class SharedOverlayHostRoutingTest {
             assertTrue(CarriedContainerClientState.beginClosing(late.token))
             calls += "Close ${late.token}"
             assertTrue(CarriedContainerClientState.readyTokens.isEmpty())
+            assertNull(routing.resolveTarget { calls += "native closing target"; 63 })
             assertTrue(routing.preInput { calls += "native while closing"; false })
             CarriedContainerClientState.closed(late.token - 1)
+            assertNull(routing.resolveTarget { calls += "native target wrong Closed"; 63 })
             assertTrue(routing.preInput { calls += "native wrong Closed"; false })
             assertEquals(listOf("Close 2002"), calls)
             CarriedContainerClientState.closed(late.token)
