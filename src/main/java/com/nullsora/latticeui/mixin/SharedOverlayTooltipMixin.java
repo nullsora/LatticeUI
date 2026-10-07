@@ -7,6 +7,7 @@ import com.nullsora.latticeui.client.SharedOverlayTooltipAccess;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipPositioner;
 import net.minecraft.util.FormattedCharSequence;
 import org.spongepowered.asm.mixin.Mixin;
@@ -14,17 +15,40 @@ import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import java.util.List;
 import java.util.Set;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 
-/** The final deferred-tooltip call lives on Screen, not AbstractContainerScreen. */
+/** Screen-level scope adapters: deferred tooltip and global event modifier helpers. */
 @Mixin(Screen.class)
 public abstract class SharedOverlayTooltipMixin implements SharedOverlayTooltipAccess {
     @Unique private final Set<List<FormattedCharSequence>> latticeui$retiredTooltips = Collections.newSetFromMap(new IdentityHashMap<>());
 
     @Override public void latticeui$discardSharedTooltip(List<FormattedCharSequence> tooltip) { latticeui$retiredTooltips.add(tooltip); }
+
+    @Unique private static SharedOverlayHost latticeui$eventHost() {
+        var screen = Minecraft.getInstance().screen;
+        return screen == null ? null : SharedOverlayHost.find(screen);
+    }
+    // Covers native tab focus and widget select/copy/paste paths as well as container Q.
+    // Outside the scoped replay these return null and every global helper stays vanilla.
+    @Inject(method = "hasControlDown", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
+    private static void latticeui$eventControl(CallbackInfoReturnable<Boolean> cir) {
+        var host = latticeui$eventHost(); var value = host == null ? null : host.eventControl();
+        if (value != null) cir.setReturnValue(value);
+    }
+    @Inject(method = "hasShiftDown", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
+    private static void latticeui$eventShift(CallbackInfoReturnable<Boolean> cir) {
+        var host = latticeui$eventHost(); var value = host == null ? null : host.eventShift();
+        if (value != null) cir.setReturnValue(value);
+    }
+    @Inject(method = "hasAltDown", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
+    private static void latticeui$eventAlt(CallbackInfoReturnable<Boolean> cir) {
+        var host = latticeui$eventHost(); var value = host == null ? null : host.eventAlt();
+        if (value != null) cir.setReturnValue(value);
+    }
 
     @WrapOperation(method = "renderWithTooltip", at = @At(value = "INVOKE",
         target = "Lnet/minecraft/client/gui/GuiGraphics;renderTooltip(Lnet/minecraft/client/gui/Font;Ljava/util/List;Lnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;II)V",

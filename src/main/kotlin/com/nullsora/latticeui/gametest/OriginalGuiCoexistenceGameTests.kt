@@ -42,6 +42,7 @@ import java.util.UUID
 @GameTestHolder("latticeui")
 @PrefixGameTestTemplate(false)
 object OriginalGuiCoexistenceGameTests {
+    private fun item(menu: AbstractContainerMenu, index: Int): ItemStack = CarriedContainerAccess.interactionSlot(menu, index)?.item ?: ItemStack.EMPTY
     private fun check(condition: Boolean, message: String) {
         if (!condition) throw GameTestAssertException(message)
     }
@@ -140,7 +141,7 @@ object OriginalGuiCoexistenceGameTests {
             val token = CarriedContainerAccess.open(player, 9)
             check(token > 0, "a carried shulker authorizes on the actual vanilla ChestMenu")
             val opened = CarriedContainerAccess.accesses(player).single()
-            check(menu.slots.size == 1035 && opened.firstSlot == 63 && native.indices.all {
+            check(menu.slots.size == 63 && CarriedContainerAccess.externalSlots(menu).size == 27 && opened.firstSlot == 63 && native.indices.all {
                 menu.getSlot(it) === native[it] && menu.getSlot(it).index == it &&
                     (menu.getSlot(it).x to menu.getSlot(it).y) == coordinates[it]
             }, "36 stable banks leave every native index, object and coordinate intact")
@@ -148,7 +149,7 @@ object OriginalGuiCoexistenceGameTests {
             pickup(0, 1)
             pickup(opened.firstSlot, 1)
             pickup(28, 0)
-            check(chest.getItem(0).count == 3 && menu.getSlot(63).item.count == 1 && player.inventory.getItem(10).count == 3 &&
+            check(chest.getItem(0).count == 3 && item(menu, 63).count == 1 && player.inventory.getItem(10).count == 3 &&
                 menu.carried.isEmpty && player.inventoryMenu.carried.isEmpty &&
                 player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 1,
                 "right pickup, single placement and left placement share the chest's cursor and commit the real source")
@@ -172,8 +173,8 @@ object OriginalGuiCoexistenceGameTests {
             check(!CarriedContainerAccess.click(player, listOf(pending.token), 0, 0, ClickType.PICKUP, 7) &&
                 !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(Long.MAX_VALUE)), "pending and foreign Ready cannot operate")
             check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(pending.token)) &&
-                capture.snapshots.last().first == 7 && capture.snapshots.last().second.size == 1035 &&
-                capture.snapshots.last().second[63].count == 6 && capture.snapshots.last().second.drop(90).all { it.isEmpty },
+                capture.snapshots.last().first == 7 && capture.snapshots.last().second.size == 63 &&
+                com.nullsora.latticeui.server.sharedOverlaySnapshot(player).banks.single().items[0].count == 6 && CarriedContainerAccess.externalSlots(menu).size == 27,
                 "one Ready confirms the full bank table but exposes only the accepted bank's contents")
             val second = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(10, 2, 7))
             val ender = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(11, 3, 7))
@@ -186,7 +187,7 @@ object OriginalGuiCoexistenceGameTests {
             menu.carried = ItemStack(Items.APPLE, 1)
             // A source-target unversioned collect must not first revoke and thereby evade the token guard.
             menu.clicked(27, 0, ClickType.PICKUP_ALL, player)
-            check(menu.carried.count == 1 && chest.getItem(0).count == 3 && menu.getSlot(63).item.count == 6 &&
+            check(menu.carried.count == 1 && chest.getItem(0).count == 3 && item(menu, 63).count == 6 &&
                 CarriedContainerAccess.accesses(player).single().token == pending.token,
                 "even an unversioned native source-target scan neither collects nor bypasses exact token authority")
             menu.clicked(-999, AbstractContainerMenu.getQuickcraftMask(0, 0), ClickType.QUICK_CRAFT, player)
@@ -209,7 +210,7 @@ object OriginalGuiCoexistenceGameTests {
             for (slot in listOf(1, 28, 64)) click(player, opened.token, slot, AbstractContainerMenu.getQuickcraftMask(1, 0), ClickType.QUICK_CRAFT)
             click(player, opened.token, 27, AbstractContainerMenu.getQuickcraftMask(1, 0), ClickType.QUICK_CRAFT)
             check(CarriedContainerAccess.accesses(player).isEmpty() && menu.carried.count == 17 && chest.getItem(1).isEmpty &&
-                player.inventory.getItem(10).isEmpty && menu.getSlot(64).item.isEmpty &&
+                player.inventory.getItem(10).isEmpty && item(menu, 64).isEmpty &&
                 player.inventory.getItem(9).get(DataComponents.CONTAINER) == contents,
                 "all uncommitted targets stay empty and full cursor survives revocation")
             check(!CarriedContainerAccess.click(player, listOf(opened.token), -999, AbstractContainerMenu.getQuickcraftMask(2, 0), ClickType.QUICK_CRAFT, 7),
@@ -231,21 +232,21 @@ object OriginalGuiCoexistenceGameTests {
             check(chest.getItem(1).`is`(Items.STONE) && chest.getItem(1).count == 3 && player.inventory.getItem(10).isEmpty,
                 "original player -> chest Shift still uses the native chest algorithm")
             click(player, opened.token, 0, 0, ClickType.QUICK_MOVE)
-            check(chest.getItem(0).isEmpty && player.inventory.getItem(8).count == 5 && menu.getSlot(63).item.count == 6 &&
-                (64..89).all { menu.getSlot(it).item.isEmpty }, "original chest -> player reverse Shift never targets appended bank cells")
+            check(chest.getItem(0).isEmpty && player.inventory.getItem(8).count == 5 && item(menu, 63).count == 6 &&
+                (64..89).all { item(menu, it).isEmpty }, "original chest -> player reverse Shift never targets independent bank cells")
             click(player, opened.token, 63, 0, ClickType.QUICK_MOVE)
             check(player.inventory.getItem(7).`is`(Items.CARROT) && player.inventory.getItem(7).count == 6 &&
-                chest.getItem(0).isEmpty && chest.getItem(1).count == 3 && menu.getSlot(63).item.isEmpty,
+                chest.getItem(0).isEmpty && chest.getItem(1).count == 3 && item(menu, 63).isEmpty,
                 "bank Shift returns only to player main/hotbar, never to the chest")
             for (index in 0..35) if (index != 9) player.inventory.setItem(index, ItemStack(Items.COBBLESTONE, 64))
             chest.setItem(2, ItemStack(Items.DIAMOND, 4))
             click(player, opened.token, 2, 0, ClickType.QUICK_MOVE)
-            check(chest.getItem(2).count == 4 && menu.slots.drop(63).all { it.item.isEmpty },
+            check(chest.getItem(2).count == 4 && CarriedContainerAccess.externalSlots(menu).all { it.item.isEmpty },
                 "a full player inventory does not make the empty shulker a fallback native Shift target")
             menu.carried = ItemStack(Items.EMERALD, 7)
             click(player, opened.token, 63, 0, ClickType.PICKUP)
             click(player, opened.token, 63, 0, ClickType.QUICK_MOVE)
-            check(menu.getSlot(63).item.count == 7 && chest.getItem(2).count == 4 && chest.getItem(0).isEmpty && menu.carried.isEmpty,
+            check(item(menu, 63).count == 7 && chest.getItem(2).count == 4 && chest.getItem(0).isEmpty && menu.carried.isEmpty,
                 "full-player bank Shift also cannot spill into the chest")
         }
         helper.succeed()
@@ -260,13 +261,13 @@ object OriginalGuiCoexistenceGameTests {
             val opened = open(player)
             menu.carried = ItemStack(Items.APPLE, 17)
             drag(player, opened.token, kind, listOf(0, 28, 63, 0))
-            check(listOf(chest.getItem(0).count, player.inventory.getItem(10).count, menu.getSlot(63).item.count, menu.carried.count) ==
+            check(listOf(chest.getItem(0).count, player.inventory.getItem(10).count, item(menu, 63).count, menu.carried.count) ==
                 if (kind == 0) listOf(64, 64, 64, 10) else listOf(61, 63, 64, 14),
                 "native cross-zone drag deduplicates chest cell, clamps each stack and conserves all 202 apples")
             click(player, opened.token, 1, 0, ClickType.PICKUP)
             menu.carried = ItemStack(Items.RED_SHULKER_BOX)
             drag(player, opened.token, kind, listOf(64))
-            check(menu.carried.`is`(Items.RED_SHULKER_BOX) && menu.getSlot(64).item.isEmpty &&
+            check(menu.carried.`is`(Items.RED_SHULKER_BOX) && item(menu, 64).isEmpty &&
                 player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 64,
                 "native shulker slot restriction refuses nested boxes without losing the cursor or committed contents")
         }
@@ -284,12 +285,12 @@ object OriginalGuiCoexistenceGameTests {
             chest.addListener { nativeCallbacks++ }
             menu.carried = ItemStack(Items.APPLE, if (button == 0) 46 else 54)
             click(player, opened.token, 2, button, ClickType.PICKUP_ALL)
-            check(menu.carried.count == 64 && menu.getSlot(63).item.count == 64, "partial stacks precede bank's full stack in both native passes")
+            check(menu.carried.count == 64 && item(menu, 63).count == 64, "partial stacks precede bank's full stack in both native passes")
             if (button == 0) check(chest.getItem(0).count == 60 && chest.getItem(1).isEmpty && player.inventory.getItem(10).isEmpty &&
-                menu.getSlot(64).item.isEmpty && menu.getSlot(89).item.isEmpty && nativeCallbacks >= 2,
+                item(menu, 64).isEmpty && item(menu, 89).isEmpty && nativeCallbacks >= 2,
                 "pass 0 scans native chest/player then bank 0..26, pass 1 takes four native full-stack apples with real removal callbacks")
             else check(chest.getItem(0).count == 64 && chest.getItem(1).count == 2 && player.inventory.getItem(10).count == 2 &&
-                menu.getSlot(64).item.isEmpty && menu.getSlot(89).item.isEmpty && nativeCallbacks == 0,
+                item(menu, 64).isEmpty && item(menu, 89).isEmpty && nativeCallbacks == 0,
                 "button 1 reverses the entire sequence: bank 26, bank 1, then one player apple, without touching the chest")
             check(player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 64 &&
                 CarriedContainerAccess.accesses(player).single().token == opened.token, "collect commits the source without reordering/duplicating real slots or losing access")
@@ -329,7 +330,7 @@ object OriginalGuiCoexistenceGameTests {
             }
             check(moved.count == 1 && moved.get(DataComponents.CONTAINER) == committed &&
                 committed!!.getStackInSlot(0).count == 6 && committed.getStackInSlot(1).count == 2 &&
-                CarriedContainerAccess.accesses(player).isEmpty() && menu.slots.drop(63).all { it.item.isEmpty && !it.mayPickup(player) },
+                CarriedContainerAccess.accesses(player).isEmpty() && CarriedContainerAccess.externalSlots(menu).isEmpty(),
                 "native source pickup/Shift/number/throw conserves committed content and permanently revokes its bank")
             if (action in 1..2) check(observedRevoke, "native chest change callback observes revoked authority before source movement")
             if (action == 2) check(player.inventory.getItem(0).`is`(Items.STONE) && player.inventory.getItem(0).count == 3,
@@ -341,10 +342,10 @@ object OriginalGuiCoexistenceGameTests {
             player.inventory.setItem(0, ItemStack(Items.STONE, 3))
             val opened = open(player)
             click(player, opened.token, 63, 0, ClickType.SWAP)
-            check(player.inventory.getItem(0).`is`(Items.CARROT) && player.inventory.getItem(0).count == 6 && menu.getSlot(63).item.count == 3,
+            check(player.inventory.getItem(0).`is`(Items.CARROT) && player.inventory.getItem(0).count == 6 && item(menu, 63).count == 3,
                 "bank's ordinary number swap shares the real hotbar")
             click(player, opened.token, 63, 0, ClickType.THROW)
-            check(menu.getSlot(63).item.count == 2 && player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 2 &&
+            check(item(menu, 63).count == 2 && player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 2 &&
                 helper.level.getEntitiesOfClass(ItemEntity::class.java, player.boundingBox.inflate(4.0)) { it.item.`is`(Items.STONE) }.sumOf { it.item.count } == 1,
                 "bank throw commits and drops one real item with native callbacks")
         }
@@ -367,7 +368,7 @@ object OriginalGuiCoexistenceGameTests {
             check(player.containerMenu === player.inventoryMenu && menu.carried.isEmpty() && player.inventoryMenu.carried.isEmpty() &&
                 (0..35).sumOf { player.inventory.getItem(it).let { item -> if (item.`is`(Items.APPLE)) item.count else 0 } } == 3 &&
                 player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 3 &&
-                chest.isEmpty && menu.slots.drop(63).all { it.item.isEmpty && !it.mayPickup(player) },
+                chest.isEmpty && CarriedContainerAccess.externalSlots(menu).isEmpty(),
                 "host removal detaches bank before vanilla returns its one cursor exactly once")
             repeat(2) { player.doCloseContainer() }
             check((0..35).sumOf { player.inventory.getItem(it).let { item -> if (item.`is`(Items.APPLE)) item.count else 0 } } == 3 &&
@@ -393,19 +394,19 @@ object OriginalGuiCoexistenceGameTests {
                 check(!CarriedContainerPackets.readyOnServer(other, CarriedContainerPackets.Ready(opened.token)) &&
                     !CarriedContainerAccess.click(other, listOf(opened.token), 63, 0, ClickType.PICKUP, 7), "matching numeric host ID never grants foreign token authority")
                 CarriedContainerPackets.closeOnServer(other, CarriedContainerPackets.Close(opened.token))
-                check(CarriedContainerAccess.accesses(other).single().token == foreign.token && other.containerMenu.getSlot(63).item.count == 8,
+                check(CarriedContainerAccess.accesses(other).single().token == foreign.token && item(other.containerMenu, 63).count == 8,
                     "foreign Close cannot revoke another player's bound bank")
             }
             val replacement = ChestMenu.threeRows(7, player.inventory, SimpleContainer(27))
             player.containerMenu = replacement
             check(!CarriedContainerAccess.click(player, listOf(opened.token), 63, 0, ClickType.PICKUP, 7) &&
-                !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(opened.token)) && oldMenu.slots.drop(63).all { it.item.isEmpty },
+                !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(opened.token)) && CarriedContainerAccess.externalSlots(oldMenu).isEmpty(),
                 "replacing the exact host object revokes even when its container ID is reused")
             val next = open(player, requestId = 2)
             oldMenu.carried = ItemStack(Items.STONE, 2)
             oldMenu.clicked(1, 0, ClickType.PICKUP, player)
             CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(opened.token))
-            check(oldMenu.carried.count == 2 && CarriedContainerAccess.accesses(player).single().token == next.token && replacement.getSlot(63).item.count == 6,
+            check(oldMenu.carried.count == 2 && CarriedContainerAccess.accesses(player).single().token == next.token && item(replacement, 63).count == 6,
                 "old-object native clicks and late Close do not touch the replacement or its cursor")
             oldMenu.carried = ItemStack.EMPTY
             val enabled = CarriedContainerConfig.SHULKER_ACCESS_ENABLED.get()
@@ -448,18 +449,18 @@ object OriginalGuiCoexistenceGameTests {
             chest.setItem(0, ItemStack(Items.APPLE, 5)); chest.setItem(1, ItemStack(Items.APPLE, 3))
             player.inventory.setItem(10, ItemStack(Items.APPLE, 7)); player.inventory.setItem(11, ItemStack(Items.APPLE, 2))
             val opened = open(player)
-            val selected = menu.getSlot(listOf(0, 28, 63)[zone])
+            val selected = requireNotNull(CarriedContainerAccess.interactionSlot(menu, listOf(0, 28, 63)[zone]))
             val matching = selected.item.copy()
             // Vanilla Shift-double-click emits QUICK_MOVE intents for matching slots in
             // the selected Slot's actual Container, not for every visible inventory.
-            val targets = menu.slots.filter {
+            val targets = (menu.slots.toList() + CarriedContainerAccess.externalSlots(menu)).filter {
                 it.container === selected.container && it.hasItem() && it.mayPickup(player) &&
                     ItemStack.isSameItemSameComponents(it.item, matching)
             }.map { it.index }
             targets.forEach { click(player, opened.token, it, 0, ClickType.QUICK_MOVE) }
             fun apples(items: List<ItemStack>) = items.sumOf { if (it.`is`(Items.APPLE)) it.count else 0 }
             val stocks = listOf(apples((0..26).map(chest::getItem)), apples((0..35).map(player.inventory::getItem)),
-                apples((63..89).map { menu.getSlot(it).item }))
+                apples((63..89).map { item(menu, it) }))
             check(stocks == when (zone) {
                 0 -> listOf(0, 17, 10)
                 1 -> listOf(17, 0, 10)
@@ -494,7 +495,7 @@ object OriginalGuiCoexistenceGameTests {
                     CarriedContainerAccess.accesses(player).isEmpty(), "native stillValid=false revokes pending and Ready authority")
                 menu.broadcastFullState()
                 val snapshot = capture.snapshots.last()
-                check(snapshot.first == 7 && snapshot.second.size == if (alreadyReady) 1035 else 63,
+                check(snapshot.first == 7 && snapshot.second.size == 63,
                     "invalid-host resync retains only the previously confirmed table and the real container ID")
                 check(snapshot.second.drop(63).all { it.isEmpty } && menu.carried.count == 2 && chest.getItem(0).count == 4 &&
                     player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 6,
@@ -510,6 +511,7 @@ object OriginalGuiCoexistenceGameTests {
             val issued = if (path == 0) null else CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1, 7))
             if (path == 2) check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(issued!!.token)), "well-shaped host initially Ready")
             val originals = menu.slots.toList()
+            CarriedContainerAccess.pinNativeSlots(menu)
             val changedIndex = if (path == 0) 27 else 0
             val original = menu.getSlot(changedIndex)
             // These are real Slot tables mutated by a hypothetical host integration, not
@@ -552,7 +554,7 @@ object OriginalGuiCoexistenceGameTests {
             val replacement = source.copy()
             player.inventory.setItem(9, replacement)
             check(CarriedContainerAccess.accesses(player).isEmpty() && menu.carried.count == 17 &&
-                chest.getItem(1).isEmpty && player.inventory.getItem(10).isEmpty && menu.getSlot(64).item.isEmpty &&
+                chest.getItem(1).isEmpty && player.inventory.getItem(10).isEmpty && item(menu, 64).isEmpty &&
                 source.get(DataComponents.CONTAINER) == committed && replacement.get(DataComponents.CONTAINER) == committed,
                 "same-data source replacement interrupts left/right drag before any zone commits, retaining all 17 cursor apples")
             menu.broadcastFullState()
@@ -596,7 +598,7 @@ object OriginalGuiCoexistenceGameTests {
                 val pickup = CarriedContainerPackets.Click(listOf(decodedState.token), 63, 1, ClickType.PICKUP, 7)
                 val decodedClick = roundTrip(CarriedContainerPackets.Click.CODEC, pickup)
                 check(decodedClick == pickup && CarriedContainerAccess.click(player, decodedClick.tokens, decodedClick.slot,
-                    decodedClick.button, decodedClick.action, decodedClick.containerId) && menu.carried.count == 3 && menu.getSlot(63).item.count == 3,
+                    decodedClick.button, decodedClick.action, decodedClick.containerId) && menu.carried.count == 3 && item(menu, 63).count == 3,
                     "decoded nonzero-ID Click executes a conserving native right pickup")
                 val before = menu.slots.map { it.item.copy() }
                 val cursor = menu.carried.copy()
@@ -636,8 +638,9 @@ object OriginalGuiCoexistenceGameTests {
             val extra = SimpleContainer(1).apply { setItem(0, ItemStack(Items.DIAMOND, 4)) }
             val extraSlot = (menu as AbstractContainerMenu as MenuSlotAccess).`latticeui$addSlot`(Slot(extra, 0, 200, 18))
             val rejected = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1, 7))
-            check(rejected.token == 0L && rejected.status == 4 && menu.slots.size == 64,
-                "an ordinary appended slot makes this third-party-modified chest ineligible for the prototype")
+            check(rejected.token > 0L && rejected.status == 0 && menu.slots.size == 64,
+                "a pre-existing third-party slot is part of the original generic topology, not an overlay slot")
+            CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(rejected.token))
             menu.clicked(extraSlot.index, 0, ClickType.PICKUP, player)
             check(extra.getItem(0).isEmpty && menu.carried.`is`(Items.DIAMOND) && menu.carried.count == 4,
                 "rejected overlay initialization must not intercept native pickup from an unowned appended ordinary Slot")
@@ -660,7 +663,7 @@ object OriginalGuiCoexistenceGameTests {
             val extraSlot = (menu as AbstractContainerMenu as MenuSlotAccess).`latticeui$addSlot`(Slot(extra, 0, 200, 18))
             menu.clicked(0, 0, ClickType.PICKUP, player)
             check(CarriedContainerAccess.accesses(player).isEmpty() && menu.carried.isEmpty && chest.getItem(0).count == 3 &&
-                menu.getSlot(63).item.isEmpty && !menu.getSlot(63).mayPickup(player),
+                CarriedContainerAccess.externalSlots(menu).isEmpty(),
                 "a modified already-owned host revokes its source and fails closed even for a native-target unversioned click")
             menu.clicked(extraSlot.index, 0, ClickType.PICKUP, player)
             CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(opened.token))
@@ -670,7 +673,7 @@ object OriginalGuiCoexistenceGameTests {
                 !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(opened.token)),
                 "confirmed owned banks remain guarded after revocation/Close even when the later slot table is malformed")
             menu.broadcastFullState()
-            check(capture.snapshots.last().second.size == 1035 && capture.snapshots.last().second.drop(63).all { it.isEmpty },
+            check(capture.snapshots.last().second.size == 64 && CarriedContainerAccess.externalSlots(menu).isEmpty(),
                 "rejection resynchronizes only the already confirmed table, never an unknown extra slot or revoked bank contents")
         }
         helper.succeed()
@@ -691,7 +694,7 @@ object OriginalGuiCoexistenceGameTests {
             if (returnSource) chest.setItem(0, committed.copy())
             click(player, opened.token, 27, 0, ClickType.PICKUP)
             check(CarriedContainerAccess.accesses(player).isEmpty() && player.inventory.getItem(9).isEmpty &&
-                ItemStack.matches(menu.carried, committed) && menu.getSlot(63).item.isEmpty && !menu.getSlot(63).mayPickup(player),
+                ItemStack.matches(menu.carried, committed) && CarriedContainerAccess.externalSlots(menu).isEmpty(),
                 "tokened source pickup first revokes its bank, then transfers the committed source into the native host cursor")
             menu.clicked(0, 0, ClickType.PICKUP, player)
             if (returnSource) {
@@ -705,7 +708,7 @@ object OriginalGuiCoexistenceGameTests {
                 beforeClose.indices.all { ItemStack.matches(beforeClose[it], menu.getSlot(it).item) } &&
                 ItemStack.matches(chest.getItem(0), committed) &&
                 (if (returnSource) ItemStack.matches(player.inventory.getItem(9), committed) else player.inventory.getItem(9).isEmpty) &&
-                menu.slots.drop(63).all { it.item.isEmpty && !it.mayPickup(player) },
+                CarriedContainerAccess.externalSlots(menu).isEmpty(),
                 "Close after the native compound callback preserves exactly one transferred source or both pre-existing sources, with no cursor duplication/loss")
             check(CarriedContainerAccess.accesses(player).isEmpty() &&
                 !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(opened.token)) &&
@@ -724,7 +727,7 @@ object OriginalGuiCoexistenceGameTests {
             val backpack = rememberBackpack(player, menu, 9, 10)
             val overlay = open(player, requestId = 3)
             click(player, overlay.token, 63, 1, ClickType.PICKUP)
-            check(menu.carried.count == 3 && menu.getSlot(63).item.count == 3, "overlay uses the real chest cursor to take half of A's apples")
+            check(menu.carried.count == 3 && item(menu, 63).count == 3, "overlay uses the real chest cursor to take half of A's apples")
             click(player, overlay.token, 0, 0, ClickType.PICKUP)
             click(player, overlay.token, 0, 0, ClickType.PICKUP)
             click(player, overlay.token, 64, 0, ClickType.PICKUP)

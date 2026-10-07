@@ -91,7 +91,7 @@ object CarriedContainerPackets {
      * 7=ender source enrolled in a cancelled drag: retain cursor and drag again.
      * Invalidation carries the revoked token, never a sibling token. */
     data class State @JvmOverloads constructor(val requestId: Long, val token: Long, val sourceInventoryIndex: Int, val status: Int,
-                      val kind: CarriedKind = CarriedKind.SHULKER, val bankId: Int = -1, val containerId: Int = 0) : CustomPacketPayload {
+                      val kind: CarriedKind = CarriedKind.SHULKER, val bankId: Int = -1, val containerId: Int = 0, val epoch: Long = 0) : CustomPacketPayload {
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<State>(id("shulker_state"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, State> = StreamCodec.of(
@@ -99,8 +99,9 @@ object CarriedContainerPackets {
                     buf.writeLong(value.requestId); buf.writeLong(value.token)
                     buf.writeVarInt(value.sourceInventoryIndex); buf.writeVarInt(value.status)
                     buf.writeEnum(value.kind); buf.writeVarInt(value.bankId); buf.writeVarInt(value.containerId)
+                    buf.writeLong(value.epoch)
                 },
-                { buf -> State(buf.readLong(), buf.readLong(), buf.readVarInt(), buf.readVarInt(), buf.readEnum(CarriedKind::class.java), buf.readVarInt(), buf.readVarInt()) })
+                { buf -> State(buf.readLong(), buf.readLong(), buf.readVarInt(), buf.readVarInt(), buf.readEnum(CarriedKind::class.java), buf.readVarInt(), buf.readVarInt(), buf.readLong()) })
         }
         override fun type() = TYPE
     }
@@ -132,18 +133,21 @@ object CarriedContainerPackets {
         if (status == 0 && token == 0L) status = 4
         val opened = CarriedContainerAccess.accesses(player).firstOrNull { it.token == token }
         return State(request.requestId, token, opened?.sourceInventoryIndex ?: -1, status,
-            kind ?: CarriedKind.SHULKER, opened?.bankId ?: -1, request.containerId)
+            kind ?: CarriedKind.SHULKER, opened?.bankId ?: -1, request.containerId,
+            if (opened != null && menu !is net.minecraft.world.inventory.InventoryMenu) CarriedContainerAccess.controller(menu).epoch else 0)
     }
 
     /** The first Ready confirms the table; every bank independently controls its visible contents. */
     fun readyOnServer(player: ServerPlayer, ready: Ready): Boolean {
         if (!CarriedContainerAccess.ready(player, ready.token)) return false
         player.containerMenu.broadcastFullState()
+        SharedOverlayPackets.sendSnapshot(player)
         return true
     }
 
     fun closeOnServer(player: ServerPlayer, request: Close): Closed {
         CarriedContainerAccess.close(player, request.token, request.restore)
+        SharedOverlayPackets.sendSnapshot(player)
         return Closed(request.token)
     }
 
@@ -329,7 +333,8 @@ object CarriedContainerPackets {
     }
 
     @JvmStatic fun register(event: RegisterPayloadHandlersEvent) {
-        val registrar = event.registrar("8")
+        val registrar = event.registrar("10")
+        SharedOverlayPackets.register(registrar)
         registrar.playToServer(Open.TYPE, Open.CODEC) { request, context ->
             val player = context.player() as ServerPlayer
             context.reply(openOnServer(player, request))
@@ -354,7 +359,8 @@ object CarriedContainerPackets {
         }
         registrar.playToServer(Click.TYPE, Click.CODEC) { request, context ->
             val player = context.player() as ServerPlayer
-            if (!CarriedContainerAccess.click(player, request.tokens, request.slot, request.button, request.action, request.containerId))
+            if (player.containerMenu !is net.minecraft.world.inventory.InventoryMenu ||
+                !CarriedContainerAccess.click(player, request.tokens, request.slot, request.button, request.action, request.containerId))
                 player.containerMenu.broadcastFullState()
         }
         registrar.playToClient(State.TYPE, State.CODEC) { state, _ -> CarriedContainerClientState.accept(state) }

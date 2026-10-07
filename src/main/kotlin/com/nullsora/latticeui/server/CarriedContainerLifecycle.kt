@@ -12,7 +12,10 @@ import net.neoforged.neoforge.event.tick.PlayerTickEvent
 @EventBusSubscriber(modid = LatticeUI.MODID)
 object CarriedContainerLifecycle {
     @SubscribeEvent fun tick(event: PlayerTickEvent.Post) {
-        (event.entity as? ServerPlayer)?.let(CarriedContainerAccess::check)
+        (event.entity as? ServerPlayer)?.let {
+            CarriedContainerAccess.check(it)
+            SharedOverlayPackets.sendSnapshot(it, onlyChanged = true)
+        }
     }
 
     @SubscribeEvent fun logout(event: PlayerEvent.PlayerLoggedOutEvent) {

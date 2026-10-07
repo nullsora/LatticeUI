@@ -14,5 +14,7 @@ public interface SharedOverlayScreenAccess {
     boolean latticeui$sharedEnrolled(Slot slot);
     void latticeui$addSharedWidget(Button button);
     void latticeui$removeSharedWidget(Button button);
-    void latticeui$renderSharedSlotsAndCursor(GuiGraphics gui, int x, int y, float partialTick, Runnable foreground);
+    void latticeui$renderSharedSlotsAndCursor(GuiGraphics gui, int x, int y, float partialTick, Runnable foreground, boolean drawCursor);
+    void latticeui$renderExternalSlots(GuiGraphics gui, int x, int y, float partialTick);
+    void latticeui$sharedReleaseCursorSettled();
 }

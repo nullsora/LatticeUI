@@ -39,6 +39,8 @@
   "screen.latticeui.shulker.unmaterialized_loot": "Place and open this loot-filled shulker before accessing it from your inventory.",
   "screen.latticeui.carried_container.already_open": "This source is already open, or an ender chest is already active.",
   "screen.latticeui.carried_container.unavailable": "Carried container access unavailable; try again.",
+  "screen.latticeui.shared.special_click_policy": "This machine has custom click permissions. Mixed collection or dragging from carried containers cannot be safely authorized; use ordinary clicks.",
+  "screen.latticeui.shared.unavailable_surface": "Inventory interaction is unavailable: this screen did not render a supported container surface.",
   "screen.latticeui.mode.switch_to_edit": "Edit",
   "screen.latticeui.mode.switch_to_use": "Use",
   "screen.latticeui.inventory.edit_requires_empty_cursor": "Finish the item drag and empty your cursor before editing.",

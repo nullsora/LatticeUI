@@ -15,17 +15,17 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** Adapts only methods overridden by Furnace; untouched hosts keep the original recipe-book path. */
+/** Recipe-book input path shared by furnace, smoker and blast furnace. Rendering is Screen.Post owned. */
 @Mixin(AbstractFurnaceScreen.class)
 public abstract class SharedOverlayFurnaceScreenMixin<T extends AbstractFurnaceMenu> extends AbstractContainerScreen<T> {
     protected SharedOverlayFurnaceScreenMixin(T menu, Inventory inventory, Component title) { super(menu, inventory, title); }
 
-    @WrapMethod(method = "render", require = 1, allow = 1)
-    private void latticeui$render(GuiGraphics gui, int x, int y, float partialTick, Operation<Void> original) {
+    @Inject(method = "render", at = @At("HEAD"), require = 1, allow = 1)
+    private void latticeui$recipeSurface(GuiGraphics gui, int x, int y, float partialTick, CallbackInfo ci) {
         var overlay = SharedOverlayHost.find(this);
-        original.call(gui, x, y, partialTick);
-        if (overlay != null && SharedOverlayHost.find(this) == overlay) overlay.renderFurnaceOverlay(gui, x, y, partialTick);
+        if (overlay != null) overlay.recipeSurfaceRendered();
     }
 
     @WrapMethod(method = "mouseClicked", require = 1, allow = 1)
@@ -57,6 +57,6 @@ public abstract class SharedOverlayFurnaceScreenMixin<T extends AbstractFurnaceM
         target = "Lnet/minecraft/client/gui/screens/inventory/AbstractFurnaceScreen;renderTooltip(Lnet/minecraft/client/gui/GuiGraphics;II)V"), require = 1, allow = 1)
     private void latticeui$nativeTooltip(AbstractFurnaceScreen<?> screen, GuiGraphics gui, int x, int y, Operation<Void> original) {
         var overlay = SharedOverlayHost.find(this);
-        if (overlay == null || !overlay.nativeBodyHidden() && !overlay.bankAtPointer()) original.call(screen, gui, x, y);
+        if (overlay == null || !overlay.nativeBodyHidden() && !overlay.blocksNativeTooltip()) original.call(screen, gui, x, y);
     }
 }

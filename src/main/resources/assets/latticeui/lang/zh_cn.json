@@ -38,6 +38,8 @@
   "screen.latticeui.shulker.unmaterialized_loot": "这个潜影盒尚未生成战利品，请先放置并按原版方式打开。",
   "screen.latticeui.carried_container.already_open": "该来源已打开，或已有一个末影箱访问。",
   "screen.latticeui.carried_container.unavailable": "随身容器访问失败，请重试。",
+  "screen.latticeui.shared.special_click_policy": "此机器使用特殊点击权限，无法安全授权随身容器发起的跨区收集或拖拽；请使用普通点击。",
+  "screen.latticeui.shared.unavailable_surface": "当前界面未绘制受支持的容器交互区域，无法操作公共库存。",
   "screen.latticeui.title": "LatticeUI",
   "screen.latticeui.mode.switch_to_edit": "切换到编辑模式",
   "screen.latticeui.mode.switch_to_use": "切换到使用模式",

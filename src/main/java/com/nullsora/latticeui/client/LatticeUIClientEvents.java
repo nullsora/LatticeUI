@@ -64,6 +64,14 @@ public final class LatticeUIClientEvents {
         if (overlay != null) overlay.renderForeground(event.getGuiGraphics(), event.getMouseX(), event.getMouseY());
     }
 
+    // ClientHooks still posts Render.Post when Pre is canceled. Always revoke the last
+    // frame's stock hit authority before deciding whether this frame has a native surface.
+    @SubscribeEvent(priority = EventPriority.HIGHEST, receiveCanceled = true)
+    public static void sharedPreRender(ScreenEvent.Render.Pre event) {
+        var overlay = SharedOverlayHost.find(event.getScreen());
+        if (overlay != null) overlay.beginScreenFrame(event.getPartialTick());
+    }
+
     @SubscribeEvent
     public static void sharedPostRender(ScreenEvent.Render.Post event) {
         var overlay = SharedOverlayHost.find(event.getScreen());

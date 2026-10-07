@@ -10,8 +10,278 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.objectweb.asm.ClassReader
+import org.objectweb.asm.tree.ClassNode
+import org.objectweb.asm.tree.MethodInsnNode
+import net.neoforged.bus.api.BusBuilder
+import net.neoforged.bus.api.Event
+import net.neoforged.bus.api.EventPriority
+import net.neoforged.bus.api.ICancellableEvent
 
 class SharedOverlayHostRoutingTest {
+    private class RenderPre : Event(), ICancellableEvent
+    private class RenderPost : Event()
+
+    @Test
+    fun `canceled Pre revokes last frame bank input while Post fallback paints once without a native surface`() {
+        // Use the compiled production subscriber's registration with a real NeoForge bus.
+        // Only the Screen payload is replaced: this fixture never starts a Minecraft client.
+        val node = ClassNode()
+        requireNotNull(javaClass.classLoader.getResourceAsStream("com/nullsora/latticeui/client/LatticeUIClientEvents.class")).use {
+            ClassReader(it).accept(node, 0)
+        }
+        val subscription = node.methods.single { it.name == "sharedPreRender" }.visibleAnnotations.single {
+            it.desc == "Lnet/neoforged/bus/api/SubscribeEvent;"
+        }
+        val settings = subscription.values.orEmpty().chunked(2).associate { it[0] as String to it[1] }
+        val priority = (settings["priority"] as? Array<*>)?.let { EventPriority.valueOf(it[1] as String) } ?: EventPriority.NORMAL
+        val receiveCanceled = settings["receiveCanceled"] as? Boolean ?: false
+
+        for (cancelPriority in listOf(EventPriority.HIGHEST, EventPriority.LOWEST)) {
+            val frame = SharedOverlayRenderFrame()
+            val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(801, 601) }
+            val bank = layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(true)))!!
+            val display = InventorySlotDisplay(layout.visibleModuleViews, mapOf(bank.instanceId to 46))
+            val rect = requireNotNull(display.rect(46))
+            val paints = mutableListOf<Boolean>()
+            val bankIntents = mutableListOf<Int>()
+            val routing = SharedOverlayHostRouting({ SharedOverlayHostRouting.Context(true, true, true, false) }, {})
+            var cancel = false
+            val bus = BusBuilder.builder().build()
+            // Registered first, so HIGHEST cancellation can precede even a HIGHEST reset.
+            bus.addListener(cancelPriority, RenderPre::class.java) { if (cancel) it.isCanceled = true }
+            bus.addListener(priority, receiveCanceled, RenderPre::class.java) { frame.begin(false) }
+            bus.addListener(RenderPost::class.java) { if (frame.paintOverlay()) paints += frame.drawsCursor }
+            fun render(native: Boolean) {
+                val pre = bus.post(RenderPre())
+                if (!pre.isCanceled && native) frame.nativeSurface()
+                bus.post(RenderPost()) // ClientHooks posts this even if Pre was canceled.
+                bus.post(RenderPost()) // An extra overlay pass must not duplicate slots/cursor.
+            }
+            fun clickBank() {
+                val target = routing.resolveTarget {
+                    if (frame.stockInputAllowed && display.hits(46, rect.left + 7, rect.top + 7)) 46 else null
+                }
+                routing.preInput { if (target != null) bankIntents += target; true }
+            }
+
+            render(native = true); clickBank()
+            assertEquals(listOf(46), bankIntents)
+            cancel = true
+            render(native = true); clickBank()
+            assertEquals(listOf(46), bankIntents, "canceled frame must not submit another bank intent at the old coordinates")
+            assertFalse(frame.stockInputAllowed)
+            assertFalse(frame.nativeStockVisible)
+            assertEquals(listOf(true, false), paints, "Post repaints management once but not a stale bank cursor")
+            assertTrue(display.hits(46, rect.left + 7, rect.top + 7), "denial is frame authority, not a vanished layout")
+
+            cancel = false
+            render(native = false); clickBank() // Unknown self-drawn screen: management-only fallback.
+            assertEquals(listOf(46), bankIntents)
+            assertFalse(frame.stockInputAllowed)
+            assertFalse(frame.drawsCursor)
+            assertEquals(listOf(true, false, false), paints)
+            render(native = true); clickBank()
+            assertEquals(listOf(46, 46), bankIntents, "normal painted surface may reacquire input next frame")
+            assertEquals(listOf(true, false, false, true), paints)
+        }
+    }
+
+    @Test
+    fun `recipe protection includes vanilla tabs and native body at narrow and wide sizes`() {
+        val narrowBody = UiRect(92.0, 37.0, 176.0, 166.0)
+        assertEquals(UiRect(76.0, 37.0, 192.0, 166.0), sharedOverlayProtectedBounds(narrowBody, 360, 240, true))
+        assertEquals(narrowBody, sharedOverlayProtectedBounds(narrowBody, 360, 240, false))
+        val wideBody = UiRect(321.0, 97.0, 176.0, 166.0)
+        assertEquals(UiRect(130.0, 97.0, 367.0, 166.0), sharedOverlayProtectedBounds(wideBody, 640, 360, true))
+    }
+
+    @Test
+    fun `pinned native client release tail and modifier calls retain their bytecode contracts without loading a screen`() {
+        val node = ClassNode()
+        val resource = requireNotNull(javaClass.classLoader.getResourceAsStream("net/minecraft/client/gui/screens/inventory/AbstractContainerScreen.class"))
+        resource.use { ClassReader(it).accept(node, 0) } // Data only; no Minecraft instance or client execution.
+        val release = node.methods.single { it.name == "mouseReleased" }
+        val emptyCalls = release.instructions.filterIsInstance<MethodInsnNode>().filter { it.owner == "net/minecraft/world/item/ItemStack" && it.name == "isEmpty" }
+        assertEquals(7, emptyCalls.size, "pinned ordinal6 must be the LAST cursor check, not the earlier placement branch")
+        val tailReceiver = emptyCalls.last().previous as MethodInsnNode
+        assertEquals("net/minecraft/world/inventory/AbstractContainerMenu", tailReceiver.owner)
+        assertEquals("getCarried", tailReceiver.name)
+        val key = node.methods.single { it.name == "keyPressed" }
+        assertEquals(1, key.instructions.filterIsInstance<MethodInsnNode>().count { it.name == "hasControlDown" && it.owner == node.name })
+    }
+    @Test
+    fun `crafting furnace smoker blast render fallback paints exactly once and never hits unpainted stock`() {
+        for (screen in listOf("crafting", "furnace", "smoker", "blast")) {
+            val frame = SharedOverlayRenderFrame()
+            frame.begin(recipeScreen = false)
+            frame.recipeSurface() // The actual inherited recipe render entry ran, not a class whitelist guess.
+            assertFalse(frame.stockInputAllowed, "$screen before rendering")
+            assertTrue(frame.paintOverlay(), "$screen narrow recipe book skips base render but post must paint bank panel and cursor")
+            assertTrue(frame.stockInputAllowed)
+            assertFalse(frame.nativeStockVisible, "narrow book skipped the native body: its invisible original slots cannot be hit")
+            assertTrue(frame.drawsCursor)
+            assertFalse(frame.paintOverlay(), "post and explicit recipe paths cannot duplicate bank or cursor")
+            frame.begin(recipeScreen = true)
+            frame.nativeSurface()
+            assertTrue(frame.nativeStockVisible)
+            assertFalse(frame.stockInputAllowed, "previous frame cannot authorize this frame's unpainted bank")
+            assertTrue(frame.paintOverlay())
+            assertFalse(frame.paintOverlay())
+        }
+        val unknown = SharedOverlayRenderFrame()
+        unknown.begin(recipeScreen = false)
+        assertTrue(unknown.paintOverlay(), "unknown no-base screen still gets management fallback")
+        assertFalse(unknown.stockInputAllowed, "unknown self-drawing native gesture path must not route invisible/unproven stock")
+        assertFalse(unknown.drawsCursor, "unknown screen may already draw its cursor: fallback must not duplicate it")
+        unknown.begin(recipeScreen = false)
+        unknown.nativeSurface()
+        assertTrue(unknown.paintOverlay())
+        assertTrue(unknown.stockInputAllowed, "standard unregistered base-render screen remains automatic")
+        assertTrue(unknown.drawsCursor)
+    }
+    @Test
+    fun `queued Ctrl Q and plain Q keep event modifiers in both directions after physical keys change`() {
+        val sent = mutableListOf<SharedOverlayInteractionSession.Command<Int>>()
+        val observed = mutableListOf<SharedOverlayInputFrame>()
+        val session = SharedOverlayInteractionSession<Int>({ 1 }, { sent += it }, {})
+        session.bind(6)
+        session.receive(SharedOverlayInteractionSession.Receipt(6, 1, 0, 1, 0)) {}
+        session.submit(9) // Earlier bank click, not yet acknowledged.
+        var control = true
+        val stackDrop = SharedOverlayInputFrame(100, true, control, true)
+        session.nativeEvent(stackDrop) { observed += it; session.submit(if (it.control) 1 else 0); true }
+        control = false
+        val singleDrop = SharedOverlayInputFrame(110, false, control, false)
+        session.nativeEvent(singleDrop) { observed += it; session.submit(if (it.control) 1 else 0); true }
+        control = true // Live keyboard now says the opposite of the second captured Q event.
+        session.receive(SharedOverlayInteractionSession.Receipt(6, 2, 1, 1, 0)) {}
+        session.receive(SharedOverlayInteractionSession.Receipt(6, 3, 2, 1, 0)) {}
+        assertTrue(control)
+        assertEquals(listOf(9, 1, 0), sent.map { it.intent })
+        assertEquals(listOf(stackDrop, singleDrop), observed)
+    }
+    @Test
+    fun `authoritative cursor release settles before rapid same slot pickup so it is not double collect`() {
+        data class Action(val slot: Int, val collect: Boolean)
+        val sent = mutableListOf<SharedOverlayInteractionSession.Command<Action>>()
+        var cursor = 0
+        var lastSlot = -1
+        var lastTime = 0L
+        var double = false
+        var skipRelease = false
+        val session = SharedOverlayInteractionSession<Action>({ 1 }, { sent += it }, {})
+        session.bind(5)
+        session.receive(SharedOverlayInteractionSession.Receipt(5, 1, 0, 1, 0)) {}
+        // Native Screen event port: gesture decisions observe the REAL authoritative cursor,
+        // no guessed slot mutation or production/private screen fields in this test.
+        fun press(slot: Int, time: Long) = session.nativeCallback {
+            double = slot == lastSlot && time - lastTime < 250
+            skipRelease = cursor == 0
+            if (skipRelease) session.submit(Action(slot, false))
+            lastSlot = slot; lastTime = time; true
+        }
+        fun release(slot: Int) = session.nativeCallback {
+            if (double) { session.submit(Action(slot, true)); lastTime = 0 }
+            else if (skipRelease) { skipRelease = false; return@nativeCallback true }
+            else if (cursor > 0) session.submit(Action(slot, false))
+            session.afterIntents { if (cursor == 0) lastTime = 0 }
+            true
+        }
+        fun ack(sequence: Long, count: Int) = session.receive(SharedOverlayInteractionSession.Receipt(5, sequence + 1, sequence, 1, 0)) { cursor = count }
+        press(0, 1000); release(0); ack(1, 1) // A pickup
+        press(1, 1100); release(1) // Empty B place; its immediate callback still sees cursor 1.
+        press(1, 1200); release(1) // Actual later B pickup queued while placement is in flight.
+        ack(2, 0); ack(3, 1)
+        assertEquals(listOf(Action(0, false), Action(1, false), Action(1, false)), sent.map { it.intent })
+        assertEquals(1, cursor)
+        assertFalse(session.busy)
+        // A true rapid double click with nonempty cursor must still collect, not be disabled.
+        press(1, 1300); release(1)
+        assertTrue(sent.last().intent.collect)
+    }
+    @Test
+    fun `geometry withdrawal drops old coordinate events but finishes already generated native drag intents`() {
+        val sent = mutableListOf<SharedOverlayInteractionSession.Command<String>>()
+        val session = SharedOverlayInteractionSession<String>({ 1 }, { sent += it }, {})
+        session.bind(4)
+        session.receive(SharedOverlayInteractionSession.Receipt(4, 1, 0, 1, 0)) {}
+        session.nativeCallback { listOf("start", "bank", "native", "end").forEach(session::submit); true }
+        session.nativeCallback { error("old screen coordinates must not be replayed after layout geometry changed") }
+        session.cancelNativeCallbacks()
+        for (sequence in 1L..4L) session.receive(SharedOverlayInteractionSession.Receipt(4, sequence + 1, sequence, 1, 0)) {}
+        assertEquals(listOf("start", "bank", "native", "end"), sent.map { it.intent })
+        assertFalse(session.busy)
+    }
+
+    @Test
+    fun `native callback exception cancels pending intents and releases scope for the next input`() {
+        val sent = mutableListOf<SharedOverlayInteractionSession.Command<String>>()
+        var cancelled = 0
+        val session = SharedOverlayInteractionSession<String>({ 1 }, { sent += it }, { cancelled++ })
+        session.bind(9)
+        session.receive(SharedOverlayInteractionSession.Receipt(9, 1, 0, 1, 0)) {}
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException::class.java) {
+            session.nativeCallback { session.submit("uncommitted"); throw IllegalStateException("callback") }
+        }
+        assertEquals(1, cancelled)
+        assertTrue(sent.isEmpty())
+        assertFalse(session.busy)
+        session.nativeCallback { session.submit("next"); true }
+        assertEquals("next", sent.single().intent)
+    }
+    @Test
+    fun `authoritative FIFO replays release after cursor receipt and drains one native drag before next press`() {
+        var nativeState = 1
+        val sent = mutableListOf<SharedOverlayInteractionSession.Command<String>>()
+        val callbacks = mutableListOf<String>()
+        val session = SharedOverlayInteractionSession<String>({ nativeState }, { sent += it }, { callbacks += "cancel" })
+        session.bind(42)
+        assertTrue(session.receive(SharedOverlayInteractionSession.Receipt(42, 3, 0, 1, 0)) { callbacks += "ready:$it" })
+        session.nativeCallback { callbacks += "bank-press"; session.submit("bank-pickup"); true }
+        session.nativeCallback { callbacks += "release"; true }
+        session.nativeCallback { callbacks += "native-double-click"; session.submit("native-collect"); true }
+        assertEquals(listOf("ready:true", "bank-press"), callbacks)
+        assertEquals(listOf("bank-pickup"), sent.map { it.intent })
+        nativeState = 2
+        assertTrue(session.receive(SharedOverlayInteractionSession.Receipt(42, 4, 1, 2, 0)) { callbacks += "pickup:$it" })
+        assertEquals(listOf("ready:true", "bank-press", "pickup:true", "release", "native-double-click"), callbacks)
+        assertEquals(SharedOverlayInteractionSession.Command(42, 4, 2, 2, "native-collect"), sent.last())
+        session.nativeCallback { callbacks += "drag-release"; listOf("start", "bank", "native", "end").forEach(session::submit); true }
+        session.nativeCallback { callbacks += "later-press"; session.submit("later"); true }
+        for (sequence in 2L..6L) {
+            nativeState++
+            assertTrue(session.receive(SharedOverlayInteractionSession.Receipt(42, sequence + 3, sequence, nativeState, 0)) {})
+        }
+        assertEquals(listOf("bank-pickup", "native-collect", "start", "bank", "native", "end", "later"), sent.map { it.intent })
+        assertEquals(7L, sent.last().sequence)
+        assertEquals(9L, sent.last().revision)
+    }
+
+    @Test
+    fun `late receipt cannot overwrite newer native cursor or new host and rejection cancels whole gesture`() {
+        var nativeState = 5
+        var cancels = 0
+        val sent = mutableListOf<SharedOverlayInteractionSession.Command<String>>()
+        val applied = mutableListOf<Boolean>()
+        val session = SharedOverlayInteractionSession<String>({ nativeState }, { sent += it }, { cancels++ })
+        session.bind(7)
+        assertTrue(session.receive(SharedOverlayInteractionSession.Receipt(7, 1, 0, 5, 0), applied::add))
+        session.nativeCallback { session.submit("start"); session.submit("bank-enroll"); session.submit("end"); true }
+        session.nativeCallback { error("rejected gesture must discard queued release, not run a partial native action") }
+        assertFalse(session.receive(SharedOverlayInteractionSession.Receipt(8, 2, 1, 5, 0), applied::add))
+        assertFalse(session.receive(SharedOverlayInteractionSession.Receipt(7, 1, 0, 5, 0), applied::add))
+        nativeState = 6
+        assertTrue(session.receive(SharedOverlayInteractionSession.Receipt(7, 2, 1, 5, 8), applied::add))
+        assertEquals(listOf(true, false), applied)
+        assertEquals(1, cancels)
+        assertEquals(1, sent.size)
+        assertFalse(session.busy)
+        assertFalse(session.receive(SharedOverlayInteractionSession.Receipt(7, 1, 1, 5, 0), applied::add))
+        session.close()
+        assertTrue(session.nativeCallback { error("closed host cannot replay") })
+        assertFalse(session.receive(SharedOverlayInteractionSession.Receipt(7, 3, 1, 6, 0), applied::add))
+    }
     @Test
     fun `carried release withdraws before native hit resolution so outside body foreign slot remains the placement target`() {
         // Three-row chest and furnace: a foreign slot is NOT an appended carried bank.

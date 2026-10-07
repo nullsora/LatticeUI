@@ -2,6 +2,8 @@
 
 日期：2026-10-07。起点 `db94ada`，原型分支 `prototype/shared-overlay-dynamic-slots`。
 
+后续更新：用户继续授权的生产通用接入由 [Issue 24](issue-24-generic-shared-overlay.md) 记录。下文最终 main／jar 状态是 Core 23 结束时的历史，不是 Issue 24 交付后的当前状态；原型权限反例与 `NO_GO` 裁定保留。
+
 ## 当前结论
 
 **基础动态登记成立；当前跨机器批量交互路径为 `NO_GO`，不能接入生产公共 GUI。**

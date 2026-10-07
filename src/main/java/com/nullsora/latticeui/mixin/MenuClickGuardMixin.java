@@ -7,7 +7,6 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ClickType;
-import net.minecraft.world.inventory.FurnaceMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.core.NonNullList;
 import org.spongepowered.asm.mixin.Mixin;
@@ -23,12 +22,12 @@ import java.util.List;
 public abstract class MenuClickGuardMixin {
     @Unique private List<Slot> latticeui$pickupAllSlots;
 
-    // FurnaceMenu inherits removed directly from AbstractContainerMenu. Revoke every
-    // bank before that method performs its one native carried-stack cleanup.
+    // Fallback for direct base removed calls. ServerPlayer's pre-virtual close bridge
+    // also covers overrides which never delegate to this method.
     @Inject(method = "removed", at = @At("HEAD"))
-    private void latticeui$closeFurnace(Player player, CallbackInfo ci) {
+    private void latticeui$closePublicHost(Player player, CallbackInfo ci) {
         AbstractContainerMenu menu = (AbstractContainerMenu)(Object)this;
-        if (menu.getClass() == FurnaceMenu.class && player instanceof ServerPlayer server)
+        if (!(menu instanceof net.minecraft.world.inventory.InventoryMenu) && player instanceof ServerPlayer server)
             CarriedContainerAccess.closeHostMenu(server, menu);
     }
 
@@ -67,7 +66,8 @@ public abstract class MenuClickGuardMixin {
             opcode = Opcodes.GETSTATIC)), at = @At(value = "INVOKE",
             target = "Lnet/minecraft/core/NonNullList;get(I)Ljava/lang/Object;", ordinal = 1), require = 1, allow = 1)
     private Object latticeui$collectCandidate(NonNullList<?> slots, int index, Operation<Object> original) {
-        return latticeui$pickupAllSlots == null ? original.call(slots, index) : latticeui$pickupAllSlots.get(index);
+        var candidates = latticeui$pickupAllSlots != null ? latticeui$pickupAllSlots : CarriedContainerAccess.pickupAllSlots((AbstractContainerMenu)(Object)this);
+        return candidates == null ? original.call(slots, index) : candidates.get(index);
     }
 
     @WrapOperation(method = "doClick", slice = @Slice(from = @At(value = "FIELD",
@@ -75,6 +75,7 @@ public abstract class MenuClickGuardMixin {
             opcode = Opcodes.GETSTATIC)), at = @At(value = "INVOKE",
             target = "Lnet/minecraft/core/NonNullList;size()I"), require = 2, allow = 2)
     private int latticeui$collectSize(NonNullList<?> slots, Operation<Integer> original) {
-        return latticeui$pickupAllSlots == null ? original.call(slots) : latticeui$pickupAllSlots.size();
+        var candidates = latticeui$pickupAllSlots != null ? latticeui$pickupAllSlots : CarriedContainerAccess.pickupAllSlots((AbstractContainerMenu)(Object)this);
+        return candidates == null ? original.call(slots) : candidates.size();
     }
 }
