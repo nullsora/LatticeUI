@@ -2,6 +2,8 @@
 
 Type: prototype
 Status: needs-info
+Completion: completed
+Completed: 2026-10-08
 Phase: P4 前置架构验证
 
 依据：[本体规格](../spec.md)、[JEI 调研](../../../docs/research/jei-overlay-integration-1.21.1.md)、ADR 0001～0005。
@@ -57,3 +59,13 @@ Phase: P4 前置架构验证
 
 - 用户要求继续完成通用叠加层，另由 [Issue 24](24-generic-shared-overlay.md) 实施：标准原生点击策略支持混合交互，未知 clicked 策略明确安全拒绝，不再使用本票未授权的私有算法扫描路径。生产 GUI 及协议 10 自动化／复审通过，待用户真实客户端验收。
 - 本票原型与负面结论保留，不将 Issue 24 的策略边界冒充任意未知菜单全部验收通过，也不覆盖本票历史产物信息。
+
+### 2026-10-08：用户确认原型研究结案
+
+- 用户明确选择结案 15、23、24；本票按“原型已得出结论”完成，不按全部正面验收条件通过完成。保留最后 triage 分类及未满足的实验清单，不将负面证据伪装成 GREEN。
+- 真实实验、原型分支与独立复审已回答核心问题；后续标准菜单生产接入由 [Issue 24](24-generic-shared-overlay.md) 实施并获用户整体接受。本票不再等待继续扩展原型。
+- P23-01 私有算法扫描路径仍为 `NO_GO`、不得推广；R23-01 原型变化包证据缺口保留历史。研究结案不等于修复原型、不证明任意特殊点击策略兼容。
+
+## Answer
+
+基础独立动态 Slot 可行；原型从 bank 私有算法直接扫描机器槽会绕过真实 clicked 权限入口，因此该混合路径不可推广。生产实现及安全策略边界改由 Issue 24 承接，具体证据见[原型验证记录](../../../docs/verification/core-23-dynamic-shared-slots-prototype.md)和[生产验证记录](../../../docs/verification/issue-24-generic-shared-overlay.md)。
