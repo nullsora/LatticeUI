@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.objectweb.asm.ClassReader
+import org.objectweb.asm.Opcodes
+import org.objectweb.asm.tree.AnnotationNode
 import org.objectweb.asm.tree.ClassNode
 import org.objectweb.asm.tree.MethodInsnNode
 import net.neoforged.bus.api.BusBuilder
@@ -23,9 +25,62 @@ class SharedOverlayHostRoutingTest {
     private class RenderPost : Event()
 
     @Test
-    fun `canceled Pre revokes last frame bank input while Post fallback paints once without a native surface`() {
-        // Use the compiled production subscriber's registration with a real NeoForge bus.
-        // Only the Screen payload is replaced: this fixture never starts a Minecraft client.
+    fun `source count guard is statically injected at setCount HEAD not a deferred sync observation`() {
+        // Static injection-site evidence only. GameTests separately exercise real count
+        // writes and Slot/Container consumers; this does not execute a woven ItemStack.
+        val node = ClassNode()
+        requireNotNull(javaClass.classLoader.getResourceAsStream("com/nullsora/latticeui/mixin/ItemStackSourceCountMixin.class")).use {
+            ClassReader(it).accept(node, 0)
+        }
+        val method = node.methods.single { it.instructions.filterIsInstance<MethodInsnNode>().any { call ->
+            call.owner == "com/nullsora/latticeui/server/CarriedContainerAccess" && call.name == "beforeSourceCountChange"
+        } }
+        val inject = method.visibleAnnotations.single { it.desc == "Lorg/spongepowered/asm/mixin/injection/Inject;" }
+        val settings = inject.values.chunked(2).associate { it[0] as String to it[1] }
+        assertEquals(listOf("setCount"), settings["method"])
+        val at = (settings["at"] as List<*>).single() as AnnotationNode
+        val location = at.values.chunked(2).associate { it[0] as String to it[1] }
+        assertEquals("HEAD", location["value"])
+        assertEquals(false, settings["cancellable"] ?: false)
+        assertTrue(method.instructions.filterIsInstance<MethodInsnNode>().any {
+            it.owner == "com/nullsora/latticeui/server/CarriedContainerAccess" && it.name == "beforeSourceCountChange" &&
+                it.opcode == Opcodes.INVOKESTATIC && it.desc == "(Lnet/minecraft/world/item/ItemStack;I)V"
+        })
+    }
+
+    @Test
+    fun `existing GameTest entrypoints remain static Java void and fixture runner closes before succeed`() {
+        fun readClass(name: String) = ClassNode().also { node ->
+            requireNotNull(javaClass.classLoader.getResourceAsStream("com/nullsora/latticeui/gametest/$name.class")).use {
+                ClassReader(it).accept(node, 0)
+            }
+        }
+        for (name in listOf("EnderAccessGameTests", "ShulkerAccessGameTests", "SourceRestoreGameTests", "BatchRestoreGameTests",
+            "LifecycleRestoreGameTests", "OriginalGuiCoexistenceGameTests", "GenericOverlayGameTests",
+            "SharedOverlayContainerGameTests", "MultiContainerInteractionGameTests")) {
+            val tests = readClass(name).methods.filter { method ->
+                method.visibleAnnotations.orEmpty().any { it.desc == "Lnet/minecraft/gametest/framework/GameTest;" }
+            }
+            assertTrue(tests.isNotEmpty(), name)
+            for (method in tests) {
+                assertTrue(method.access and Opcodes.ACC_STATIC != 0, "$name.${method.name}")
+                assertEquals("(Lnet/minecraft/gametest/framework/GameTestHelper;)V", method.desc, "$name.${method.name}")
+            }
+        }
+        val run = readClass("GameTestPlayers\$Companion").methods.single { it.name == "run" }
+        val calls = run.instructions.filterIsInstance<MethodInsnNode>()
+        val succeeds = calls.withIndex().filter { it.value.owner == "net/minecraft/gametest/framework/GameTestHelper" && it.value.name == "succeed" }
+        val closes = calls.withIndex().filter { it.value.name == "closeFinally" }
+        assertEquals(1, succeeds.size)
+        assertTrue(closes.isNotEmpty())
+        assertTrue(closes.all { it.index < succeeds.single().index }, "normal and exceptional use cleanup precede success")
+    }
+
+    @Test
+    fun `subscriber cancellation configuration and frame state revoke stale bank input on a real event bus`() {
+        // Read production subscription configuration, then register substitute callbacks on a
+        // real bus. This verifies priority/configuration/frame state, not Screen execution or
+        // the production subscriber's delegation (no Minecraft client is started).
         val node = ClassNode()
         requireNotNull(javaClass.classLoader.getResourceAsStream("com/nullsora/latticeui/client/LatticeUIClientEvents.class")).use {
             ClassReader(it).accept(node, 0)
@@ -111,13 +166,13 @@ class SharedOverlayHostRoutingTest {
         assertEquals(1, key.instructions.filterIsInstance<MethodInsnNode>().count { it.name == "hasControlDown" && it.owner == node.name })
     }
     @Test
-    fun `crafting furnace smoker blast render fallback paints exactly once and never hits unpainted stock`() {
-        for (screen in listOf("crafting", "furnace", "smoker", "blast")) {
+    fun `recipe native and unknown frame states paint once and deny unpainted stock`() {
+        run {
             val frame = SharedOverlayRenderFrame()
             frame.begin(recipeScreen = false)
-            frame.recipeSurface() // The actual inherited recipe render entry ran, not a class whitelist guess.
-            assertFalse(frame.stockInputAllowed, "$screen before rendering")
-            assertTrue(frame.paintOverlay(), "$screen narrow recipe book skips base render but post must paint bank panel and cursor")
+            frame.recipeSurface() // Model the recipe-render notification, not an actual Screen render.
+            assertFalse(frame.stockInputAllowed, "before overlay painting")
+            assertTrue(frame.paintOverlay(), "recipe-only surface authorizes the painted bank panel and cursor")
             assertTrue(frame.stockInputAllowed)
             assertFalse(frame.nativeStockVisible, "narrow book skipped the native body: its invisible original slots cannot be hit")
             assertTrue(frame.drawsCursor)
@@ -142,21 +197,21 @@ class SharedOverlayHostRoutingTest {
     }
     @Test
     fun `queued Ctrl Q and plain Q keep event modifiers in both directions after physical keys change`() {
-        val sent = mutableListOf<SharedOverlayInteractionSession.Command<Int>>()
-        val observed = mutableListOf<SharedOverlayInputFrame>()
-        val session = SharedOverlayInteractionSession<Int>({ 1 }, { sent += it }, {})
+        val sent = mutableListOf<CarriedInteractionSession.Command<Int>>()
+        val observed = mutableListOf<CarriedInputFrame>()
+        val session = CarriedInteractionSession<Int>({ 1 }, { sent += it }, {})
         session.bind(6)
-        session.receive(SharedOverlayInteractionSession.Receipt(6, 1, 0, 1, 0)) {}
+        session.receive(CarriedInteractionSession.Receipt(6, 1, 0, 1, 0)) {}
         session.submit(9) // Earlier bank click, not yet acknowledged.
         var control = true
-        val stackDrop = SharedOverlayInputFrame(100, true, control, true)
+        val stackDrop = CarriedInputFrame(100, true, control, true)
         session.nativeEvent(stackDrop) { observed += it; session.submit(if (it.control) 1 else 0); true }
         control = false
-        val singleDrop = SharedOverlayInputFrame(110, false, control, false)
+        val singleDrop = CarriedInputFrame(110, false, control, false)
         session.nativeEvent(singleDrop) { observed += it; session.submit(if (it.control) 1 else 0); true }
         control = true // Live keyboard now says the opposite of the second captured Q event.
-        session.receive(SharedOverlayInteractionSession.Receipt(6, 2, 1, 1, 0)) {}
-        session.receive(SharedOverlayInteractionSession.Receipt(6, 3, 2, 1, 0)) {}
+        session.receive(CarriedInteractionSession.Receipt(6, 2, 1, 1, 0)) {}
+        session.receive(CarriedInteractionSession.Receipt(6, 3, 2, 1, 0)) {}
         assertTrue(control)
         assertEquals(listOf(9, 1, 0), sent.map { it.intent })
         assertEquals(listOf(stackDrop, singleDrop), observed)
@@ -164,17 +219,17 @@ class SharedOverlayHostRoutingTest {
     @Test
     fun `authoritative cursor release settles before rapid same slot pickup so it is not double collect`() {
         data class Action(val slot: Int, val collect: Boolean)
-        val sent = mutableListOf<SharedOverlayInteractionSession.Command<Action>>()
+        val sent = mutableListOf<CarriedInteractionSession.Command<Action>>()
         var cursor = 0
         var lastSlot = -1
         var lastTime = 0L
         var double = false
         var skipRelease = false
-        val session = SharedOverlayInteractionSession<Action>({ 1 }, { sent += it }, {})
+        val session = CarriedInteractionSession<Action>({ 1 }, { sent += it }, {})
         session.bind(5)
-        session.receive(SharedOverlayInteractionSession.Receipt(5, 1, 0, 1, 0)) {}
-        // Native Screen event port: gesture decisions observe the REAL authoritative cursor,
-        // no guessed slot mutation or production/private screen fields in this test.
+        session.receive(CarriedInteractionSession.Receipt(5, 1, 0, 1, 0)) {}
+        // Callback/FIFO state fixture: gesture decisions observe the receipt-applied cursor.
+        // It does not execute a native Screen or validate native gesture code end-to-end.
         fun press(slot: Int, time: Long) = session.nativeCallback {
             double = slot == lastSlot && time - lastTime < 250
             skipRelease = cursor == 0
@@ -188,7 +243,7 @@ class SharedOverlayHostRoutingTest {
             session.afterIntents { if (cursor == 0) lastTime = 0 }
             true
         }
-        fun ack(sequence: Long, count: Int) = session.receive(SharedOverlayInteractionSession.Receipt(5, sequence + 1, sequence, 1, 0)) { cursor = count }
+        fun ack(sequence: Long, count: Int) = session.receive(CarriedInteractionSession.Receipt(5, sequence + 1, sequence, 1, 0)) { cursor = count }
         press(0, 1000); release(0); ack(1, 1) // A pickup
         press(1, 1100); release(1) // Empty B place; its immediate callback still sees cursor 1.
         press(1, 1200); release(1) // Actual later B pickup queued while placement is in flight.
@@ -202,25 +257,25 @@ class SharedOverlayHostRoutingTest {
     }
     @Test
     fun `geometry withdrawal drops old coordinate events but finishes already generated native drag intents`() {
-        val sent = mutableListOf<SharedOverlayInteractionSession.Command<String>>()
-        val session = SharedOverlayInteractionSession<String>({ 1 }, { sent += it }, {})
+        val sent = mutableListOf<CarriedInteractionSession.Command<String>>()
+        val session = CarriedInteractionSession<String>({ 1 }, { sent += it }, {})
         session.bind(4)
-        session.receive(SharedOverlayInteractionSession.Receipt(4, 1, 0, 1, 0)) {}
+        session.receive(CarriedInteractionSession.Receipt(4, 1, 0, 1, 0)) {}
         session.nativeCallback { listOf("start", "bank", "native", "end").forEach(session::submit); true }
         session.nativeCallback { error("old screen coordinates must not be replayed after layout geometry changed") }
         session.cancelNativeCallbacks()
-        for (sequence in 1L..4L) session.receive(SharedOverlayInteractionSession.Receipt(4, sequence + 1, sequence, 1, 0)) {}
+        for (sequence in 1L..4L) session.receive(CarriedInteractionSession.Receipt(4, sequence + 1, sequence, 1, 0)) {}
         assertEquals(listOf("start", "bank", "native", "end"), sent.map { it.intent })
         assertFalse(session.busy)
     }
 
     @Test
     fun `native callback exception cancels pending intents and releases scope for the next input`() {
-        val sent = mutableListOf<SharedOverlayInteractionSession.Command<String>>()
+        val sent = mutableListOf<CarriedInteractionSession.Command<String>>()
         var cancelled = 0
-        val session = SharedOverlayInteractionSession<String>({ 1 }, { sent += it }, { cancelled++ })
+        val session = CarriedInteractionSession<String>({ 1 }, { sent += it }, { cancelled++ })
         session.bind(9)
-        session.receive(SharedOverlayInteractionSession.Receipt(9, 1, 0, 1, 0)) {}
+        session.receive(CarriedInteractionSession.Receipt(9, 1, 0, 1, 0)) {}
         org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException::class.java) {
             session.nativeCallback { session.submit("uncommitted"); throw IllegalStateException("callback") }
         }
@@ -233,25 +288,25 @@ class SharedOverlayHostRoutingTest {
     @Test
     fun `authoritative FIFO replays release after cursor receipt and drains one native drag before next press`() {
         var nativeState = 1
-        val sent = mutableListOf<SharedOverlayInteractionSession.Command<String>>()
+        val sent = mutableListOf<CarriedInteractionSession.Command<String>>()
         val callbacks = mutableListOf<String>()
-        val session = SharedOverlayInteractionSession<String>({ nativeState }, { sent += it }, { callbacks += "cancel" })
+        val session = CarriedInteractionSession<String>({ nativeState }, { sent += it }, { callbacks += "cancel" })
         session.bind(42)
-        assertTrue(session.receive(SharedOverlayInteractionSession.Receipt(42, 3, 0, 1, 0)) { callbacks += "ready:$it" })
+        assertTrue(session.receive(CarriedInteractionSession.Receipt(42, 3, 0, 1, 0)) { callbacks += "ready:$it" })
         session.nativeCallback { callbacks += "bank-press"; session.submit("bank-pickup"); true }
         session.nativeCallback { callbacks += "release"; true }
         session.nativeCallback { callbacks += "native-double-click"; session.submit("native-collect"); true }
         assertEquals(listOf("ready:true", "bank-press"), callbacks)
         assertEquals(listOf("bank-pickup"), sent.map { it.intent })
         nativeState = 2
-        assertTrue(session.receive(SharedOverlayInteractionSession.Receipt(42, 4, 1, 2, 0)) { callbacks += "pickup:$it" })
+        assertTrue(session.receive(CarriedInteractionSession.Receipt(42, 4, 1, 2, 0)) { callbacks += "pickup:$it" })
         assertEquals(listOf("ready:true", "bank-press", "pickup:true", "release", "native-double-click"), callbacks)
-        assertEquals(SharedOverlayInteractionSession.Command(42, 4, 2, 2, "native-collect"), sent.last())
+        assertEquals(CarriedInteractionSession.Command(42, 4, 2, 2, "native-collect"), sent.last())
         session.nativeCallback { callbacks += "drag-release"; listOf("start", "bank", "native", "end").forEach(session::submit); true }
         session.nativeCallback { callbacks += "later-press"; session.submit("later"); true }
         for (sequence in 2L..6L) {
             nativeState++
-            assertTrue(session.receive(SharedOverlayInteractionSession.Receipt(42, sequence + 3, sequence, nativeState, 0)) {})
+            assertTrue(session.receive(CarriedInteractionSession.Receipt(42, sequence + 3, sequence, nativeState, 0)) {})
         }
         assertEquals(listOf("bank-pickup", "native-collect", "start", "bank", "native", "end", "later"), sent.map { it.intent })
         assertEquals(7L, sent.last().sequence)
@@ -262,25 +317,25 @@ class SharedOverlayHostRoutingTest {
     fun `late receipt cannot overwrite newer native cursor or new host and rejection cancels whole gesture`() {
         var nativeState = 5
         var cancels = 0
-        val sent = mutableListOf<SharedOverlayInteractionSession.Command<String>>()
+        val sent = mutableListOf<CarriedInteractionSession.Command<String>>()
         val applied = mutableListOf<Boolean>()
-        val session = SharedOverlayInteractionSession<String>({ nativeState }, { sent += it }, { cancels++ })
+        val session = CarriedInteractionSession<String>({ nativeState }, { sent += it }, { cancels++ })
         session.bind(7)
-        assertTrue(session.receive(SharedOverlayInteractionSession.Receipt(7, 1, 0, 5, 0), applied::add))
+        assertTrue(session.receive(CarriedInteractionSession.Receipt(7, 1, 0, 5, 0), applied::add))
         session.nativeCallback { session.submit("start"); session.submit("bank-enroll"); session.submit("end"); true }
         session.nativeCallback { error("rejected gesture must discard queued release, not run a partial native action") }
-        assertFalse(session.receive(SharedOverlayInteractionSession.Receipt(8, 2, 1, 5, 0), applied::add))
-        assertFalse(session.receive(SharedOverlayInteractionSession.Receipt(7, 1, 0, 5, 0), applied::add))
+        assertFalse(session.receive(CarriedInteractionSession.Receipt(8, 2, 1, 5, 0), applied::add))
+        assertFalse(session.receive(CarriedInteractionSession.Receipt(7, 1, 0, 5, 0), applied::add))
         nativeState = 6
-        assertTrue(session.receive(SharedOverlayInteractionSession.Receipt(7, 2, 1, 5, 8), applied::add))
+        assertTrue(session.receive(CarriedInteractionSession.Receipt(7, 2, 1, 5, 8), applied::add))
         assertEquals(listOf(true, false), applied)
         assertEquals(1, cancels)
         assertEquals(1, sent.size)
         assertFalse(session.busy)
-        assertFalse(session.receive(SharedOverlayInteractionSession.Receipt(7, 1, 1, 5, 0), applied::add))
+        assertFalse(session.receive(CarriedInteractionSession.Receipt(7, 1, 1, 5, 0), applied::add))
         session.close()
         assertTrue(session.nativeCallback { error("closed host cannot replay") })
-        assertFalse(session.receive(SharedOverlayInteractionSession.Receipt(7, 3, 1, 6, 0), applied::add))
+        assertFalse(session.receive(CarriedInteractionSession.Receipt(7, 3, 1, 6, 0), applied::add))
     }
     @Test
     fun `carried release withdraws before native hit resolution so outside body foreign slot remains the placement target`() {
@@ -343,9 +398,7 @@ class SharedOverlayHostRoutingTest {
                 true
             },
             scoped = { native ->
-                CarriedContainerClientState.withNativeInput(7, { calls += "Close $it" }) {
-                    try { native() } finally { calls += "native callback finally" }
-                }
+                try { native() } finally { calls += "native callback finally" }
             },
         ))
         assertFalse(routing.attachedFrame())

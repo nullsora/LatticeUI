@@ -1,11 +1,10 @@
 package com.nullsora.latticeui.mixin;
 
 import com.nullsora.latticeui.server.CarriedContainerAccess;
-import com.nullsora.latticeui.server.SharedOverlayPackets;
+import com.nullsora.latticeui.server.CarriedInteractionPackets;
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
-import net.minecraft.world.inventory.InventoryMenu;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -15,7 +14,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 /** Main-thread network barrier BEFORE any virtual menu method or client remote-stock claim.
  * A clicked override which never delegates to the base class cannot evade this gate. */
 @Mixin(ServerGamePacketListenerImpl.class)
-public abstract class SharedOverlayPacketGuardMixin {
+public abstract class ManagedMenuPacketGuardMixin {
     @Shadow public ServerPlayer player;
 
     @Inject(method = "handleContainerClick", at = @At(value = "INVOKE",
@@ -23,11 +22,10 @@ public abstract class SharedOverlayPacketGuardMixin {
         shift = At.Shift.AFTER), cancellable = true, require = 1, allow = 1)
     private void latticeui$serialPublicClick(ServerboundContainerClickPacket packet, CallbackInfo ci) {
         var menu = player.containerMenu;
-        if (!(menu instanceof InventoryMenu) && CarriedContainerAccess.ownsInteractions(menu)) {
+        if (CarriedContainerAccess.ownsInteractions(menu)) {
             CarriedContainerAccess.check(player);
-            if (!CarriedContainerAccess.genericOperationActive(menu)) {
-                menu.broadcastFullState();
-                SharedOverlayPackets.INSTANCE.sendSnapshot(player, false);
+            if (packet.getContainerId() == menu.containerId && !CarriedContainerAccess.authorizedOperationActive(menu)) {
+                CarriedInteractionPackets.INSTANCE.sendSnapshot(player, false);
             }
             ci.cancel(); // Also skip setRemoteSlot/setRemoteCarried from this untrusted vanilla packet.
         }

@@ -8,7 +8,6 @@ import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.inventory.InventoryMenu;
 import java.util.Set;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -38,7 +37,7 @@ public abstract class GenericMenuClickMixin {
     @WrapOperation(method = "doClick", at = @At(value = "INVOKE", target = "Ljava/util/Set;add(Ljava/lang/Object;)Z"), require = 1, allow = 1)
     private boolean latticeui$realDragCandidate(Set<Slot> slots, Object candidate, Operation<Boolean> original) {
         var menu = (AbstractContainerMenu)(Object)this;
-        if (!(menu instanceof InventoryMenu) && CarriedContainerAccess.genericOperationActive(menu)) {
+        if (CarriedContainerAccess.authorizedOperationActive(menu)) {
             Slot incoming = (Slot)candidate;
             if (slots.stream().anyMatch(existing -> CarriedContainerAccess.sameStockCell(existing, incoming))) return false;
         }

@@ -4,32 +4,26 @@ import com.nullsora.latticeui.server.CarriedContainerAccess;
 import com.nullsora.latticeui.server.CarriedContainerSlots;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.InventoryMenu;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.server.level.ServerPlayer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(InventoryMenu.class)
 public abstract class InventoryCarriedContainerMixin implements CarriedContainerSlots {
-    @Unique private final CarriedContainerAccess.MenuAccessController latticeui$carriedAccess = new CarriedContainerAccess.MenuAccessController();
+    @Unique private final CarriedContainerAccess.CarriedMenuSession latticeui$carriedAccess = new CarriedContainerAccess.CarriedMenuSession();
 
-    @Override public CarriedContainerAccess.MenuAccessController latticeui$carriedAccess() { return latticeui$carriedAccess; }
+    @Override public CarriedContainerAccess.CarriedMenuSession latticeui$carriedAccess() { return latticeui$carriedAccess; }
 
     @Inject(method = "removed", at = @At("HEAD"))
     private void latticeui$closeCarriedContainer(Player player, CallbackInfo ci) {
         if (player instanceof ServerPlayer server) CarriedContainerAccess.closeNativeMenu(server);
     }
 
-    @Inject(method = "quickMoveStack", at = @At("HEAD"), cancellable = true)
-    private void latticeui$quickMoveFromCarriedContainer(Player player, int index, CallbackInfoReturnable<ItemStack> cir) {
-        InventoryMenu menu = (InventoryMenu)(Object)this;
-        if (index >= CarriedContainerAccess.FIRST_SLOT && index < CarriedContainerAccess.TOTAL_SLOTS
-                && CarriedContainerAccess.hasAttachedSlots(menu)) {
-            cir.setReturnValue(CarriedContainerAccess.quickMoveFromContainer(menu, player, index));
-        }
+    @Inject(method = "<init>", at = @At("RETURN"))
+    private void latticeui$pinNativeTable(CallbackInfo ci) {
+        CarriedContainerAccess.pinNativeSlots((InventoryMenu)(Object)this);
     }
 }

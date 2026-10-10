@@ -14,6 +14,23 @@ import org.junit.jupiter.api.Test
 
 class InventorySlotDisplayTest {
     @Test
+    fun `a sparse bank thirty five has only its own logical addresses and leaves native display unchanged`() {
+        val session = LayoutSession().also { it.resize(801, 601) }
+        val native = InventorySlotDisplay(session.visibleModuleViews)
+        val view = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
+        val first = 46 + 35 * 27
+        val display = InventorySlotDisplay(session.visibleModuleViews, mapOf(view.instanceId to first))
+        assertEquals((0 until 46).toSet() + (first until first + 27).toSet(), display.visibleSlotIndices)
+        for (index in 0 until 46) assertEquals(native.rect(index), display.rect(index))
+        for (index in 46 until first) assertNull(display.rect(index))
+        assertEquals(27, display.visibleSlotIndices.count { it >= 46 })
+        session.endCarriedContainer(view.instanceId)
+        val closed = InventorySlotDisplay(session.visibleModuleViews)
+        assertEquals(native.visibleSlotIndices, closed.visibleSlotIndices)
+        for (index in first until first + 27) assertNull(closed.rect(index))
+    }
+
+    @Test
     fun `all direct source modules map explicit high addresses independently of order and collapse only for real viewport space`() {
         val session = LayoutSession().also { it.resize(2401, 1801) }
         val views = (0..35).map { index ->
@@ -120,7 +137,7 @@ class InventorySlotDisplayTest {
     }
 
     @Test
-    fun `authorized carried variants map all 27 appended menu slots without including the title`() {
+    fun `authorized carried variants map all 27 independent logical addresses without including the title`() {
         for (type in listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)) {
             for ((titled, top) in listOf(true to 9, false to 0)) {
                 val session = LayoutSession().also { it.resize(801, 601) }

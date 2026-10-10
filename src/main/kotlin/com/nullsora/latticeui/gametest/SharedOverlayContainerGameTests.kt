@@ -56,18 +56,10 @@ object SharedOverlayContainerGameTests {
         if (!condition) throw GameTestAssertException(message)
     }
 
-    private fun withPlayer(helper: GameTestHelper, test: (ServerPlayer) -> Unit) {
-        val cookie = CommonListenerCookie.createInitial(GameProfile(UUID.randomUUID(), "shared-test"), false)
-        val player = ServerPlayer(helper.level.server, helper.level, cookie.gameProfile(), cookie.clientInformation())
-        val channel = EmbeddedChannel(Connection(PacketFlow.SERVERBOUND))
-        helper.level.server.playerList.placeNewPlayer(channel.pipeline().get(Connection::class.java), player, cookie)
-        player.setGameMode(GameType.SURVIVAL)
+    private fun withPlayer(helper: GameTestHelper, test: (ServerPlayer) -> Unit) = GameTestPlayers(helper).use { fixture ->
+        val player = fixture.create()
         player.moveTo(helper.absolutePos(BlockPos.ZERO), 0f, 0f)
-        try { test(player) } finally {
-            player.closeContainer()
-            helper.level.server.playerList.remove(player)
-            channel.finishAndReleaseAll()
-        }
+        test(player)
     }
 
     private fun withFurnace(helper: GameTestHelper, test: (ServerPlayer, FurnaceMenu, SimpleContainer) -> Unit) =
@@ -85,13 +77,13 @@ object SharedOverlayContainerGameTests {
     }
 
     private fun open(player: ServerPlayer, source: Int, requestId: Long): CarriedContainerPackets.State =
-        CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(source, requestId, player.containerMenu.containerId)).also {
-            check(it.status == 0 && CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(it.token)),
+        GameTestCarriedAccess.openOnServer(player, source, requestId, player.containerMenu.containerId).also {
+            check(it.status == 0 && GameTestCarriedAccess.readyOnServer(player, it.token),
                 "supported native host authorizes direct source $source and Ready")
         }
 
     private fun click(player: ServerPlayer, tokens: List<Long>, slot: Int, button: Int = 0, type: ClickType = ClickType.PICKUP) {
-        check(CarriedContainerAccess.click(player, tokens, slot, button, type, player.containerMenu.containerId), "$type at $slot")
+        check(GameTestCarriedAccess.intent(player, tokens, slot, button, type, player.containerMenu.containerId), "$type at $slot")
     }
 
     private class Capture : ContainerSynchronizer {
@@ -151,16 +143,16 @@ object SharedOverlayContainerGameTests {
             player.enderChestInventory.setItem(0, ItemStack(Items.EMERALD, 8))
             val capture = Capture(); menu.setSynchronizer(capture); capture.snapshots.clear()
             val pending = (0..35).map { source ->
-                CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(source, source.toLong() + 1, 7)).also {
+                GameTestCarriedAccess.openOnServer(player, source, source.toLong() + 1, 7).also {
                     check(it.status == 0 && it.token > 0 && it.bankId == source, "every direct source, including bank35 ender, is independently pending")
                 }
             }
             check(menu.slots.size == original.size && capture.snapshots.isEmpty(), "36 Open requests do not append or expose a table before Ready")
-            check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(pending.first().token)) &&
+            check(GameTestCarriedAccess.readyOnServer(player, pending.first().token) &&
                 capture.snapshots.size == 1 && capture.snapshots.single().size == expectedLengths[hostIndex] &&
-                com.nullsora.latticeui.server.sharedOverlaySnapshot(player).banks.single().items[0].count == 1 && CarriedContainerAccess.externalSlots(menu).size == 27,
+                com.nullsora.latticeui.server.carriedStockSnapshot(player).banks.single().items[0].count == 1 && CarriedContainerAccess.externalSlots(menu).size == 27,
                 "one Ready synchronizes the complete stable mirror table while redacting all 35 non-Ready banks")
-            pending.drop(1).forEach { check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(it.token)), "remaining source Ready") }
+            pending.drop(1).forEach { check(GameTestCarriedAccess.readyOnServer(player, it.token), "remaining source Ready") }
             check(player.containerMenu === menu && menu.slots.size == expectedLengths[hostIndex] && original.indices.all {
                 menu.getSlot(it) === original[it] && menu.getSlot(it).index == it && (menu.getSlot(it).x to menu.getSlot(it).y) == coordinates[it]
             }, "all supported native host objects and Slot coordinates survive full direct-source capacity")
@@ -262,7 +254,7 @@ object SharedOverlayContainerGameTests {
                 player.containerMenu = menu
                 val extra = SimpleContainer(1).apply { setItem(0, ItemStack(Items.DIAMOND, 4)) }
                 val slot = (menu as MenuSlotAccess).`latticeui$addSlot`(Slot(extra, 0, 200, 18))
-                val rejected = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1L + menu.slots.size, 7))
+                val rejected = GameTestCarriedAccess.openOnServer(player, 9, 1L + menu.slots.size, 7)
                 check(rejected.token == 0L && !CarriedContainerAccess.ensureSlots(menu), "unknown appended Slots are ineligible for takeover")
                 menu.clicked(slot.index, 0, ClickType.PICKUP, player)
                 menu.clicked(0, 0, ClickType.PICKUP, player)
@@ -274,15 +266,16 @@ object SharedOverlayContainerGameTests {
             unsupported.forEachIndexed { index, menu ->
                 player.containerMenu = menu
                 check(CarriedContainerAccess.supportsMenu(menu) && CarriedContainerAccess.nativeSlotCount(menu) == 39 &&
-                    CarriedContainerAccess.hasNativeShape(menu, player.inventory) && !CarriedContainerAccess.ensureSlots(menu),
+                    CarriedContainerAccess.hasNativeShape(menu) && !CarriedContainerAccess.ensureSlots(menu),
                     "unregistered cooking menus inherit generic capability without allocating real slots before Open/Ready")
-                val pending = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 100L + index, 7))
+                val pending = GameTestCarriedAccess.openOnServer(player, 9, 100L + index, 7)
                 check(pending.token > 0, "generic cooking menu Open")
-                CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(pending.token))
+                GameTestCarriedAccess.closeOnServer(player, pending.token)
                 player.inventory.setItem(11, ItemStack(Items.DIRT, 2))
-                menu.clicked(5, 0, ClickType.QUICK_MOVE, player)
+                check(GameTestCarriedAccess.intent(player, emptyList(), 5, 0, ClickType.QUICK_MOVE, 7),
+                    "accepted generic host remains Managed after last pending Close; native Shift uses empty-token Intent")
                 check(player.inventory.getItem(0).count == 2 && player.inventory.getItem(11).isEmpty && menu.slots.size == 39,
-                    "unsupported host retains its original Shift route without overlay interception")
+                    "unregistered generic cooking host retains its real original Shift route through Managed authority")
                 player.inventory.setItem(0, ItemStack.EMPTY)
                 player.closeContainer()
             }
@@ -299,7 +292,7 @@ object SharedOverlayContainerGameTests {
             player.inventory.setItem(12, box(0 to ItemStack(Items.EMERALD, 9)))
             player.enderChestInventory.setItem(0, ItemStack(Items.DIAMOND, 5))
             val opened = (9..11).map { open(player, it, it.toLong()) }
-            val pending = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(12, 12, 7))
+            val pending = GameTestCarriedAccess.openOnServer(player, 12, 12, 7)
             check(pending.token > 0, "a fourth pending source belongs to the same native host")
             click(player, opened.map { it.token }, 39, 1)
             check(menu.carried.count == 3 && player.inventoryMenu.carried.isEmpty, "only the native furnace cursor holds the three taken apples")
@@ -314,12 +307,12 @@ object SharedOverlayContainerGameTests {
                 "all ready/pending banks detach and vanilla returns exactly one cursor, preserving every real sibling/source inventory")
             repeat(2) { menu.removed(player) }
             (opened.map { it.token } + pending.token).forEach { token ->
-                check(!CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(token)) &&
-                    !CarriedContainerAccess.click(player, listOf(token), 0, 0, ClickType.PICKUP, 7), "closed host tokens cannot authorize a delayed operation")
-                CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(token, true))
+                check(!GameTestCarriedAccess.readyOnServer(player, token) &&
+                    !GameTestCarriedAccess.intent(player, listOf(token), 0, 0, ClickType.PICKUP, 7), "closed host tokens cannot authorize a delayed operation")
+                GameTestCarriedAccess.closeOnServer(player, token, true)
             }
             check((0..35).sumOf { player.inventory.getItem(it).let { stack -> if (stack.`is`(Items.APPLE)) stack.count else 0 } } == 3 &&
-                CarriedContainerPackets.savedRestoreOnServer(player, CarriedContainerPackets.SavedRestore(13)).results.isEmpty(),
+                GameTestCarriedAccess.savedRestoreOnServer(player, 13).results.isEmpty(),
                 "repeated native cleanup/late restore-requesting overlay Close cannot duplicate cursor or create backpack intent")
         }
         helper.succeed()
@@ -351,18 +344,18 @@ object SharedOverlayContainerGameTests {
             check(CarriedContainerAccess.accesses(player).isEmpty() && moved.count == 1 && moved.get(DataComponents.CONTAINER) == committed &&
                 committed!!.getStackInSlot(0).count == 6 && committed.getStackInSlot(1).count == 2 &&
                 CarriedContainerAccess.externalSlots(menu).isEmpty() &&
-                !CarriedContainerAccess.click(player, listOf(opened.token), 39, 0, ClickType.PICKUP, 7) &&
-                !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(opened.token)),
+                !GameTestCarriedAccess.intent(player, listOf(opened.token), 39, 0, ClickType.PICKUP, 7) &&
+                !GameTestCarriedAccess.readyOnServer(player, opened.token),
                 "furnace source movement/native inventory removal or equivalent replacement revokes its bank without losing committed real contents")
             if (action == 2) check(player.inventory.getItem(9).`is`(Items.DIRT) && player.inventory.getItem(9).count == 3,
                 "native number exchange still completes after source revocation")
             if (action == 0) {
-                menu.clicked(3, 0, ClickType.PICKUP, player)
+                check(GameTestCarriedAccess.intent(player, emptyList(), 3, 0, ClickType.PICKUP, 7), "Managed native source return after revoke")
                 check(player.inventory.getItem(9).count == 1 && player.inventory.getItem(9).get(DataComponents.CONTAINER) == committed &&
                     menu.carried.isEmpty && CarriedContainerAccess.accesses(player).isEmpty(),
                     "returning the moved source with its latest contents does not revive its old authorization")
                 val next = open(player, 9, 2)
-                CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(opened.token))
+                GameTestCarriedAccess.closeOnServer(player, opened.token)
                 check(next.token != opened.token && CarriedContainerAccess.accesses(player).single().token == next.token,
                     "late old Close cannot revoke a freshly opened source")
             }
@@ -374,7 +367,7 @@ object SharedOverlayContainerGameTests {
             player.inventory.getItem(9).shrink(1)
             check(CarriedContainerAccess.accesses(player).isEmpty() && player.inventory.getItem(9).count == 2 &&
                 player.enderChestInventory.getItem(0).count == 5 && item(menu, 39).isEmpty &&
-                !CarriedContainerAccess.click(player, listOf(opened.token), 39, 0, ClickType.PICKUP, 7),
+                !GameTestCarriedAccess.intent(player, listOf(opened.token), 39, 0, ClickType.PICKUP, 7),
                 "furnace live source registration revokes immediately on an ender source count change without modifying ender stock")
         }
         helper.succeed()
@@ -390,9 +383,9 @@ object SharedOverlayContainerGameTests {
             val opened = listOf(open(player, 9, 1), open(player, 10, 2))
             val tokens = opened.map { it.token }
             old.carried = ItemStack(Items.APPLE)
-            check(!CarriedContainerAccess.click(player, listOf(tokens.first()), 0, 0, ClickType.PICKUP_ALL, 7) &&
-                !CarriedContainerAccess.click(player, tokens, 0, 0, ClickType.PICKUP, 0) &&
-                !CarriedContainerAccess.click(player, tokens + Long.MAX_VALUE, 0, 0, ClickType.PICKUP, 7),
+            check(!GameTestCarriedAccess.intent(player, listOf(tokens.first()), 0, 0, ClickType.PICKUP_ALL, 7) &&
+                !GameTestCarriedAccess.intent(player, tokens, 0, 0, ClickType.PICKUP, 0) &&
+                !GameTestCarriedAccess.intent(player, tokens + Long.MAX_VALUE, 0, 0, ClickType.PICKUP, 7),
                 "partial/foreign token sets and wrong container IDs do not authorize implicit scans or ordinary native clicks")
             old.clicked(3, 0, ClickType.PICKUP_ALL, player)
             check(old.carried.count == 1 && backing.getItem(0).count == 3 && item(old, 39).count == 6 &&
@@ -401,32 +394,32 @@ object SharedOverlayContainerGameTests {
             withFurnace(helper) { other, otherMenu, _ ->
                 other.inventory.setItem(9, box(0 to ItemStack(Items.CARROT, 8)))
                 val foreign = open(other, 9, 1)
-                check(!CarriedContainerAccess.click(other, tokens, 39, 0, ClickType.PICKUP, 7) &&
-                    !CarriedContainerPackets.readyOnServer(other, CarriedContainerPackets.Ready(tokens.first())) &&
-                    !CarriedContainerAccess.click(player, listOf(foreign.token), 39, 0, ClickType.PICKUP, 7),
+                check(!GameTestCarriedAccess.intent(other, tokens, 39, 0, ClickType.PICKUP, 7) &&
+                    !GameTestCarriedAccess.readyOnServer(other, tokens.first()) &&
+                    !GameTestCarriedAccess.intent(player, listOf(foreign.token), 39, 0, ClickType.PICKUP, 7),
                     "same numeric menu ID never allows another player's token or Ready")
-                CarriedContainerPackets.closeOnServer(other, CarriedContainerPackets.Close(tokens.first()))
+                GameTestCarriedAccess.closeOnServer(other, tokens.first())
                 check(CarriedContainerAccess.accesses(other).single().token == foreign.token && item(otherMenu, 39).count == 8,
                     "foreign Close preserves the other player's current bank")
             }
             val replacement = FurnaceMenu(7, player.inventory)
             player.containerMenu = replacement
-            check(!CarriedContainerAccess.click(player, tokens, 39, 0, ClickType.PICKUP, 7) &&
-                opened.all { !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(it.token)) } &&
+            check(!GameTestCarriedAccess.intent(player, tokens, 39, 0, ClickType.PICKUP, 7) &&
+                opened.all { !GameTestCarriedAccess.readyOnServer(player, it.token) } &&
                 CarriedContainerAccess.externalSlots(old).isEmpty(),
                 "a new FurnaceMenu object reusing the same ID revokes all old host registrations")
             val next = open(player, 9, 3)
             old.clicked(1, 0, ClickType.PICKUP, player)
-            opened.forEach { CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(it.token)) }
+            opened.forEach { GameTestCarriedAccess.closeOnServer(player, it.token) }
             check(old.carried.count == 1 && replacement.carried.isEmpty && item(replacement, 39).count == 6 &&
                 CarriedContainerAccess.accesses(player).single().token == next.token,
                 "old-object native input and late old Close cannot mutate the new host or its unique cursor")
             old.carried = ItemStack.EMPTY
-            val pending = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(11, 4, 7))
+            val pending = GameTestCarriedAccess.openOnServer(player, 11, 4, 7)
             player.closeContainer()
-            check(pending.token > 0 && !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(pending.token)) &&
-                !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(next.token)) &&
-                !CarriedContainerAccess.click(player, listOf(next.token), 0, 0, ClickType.PICKUP, 7),
+            check(pending.token > 0 && !GameTestCarriedAccess.readyOnServer(player, pending.token) &&
+                !GameTestCarriedAccess.readyOnServer(player, next.token) &&
+                !GameTestCarriedAccess.intent(player, listOf(next.token), 0, 0, ClickType.PICKUP, 7),
                 "close revokes pending and Ready furnace authority; delayed requests cannot reattach banks")
         }
         helper.succeed()
@@ -469,17 +462,17 @@ object SharedOverlayContainerGameTests {
                 player.inventory.getItem(13).`is`(Items.DIAMOND) && player.inventory.getItem(13).count == 3,
                 "native save/reload preserves complete real source metadata and independently modified overlay-only stock")
             val capture = Capture(); player.inventoryMenu.setSynchronizer(capture); capture.snapshots.clear()
-            val saved = CarriedContainerPackets.savedRestoreOnServer(player, CarriedContainerPackets.SavedRestore(5))
+            val saved = GameTestCarriedAccess.savedRestoreOnServer(player, 5)
             val restoredTokens = saved.results.map { it.token }
             check(saved.results.map { it.sourceInventoryIndex } == listOf(9, 10) && saved.results.all { it.status == 0 && it.token > 0 } &&
                 restoredTokens.none { it in tokens || it in backpack.map { old -> old.token } } && capture.snapshots.isEmpty(),
                 "shared writes retain A/B backpack order, never create overlay-only C intent, and reserve new pending authority after native reload")
-            check(CarriedContainerPackets.batchReadyOnServer(player, CarriedContainerPackets.BatchReady(5, restoredTokens)) &&
-                capture.snapshots.size == 1 && capture.snapshots.single().size == 1018 &&
-                player.inventoryMenu.getSlot(46).item.count == 3 && player.inventoryMenu.getSlot(47).item.count == 3 &&
-                player.inventoryMenu.getSlot(48).item.`is`(Items.EMERALD) && player.inventoryMenu.getSlot(48).item.count == 2 &&
-                player.inventoryMenu.getSlot(73).item.`is`(Items.CARROT) && player.inventoryMenu.getSlot(73).item.count == 7 &&
-                player.inventoryMenu.carried.isEmpty && overlay.all { !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(it.token)) },
+            check(GameTestCarriedAccess.batchReadyOnServer(player, 5, restoredTokens) &&
+                capture.snapshots.size == 1 && capture.snapshots.single().size == 46 && CarriedContainerAccess.externalSlots(player.inventoryMenu).size == 54 &&
+                item(player.inventoryMenu, 46).count == 3 && item(player.inventoryMenu, 47).count == 3 &&
+                item(player.inventoryMenu, 48).`is`(Items.EMERALD) && item(player.inventoryMenu, 48).count == 2 &&
+                item(player.inventoryMenu, 73).`is`(Items.CARROT) && item(player.inventoryMenu, 73).count == 7 &&
+                player.inventoryMenu.carried.isEmpty && overlay.all { !GameTestCarriedAccess.readyOnServer(player, it.token) },
                 "one fresh backpack batch reads latest A and untouched B real contents; no old host token or old snapshot is reused")
         } }
         helper.succeed()
@@ -490,9 +483,9 @@ object SharedOverlayContainerGameTests {
         for (phase in 0..2) for (change in 0..6) withFurnace(helper) { player, menu, backing ->
             player.inventory.setItem(9, box(0 to ItemStack(Items.APPLE, 6)))
             val capture = Capture(); menu.setSynchronizer(capture)
-            val pending = if (phase == 0) null else CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1, 7))
+            val pending = if (phase == 0) null else GameTestCarriedAccess.openOnServer(player, 9, 1, 7)
             CarriedContainerAccess.pinNativeSlots(menu)
-            if (phase == 2) check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(pending!!.token)), "unmodified furnace initially Ready")
+            if (phase == 2) check(GameTestCarriedAccess.readyOnServer(player, pending!!.token), "unmodified furnace initially Ready")
             val replacementIndex = when (change) { 0, 1, 6 -> 1; 2 -> 2; 4 -> 0; else -> 3 }
             val original = menu.getSlot(replacementIndex)
             menu.slots[replacementIndex] = when (change) {
@@ -506,14 +499,14 @@ object SharedOverlayContainerGameTests {
             }.apply { index = replacementIndex }
             try {
                 when (phase) {
-                    0 -> check(CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1, 7)).token == 0L,
+                    0 -> check(GameTestCarriedAccess.openOnServer(player, 9, 1, 7).token == 0L,
                         "replaced native machine/player Slot is not an eligible exact original table")
-                    1 -> check(!CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(pending!!.token)) && menu.slots.size == 39,
+                    1 -> check(!GameTestCarriedAccess.readyOnServer(player, pending!!.token) && menu.slots.size == 39,
                         "native mutation between Open and Ready prevents any appended mirror table")
                     else -> {
                         menu.carried = ItemStack(Items.EMERALD, 2)
                         menu.clicked(0, 0, ClickType.PICKUP, player)
-                        check(menu.carried.count == 2 && !CarriedContainerAccess.click(player, listOf(pending!!.token), 39, 0, ClickType.PICKUP, 7),
+                        check(menu.carried.count == 2 && !GameTestCarriedAccess.intent(player, listOf(pending!!.token), 39, 0, ClickType.PICKUP, 7),
                             "owned native mutation fails closed for both vanilla and tokened input")
                     }
                 }
@@ -524,7 +517,7 @@ object SharedOverlayContainerGameTests {
                 check(capture.snapshots.last().size == 39 && CarriedContainerAccess.externalSlots(menu).isEmpty(),
                     "rejection only synchronizes the previously confirmed table, never revoked contents")
             } finally { menu.slots[replacementIndex] = original }
-            if (pending != null) check(!CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(pending.token)),
+            if (pending != null) check(!GameTestCarriedAccess.readyOnServer(player, pending.token),
                 "repairing the original shape never resurrects its old token")
         }
         helper.succeed()
@@ -538,19 +531,21 @@ object SharedOverlayContainerGameTests {
             player.containerMenu = player.inventoryMenu
             val backpack = listOf(open(player, 9, 1), open(player, 10, 2))
             player.doCloseContainer(); player.containerMenu = menu
-            if (reason == 0) CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(backpack.first().token))
+            if (reason == 0) backpack.first().let {
+                GameTestCarriedAccess.closeOnServer(player, CarriedContainerPackets.Close(it.token, false, it.containerId, it.epoch))
+            }
             val overlay = open(player, 9, 3)
             menu.carried = ItemStack(Items.EMERALD, 2)
             click(player, listOf(overlay.token), 40)
             when (reason) {
                 1 -> {
                     click(player, listOf(overlay.token), 3)
-                    menu.clicked(3, 0, ClickType.PICKUP, player)
+                    check(GameTestCarriedAccess.intent(player, emptyList(), 3, 0, ClickType.PICKUP, 7), "Managed native source move-back")
                 }
                 2 -> player.inventory.setItem(9, player.inventory.getItem(9).copy())
                 3 -> {
                     player.inventory.getItem(9).set(DataComponents.CONTAINER, box(0 to ItemStack(Items.CARROT, 24)).get(DataComponents.CONTAINER)!!)
-                    check(!CarriedContainerAccess.click(player, listOf(overlay.token), 39, 0, ClickType.PICKUP, 7),
+                    check(!GameTestCarriedAccess.intent(player, listOf(overlay.token), 39, 0, ClickType.PICKUP, 7),
                         "external source contents cannot be promoted by a stale furnace write")
                 }
                 4 -> {
@@ -561,27 +556,27 @@ object SharedOverlayContainerGameTests {
                     } finally { CarriedContainerConfig.SHULKER_ACCESS_ENABLED.set(enabled) }
                 }
             }
-            CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(overlay.token))
+            GameTestCarriedAccess.closeOnServer(player, overlay.token)
             check(menu.carried.isEmpty && CarriedContainerAccess.accesses(player).isEmpty(),
                 "backpack cancellation/source move-back/replacement/external change/config disable leaves no old furnace authority")
             val reopened = open(player, 9, 4)
             menu.carried = ItemStack(Items.DIAMOND, 2)
             click(player, listOf(reopened.token), 41)
-            CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(reopened.token))
-            CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(overlay.token, true))
+            GameTestCarriedAccess.closeOnServer(player, reopened.token)
+            GameTestCarriedAccess.closeOnServer(player, overlay.token, true)
             player.closeContainer()
-            val saved = CarriedContainerPackets.savedRestoreOnServer(player, CarriedContainerPackets.SavedRestore(5))
+            val saved = GameTestCarriedAccess.savedRestoreOnServer(player, 5)
             check(saved.results.map { it.sourceInventoryIndex } == (if (reason == 4) emptyList<Int>() else listOf(10)) &&
                 saved.results.all { it.status == 0 } &&
                 player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(2).count == 2 &&
                 player.inventory.getItem(10).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 7,
                 "explicit furnace reopen/write cannot reconstruct cancelled A intent; disable also cancels B, otherwise B remains untouched")
             if (saved.results.isNotEmpty()) check(
-                CarriedContainerPackets.batchReadyOnServer(player, CarriedContainerPackets.BatchReady(5, saved.results.map { it.token })) &&
-                    player.inventoryMenu.getSlot(46).item.`is`(Items.CARROT) && player.inventoryMenu.getSlot(46).item.count == 7,
+                GameTestCarriedAccess.batchReadyOnServer(player, 5, saved.results.map { it.token }) &&
+                    item(player.inventoryMenu, 46).`is`(Items.CARROT) && item(player.inventoryMenu, 46).count == 7,
                 "only unaffected B restores its actual current stock through fresh backpack authority")
-            check(!CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(overlay.token)) &&
-                !CarriedContainerAccess.click(player, backpack.map { it.token }, 46, 0, ClickType.PICKUP),
+            check(!GameTestCarriedAccess.readyOnServer(player, overlay.token) &&
+                !GameTestCarriedAccess.intent(player, backpack.map { it.token }, 46, 0, ClickType.PICKUP),
                 "cancelled backpack and furnace tokens never regain access after the fresh batch")
         }
         helper.succeed()
@@ -607,7 +602,7 @@ object SharedOverlayContainerGameTests {
             val originalLoot = loot.save(player.registryAccess())
             val originalOversized = oversized.save(player.registryAccess())
             for ((index, source) in listOf(-1, 36, 40, 0, 9, 10).withIndex()) {
-                val denied = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(source, index.toLong() + 1, 7))
+                val denied = GameTestCarriedAccess.openOnServer(player, source, index.toLong() + 1, 7)
                 check(denied.token == 0L && (source != 9 || denied.status == 6),
                     "only direct indices 0..35 with legal reference/count/materialized kind can grant furnace access")
             }
@@ -615,23 +610,23 @@ object SharedOverlayContainerGameTests {
                 oversized.save(player.registryAccess()) == originalOversized && player.inventory.getItem(40).count == 1,
                 "denied loot/oversized/offhand/machine-contained sources neither append banks nor rewrite real source data")
             val ender = open(player, 11, 7)
-            val duplicate = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(12, 8, 7))
+            val duplicate = GameTestCarriedAccess.openOnServer(player, 12, 8, 7)
             check(duplicate.token == 0L && duplicate.status == 3, "two direct ender items never produce two views of the player's ender inventory")
             val shulker = open(player, 13, 9)
             val shulkerEnabled = CarriedContainerConfig.SHULKER_ACCESS_ENABLED.get()
             val enderEnabled = CarriedContainerConfig.ENDER_ACCESS_ENABLED.get()
             try {
                 CarriedContainerConfig.SHULKER_ACCESS_ENABLED.set(false)
-                val disabledBox = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(14, 10, 7))
+                val disabledBox = GameTestCarriedAccess.openOnServer(player, 14, 10, 7)
                 check(disabledBox.status == 1 && disabledBox.token == 0L &&
-                    !CarriedContainerAccess.click(player, listOf(ender.token, shulker.token), 66, 0, ClickType.PICKUP, 7) &&
+                    !GameTestCarriedAccess.intent(player, listOf(ender.token, shulker.token), 66, 0, ClickType.PICKUP, 7) &&
                     CarriedContainerAccess.accesses(player).single().token == ender.token && item(menu, 66).isEmpty &&
                     player.inventory.getItem(13).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 4,
                     "shulker disable denies new access and revokes existing box before a write, preserving the independently enabled ender bank")
                 CarriedContainerConfig.ENDER_ACCESS_ENABLED.set(false)
-                val disabledEnder = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(12, 11, 7))
+                val disabledEnder = GameTestCarriedAccess.openOnServer(player, 12, 11, 7)
                 check(disabledEnder.status == 1 && disabledEnder.token == 0L &&
-                    !CarriedContainerAccess.click(player, listOf(ender.token), 39, 0, ClickType.PICKUP, 7) &&
+                    !GameTestCarriedAccess.intent(player, listOf(ender.token), 39, 0, ClickType.PICKUP, 7) &&
                     CarriedContainerAccess.accesses(player).isEmpty() && item(menu, 39).isEmpty &&
                     menu.carried.isEmpty && player.enderChestInventory.getItem(0).count == 5 && player.inventory.getItem(11).count == 3,
                     "ender disable revokes its real furnace bank without clearing ender contents, source count or native cursor")
@@ -639,8 +634,8 @@ object SharedOverlayContainerGameTests {
                 CarriedContainerConfig.SHULKER_ACCESS_ENABLED.set(shulkerEnabled)
                 CarriedContainerConfig.ENDER_ACCESS_ENABLED.set(enderEnabled)
             }
-            check(!CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(ender.token)) &&
-                !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(shulker.token)) &&
+            check(!GameTestCarriedAccess.readyOnServer(player, ender.token) &&
+                !GameTestCarriedAccess.readyOnServer(player, shulker.token) &&
                 loot.save(player.registryAccess()) == originalLoot && oversized.save(player.registryAccess()) == originalOversized,
                 "re-enabling kinds never revives revoked tokens or materializes denied container loot")
             val reopened = open(player, 12, 12)

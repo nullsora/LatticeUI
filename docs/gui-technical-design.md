@@ -330,7 +330,9 @@ v0.9 中，箱子显式打开同一潜影盒不再替换已有背包恢复意图
 
 编辑门槛为原菜单 cursor 为空且原物品手势结束；编辑模式屏蔽原 GUI 和附加库存输入，E／Esc 仍可关闭。使用模式只消费本体管理／控制／模块空白／等待屏障，原控件继续工作。熔炉配方书在原基类之后绘制，因此本体附加槽与管理控件使用限定的延后绘制，唯一原生 cursor 保持最上层；必要私有衔接集中在 client-only Mixin。实际渲染、Mixin 应用及完整手势不能由服务端测试代验，当前证据与玩家清单见 [Issue 15 验证记录](verification/issue-15-shared-overlay-layout.md)。
 
-## 17. Issue 24：通用公共叠加层（2026-10-08 用户验收接受）
+## 17. Issue 24：通用公共叠加层（2026-10-08 用户验收接受，历史实现）
+
+以下描述 Issue 24 结案时的协议 10 与背包专用附加路径；独立动态随身访问的当前实现由第 18 节更新，不改写本票历史验收范围。
 
 普通 `AbstractContainerScreen` 自动创建公共宿主，排除创造目录和本体背包重复接管；不逐机器注册白名单，也不将 Screen 继承关系作为任意库存策略兼容证明。复用公共布局、模块管理、编辑和世界／服务器隔离保存。默认保护原主体，工作台与各类熔炉配方书补充书体及标签范围；玩家手动保护兜底与完整收起恢复仍按相应任务收敛。
 
@@ -341,3 +343,43 @@ v0.9 中，箱子显式打开同一潜影盒不再替换已有背包恢复意图
 生产协议 **10**：公共意图带菜单身份、epoch、revision、sequence、有效 token 和关联原生 state；原生网络 Click 在受管理宿主的虚派发前拦截。独立快照提供真实 bank、玩家 41 格库存、owner 及唯一原 cursor；Ready 前不曝光，来源移动／数量变化和关闭先撤权。客户端不以虚编号预测宿主库存，原生回调与 bank 意图共用 FIFO，权威回执应用后再重放后续事件；时间、Shift／Ctrl／Alt 与键盘目标取事件发生时的状态，空 cursor 的点击历史在意图完成后结算。
 
 外部槽绘制和管理层通过 Screen.Post 单通道，工作台／各类熔炉特殊窄配方书路径保持唯一 cursor。每帧绘制资格与库存命中相连，取消 Render.Pre 也清除旧资格；未知未调用原生绘制的自绘路径只允许安全管理层，不放行不可见库存。用户于 2026-10-08 整体接受并批准本票结案；不声称代理执行了实际客户端测试。最终自动化、五项历史发现、两轮定向核验与玩家清单见 [Issue 24 验证记录](verification/issue-24-generic-shared-overlay.md)。
+
+## 18. 独立动态随身访问与共同托管交互（2026-10-10 实现完成，客户端待验）
+
+规格见[随身访问重构](../.scratch/carried-access-refactor/spec.md)，取舍见 [ADR 0006](adr/0006-independent-carried-slots-and-managed-authority.md)，实际验证与待客户端范围见[重构验证记录](verification/carried-access-refactor.md)。本节替代第 13～17 节中旧的随身附加表／背包预测描述，不扩展任意机器权限或未知自绘兼容承诺。
+
+### 原槽表、动态 bank 与原生执行
+
+两种宿主共用 `CarriedContainerAccess` 的 `CarriedMenuSession`。原 Menu、原 Slot 引用／编号／坐标及原生 remote table 不变；原版 InventoryMenu 始终为 46 槽。稀疏登记只保留预留、Ready 或 finishing bank，不预建 36 组 backing。逻辑地址仍为 `nativeSlotCount + bankId × 27 + local`，不代表 `menu.slots` 下标。
+
+Open 预留来源、token 和 bankId，仅捕获来源证明，不展开访问库存或建立 Slot。Ready 再核验后建立 backing 和 27 个独立真实 Slot；客户端先确认 epoch，再建立镜像／Slot。同 epoch 确认幂等保留兄弟。关闭撤权并释放本组，兄弟地址／对象稳定，复用同编号使用新 token、新 Slot。普通 `interactionSlot` 撤权即不可读；仅已经授权的原生操作作用域可继续持有 finishing backing／候选，安全收尾后释放，作用域期间不能重开或 Ready。
+
+普通目标真实虚派发 `menu.clicked`，原 Shift 保留原 `quickMoveStack` 与合成／装备／机器副作用；bank Shift 返回真实玩家主物品栏／快捷栏。`GenericMenuClickMixin` 只接桥固定 1.21.1 原生目标和 Shift 调用，收集候选保持原表顺序后按 token 接受顺序、两轮原算法及真实 alias 去重。未知 clicked 的 bank 混合批量操作仍拒绝，不私有扫描绕权限。
+
+### 管理代次与唯一同步提交
+
+管理 epoch 与 Menu 对象、玩家退休状态分离。首次合法访问开始本轮 Managed，最后一组关闭后仍保留门禁；原生 GUI 关闭结束本轮，InventoryMenu 对象重用时发新 epoch／序号。关闭还清理原生 quick-craft 私有阶段；若正在原生操作中则延后到安全收尾。原 Slot 形状快照不随新 epoch 重新采纳被替换的原槽。
+
+协议 **11** 双端同时更新。`CarriedInteractionPackets.Intent` 对两宿主共同核验实际玩家／Menu、epoch、revision、sequence、nativeStateId 与完整 Ready token 集。`ManagedMenuPacketGuardMixin` 在真实网络 Click 虚派发前阻断旁路与客户端 remote stock 声明。旧非版本化 Click payload／codec／恒假拒绝 stub 已删除，旧 wire ID 未注册；不是兼容层。
+
+库存观察不发送包，`CarriedInteractionPackets` 的共同 commit 配对一次本体要求的原生 full 与独立回执。原生 full 始终只含原表，`CarriedStockSnapshot` 另含 Ready banks、玩家 41 格库存、owner 与唯一 cursor。当前 epoch 的 Intent 拒绝也得到关联纠正，pending 库存仍不曝光；未资格请求不向当前宿主发送 full，其拒绝回执不伪装成关联原生状态。tick 在未建立可同步库存或未变化时不重复提交。原机器自身必要广播不被禁止。
+
+### 客户端 owner、展示提交与 FIFO
+
+`CarriedContainerClientState` 唯一持有 pending、grant／mirror、closing 和环境资格；两个 `CarriedHostView` adapter 保持各自布局、保护区域及保存职责。Owner 捕获实际 Screen／Menu／玩家／UUID／世界／Connection／generation；旧 dispose 不清新 owner。五个生产回执回调必须传入实际 listener 的 `context.connection()`，不以全局 player 或可能跨重启碰撞的编号代替 transport 资格。
+
+NeoForge 的空 Connection 登出通知不清理任何 owner，也不抛异常；非空登出仍仅清理该实际 Connection 的资源，旧连接不能清理新 owner。
+
+共同激活依序准备可回退展示、确认 epoch、建立镜像／外部 Slot、提交可见模块、最终重验，再发唯一 Ready。失败统一回退，但已经开始的 Managed 阶段不能回退为未经授权的原生预测。有效部分恢复只发一次 BatchReady 接受子集，正常遗漏项由服务端批次账本撤销，不逐项 Close。
+
+`ClientCarriedInteraction` 和 `CarriedInteractionSession` 让 Managed 背包与公共层的原生回调／命令共享权威 FIFO，不预测库存；未托管背包仍原生。回执完整应用后再推进，应用期间重入不能提前发送。坐标、修饰键、时间与鼠标热键／键盘 hover 目标冻结在事件发生时；回放核验真实 Slot 引用与活动资格，不采用复用地址的新 Slot。几何失效取消坐标回调，不丢已生成的 release 命令。旧原生 state 不倒灌库存／cursor，匹配的在途意图仍结算。独立 Slot 接通绘制、命中、hover／tooltip、键盘、拖拽、Shift 双击、snapback 及界面外判断；共同 `CarriedScreenIntegrationMixin`／`CarriedScreenAccess` 仍为薄原生 adapter，两 Screen 不合并。
+
+触屏释放只在固定原生分支的两次 PICKUP 后、cursor 判断前接入窄续接，不复制整个手势算法。完整权威回执应用后才判断是否需要返回来源，返回回执完成后再结算 snapback／点击历史并放行新输入；成功放置不多发第三次 PICKUP。来源引用、owner 与几何代次失效取消过期续接；未托管原生分支不变。测试分别证明 FIFO／真实 Slot 原语和静态注入契约，不冒称运行了 woven 客户端 Screen。
+
+### 玩家级恢复与测试支撑
+
+`PlayerRestoreIntents` 与本轮 Menu 管理状态分开，继续遵守 ADR 0005；跨 GUI／重连恢复重新核验、读最新服务端库存、发新授权。公共写回只更新既有合格背包意图，不新建或复活。精确的 `Close(false)` 可取消 `Close(true)` 已保留的在线意图，即使原 GUI 代次结束；核验旧 ticket 的玩家／token／原宿主／epoch，不撤销新 bank、不向新宿主提交库存，也不能取消无在线 grant 的加载目录。
+
+删除旧箱子／熔炉未注册菜单 Mixin、废 accessor、两个无消费者语言键和固定附加池的 creative 规避。恒真尾段观察、旧协议绕处理器正例与重复 Screen 标签已替换／收窄。真实玩家 fixture 在清理完成后才 succeed，异常与同 UUID 实例交接仍清理其自有资源。测试观察原生表和独立 stock，不用透明 getSlot 扩表、测试专用生产 reset 或库存算法拷贝。
+
+原生权限反例、Slot 副作用、来源同步撤权、36 来源、alias、隔离、守恒与恢复仍保留。字段赋值前的 count 守卫位置由固定 HEAD 注入契约证明，运行时探针只声称真实消费者已经看不到旧授权；不把静态检查或服务端 mirror 当实际客户端画面／网络验收。背包托管阶段的往返等待是明确代价，实际手感待用户确认。

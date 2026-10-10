@@ -28,8 +28,6 @@
   "screen.latticeui.carried_container.untitled": "隐藏标题",
   "screen.latticeui.carried_container.end": "结束访问",
   "screen.latticeui.carried_container.no_room": "没有空间展开随身容器。",
-  "screen.latticeui.chest_prototype.shulker_only": "箱子共存原型仅支持一个随身潜影盒，暂不接入末影箱。",
-  "screen.latticeui.chest_prototype.one_shulker": "箱子共存原型同时只支持一个随身潜影盒。",
   "screen.latticeui.carried_container.pending": "正在等待服务器确认随身容器。",
   "screen.latticeui.carried_container.closing": "正在等待服务器结束随身容器访问。",
   "screen.latticeui.carried_container.finish_drag": "请先结束当前物品拖拽，再打开随身容器。",

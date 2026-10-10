@@ -1,19 +1,18 @@
 package com.nullsora.latticeui.server
 
 import com.nullsora.latticeui.LatticeUI
-import com.nullsora.latticeui.client.SharedOverlayHost
+import com.nullsora.latticeui.client.CarriedContainerClientState
 import net.minecraft.network.RegistryFriendlyByteBuf
 import net.minecraft.network.codec.StreamCodec
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.inventory.ClickType
-import net.minecraft.world.inventory.InventoryMenu
 import net.minecraft.world.item.ItemStack
 import net.neoforged.neoforge.network.registration.PayloadRegistrar
 
-/** Serial authoritative public-host intents. No virtual address enters native client prediction. */
-object SharedOverlayPackets {
+/** Serial authoritative intents for both managed hosts. No virtual address enters native client prediction. */
+object CarriedInteractionPackets {
     private fun id(name: String) = ResourceLocation.fromNamespaceAndPath(LatticeUI.MODID, name)
     data class Intent(val containerId: Int, val epoch: Long, val revision: Long, val sequence: Long,
         val tokens: List<Long>, val slot: Int, val button: Int, val action: ClickType, val nativeStateId: Int = 0) : CustomPacketPayload {
@@ -34,7 +33,7 @@ object SharedOverlayPackets {
         }
     }
     data class Snapshot(val containerId: Int, val sequence: Long, val status: Int, val nativeStateId: Int,
-        val stock: SharedOverlaySnapshot) : CustomPacketPayload {
+        val stock: CarriedStockSnapshot) : CustomPacketPayload {
         override fun type() = TYPE
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<Snapshot>(id("shared_snapshot"))
@@ -58,61 +57,85 @@ object SharedOverlayPackets {
                     val count = b.readVarInt(); require(count in 0..36)
                     val banks = List(count) {
                         val token = b.readLong(); val bank = b.readVarInt(); require(token > 0 && bank in 0..35)
-                        SharedOverlayBankSnapshot(token, bank, List(27) { ItemStack.OPTIONAL_STREAM_CODEC.decode(b) })
+                        CarriedBankSnapshot(token, bank, List(27) { ItemStack.OPTIONAL_STREAM_CODEC.decode(b) })
                     }
                     require(banks.map { it.token }.distinct().size == count && banks.map { it.bankId }.distinct().size == count)
-                    Snapshot(host, seq, status, native, SharedOverlaySnapshot(epoch, revision, cursor, banks, playerInventory, owner))
+                    Snapshot(host, seq, status, native, CarriedStockSnapshot(epoch, revision, cursor, banks, playerInventory, owner))
                 })
         }
     }
     fun intentOnServer(player: ServerPlayer, intent: Intent): Snapshot {
         val menu = player.containerMenu
         val access = CarriedContainerAccess.controller(menu)
-        sharedOverlaySnapshot(player)
+        // Do not observe, broadcast or consume sequence on a different owner/stage.
+        if (!CarriedContainerAccess.acceptsEpoch(player, intent.containerId, intent.epoch) || access.operationDepth != 0)
+            return rejected(player, intent)
+        carriedStockSnapshot(player) // External stock is refreshed before validating its version.
         var status = 4
         var consumed = false
-        if (menu !is InventoryMenu && intent.containerId == menu.containerId && intent.epoch == access.epoch &&
-            intent.sequence > 0 && intent.sequence == access.lastIntentSequence + 1) {
+        if (intent.sequence > 0 && intent.sequence == access.lastIntentSequence + 1) {
             consumed = true
             access.lastIntentSequence = intent.sequence // No retry after any result/unknown callback side effect.
             if (intent.revision == access.revision && intent.nativeStateId == menu.stateId) {
-                status = if (intent.slot >= CarriedContainerAccess.nativeSlotCount(menu) &&
-                    !CarriedContainerAccess.hasStandardClickPolicy(menu) && intent.action in listOf(ClickType.PICKUP_ALL, ClickType.QUICK_CRAFT)) {
+                access.intentDispatch = true
+                try {
+                    status = if (intent.slot >= CarriedContainerAccess.nativeSlotCount(menu) &&
+                        !CarriedContainerAccess.hasStandardClickPolicy(menu) && intent.action in listOf(ClickType.PICKUP_ALL, ClickType.QUICK_CRAFT)) 8
+                    else if (CarriedContainerAccess.click(player, intent.tokens, intent.slot, intent.button, intent.action, intent.containerId)) 0 else 4
+                } catch (failure: Throwable) {
                     (menu as com.nullsora.latticeui.mixin.MenuSlotAccess).`latticeui$resetQuickCraft`()
-                    8
+                    if (player.containerMenu === menu && access.epoch == intent.epoch)
+                        commit(player, intent.sequence, 4)?.let { receipt ->
+                            if (!player.hasDisconnected() && player.connection.hasChannel(Snapshot.TYPE)) player.connection.send(receipt)
+                        }
+                    throw failure
+                } finally {
+                    access.intentDispatch = false
                 }
-                else if (CarriedContainerAccess.click(player, intent.tokens, intent.slot, intent.button, intent.action, intent.containerId)) 0 else 4
             }
         }
         if (consumed && status != 0) (menu as com.nullsora.latticeui.mixin.MenuSlotAccess).`latticeui$resetQuickCraft`()
-        menu.broadcastFullState()
-        val stock = sharedOverlaySnapshot(player)
-        access.sentStockRevision = stock.revision
-        // A late request for another epoch cannot masquerade as the current host's in-flight
-        // reply and cancel its gesture. Same-epoch duplicates retain their original sequence.
-        return Snapshot(intent.containerId, intent.sequence, status, menu.stateId,
-            if (intent.epoch == access.epoch) stock else stock.copy(epoch = intent.epoch, cursor = ItemStack.EMPTY, banks = emptyList()))
+        // A native callback may close/switch hosts; never associate its old command with
+        // a newly managed menu merely because that new menu uses the same container ID.
+        if (player.containerMenu !== menu || access.epoch != intent.epoch) return rejected(player, intent)
+        return commit(player, intent.sequence, status) ?: rejected(player, intent)
     }
+
+    // No associated native full exists for an unqualified request. Never let this empty
+    // denial claim the client's current state and overwrite its inventory/cursor.
+    private fun rejected(player: ServerPlayer, intent: Intent) = Snapshot(intent.containerId, intent.sequence, 4, -1,
+        CarriedStockSnapshot(intent.epoch, intent.revision, ItemStack.EMPTY, emptyList(), List(41) { ItemStack.EMPTY }, player.uuid))
+
     fun sendSnapshot(player: ServerPlayer, onlyChanged: Boolean = false) {
-        if (player.hasDisconnected() || !player.connection.hasChannel(Snapshot.TYPE)) return
-        synchronizeOnServer(player, onlyChanged)?.let(player.connection::send)
+        if (player.hasDisconnected()) return
+        synchronizeOnServer(player, onlyChanged)?.let { receipt ->
+            if (player.connection.hasChannel(Snapshot.TYPE)) player.connection.send(receipt)
+        }
     }
     /** Same synchronization boundary used by ticks and Ready/Close; reads never send recursively. */
     fun synchronizeOnServer(player: ServerPlayer, onlyChanged: Boolean = false): Snapshot? {
-        if (player.containerMenu is InventoryMenu) return null
+        return commit(player, null, 0, onlyChanged)
+    }
+
+    /** One owner for native full + associated custom stock. Observation itself never sends. */
+    private fun commit(player: ServerPlayer, sequence: Long?, status: Int, onlyChanged: Boolean = false): Snapshot? {
         val menu = player.containerMenu
         val access = CarriedContainerAccess.controller(menu)
-        if (!access.tableConfirmed || access.operationDepth != 0 || access.banks.any { it.session?.ready == false }) return null
-        val stock = sharedOverlaySnapshot(player)
+        if (!CarriedContainerAccess.acceptsEpoch(player, menu.containerId, access.epoch) ||
+            access.operationDepth != 0 || sequence == null && !access.stockEstablished) return null
+        // A qualified Intent needs an associated native correction even before the first
+        // Ready. Its independent stock is still empty; unsolicited pending ticks stay silent.
+        val stock = carriedStockSnapshot(player)
         if (onlyChanged && stock.revision == access.sentStockRevision) return null
         menu.broadcastFullState() // Associated vanilla contents/cursor precede the custom receipt on the same connection.
         access.sentStockRevision = stock.revision
-        return Snapshot(menu.containerId, access.lastIntentSequence, 0, menu.stateId, stock)
+        CarriedContainerAccess.flushInvalidations(player)
+        return Snapshot(menu.containerId, sequence ?: access.lastIntentSequence, status, menu.stateId, stock)
     }
     fun register(registrar: PayloadRegistrar) {
         registrar.playToServer(Intent.TYPE, Intent.CODEC) { request, context ->
             context.reply(intentOnServer(context.player() as ServerPlayer, request))
         }
-        registrar.playToClient(Snapshot.TYPE, Snapshot.CODEC) { snapshot, _ -> SharedOverlayHost.acceptSnapshot(snapshot) }
+        registrar.playToClient(Snapshot.TYPE, Snapshot.CODEC) { snapshot, context -> CarriedContainerClientState.acceptSnapshot(snapshot, context.connection()) }
     }
 }

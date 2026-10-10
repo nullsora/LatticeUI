@@ -33,11 +33,13 @@ import net.minecraft.world.inventory.InventoryMenu
 import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.inventory.Slot
 import net.minecraft.world.inventory.ClickType
+import net.minecraft.world.item.ItemStack
 import net.minecraft.world.level.block.ShulkerBoxBlock
 import net.neoforged.neoforge.network.PacketDistributor
 import java.util.UUID
 import org.lwjgl.glfw.GLFW
 import kotlin.math.floor
+import java.util.function.BooleanSupplier
 
 /** Survival inventory host with the original InventoryMenu and native menu close path. */
 class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<InventoryMenu>(
@@ -59,18 +61,39 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private var cancelledInventoryDragButton: Int? = null
     private var overlayCapturedButton: Int? = null
     private var renderingSlots = false
+    private var stockSurfaceVisible = false
+    private var nativeShapeValid = true
     private var renderPartialTick = 0f
     private var editWarningUntil = 0L
     private var carriedContainerNotice: Component? = null
     private var carriedContainerNoticeUntil = 0L
-    private var pendingCarriedContainerOpen: Pair<Long, CarriedContainerPlacement>? = null
+    private data class PendingOpen(val requestId: Long, val placement: CarriedContainerPlacement,
+        val source: Int, val stack: ItemStack, val kind: CarriedKind)
+    private var pendingCarriedContainerOpen: PendingOpen? = null
     private var pendingSavedRestore = 0L
     private var savedRestoreQueried = false
     private val savedPresentations = linkedMapOf<Int, CarriedContainerPresentation>()
     private var lastAttemptedPresentations: List<CarriedContainerSourcePresentation> = emptyList()
-    private val carriedInputBlocked: Boolean get() = closeRequested || removedOnce || !savedRestoreQueried || pendingCarriedContainerOpen != null || pendingSavedRestore != 0L ||
-        CarriedContainerClientState.awaitingOpen || CarriedContainerClientState.awaitingClose || CarriedContainerClientState.awaitingRestore
+    private val carriedInputBlocked: Boolean get() = closeRequested || removedOnce || !nativeShapeValid || !stockSurfaceVisible || !savedRestoreQueried || pendingCarriedContainerOpen != null || pendingSavedRestore != 0L ||
+        CarriedContainerClientState.awaitingOpen || CarriedContainerClientState.awaitingClose || CarriedContainerClientState.awaitingRestore || interactions.waitingStock
     private val carriedBindings = linkedMapOf<String, CarriedContainerPackets.State>()
+    private val interactions = ClientCarriedInteraction(menu, openedPlayer, { mayAcceptCarriedContainerState() }, ::cancelNativeGesture) {
+        showCarriedContainerNotice(if (it == 8) "screen.latticeui.shared.special_click_policy" else "screen.latticeui.carried_container.unavailable")
+    }
+    internal val carriedView: CarriedHostView = object : CarriedHostView {
+        override val screen get() = this@LatticeInventoryScreen
+        override val interactions get() = this@LatticeInventoryScreen.interactions
+        override fun mayAccept(requestId: Long, restoring: Boolean) = if (restoring) mayAcceptSavedRestore(requestId) else mayAcceptCarriedContainerState(requestId)
+        override fun prepare(grant: CarriedContainerPackets.State, restoring: Boolean) = prepareCarriedGrant(grant, restoring)
+        override fun reject(requestId: Long) = rejectCarriedContainerRequest(requestId)
+        override fun denied(grant: CarriedContainerPackets.State) {
+            rejectCarriedContainerRequest(grant.requestId)
+            if (grant.status != 0) showCarriedContainerNotice(carriedGrantFailureKey(grant))
+        }
+        override fun resolvedRestore(accepted: List<CarriedContainerPackets.State>) = finishSavedRestore(accepted)
+        override fun invalidated(grant: CarriedContainerPackets.State) { acceptCarriedContainerState(grant) }
+        override fun lifecycleEnded() = revokeForLifecycle()
+    }
     private var bindingRevision = 0L
     private var displayBindingRevision = -1L
     private val performance = UiPerformanceMeasurement()
@@ -81,6 +104,10 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private var displayRevision = -1L
     private var displayMode: LayoutMode? = null
     private val drawingPlanCache = ModuleDrawingPlanCache()
+    private val nativeBridge: CarriedScreenAccess get() {
+        val nativeScreen: AbstractContainerScreen<*> = this
+        return nativeScreen as CarriedScreenAccess // Implemented on the native base by Mixin.
+    }
     private val controlButtons = mutableListOf<Button>()
     private val panelButtons = mutableListOf<Button>()
     private val controlButtonBounds = mutableListOf<UiRect>()
@@ -93,7 +120,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         listTransferFiles = { store?.listTransferFiles() ?: emptyList() },
         exportLayout = { store?.exportLayout(session) ?: LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION) },
         importLayout = { name ->
-            if (carriedInputBlocked) LayoutTransferResult.Failed(LayoutTransferFailure.EDIT_REQUIRED)
+            if (carriedInputBlocked || interactions.busy) LayoutTransferResult.Failed(LayoutTransferFailure.EDIT_REQUIRED)
             else {
                 CarriedContainerClientState.discardRestoreIntents()
                 endAllCarriedContainers(false)
@@ -142,6 +169,9 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                 savedRestoreQueried = true // No durable display scope: manual opens still work.
             }
         }
+        if (!removedOnce && !closeRequested) CarriedContainerClientState.attach(carriedView)
+        interactions.cancelNativeCallbacks()
+        if (interactions.epoch != 0L) cancelNativeGesture()
         panel.cancelInput()
         session.resize(width, height)
         session.collapsedCarriedContainerIds.toList().forEach { endCarriedContainer(it, true) }
@@ -150,10 +180,12 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     }
 
     private fun refreshDisplay() {
+        nativeShapeValid = CarriedContainerAccess.hasNativeShape(menu)
         val revision = session.layoutMetrics.calculationCount
         if (displayRevision == revision && displayMode == session.mode && displayBindingRevision == bindingRevision) return
+        if (displayRevision != -1L) interactions.cancelNativeCallbacks()
         display = InventorySlotDisplay(session.visibleModuleViews, carriedBindings.mapValues { (_, state) ->
-            CarriedContainerAccess.FIRST_SLOT + state.bankId * CarriedContainerAccess.SLOT_COUNT
+            CarriedContainerAccess.nativeSlotCount(menu) + state.bankId * CarriedContainerAccess.SLOT_COUNT
         })
         displayBindingRevision = bindingRevision
         displayRevision = revision
@@ -184,6 +216,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     }
 
     override fun render(gui: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
+        stockSurfaceVisible = true // Actual native frame, not just Screen.Render.Post.
         val drawStartedAt = if (performance.isRecording) System.nanoTime() else 0L
         renderPartialTick = partialTick
         val window = minecraft!!.window
@@ -211,9 +244,9 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             var visibleSlots = 0
             var nonEmptyStacks = 0
             display.visibleSlotIndices.forEach { index ->
-                if (index < menu.slots.size) {
+                CarriedContainerAccess.interactionSlot(menu, index)?.let { slot ->
                     visibleSlots++
-                    if (!menu.getSlot(index).item.isEmpty) nonEmptyStacks++
+                    if (!slot.item.isEmpty) nonEmptyStacks++
                 }
             }
             performance.recordInventory(visibleSlots, nonEmptyStacks, if (menu.carried.isEmpty) 0 else 1,
@@ -277,6 +310,14 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     }
 
     override fun renderLabels(gui: GuiGraphics, mouseX: Int, mouseY: Int) {
+        // Independent real bank Slots join the native frame before the sole cursor is drawn.
+        externalSlots().filter { it.isActive }.forEach { slot ->
+            renderSlot(gui, slot)
+            if (latticeuiSlotHit(slot, mouseX.toDouble(), mouseY.toDouble())) {
+                hoveredSlot = slot
+                renderSlotHighlight(gui, slot, mouseX, mouseY, renderPartialTick)
+            }
+        }
         // Vanilla calls this after all slots, but before rendering the cursor-held item.
         // Draw controls here rather than after super.render, so the cursor stays on top
         // even when GUI batching or disabled depth testing changes the effective z order.
@@ -326,6 +367,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     }
 
     override fun renderSlot(gui: GuiGraphics, slot: Slot) {
+        if (!nativeShapeValid) return
         val rect = display.rect(slot.index) ?: return
         val pose = gui.pose()
         pose.pushPose()
@@ -351,10 +393,43 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
 
     /** Called only by the scoped slot-hover mixin for this particular screen. */
     fun latticeuiSlotHit(slot: Slot, mouseX: Double, mouseY: Double): Boolean {
-        if (!this::session.isInitialized || session.mode != LayoutMode.USE || isOverlayAt(mouseX, mouseY)) return false
+        if (!this::session.isInitialized || carriedInputBlocked || session.mode != LayoutMode.USE || isOverlayAt(mouseX, mouseY)) return false
         val actualX = if (renderingSlots) pointerX else mouseX
         val actualY = if (renderingSlots) pointerY else mouseY
         return display.hits(slot.index, actualX, actualY)
+    }
+
+    fun externalSlots(): List<Slot> = CarriedContainerAccess.externalSlots(menu)
+    fun beginScreenFrame() { stockSurfaceVisible = false; hoveredSlot = null }
+    fun externalSlotAt(x: Double, y: Double): Slot? = externalSlots().firstOrNull { it.isActive && latticeuiSlotHit(it, x, y) }
+    fun nativeInput(input: BooleanSupplier): Boolean = interactions.nativeInput {
+        nativeShapeValid = CarriedContainerAccess.hasNativeShape(menu)
+        if (carriedInputBlocked || !mayAcceptCarriedContainerState()) true else input.asBoolean
+    }
+    fun nativePress(button: Int, input: BooleanSupplier): Boolean = nativeInput {
+        if (button == 0 || button == 1) inventoryDragButton = button
+        input.asBoolean
+    }
+    fun nativeRelease(button: Int, input: BooleanSupplier): Boolean = nativeInput {
+        try { input.asBoolean } finally { if (inventoryDragButton == button) inventoryDragButton = null }
+    }
+    fun deferTouchscreenRelease(valid: BooleanSupplier, returnSource: Runnable, snapback: java.util.function.Consumer<Boolean>): Boolean =
+        interactions.deferTouchscreenRelease({ valid.asBoolean }, { returnSource.run() }, { snapback.accept(it) })
+    fun eventTime(): Long? = interactions.eventTime()
+    fun eventShift(): Boolean? = interactions.eventShift()
+    fun eventControl(): Boolean? = interactions.eventControl()
+    fun eventAlt(): Boolean? = interactions.eventAlt()
+    fun deferReleaseCursorCheck(): Boolean {
+        if (interactions.epoch == 0L) return false
+        interactions.afterIntents {
+            if (mayAcceptCarriedContainerState()) nativeBridge.`latticeui$sharedReleaseCursorSettled`()
+        }
+        return true
+    }
+    private fun cancelNativeGesture() {
+        inventoryDragButton = null
+        cancelledInventoryDragButton = null
+        nativeBridge.`latticeui$cancelSharedGesture`()
     }
 
     /** Vanilla snapback uses slot-local integer endpoints; this is its target in GUI-local space. */
@@ -418,9 +493,6 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             clearNativeWidgetInput()
             return true
         }
-        if (button == 0 || button == 1) {
-            inventoryDragButton = button
-        }
         return super.mouseClicked(mouseX, mouseY, button)
     }
 
@@ -435,6 +507,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             return true
         }
         if (overlayCapturedButton != null || panel.hasPointerCapture || isOverlayAt(mouseX, mouseY)) return true
+        if (interactions.busy) return super.mouseDragged(mouseX, mouseY, button, dragX, dragY)
         // Vanilla enrolls its drag preview here, before emitting the batched protocol on release.
         // Cancel before enrollment, so the entire cursor survives and no selected slot is written.
         val ender = carriedBindings.entries.firstOrNull { it.value.kind == CarriedKind.ENDER }
@@ -458,6 +531,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     }
 
     override fun mouseReleased(mouseX: Double, mouseY: Double, button: Int): Boolean {
+        if (interactions.busy && !carriedInputBlocked && session.mode == LayoutMode.USE && overlayCapturedButton == null)
+            return super.mouseReleased(mouseX, mouseY, button)
         val ender = carriedBindings.entries.firstOrNull { it.value.kind == CarriedKind.ENDER }
         if (ender != null && isQuickCrafting) {
             val sourceInventoryIndex = ender.value.sourceInventoryIndex
@@ -552,6 +627,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
 
     private fun toggleCarriedContainerAtHover() {
         if (carriedInputBlocked) return
+        if (interactions.busy) { showCarriedContainerNotice("screen.latticeui.carried_container.pending"); return }
         if (isQuickCrafting || inventoryDragButton != null || overlayCapturedButton != null || panel.hasPointerCapture) {
             showCarriedContainerNotice("screen.latticeui.carried_container.finish_drag")
             return
@@ -583,16 +659,16 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         if (placement == null) { showCarriedContainerNotice("screen.latticeui.carried_container.no_room"); return }
         val request = CarriedContainerClientState.nextRequestId()
         if (!CarriedContainerClientState.openRequested(request)) return
-        pendingCarriedContainerOpen = request to placement
+        pendingCarriedContainerOpen = PendingOpen(request, placement, sourceInventoryIndex, slot.item.copy(), kind)
         CarriedContainerClientState.ownOpen(request, this)
-        PacketDistributor.sendToServer(CarriedContainerPackets.Open(sourceInventoryIndex, request))
+        PacketDistributor.sendToServer(CarriedContainerPackets.Open(sourceInventoryIndex, request, menu.containerId, interactions.epoch))
     }
 
     /** Receipts may outlive a Screen or arrive before the next tick observes death/menu replacement. */
     internal fun mayAcceptCarriedContainerState(requestId: Long = 0L): Boolean {
         val client = minecraft ?: return false
         val player = client.player ?: return false
-        return (requestId == 0L || pendingCarriedContainerOpen?.first == requestId) &&
+        return (requestId == 0L || pendingCarriedContainerOpen?.requestId == requestId) &&
             !closeRequested && !removedOnce && client.screen === this && player.isAlive && !player.isRemoved &&
             !player.isSpectator && client.gameMode?.hasInfiniteItems() == false && player.containerMenu === menu &&
             openedConnection === client.connection?.connection && openedWorld === client.level &&
@@ -608,7 +684,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         if (!CarriedContainerClientState.beginSavedRestore(request, this)) return
         savedRestoreQueried = true
         pendingSavedRestore = request
-        PacketDistributor.sendToServer(CarriedContainerPackets.SavedRestore(request))
+        PacketDistributor.sendToServer(CarriedContainerPackets.SavedRestore(request, menu.containerId, interactions.epoch))
     }
 
     internal fun mayAcceptSavedRestore(requestId: Long): Boolean =
@@ -616,47 +692,60 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             CarriedContainerClientState.matchesRestoreScope(layoutScope)
 
     internal fun rejectCarriedContainerRequest(requestId: Long) {
-        if (pendingCarriedContainerOpen?.first != requestId && pendingSavedRestore != requestId) return
-        if (pendingCarriedContainerOpen?.first == requestId) pendingCarriedContainerOpen = null
+        if (pendingCarriedContainerOpen?.requestId != requestId && pendingSavedRestore != requestId) return
+        if (pendingCarriedContainerOpen?.requestId == requestId) pendingCarriedContainerOpen = null
         if (pendingSavedRestore == requestId) pendingSavedRestore = 0L
-        showCarriedContainerNotice("screen.latticeui.carried_container.unavailable")
+        if (carriedBindings.values.none { it.requestId == requestId }) showCarriedContainerNotice("screen.latticeui.carried_container.unavailable")
     }
 
-    /** Only the server's ordered catalog is considered; local cache cannot authorize extra boxes. */
-    internal fun acceptSavedRestore(state: CarriedContainerPackets.SavedState): List<CarriedContainerPackets.State> {
-        if (!mayAcceptSavedRestore(state.requestId)) return emptyList()
+    private fun finishSavedRestore(accepted: List<CarriedContainerPackets.State>) {
         pendingSavedRestore = 0L
-        val accepted = mutableListOf<CarriedContainerPackets.State>()
-        val retained = linkedMapOf<Int, CarriedContainerPresentation>()
-        state.results.forEach { result ->
-            val presentation = savedPresentations[result.sourceInventoryIndex]
-            val grant = CarriedContainerPackets.State(state.requestId, result.token, result.sourceInventoryIndex,
-                result.status, result.kind, result.bankId)
-            val type = if (grant.kind == CarriedKind.ENDER) ModuleType.CARRIED_ENDER else ModuleType.CARRIED_SHULKER
-            if (!mayAcceptCarriedContainerState() || !CarriedContainerClientState.mayActivateBatchGrant(grant) ||
-                presentation?.type != type || !validLocalSource(grant) ||
-                carriedBindings.values.any { it.token == grant.token || it.bankId == grant.bankId || it.sourceInventoryIndex == grant.sourceInventoryIndex }) {
-                showCarriedContainerNotice("screen.latticeui.carried_container.unavailable")
-                return@forEach
-            }
-            // Plan AFTER earlier siblings activated, and activate revalidates the placement again.
-            val placement = session.planCarriedContainerRestore(presentation)
-            val view = placement?.let { session.activateCarriedContainer(it) }
-            if (view == null) {
-                showCarriedContainerNotice("screen.latticeui.carried_container.no_room")
-                return@forEach
-            }
-            carriedBindings[view.instanceId] = grant
-            bindingRevision++
-            accepted += grant
-            retained[result.sourceInventoryIndex] = session.captureCarriedContainerPresentation(view.instanceId)!!
-        }
         // An owned authoritative empty/denied catalog prunes stale preferences, not a stale reply.
-        savedPresentations.clear()
-        savedPresentations.putAll(retained)
+        savedPresentations.keys.retainAll(accepted.map { it.sourceInventoryIndex }.toSet())
+        captureCommittedPresentations()
         persistPresentations()
-        if (accepted.isNotEmpty()) rebuildInventoryWidgets()
-        return accepted
+        rebuildInventoryWidgets()
+    }
+
+    private fun prepareCarriedGrant(state: CarriedContainerPackets.State, restoring: Boolean): PreparedCarriedView? {
+        if (!validLocalSource(state)) return null
+        val type = if (state.kind == CarriedKind.ENDER) ModuleType.CARRIED_ENDER else ModuleType.CARRIED_SHULKER
+        val placement = if (restoring) {
+            val presentation = savedPresentations[state.sourceInventoryIndex]?.takeIf { it.type == type } ?: return null
+            session.planCarriedContainerRestore(presentation)
+        } else {
+            val request = pendingCarriedContainerOpen ?: return null
+            val source = openedPlayer.inventory.getItem(request.source)
+            if (request.requestId != state.requestId || request.source != state.sourceInventoryIndex || request.kind != state.kind ||
+                request.placement.type != type || !ItemStack.matches(request.stack, source)) return null
+            request.placement
+        } ?: return null
+        var id: String? = null
+        val previousPresentation = savedPresentations[state.sourceInventoryIndex]
+        return PreparedCarriedView(commit = {
+            val view = if (mayAcceptCarriedContainerState()) session.activateCarriedContainer(placement) else null
+            if (view == null) { showCarriedContainerNotice("screen.latticeui.carried_container.no_room"); false }
+            else {
+                id = view.instanceId
+                carriedBindings[view.instanceId] = state
+                bindingRevision++
+                captureCommittedPresentations()
+                persistPresentations()
+                rebuildInventoryWidgets()
+                true
+            }
+        }, visible = {
+            mayAcceptCarriedContainerState() && validLocalSource(state) &&
+                (restoring || pendingCarriedContainerOpen?.let { ItemStack.matches(it.stack, openedPlayer.inventory.getItem(it.source)) } == true) &&
+                session.visibleModuleViews.any { it.instanceId == id && it.displayBounds != null }
+        }, rollback = {
+            id?.let { carriedBindings.remove(it); session.endCarriedContainer(it, false) }
+            if (previousPresentation == null) savedPresentations.remove(state.sourceInventoryIndex)
+            else savedPresentations[state.sourceInventoryIndex] = previousPresentation
+            bindingRevision++
+            persistPresentations()
+            rebuildInventoryWidgets()
+        })
     }
 
     private fun validLocalSource(state: CarriedContainerPackets.State): Boolean {
@@ -676,38 +765,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             if (state.status == 7) showCarriedContainerNotice("screen.latticeui.ender.redrag")
             return true
         }
-        if (!mayAcceptCarriedContainerState(state.requestId)) return false
-        val pending = pendingCarriedContainerOpen
-        if (pending == null || state.requestId != pending.first) {
-            return false
-        }
-        pendingCarriedContainerOpen = null
-        if (state.status != 0 || state.token == 0L) {
-            showCarriedContainerNotice(when (state.status) {
-                1 -> if (state.kind == CarriedKind.ENDER) "screen.latticeui.ender.disabled" else "screen.latticeui.shulker.disabled"
-                2 -> "screen.latticeui.carried_container.illegal_source"
-                3 -> "screen.latticeui.carried_container.already_open"
-                6 -> "screen.latticeui.shulker.unmaterialized_loot"
-                else -> "screen.latticeui.carried_container.unavailable"
-            })
-            return false
-        }
-        if ((state.kind == CarriedKind.ENDER) != (pending.second.type == ModuleType.CARRIED_ENDER) || !validLocalSource(state)) {
-            showCarriedContainerNotice("screen.latticeui.carried_container.unavailable")
-            return false
-        }
-        val view = session.activateCarriedContainer(pending.second)
-        if (view == null) {
-            showCarriedContainerNotice("screen.latticeui.carried_container.no_room")
-            return false
-        }
-        carriedBindings[view.instanceId] = state
-        bindingRevision++
-        captureCommittedPresentations()
-        persistPresentations() // Durable display precedes Ready, including abrupt disconnects.
-        refreshDisplay()
-        rebuildInventoryWidgets()
-        return true
+        return false // Open activation belongs exclusively to the authorization coordinator.
     }
 
     private fun showCarriedContainerNotice(key: String) {
@@ -729,7 +787,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         val state = carriedBindings.remove(instanceId) ?: return
         val token = state.token
         if (!preservePresentation && restorePresentation == null) savedPresentations.remove(state.sourceInventoryIndex)
-        if (notifyServer && (restorePresentation == null || !CarriedContainerClientState.retainForRestore(token, restorePresentation)))
+        if (notifyServer && (restorePresentation == null || !CarriedContainerClientState.retainForRestore(token)))
             CarriedContainerClientState.closeWithoutRestore(token)
         if (isQuickCrafting) {
             cancelledInventoryDragButton = inventoryDragButton
@@ -739,8 +797,6 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         }
         session.endCarriedContainer(instanceId, rememberPosition)
         CarriedContainerClientState.invalidated(token)
-        if (CarriedContainerClientState.accesses.none { it.bankId == state.bankId })
-            CarriedContainerAccess.setClientBank(menu, state.bankId, null)
         bindingRevision++
         refreshDisplay()
         rebuildInventoryWidgets()
@@ -760,13 +816,12 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
 
     override fun slotClicked(slot: Slot?, slotId: Int, mouseButton: Int, type: ClickType) {
         if (session.mode == LayoutMode.EDIT || carriedInputBlocked || !mayAcceptCarriedContainerState()) return
-        val tokens = CarriedContainerClientState.readyTokens
-        if (tokens.isEmpty()) {
-            if (!CarriedContainerClientState.maySendVanillaClick || slotId >= 46) return
+        val index = slot?.index ?: slotId
+        if (interactions.epoch == 0L) {
+            if (!CarriedContainerClientState.maySendVanillaClick || index >= CarriedContainerAccess.nativeSlotCount(menu)) return
             super.slotClicked(slot, slotId, mouseButton, type)
             return
         }
-        val index = slot?.index ?: slotId
         if (type == ClickType.CLONE) return
         val sources = carriedBindings.filterValues { state ->
             val sourceMenuSlot = if (state.sourceInventoryIndex < 9) state.sourceInventoryIndex + 36 else state.sourceInventoryIndex
@@ -778,10 +833,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             // Sending its stage-1 enrollment would make the server invalidate mid-batch.
             return
         }
-        // Predict through the same InventoryMenu; only the outbound packet differs from vanilla.
-        menu.clicked(index, mouseButton, type, minecraft!!.player!!)
-        PacketDistributor.sendToServer(CarriedContainerPackets.Click(tokens, index, mouseButton, type))
-        sources.keys.toList().forEach { endCarriedContainer(it, true) }
+        // Managed native and bank clicks share the authority FIFO; no client stock prediction.
+        interactions.submit(index, mouseButton, type)
     }
 
     override fun charTyped(codePoint: Char, modifiers: Int): Boolean =
@@ -829,6 +882,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                     restorePresentation = presentation, preservePresentation = lifecycleLoss)
             }
         }
+        CarriedContainerClientState.detach(carriedView)
         // AbstractContainerScreen.onClose -> LocalPlayer.closeContainer sends the vanilla Close
         // BEFORE setScreen(null)/removed(). All restore=true revocations must precede that packet.
         super.onClose()
@@ -852,6 +906,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             store?.saveIfChanged(session)
             warningKey()?.let { minecraft?.gui?.setOverlayMessage(Component.translatable(it), false) }
         }
+        CarriedContainerClientState.detach(carriedView)
         super.removed() // Vanilla container removal handles the carried stack and menu lifecycle.
     }
 
@@ -916,7 +971,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     }
 
     private fun resetInventoryLayout(): Boolean {
-        if (carriedInputBlocked) return false
+        if (carriedInputBlocked || interactions.busy) return false
         if (isQuickCrafting || inventoryDragButton != null) {
             panel.showNotice(Component.translatable("screen.latticeui.reset.finish_drag"))
             return false
@@ -954,7 +1009,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             controlButtonBounds += geometry.visibleButton(index)
         }
         addControl(0, "E", if (session.mode == LayoutMode.USE) "screen.latticeui.mode.switch_to_edit" else "screen.latticeui.mode.switch_to_use") {
-            if (carriedInputBlocked) return@addControl
+            if (carriedInputBlocked || interactions.busy) return@addControl
             if (session.mode == LayoutMode.USE && (!menu.carried.isEmpty || isQuickCrafting || inventoryDragButton != null)) {
                 panel.showNotice(Component.translatable("screen.latticeui.inventory.edit_requires_empty_cursor"))
                 editWarningUntil = Util.getMillis() + 3000L
@@ -968,7 +1023,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             rebuildInventoryWidgets()
         }
         addControl(1, "⚙", if (panel.isOpen) "screen.latticeui.manage.close" else "screen.latticeui.manage.open") {
-            if (carriedInputBlocked) return@addControl
+            if (carriedInputBlocked || interactions.busy) return@addControl
             panel.toggleOpen()
             clearNativeWidgetInput()
             rebuildInventoryWidgets()

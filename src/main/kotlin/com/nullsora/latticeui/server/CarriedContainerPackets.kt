@@ -7,7 +7,6 @@ import net.minecraft.network.codec.StreamCodec
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.level.ServerPlayer
-import net.minecraft.world.inventory.ClickType
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent
 
 /** All requests execute on the server thread; no payload includes a client-supplied inventory stack. */
@@ -15,72 +14,54 @@ object CarriedContainerPackets {
     // Wire IDs and the user key ID retain their original names; internal APIs are container-generic.
     private fun id(name: String) = ResourceLocation.fromNamespaceAndPath(LatticeUI.MODID, name)
 
-    data class Open @JvmOverloads constructor(val sourceInventoryIndex: Int, val requestId: Long, val containerId: Int = 0) : CustomPacketPayload {
+    data class Open @JvmOverloads constructor(val sourceInventoryIndex: Int, val requestId: Long, val containerId: Int = 0, val epoch: Long = 0) : CustomPacketPayload {
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<Open>(id("shulker_open"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, Open> = StreamCodec.of(
-                { buf, value -> buf.writeVarInt(value.sourceInventoryIndex); buf.writeLong(value.requestId); buf.writeVarInt(value.containerId) },
-                { buf -> Open(buf.readVarInt(), buf.readLong(), buf.readVarInt()) })
+                { buf, value -> buf.writeVarInt(value.sourceInventoryIndex); buf.writeLong(value.requestId); buf.writeVarInt(value.containerId); buf.writeLong(value.epoch) },
+                { buf -> Open(buf.readVarInt(), buf.readLong(), buf.readVarInt(), buf.readLong()) })
         }
         override fun type() = TYPE
     }
 
-    data class Close(val token: Long, val restore: Boolean = false) : CustomPacketPayload {
+    data class Close(val token: Long, val restore: Boolean = false, val containerId: Int = 0, val epoch: Long = 0) : CustomPacketPayload {
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<Close>(id("shulker_close"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, Close> = StreamCodec.of(
-                { buf, value -> buf.writeLong(value.token); buf.writeBoolean(value.restore) },
-                { buf -> Close(buf.readLong(), buf.readBoolean()) })
+                { buf, value -> buf.writeLong(value.token); buf.writeBoolean(value.restore); buf.writeVarInt(value.containerId); buf.writeLong(value.epoch) },
+                { buf -> Close(buf.readLong(), buf.readBoolean(), buf.readVarInt(), buf.readLong()) })
         }
         override fun type() = TYPE
     }
 
-    data class Restore(val previousToken: Long, val requestId: Long) : CustomPacketPayload {
+    data class Restore(val previousToken: Long, val requestId: Long, val containerId: Int = 0, val epoch: Long = 0) : CustomPacketPayload {
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<Restore>(id("shulker_restore"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, Restore> = StreamCodec.of(
-                { buf, value -> buf.writeLong(value.previousToken); buf.writeLong(value.requestId) },
-                { buf -> Restore(buf.readLong(), buf.readLong()) })
+                { buf, value -> buf.writeLong(value.previousToken); buf.writeLong(value.requestId); buf.writeVarInt(value.containerId); buf.writeLong(value.epoch) },
+                { buf -> Restore(buf.readLong(), buf.readLong(), buf.readVarInt(), buf.readLong()) })
         }
         override fun type() = TYPE
     }
 
     /** Client confirms the slot table AND the on-screen module were created successfully. */
-    data class Ready(val token: Long) : CustomPacketPayload {
+    data class Ready(val token: Long, val containerId: Int = 0, val epoch: Long = 0) : CustomPacketPayload {
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<Ready>(id("shulker_ready"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, Ready> = StreamCodec.of(
-                { buf, value -> buf.writeLong(value.token) }, { buf -> Ready(buf.readLong()) })
+                { buf, value -> buf.writeLong(value.token); buf.writeVarInt(value.containerId); buf.writeLong(value.epoch) },
+                { buf -> Ready(buf.readLong(), buf.readVarInt(), buf.readLong()) })
         }
         override fun type() = TYPE
     }
 
     /** Reply after Close is processed, not when the client's local view is merely hidden. */
-    data class Closed(val token: Long) : CustomPacketPayload {
+    data class Closed(val token: Long, val containerId: Int = 0, val epoch: Long = 0) : CustomPacketPayload {
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<Closed>(id("shulker_closed"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, Closed> = StreamCodec.of(
-                { buf, value -> buf.writeLong(value.token) },
-                { buf -> Closed(buf.readLong()) })
-        }
-        override fun type() = TYPE
-    }
-
-    /** Authorizes the entire menu, including implicit drag/collect scans, against the exact Ready set. */
-    data class Click @JvmOverloads constructor(val tokens: List<Long>, val slot: Int, val button: Int, val action: ClickType, val containerId: Int = 0) : CustomPacketPayload {
-        companion object {
-            @JvmField val TYPE = CustomPacketPayload.Type<Click>(id("shulker_click"))
-            @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, Click> = StreamCodec.of(
-                { buf, value ->
-                    require(value.tokens.size <= CarriedContainerAccess.SOURCE_SLOT_COUNT)
-                    buf.writeVarInt(value.tokens.size); value.tokens.forEach(buf::writeLong); buf.writeVarInt(value.slot)
-                    buf.writeVarInt(value.button); buf.writeEnum(value.action); buf.writeVarInt(value.containerId)
-                },
-                { buf ->
-                    val count = buf.readVarInt()
-                    require(count in 0..CarriedContainerAccess.SOURCE_SLOT_COUNT)
-                    Click(List(count) { buf.readLong() }, buf.readVarInt(), buf.readVarInt(), buf.readEnum(ClickType::class.java), buf.readVarInt())
-                })
+                { buf, value -> buf.writeLong(value.token); buf.writeVarInt(value.containerId); buf.writeLong(value.epoch) },
+                { buf -> Closed(buf.readLong(), buf.readVarInt(), buf.readLong()) })
         }
         override fun type() = TYPE
     }
@@ -108,12 +89,9 @@ object CarriedContainerPackets {
 
     /** Same server operation for a network Open and for real-player GameTests; no client inventory input. */
     fun openOnServer(player: ServerPlayer, request: Open): State {
-        val controller = CarriedContainerAccess.controller(player.inventoryMenu)
-        val fresh = request.requestId > controller.lastRequestId
-        if (fresh) controller.lastRequestId = request.requestId
         val menu = player.containerMenu
-        val matchingHost = menu.containerId == request.containerId && CarriedContainerAccess.supportsMenu(menu) &&
-            CarriedContainerAccess.hasNativeShape(menu, player.inventory) && menu.stillValid(player)
+        val matchingHost = CarriedContainerAccess.acceptsHostRequest(player, request.containerId, request.epoch)
+        val fresh = matchingHost && CarriedContainerAccess.acceptRequest(player, request.requestId)
         if (fresh && matchingHost) CarriedContainerAccess.cancelRestoreBatch(player.inventoryMenu)
         if (fresh && matchingHost) CarriedContainerAccess.supersedeRestoreSource(player, request.sourceInventoryIndex)
         val accesses = CarriedContainerAccess.accesses(player)
@@ -134,32 +112,41 @@ object CarriedContainerPackets {
         val opened = CarriedContainerAccess.accesses(player).firstOrNull { it.token == token }
         return State(request.requestId, token, opened?.sourceInventoryIndex ?: -1, status,
             kind ?: CarriedKind.SHULKER, opened?.bankId ?: -1, request.containerId,
-            if (opened != null && menu !is net.minecraft.world.inventory.InventoryMenu) CarriedContainerAccess.controller(menu).epoch else 0)
+            if (opened != null) CarriedContainerAccess.controller(menu).epoch else 0)
     }
 
     /** The first Ready confirms the table; every bank independently controls its visible contents. */
     fun readyOnServer(player: ServerPlayer, ready: Ready): Boolean {
-        if (!CarriedContainerAccess.ready(player, ready.token)) return false
-        player.containerMenu.broadcastFullState()
-        SharedOverlayPackets.sendSnapshot(player)
-        return true
+        if (!CarriedContainerAccess.acceptsEpoch(player, ready.containerId, ready.epoch) ||
+            !CarriedContainerAccess.hasPendingToken(player, ready.token)) return false
+        val accepted = CarriedContainerAccess.ready(player, ready.token)
+        CarriedInteractionPackets.sendSnapshot(player)
+        return accepted
     }
 
     fun closeOnServer(player: ServerPlayer, request: Close): Closed {
-        CarriedContainerAccess.close(player, request.token, request.restore)
-        SharedOverlayPackets.sendSnapshot(player)
-        return Closed(request.token)
+        if (CarriedContainerAccess.acceptsEpoch(player, request.containerId, request.epoch) &&
+            CarriedContainerAccess.hasToken(player, request.token)) {
+            CarriedContainerAccess.close(player, request.token, request.restore)
+            CarriedInteractionPackets.sendSnapshot(player)
+        } else if (!request.restore) {
+            // Preference cancellation has its own original-grant qualification and must
+            // never revoke a reused bank or synchronize an unrelated current host.
+            CarriedContainerAccess.cancelRetainedIntent(player, request.token, request.containerId, request.epoch)
+        }
+        return Closed(request.token, request.containerId, request.epoch)
     }
 
     fun restoreOnServer(player: ServerPlayer, request: Restore): State {
-        val controller = CarriedContainerAccess.controller(player.inventoryMenu)
-        val fresh = request.requestId > controller.lastRequestId
-        if (fresh) controller.lastRequestId = request.requestId
+        val fresh = player.containerMenu === player.inventoryMenu &&
+            CarriedContainerAccess.acceptsHostRequest(player, request.containerId, request.epoch) &&
+            CarriedContainerAccess.acceptRequest(player, request.requestId)
         if (fresh) CarriedContainerAccess.cancelRestoreBatch(player.inventoryMenu)
         val token = if (fresh) CarriedContainerAccess.prepareRestore(player, request.previousToken) else 0L
         val opened = CarriedContainerAccess.accesses(player).firstOrNull { it.token == token }
         return State(request.requestId, token, opened?.sourceInventoryIndex ?: -1, if (token > 0) 0 else 4,
-            opened?.kind ?: CarriedKind.SHULKER, opened?.bankId ?: -1)
+            opened?.kind ?: CarriedKind.SHULKER, opened?.bankId ?: -1, player.inventoryMenu.containerId,
+            if (opened != null) CarriedContainerAccess.controller(player.inventoryMenu).epoch else 0)
     }
 
     private fun validBatchTokens(tokens: List<Long>, allowEmpty: Boolean): Boolean =
@@ -179,7 +166,7 @@ object CarriedContainerPackets {
             successes.map { it.sourceInventoryIndex }.toSet().size == successes.size
     }
 
-    data class BatchRestore(val previousTokens: List<Long>, val requestId: Long) : CustomPacketPayload {
+    data class BatchRestore(val previousTokens: List<Long>, val requestId: Long, val containerId: Int = 0, val epoch: Long = 0) : CustomPacketPayload {
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<BatchRestore>(id("container_batch_restore"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, BatchRestore> = StreamCodec.of(
@@ -187,6 +174,7 @@ object CarriedContainerPackets {
                     require(value.requestId > 0 && validBatchTokens(value.previousTokens, false))
                     buf.writeLong(value.requestId); buf.writeVarInt(value.previousTokens.size)
                     value.previousTokens.forEach(buf::writeLong)
+                    buf.writeVarInt(value.containerId); buf.writeLong(value.epoch)
                 },
                 { buf ->
                     val requestId = buf.readLong()
@@ -194,7 +182,7 @@ object CarriedContainerPackets {
                     require(requestId > 0 && count in 1..CarriedContainerAccess.SOURCE_SLOT_COUNT)
                     val tokens = List(count) { buf.readLong() }
                     require(validBatchTokens(tokens, false))
-                    BatchRestore(tokens, requestId)
+                    BatchRestore(tokens, requestId, buf.readVarInt(), buf.readLong())
                 })
         }
         override fun type() = TYPE
@@ -202,7 +190,7 @@ object CarriedContainerPackets {
 
     data class BatchRestoreResult(val previousToken: Long, val token: Long, val sourceInventoryIndex: Int,
                                   val status: Int, val kind: CarriedKind, val bankId: Int)
-    data class BatchState(val requestId: Long, val results: List<BatchRestoreResult>) : CustomPacketPayload {
+    data class BatchState(val requestId: Long, val results: List<BatchRestoreResult>, val epoch: Long = 0) : CustomPacketPayload {
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<BatchState>(id("container_batch_state"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, BatchState> = StreamCodec.of(
@@ -213,6 +201,7 @@ object CarriedContainerPackets {
                         buf.writeLong(it.previousToken); buf.writeLong(it.token); buf.writeVarInt(it.sourceInventoryIndex)
                         buf.writeVarInt(it.status); buf.writeEnum(it.kind); buf.writeVarInt(it.bankId)
                     }
+                    buf.writeLong(value.epoch)
                 },
                 { buf ->
                     val requestId = buf.readLong()
@@ -223,20 +212,21 @@ object CarriedContainerPackets {
                             buf.readEnum(CarriedKind::class.java), buf.readVarInt())
                     }
                     require(validBatchResults(results))
-                    BatchState(requestId, results)
+                    BatchState(requestId, results, buf.readLong())
                 })
         }
         override fun type() = TYPE
     }
 
     /** Exactly one phase per batch; the empty list explicitly cancels every reserved bank. */
-    data class BatchReady(val requestId: Long, val tokens: List<Long>) : CustomPacketPayload {
+    data class BatchReady(val requestId: Long, val tokens: List<Long>, val containerId: Int = 0, val epoch: Long = 0) : CustomPacketPayload {
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<BatchReady>(id("container_batch_ready"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, BatchReady> = StreamCodec.of(
                 { buf, value ->
                     require(value.requestId > 0 && validBatchTokens(value.tokens, true))
                     buf.writeLong(value.requestId); buf.writeVarInt(value.tokens.size); value.tokens.forEach(buf::writeLong)
+                    buf.writeVarInt(value.containerId); buf.writeLong(value.epoch)
                 },
                 { buf ->
                     val requestId = buf.readLong()
@@ -244,7 +234,7 @@ object CarriedContainerPackets {
                     require(requestId > 0 && count in 0..CarriedContainerAccess.SOURCE_SLOT_COUNT)
                     val tokens = List(count) { buf.readLong() }
                     require(validBatchTokens(tokens, true))
-                    BatchReady(requestId, tokens)
+                    BatchReady(requestId, tokens, buf.readVarInt(), buf.readLong())
                 })
         }
         override fun type() = TYPE
@@ -253,9 +243,9 @@ object CarriedContainerPackets {
     fun batchRestoreOnServer(player: ServerPlayer, request: BatchRestore): BatchState {
         if (request.requestId <= 0 || !validBatchTokens(request.previousTokens, false))
             return BatchState(request.requestId, emptyList())
-        val controller = CarriedContainerAccess.controller(player.inventoryMenu)
-        val fresh = request.requestId > controller.lastRequestId
-        if (fresh) controller.lastRequestId = request.requestId
+        val fresh = player.containerMenu === player.inventoryMenu &&
+            CarriedContainerAccess.acceptsHostRequest(player, request.containerId, request.epoch) &&
+            CarriedContainerAccess.acceptRequest(player, request.requestId)
         if (fresh) CarriedContainerAccess.cancelRestoreBatch(player.inventoryMenu)
         val tokens = if (fresh) CarriedContainerAccess.prepareRestoreBatch(player, request.previousTokens, request.requestId)
             else List(request.previousTokens.size) { 0L }
@@ -264,22 +254,25 @@ object CarriedContainerPackets {
             val opened = CarriedContainerAccess.accesses(player).firstOrNull { it.token == token }
             BatchRestoreResult(previous, token, opened?.sourceInventoryIndex ?: -1, if (token > 0) 0 else 4,
                 opened?.kind ?: CarriedKind.SHULKER, opened?.bankId ?: -1)
-        })
+        }, if (tokens.any { it > 0 }) CarriedContainerAccess.controller(player.inventoryMenu).epoch else 0)
     }
 
     fun batchReadyOnServer(player: ServerPlayer, request: BatchReady): Boolean {
+        if (player.containerMenu !== player.inventoryMenu ||
+            !CarriedContainerAccess.acceptsEpoch(player, request.containerId, request.epoch) ||
+            !CarriedContainerAccess.matchesRestoreBatch(player, request.requestId)) return false
         val accepted = CarriedContainerAccess.readyBatch(player, request.requestId, request.tokens)
-        if (accepted) player.inventoryMenu.broadcastFullState()
+        CarriedInteractionPackets.sendSnapshot(player)
         return accepted
     }
 
     /** On-demand server catalog: no slots, tokens, stacks or client inventory authority. */
-    data class SavedRestore(val requestId: Long) : CustomPacketPayload {
+    data class SavedRestore(val requestId: Long, val containerId: Int = 0, val epoch: Long = 0) : CustomPacketPayload {
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<SavedRestore>(id("container_saved_restore"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, SavedRestore> = StreamCodec.of(
-                { buf, value -> require(value.requestId > 0); buf.writeLong(value.requestId) },
-                { buf -> SavedRestore(buf.readLong()).also { require(it.requestId > 0) } })
+                { buf, value -> require(value.requestId > 0); buf.writeLong(value.requestId); buf.writeVarInt(value.containerId); buf.writeLong(value.epoch) },
+                { buf -> SavedRestore(buf.readLong(), buf.readVarInt(), buf.readLong()).also { require(it.requestId > 0) } })
         }
         override fun type() = TYPE
     }
@@ -297,7 +290,7 @@ object CarriedContainerPackets {
             successes.map { it.bankId }.toSet().size == successes.size
     }
 
-    data class SavedState(val requestId: Long, val results: List<SavedRestoreResult>) : CustomPacketPayload {
+    data class SavedState(val requestId: Long, val results: List<SavedRestoreResult>, val epoch: Long = 0) : CustomPacketPayload {
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<SavedState>(id("container_saved_state"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, SavedState> = StreamCodec.of(
@@ -308,6 +301,7 @@ object CarriedContainerPackets {
                         buf.writeVarInt(it.sourceInventoryIndex); buf.writeLong(it.token); buf.writeVarInt(it.status)
                         buf.writeEnum(it.kind); buf.writeVarInt(it.bankId)
                     }
+                    buf.writeLong(value.epoch)
                 },
                 { buf ->
                     val requestId = buf.readLong(); val count = buf.readVarInt()
@@ -315,26 +309,27 @@ object CarriedContainerPackets {
                     val results = List(count) { SavedRestoreResult(buf.readVarInt(), buf.readLong(), buf.readVarInt(),
                         buf.readEnum(CarriedKind::class.java), buf.readVarInt()) }
                     require(validSavedResults(results))
-                    SavedState(requestId, results)
+                    SavedState(requestId, results, buf.readLong())
                 })
         }
         override fun type() = TYPE
     }
 
     fun savedRestoreOnServer(player: ServerPlayer, request: SavedRestore): SavedState {
-        val controller = CarriedContainerAccess.controller(player.inventoryMenu)
-        if (request.requestId <= 0 || request.requestId <= controller.lastRequestId)
+        if (player.containerMenu !== player.inventoryMenu ||
+            !CarriedContainerAccess.acceptsHostRequest(player, request.containerId, request.epoch) ||
+            !CarriedContainerAccess.acceptRequest(player, request.requestId))
             return SavedState(request.requestId, emptyList())
-        controller.lastRequestId = request.requestId
         CarriedContainerAccess.cancelRestoreBatch(player.inventoryMenu)
         CarriedContainerAccess.check(player)
         if (!CarriedContainerAccess.mayRestoreSaved(player)) return SavedState(request.requestId, emptyList())
-        return SavedState(request.requestId, CarriedContainerAccess.prepareSavedRestoreBatch(player, request.requestId))
+        val results = CarriedContainerAccess.prepareSavedRestoreBatch(player, request.requestId)
+        return SavedState(request.requestId, results, if (results.any { it.token > 0 }) CarriedContainerAccess.controller(player.inventoryMenu).epoch else 0)
     }
 
     @JvmStatic fun register(event: RegisterPayloadHandlersEvent) {
-        val registrar = event.registrar("10")
-        SharedOverlayPackets.register(registrar)
+        val registrar = event.registrar("11")
+        CarriedInteractionPackets.register(registrar)
         registrar.playToServer(Open.TYPE, Open.CODEC) { request, context ->
             val player = context.player() as ServerPlayer
             context.reply(openOnServer(player, request))
@@ -357,15 +352,9 @@ object CarriedContainerPackets {
         registrar.playToServer(SavedRestore.TYPE, SavedRestore.CODEC) { request, context ->
             context.reply(savedRestoreOnServer(context.player() as ServerPlayer, request))
         }
-        registrar.playToServer(Click.TYPE, Click.CODEC) { request, context ->
-            val player = context.player() as ServerPlayer
-            if (player.containerMenu !is net.minecraft.world.inventory.InventoryMenu ||
-                !CarriedContainerAccess.click(player, request.tokens, request.slot, request.button, request.action, request.containerId))
-                player.containerMenu.broadcastFullState()
-        }
-        registrar.playToClient(State.TYPE, State.CODEC) { state, _ -> CarriedContainerClientState.accept(state) }
-        registrar.playToClient(Closed.TYPE, Closed.CODEC) { state, _ -> CarriedContainerClientState.acceptClosed(state) }
-        registrar.playToClient(BatchState.TYPE, BatchState.CODEC) { state, _ -> CarriedContainerClientState.acceptBatch(state) }
-        registrar.playToClient(SavedState.TYPE, SavedState.CODEC) { state, _ -> CarriedContainerClientState.acceptSaved(state) }
+        registrar.playToClient(State.TYPE, State.CODEC) { state, context -> CarriedContainerClientState.accept(state, context.connection()) }
+        registrar.playToClient(Closed.TYPE, Closed.CODEC) { state, context -> CarriedContainerClientState.acceptClosed(state, context.connection()) }
+        registrar.playToClient(BatchState.TYPE, BatchState.CODEC) { state, context -> CarriedContainerClientState.acceptBatch(state, context.connection()) }
+        registrar.playToClient(SavedState.TYPE, SavedState.CODEC) { state, context -> CarriedContainerClientState.acceptSaved(state, context.connection()) }
     }
 }

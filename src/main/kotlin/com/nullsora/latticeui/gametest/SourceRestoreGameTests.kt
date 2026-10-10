@@ -4,6 +4,7 @@ import com.mojang.authlib.GameProfile
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.CarriedContainerConfig
 import com.nullsora.latticeui.server.CarriedContainerPackets
+import com.nullsora.latticeui.server.carriedStockSnapshot
 import io.netty.channel.embedded.EmbeddedChannel
 import io.netty.buffer.Unpooled
 import net.minecraft.core.NonNullList
@@ -52,16 +53,6 @@ object SourceRestoreGameTests {
         if (!condition) throw GameTestAssertException(message)
     }
 
-    private fun player(helper: GameTestHelper): ServerPlayer {
-        val cookie = CommonListenerCookie.createInitial(GameProfile(UUID.randomUUID(), "restore-test"), false)
-        val player = ServerPlayer(helper.level.server, helper.level, cookie.gameProfile(), cookie.clientInformation())
-        val connection = Connection(PacketFlow.SERVERBOUND)
-        EmbeddedChannel(connection)
-        helper.level.server.playerList.placeNewPlayer(connection, player, cookie)
-        player.setGameMode(GameType.SURVIVAL)
-        return player
-    }
-
     private fun box(count: Int): ItemStack = ItemStack(Items.SHULKER_BOX).apply {
         val items = NonNullList.withSize(27, ItemStack.EMPTY)
         items[0] = ItemStack(Items.APPLE, count)
@@ -69,16 +60,16 @@ object SourceRestoreGameTests {
     }
 
     private fun open(player: ServerPlayer, source: Int, requestId: Long): CarriedContainerPackets.State =
-        CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(source, requestId)).also {
+        GameTestCarriedAccess.openOnServer(player, source, requestId).also {
             check(it.status == 0 && it.token > 0 &&
-                CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(it.token)), "source becomes Ready")
+                GameTestCarriedAccess.readyOnServer(player, it.token), "source becomes Ready")
         }
 
     private fun close(player: ServerPlayer, state: CarriedContainerPackets.State, restore: Boolean = true) =
-        CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(state.token, restore))
+        GameTestCarriedAccess.closeOnServer(player, state.token, restore)
 
     private fun restore(player: ServerPlayer, state: CarriedContainerPackets.State, requestId: Long) =
-        CarriedContainerPackets.restoreOnServer(player, CarriedContainerPackets.Restore(state.token, requestId))
+        GameTestCarriedAccess.restoreOnServer(player, state.token, requestId)
 
     private fun swapHands(player: ServerPlayer) {
         player.connection.handlePlayerAction(ServerboundPlayerActionPacket(
@@ -86,8 +77,8 @@ object SourceRestoreGameTests {
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun inWorldFSwapAwayAndBackBeforeTickCannotRestoreTheSameHotbarSource(helper: GameTestHelper) {
-        val player = player(helper)
+    fun inWorldFSwapAwayAndBackBeforeTickCannotRestoreTheSameHotbarSource(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        val player = fixture.create()
         player.inventory.selected = 0
         val source = box(5)
         val offhand = ItemStack(Items.CARROT, 2)
@@ -97,7 +88,7 @@ object SourceRestoreGameTests {
         player.enderChestInventory.setItem(0, ItemStack(Items.DIAMOND, 6))
         val opened = open(player, 0, 1)
         val ender = open(player, 9, 2)
-        check(CarriedContainerAccess.click(player, listOf(opened.token, ender.token), 46, 1, ClickType.PICKUP) &&
+        check(GameTestCarriedAccess.intent(player, listOf(opened.token, ender.token), 46, 1, ClickType.PICKUP) &&
             player.inventoryMenu.carried.count == 3 && source.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 2,
             "native pickup commits source two and the sole cursor three apples")
         close(player, opened)
@@ -114,16 +105,15 @@ object SourceRestoreGameTests {
             player.inventory.getItem(9).count == 3, "two F packets return the exact references before a tick without altering source, native-returned cursor or ender values")
         check(restore(player, opened, 3).token == 0L, "in-world F movement must irreversibly discard the source ticket before a same-reference return")
         val restoredEnder = restore(player, ender, 4)
-        check(restoredEnder.token > ender.token && CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(restoredEnder.token)) &&
-            player.inventoryMenu.getSlot(46).item.`is`(Items.DIAMOND) && player.inventoryMenu.getSlot(46).item.count == 6,
+        check(restoredEnder.token > ender.token && GameTestCarriedAccess.readyOnServer(player, restoredEnder.token) &&
+            GameTestCarriedAccess.item(player.inventoryMenu, 46).`is`(Items.DIAMOND) && GameTestCarriedAccess.item(player.inventoryMenu, 46).count == 6,
             "main-hand invalidation preserves the untouched ender sibling's ticket and real contents")
-        helper.succeed()
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun inWorldFSwapRevokesActiveAndPendingMainHandSourcesWithoutTouchingSiblingOrCursor(helper: GameTestHelper) {
+    fun inWorldFSwapRevokesActiveAndPendingMainHandSourcesWithoutTouchingSiblingOrCursor(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
         for (ender in listOf(false, true)) for (ready in listOf(false, true)) {
-            val player = player(helper)
+            val player = fixture.create()
             player.inventory.selected = 0
             val source = if (ender) ItemStack(Items.ENDER_CHEST, 3) else box(5)
             val siblingSource = box(7)
@@ -132,12 +122,12 @@ object SourceRestoreGameTests {
             player.inventory.setItem(9, siblingSource)
             player.inventory.setItem(40, offhand)
             player.enderChestInventory.setItem(0, ItemStack(Items.DIAMOND, 6))
-            val selected = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(0, 1))
+            val selected = GameTestCarriedAccess.openOnServer(player, 0, 1)
             check(selected.status == 0 && selected.token > 0, "selected source starts pending")
-            if (ready) check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(selected.token)), "selected source becomes active")
+            if (ready) check(GameTestCarriedAccess.readyOnServer(player, selected.token), "selected source becomes active")
             val sibling = open(player, 9, 2)
             val tokens = if (ready) listOf(selected.token, sibling.token) else listOf(sibling.token)
-            check(sibling.bankId == 1 && CarriedContainerAccess.click(player, tokens, 73, 1, ClickType.PICKUP) &&
+            check(sibling.bankId == 1 && GameTestCarriedAccess.intent(player, tokens, 73, 1, ClickType.PICKUP) &&
                 player.inventoryMenu.carried.`is`(Items.APPLE) && player.inventoryMenu.carried.count == 4 &&
                 siblingSource.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 3,
                 "real sibling pickup commits three apples and retains four in the sole menu cursor")
@@ -147,28 +137,27 @@ object SourceRestoreGameTests {
             swapHands(player) // Same server-thread test invocation: no tick or validation between the swaps.
             check(player.mainHandItem === source && player.offhandItem === offhand &&
                 CarriedContainerAccess.accesses(player).map { it.token } == listOf(sibling.token) &&
-                !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(selected.token)) &&
-                !CarriedContainerAccess.click(player, listOf(selected.token, sibling.token), 46, 0, ClickType.PICKUP),
+                !GameTestCarriedAccess.readyOnServer(player, selected.token) &&
+                !GameTestCarriedAccess.intent(player, listOf(selected.token, sibling.token), 46, 0, ClickType.PICKUP),
                 "F invalidates active and pending authority before a same-reference round trip, ender=$ender ready=$ready")
             check(player.inventoryMenu.carried.`is`(Items.APPLE) && player.inventoryMenu.carried.count == 4 &&
-                player.inventoryMenu.getSlot(73).item.count == 3 && siblingSource.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 3 &&
+                GameTestCarriedAccess.item(player.inventoryMenu, 73).count == 3 && siblingSource.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 3 &&
                 offhand.`is`(Items.CARROT) && offhand.count == 2 && player.enderChestInventory.getItem(0).`is`(Items.DIAMOND) &&
                 player.enderChestInventory.getItem(0).count == 6 && source.count == if (ender) 3 else 1,
                 "native hand swaps and stale requests leave literal cursor, sibling, hands and ender values unchanged")
             if (!ender) check(source.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 5, "revoked main-hand shulker retains all five original apples")
             close(player, selected)
             check(restore(player, selected, 3).token == 0L &&
-                CarriedContainerAccess.click(player, listOf(sibling.token), 73, 1, ClickType.PICKUP) &&
+                GameTestCarriedAccess.intent(player, listOf(sibling.token), 73, 1, ClickType.PICKUP) &&
                 player.inventoryMenu.carried.count == 3 && siblingSource.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 4 &&
                 slots.indices.all { player.inventoryMenu.getSlot(it) === slots[it] },
                 "late restoring Close cannot revive revoked authority; untouched sibling still accepts one real apple without changing Slot identities")
         }
-        helper.succeed()
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun guiCloseRestoresTwoCommittedShulkersAndRealEnderWithNewPendingTokens(helper: GameTestHelper) {
-        val player = player(helper)
+    fun guiCloseRestoresTwoCommittedShulkersAndRealEnderWithNewPendingTokens(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        val player = fixture.create()
         player.inventory.setItem(9, box(4))
         player.inventory.setItem(10, box(7))
         player.inventory.setItem(11, ItemStack(Items.ENDER_CHEST, 3))
@@ -176,32 +165,64 @@ object SourceRestoreGameTests {
         val opened = (9..11).map { open(player, it, it.toLong()) }
         val menu = player.inventoryMenu
         val slots = menu.slots.toList()
-        check(CarriedContainerAccess.click(player, opened.map { it.token }, 46, 1, ClickType.PICKUP) &&
-            CarriedContainerAccess.click(player, opened.map { it.token }, 47, 0, ClickType.PICKUP), "commit two apples to another cell")
-        opened.forEach { close(player, it) }
-        check(CarriedContainerAccess.accesses(player).isEmpty() && menu.slots.drop(46).all { it.item.isEmpty },
-            "restoring Close revokes all authority immediately")
+        check(GameTestCarriedAccess.intent(player, opened.map { it.token }, 46, 1, ClickType.PICKUP) &&
+            GameTestCarriedAccess.intent(player, opened.map { it.token }, 47, 0, ClickType.PICKUP), "commit two apples to another cell")
+        menu.carried = ItemStack(Items.CARROT, 2)
+        val beforeClose = carriedStockSnapshot(player)
+        val bankSlots = CarriedContainerAccess.externalSlots(menu).toList()
+        val nativeItems = menu.slots.map { it.item.copy() }
+        check(menu.slots.size == 46 && bankSlots.size == 81 && beforeClose.banks.map { it.token } == opened.map { it.token } &&
+            beforeClose.banks[0].items[0].count == 2 && beforeClose.banks[0].items[1].count == 2 &&
+            beforeClose.banks[1].items[0].count == 7 && beforeClose.banks[2].items[0].count == 6,
+            "three nonempty independent banks and their real Slots exist before Close")
+        opened.forEachIndexed { index, state ->
+            close(player, state)
+            check(CarriedContainerAccess.externalSlots(menu) == bankSlots.drop((index + 1) * 27) &&
+                (46 until 46 + (index + 1) * 27).all { CarriedContainerAccess.interactionSlot(menu, it) == null },
+                "Close releases its actual bank Slots and preserves every untouched sibling Slot")
+            val stock = carriedStockSnapshot(player)
+            check(stock.banks.map { it.token } == opened.drop(index + 1).map { it.token } &&
+                ItemStack.matches(stock.cursor, beforeClose.cursor) && stock.playerInventory.size == 41 &&
+                (0..40).all { ItemStack.matches(stock.playerInventory[it], beforeClose.playerInventory[it]) } &&
+                menu.slots.size == 46 && slots.indices.all { menu.getSlot(it) === slots[it] && ItemStack.matches(menu.getSlot(it).item, nativeItems[it]) },
+                "Close removes only its independent stock without changing sources, native items or the sole two-carrot cursor")
+        }
+        check(CarriedContainerAccess.externalSlots(menu).isEmpty() && CarriedContainerAccess.accesses(player).isEmpty() &&
+            carriedStockSnapshot(player).banks.isEmpty(), "restoring Close releases all real bank Slots and stock immediately")
         player.doCloseContainer()
         val restored = opened.mapIndexed { index, state -> restore(player, state, 12L + index) }
         check(restored.all { it.status == 0 && it.token > 0 } && restored.map { it.token }.toSet().size == 3 &&
             restored.none { it.token in opened.map { old -> old.token } } && restored.map { it.requestId } == listOf(12L, 13L, 14L),
             "normal native GUI removal preserves one-use tickets and Restore returns new pending tokens")
-        check(menu.slots.drop(46).all { it.item.isEmpty } && CarriedContainerAccess.accesses(player).none { it.ready },
-            "restoration still waits for real Ready")
-        restored.forEach { check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(it.token)), "new Ready accepted") }
-        check(menu.getSlot(46).item.count == 2 && menu.getSlot(47).item.count == 2 && menu.getSlot(73).item.count == 7 &&
-            menu.getSlot(100).item.`is`(Items.DIAMOND) && menu.getSlot(100).item.count == 6 &&
+        check(menu.slots.size == 46 && CarriedContainerAccess.externalSlots(menu).isEmpty() &&
+            (46..126).all { CarriedContainerAccess.interactionSlot(menu, it) == null },
+            "pending restoration keeps the native table fixed and exposes no independent Slot")
+        val pending = carriedStockSnapshot(player)
+        check(pending.banks.isEmpty() && pending.cursor.isEmpty &&
+            (9..11).all { ItemStack.matches(pending.playerInventory[it], beforeClose.playerInventory[it]) } &&
+            (0..35).sumOf { if (pending.playerInventory[it].`is`(Items.CARROT)) pending.playerInventory[it].count else 0 } == 2 &&
+            CarriedContainerAccess.accesses(player).map { it.token } == restored.map { it.token } &&
+            CarriedContainerAccess.accesses(player).none { it.ready },
+            "pending restoration has no independent stock, retains every source and preserves the natively returned cursor")
+        restored.forEachIndexed { index, state ->
+            check(GameTestCarriedAccess.readyOnServer(player, state.token), "new Ready accepted")
+            check(CarriedContainerAccess.externalSlots(menu).size == (index + 1) * 27 &&
+                carriedStockSnapshot(player).banks.map { it.token } == restored.take(index + 1).map { it.token },
+                "each Ready exposes only its own bank; still-pending siblings have no Slots or stock")
+        }
+        check(GameTestCarriedAccess.item(menu, 46).count == 2 && GameTestCarriedAccess.item(menu, 47).count == 2 && GameTestCarriedAccess.item(menu, 73).count == 7 &&
+            GameTestCarriedAccess.item(menu, 100).`is`(Items.DIAMOND) && GameTestCarriedAccess.item(menu, 100).count == 6 &&
             player.enderChestInventory.getItem(0).count == 6 && player.inventory.getItem(11).count == 3 &&
-            slots.indices.all { menu.getSlot(it) === slots[it] }, "restored real contents and actual Slot identities are retained")
+            menu.slots.size == 46 && menu.carried.isEmpty &&
+            slots.indices.all { menu.getSlot(it) === slots[it] }, "restored real contents and actual native Slot identities are retained")
         check(player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(1).count == 2,
             "restoration reads already committed shulker contents")
-        helper.succeed()
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun movingSameSourceAwayAndBackBeforeTickDiscardsRestoreTicket(helper: GameTestHelper) {
+    fun movingSameSourceAwayAndBackBeforeTickDiscardsRestoreTicket(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
         repeat(3) { path ->
-            val player = player(helper)
+            val player = fixture.create()
             val source = box(5)
             player.inventory.setItem(9, source)
             val opened = open(player, 9, 1)
@@ -227,13 +248,12 @@ object SourceRestoreGameTests {
                 source.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 5 && player.inventoryMenu.carried.isEmpty,
                 "source move/replacement/removal must discard the ticket before a same-reference round trip, path $path")
         }
-        helper.succeed()
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun countChangesAndReturnsBeforeTickCannotRestoreEitherKind(helper: GameTestHelper) {
+    fun countChangesAndReturnsBeforeTickCannotRestoreEitherKind(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
         for (ender in listOf(true, false)) {
-            val player = player(helper)
+            val player = fixture.create()
             val source = if (ender) ItemStack(Items.ENDER_CHEST, 3) else box(5)
             player.inventory.setItem(9, source)
             val opened = open(player, 9, 1)
@@ -248,19 +268,18 @@ object SourceRestoreGameTests {
             close(player, explicit)
             source.count = source.count
             val unchanged = restore(player, explicit, 4)
-            check(unchanged.token > explicit.token && CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(unchanged.token)),
+            check(unchanged.token > explicit.token && GameTestCarriedAccess.readyOnServer(player, unchanged.token),
                 "a no-op count assignment is not movement and keeps a valid ticket")
         }
-        helper.succeed()
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun tickPrunesDisabledAndIneligibleTicketsButRetainsCarriedSourcesAcrossOtherMenus(helper: GameTestHelper) {
+    fun tickPrunesDisabledAndIneligibleTicketsButRetainsCarriedSourcesAcrossOtherMenus(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
         val settings = listOf(CarriedContainerConfig.SHULKER_ACCESS_ENABLED, CarriedContainerConfig.ENDER_ACCESS_ENABLED)
         val defaults = settings.map { it.get() }
         try {
             for ((index, setting) in settings.withIndex()) {
-                val player = player(helper)
+                val player = fixture.create()
                 player.inventory.setItem(9, if (index == 0) box(5) else ItemStack(Items.ENDER_CHEST, 3))
                 val opened = open(player, 9, 1)
                 close(player, opened)
@@ -277,7 +296,7 @@ object SourceRestoreGameTests {
                 check(restore(player, explicit, 5).token == 0L, "a denied Restore is one-use, not deferred until reenabled")
             }
             for (mode in listOf(GameType.CREATIVE, GameType.SPECTATOR)) {
-                val player = player(helper)
+                val player = fixture.create()
                 player.inventory.setItem(9, box(5))
                 val opened = open(player, 9, 1)
                 close(player, opened)
@@ -286,7 +305,7 @@ object SourceRestoreGameTests {
                 player.setGameMode(GameType.SURVIVAL)
                 check(restore(player, opened, 2).token == 0L, "one ineligible tick discards the ticket, mode=$mode")
             }
-            val player = player(helper)
+            val player = fixture.create()
             player.inventory.setItem(9, box(5))
             val opened = open(player, 9, 1)
             close(player, opened)
@@ -295,18 +314,17 @@ object SourceRestoreGameTests {
             NeoForge.EVENT_BUS.post(PlayerTickEvent.Post(player))
             player.doCloseContainer()
             check(restore(player, opened, 2).token > opened.token, "merely using another native menu does not move a carried source")
-            helper.succeed()
         } finally { settings.forEachIndexed { index, setting -> setting.set(defaults[index]) } }
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun realDeathIncludingKeepInventoryAndNativeLogoutIrreversiblyClearTicketsAndAuthority(helper: GameTestHelper) {
+    fun realDeathIncludingKeepInventoryAndNativeLogoutIrreversiblyClearTicketsAndAuthority(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
         val keepRule = helper.level.gameRules.getRule(GameRules.RULE_KEEPINVENTORY)
         val originalKeep = keepRule.get()
         try {
             for (keep in listOf(true, false)) {
                 keepRule.set(keep, helper.level.server)
-                val player = player(helper)
+                val player = fixture.create()
                 val source = box(5)
                 player.inventory.setItem(9, source)
                 player.inventory.setItem(10, box(7))
@@ -314,7 +332,7 @@ object SourceRestoreGameTests {
                 val ticketed = open(player, 9, 1)
                 close(player, ticketed)
                 val active = open(player, 10, 2)
-                val pending = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(11, 3))
+                val pending = GameTestCarriedAccess.openOnServer(player, 11, 3)
                 player.health = 0f
                 player.die(player.damageSources().genericKill())
                 if (keep) check(player.inventory.getItem(9) === source, "keepInventory retains the exact carried source")
@@ -322,11 +340,11 @@ object SourceRestoreGameTests {
                 player.health = 20f
                 if (!keep) player.inventory.setItem(9, source)
                 check(restore(player, ticketed, 4).token == 0L &&
-                    !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(pending.token)) &&
-                    !CarriedContainerAccess.click(player, listOf(active.token), 46, 0, ClickType.PICKUP) &&
+                    !GameTestCarriedAccess.readyOnServer(player, pending.token) &&
+                    !GameTestCarriedAccess.intent(player, listOf(active.token), 46, 0, ClickType.PICKUP) &&
                     CarriedContainerAccess.accesses(player).isEmpty(), "death clears tickets, active and pending states immediately, keep=$keep")
             }
-            val player = player(helper)
+            val player = fixture.create()
             player.inventory.setItem(9, box(5))
             player.inventory.setItem(10, box(7))
             val ticketed = open(player, 9, 1)
@@ -334,41 +352,39 @@ object SourceRestoreGameTests {
             val active = open(player, 10, 2)
             helper.level.server.playerList.remove(player)
             check(restore(player, ticketed, 3).token == 0L &&
-                !CarriedContainerAccess.click(player, listOf(active.token), 46, 0, ClickType.PICKUP) &&
+                !GameTestCarriedAccess.intent(player, listOf(active.token), 46, 0, ClickType.PICKUP) &&
                 CarriedContainerAccess.accesses(player).isEmpty(), "native player logout irreversibly clears the old controller")
-            helper.succeed()
         } finally { keepRule.set(originalKeep, helper.level.server) }
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun freshExplicitOpenSupersedesOldTicketEvenIfNewPendingRequestIsCancelled(helper: GameTestHelper) {
-        val player = player(helper)
+    fun freshExplicitOpenSupersedesOldTicketEvenIfNewPendingRequestIsCancelled(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        val player = fixture.create()
         player.inventory.setItem(9, box(5))
         val original = open(player, 9, 1)
         close(player, original)
-        val pending = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 2))
+        val pending = GameTestCarriedAccess.openOnServer(player, 9, 2)
         check(pending.token > original.token, "fresh explicit Open starts a distinct source intent")
         close(player, pending, false)
         check(restore(player, original, 3).token == 0L, "new explicit Open supersedes the old source ticket, even when cancelled before Ready")
         val next = open(player, 9, 4)
         close(player, next)
-        check(CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 3)).token == 0L,
+        check(GameTestCarriedAccess.openOnServer(player, 9, 3).token == 0L,
             "stale explicit Open shares the monotonic request barrier")
         val restored = restore(player, next, 5)
-        check(restored.token > next.token && CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(restored.token)),
+        check(restored.token > next.token && GameTestCarriedAccess.readyOnServer(player, restored.token),
             "stale Open does not cancel the still-valid source ticket")
-        helper.succeed()
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun rapidPacketOrderNeverRestoresPendingOrReplaysConsumedTicketsAndOldAuthority(helper: GameTestHelper) {
-        val player = player(helper)
+    fun rapidPacketOrderNeverRestoresPendingOrReplaysConsumedTicketsAndOldAuthority(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        val player = fixture.create()
         val source = box(5)
         player.inventory.setItem(9, source)
-        val pending = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1))
+        val pending = GameTestCarriedAccess.openOnServer(player, 9, 1)
         close(player, pending)
         close(player, pending)
-        check(!CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(pending.token)) &&
+        check(!GameTestCarriedAccess.readyOnServer(player, pending.token) &&
             restore(player, pending, 2).token == 0L && player.inventoryMenu.slots.size == 46,
             "Close racing a still-pending Open cannot create a restore intent or attach slots")
         val opened = open(player, 9, 3)
@@ -377,15 +393,15 @@ object SourceRestoreGameTests {
         check(restore(player, opened, 2).token == 0L, "stale Restore is rejected without consuming a valid ticket")
         val restored = restore(player, opened, 4)
         check(restored.token > opened.token &&
-            !CarriedContainerAccess.click(player, listOf(restored.token), 46, 0, ClickType.PICKUP), "restored pending token cannot click before Ready")
+            !GameTestCarriedAccess.intent(player, listOf(restored.token), 46, 0, ClickType.PICKUP), "restored pending token cannot click before Ready")
         close(player, opened)
         check(restore(player, opened, 5).token == 0L &&
-            CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(restored.token)),
+            GameTestCarriedAccess.readyOnServer(player, restored.token),
             "repeated old Close cannot recreate a consumed ticket, and duplicate Restore cannot affect the new token")
         close(player, opened, false)
-        check(!CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(opened.token)) &&
-            !CarriedContainerAccess.click(player, listOf(opened.token), 46, 0, ClickType.PICKUP) &&
-            CarriedContainerAccess.click(player, listOf(restored.token), 46, 1, ClickType.PICKUP) &&
+        check(!GameTestCarriedAccess.readyOnServer(player, opened.token) &&
+            !GameTestCarriedAccess.intent(player, listOf(opened.token), 46, 0, ClickType.PICKUP) &&
+            GameTestCarriedAccess.intent(player, listOf(restored.token), 46, 1, ClickType.PICKUP) &&
             player.inventoryMenu.carried.count == 3 && source.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 2,
             "old Ready/Click/ordinary Close cannot touch new authority; new native click commits exactly three apples")
         close(player, restored)
@@ -398,13 +414,12 @@ object SourceRestoreGameTests {
         val explicit = open(player, 9, 7)
         player.doCloseContainer()
         check(restore(player, explicit, 8).token > explicit.token, "native menu removal retains the already displayed Ready intent, never pending authority")
-        helper.succeed()
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun identicalNamedContentCloneAndChangedSourceConstraintsCannotBeRestored(helper: GameTestHelper) {
+    fun identicalNamedContentCloneAndChangedSourceConstraintsCannotBeRestored(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
         for (path in 0..3) {
-            val player = player(helper)
+            val player = fixture.create()
             val source = box(5).apply { set(DataComponents.CUSTOM_NAME, Component.literal("same source")) }
             player.inventory.setItem(9, source)
             val opened = open(player, 9, 1)
@@ -430,13 +445,12 @@ object SourceRestoreGameTests {
                 "refusal never writes or clears old/new source contents")
             if (path == 2) check(source.has(DataComponents.CONTAINER_LOOT), "refusal preserves unmaterialized loot")
         }
-        helper.succeed()
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun nativeMainHotbarDropAndOtherContainerTransfersDiscardTicketsBeforeReturn(helper: GameTestHelper) {
+    fun nativeMainHotbarDropAndOtherContainerTransfersDiscardTicketsBeforeReturn(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
         for (path in 0..4) {
-            val player = player(helper)
+            val player = fixture.create()
             player.moveTo(helper.absolutePos(net.minecraft.core.BlockPos(2, 1, 2)).center, 0f, 0f)
             player.inventory.setItem(9, box(5))
             val opened = open(player, 9, 1)
@@ -486,13 +500,12 @@ object SourceRestoreGameTests {
                 (0..35).count { player.inventory.getItem(it).`is`(Items.SHULKER_BOX) } == 1,
                 "real movement round trip preserves the sole intact source but never revives its ticket, path $path")
         }
-        helper.succeed()
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun nativeInventoryPickAndClearCannotHideSameReferenceRoundTripsBetweenTicks(helper: GameTestHelper) {
+    fun nativeInventoryPickAndClearCannotHideSameReferenceRoundTripsBetweenTicks(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
         for (path in 0..2) {
-            val player = player(helper)
+            val player = fixture.create()
             val source = box(5)
             player.inventory.setItem(9, source)
             val opened = open(player, 9, 1)
@@ -510,13 +523,12 @@ object SourceRestoreGameTests {
             check(restore(player, opened, 2).token == 0L && source.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 5,
                 "native direct-list pick/clear must invalidate before a same-object return, path $path")
         }
-        helper.succeed()
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun allThirtySixSourcesRestoreIndependentlyAndTwoPlayersCannotUseEachOthersTickets(helper: GameTestHelper) {
-        val first = player(helper)
-        val second = player(helper)
+    fun allThirtySixSourcesRestoreIndependentlyAndTwoPlayersCannotUseEachOthersTickets(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        val first = fixture.create()
+        val second = fixture.create()
         for (source in 0..35) {
             first.inventory.setItem(source, box(4))
             second.inventory.setItem(source, if (source == 35) ItemStack(Items.ENDER_CHEST, 3) else box(7))
@@ -526,8 +538,30 @@ object SourceRestoreGameTests {
         val b = (0..35).map { open(second, it, it.toLong() + 1) }
         val firstSlots = first.inventoryMenu.slots.toList()
         val secondSlots = second.inventoryMenu.slots.toList()
+        val firstNativeItems = firstSlots.map { it.item.copy() }
+        val secondNativeItems = secondSlots.map { it.item.copy() }
+        val firstBeforeClose = carriedStockSnapshot(first)
+        val secondBeforeClose = carriedStockSnapshot(second)
+        check(CarriedContainerAccess.externalSlots(first.inventoryMenu).size == 972 && CarriedContainerAccess.externalSlots(second.inventoryMenu).size == 972 &&
+            firstBeforeClose.banks.map { it.token } == a.map { it.token } && secondBeforeClose.banks.map { it.token } == b.map { it.token },
+            "each player really owns 36 Ready banks and 972 independent Slots before closing")
         a.forEach { close(first, it) }
+        check(CarriedContainerAccess.externalSlots(first.inventoryMenu).isEmpty() && CarriedContainerAccess.externalSlots(second.inventoryMenu).size == 972 &&
+            carriedStockSnapshot(first).banks.isEmpty() && carriedStockSnapshot(second).banks.map { it.token } == b.map { it.token },
+            "closing the first player's banks releases only that player's Slots and stock; all second-player siblings remain Ready")
         b.forEach { close(second, it) }
+        check(CarriedContainerAccess.externalSlots(second.inventoryMenu).isEmpty(), "closing the second player releases all 972 real bank Slots")
+        val firstClosed = carriedStockSnapshot(first)
+        val secondClosed = carriedStockSnapshot(second)
+        check(firstClosed.banks.isEmpty() && secondClosed.banks.isEmpty() &&
+            ItemStack.matches(firstClosed.cursor, firstBeforeClose.cursor) && ItemStack.matches(secondClosed.cursor, secondBeforeClose.cursor) &&
+            firstClosed.playerInventory.size == 41 && secondClosed.playerInventory.size == 41 &&
+            (0..40).all { ItemStack.matches(firstClosed.playerInventory[it], firstBeforeClose.playerInventory[it]) &&
+                ItemStack.matches(secondClosed.playerInventory[it], secondBeforeClose.playerInventory[it]) } &&
+            first.inventoryMenu.slots.size == 46 && second.inventoryMenu.slots.size == 46 &&
+            firstSlots.indices.all { first.inventoryMenu.getSlot(it) === firstSlots[it] && ItemStack.matches(first.inventoryMenu.getSlot(it).item, firstNativeItems[it]) } &&
+            secondSlots.indices.all { second.inventoryMenu.getSlot(it) === secondSlots[it] && ItemStack.matches(second.inventoryMenu.getSlot(it).item, secondNativeItems[it]) },
+            "both players lose bank stock only; actual native tables, all sources and each sole cursor remain unchanged")
         first.doCloseContainer()
         second.doCloseContainer()
         check(restore(second, a.first(), 37).token == 0L && restore(first, b.last(), 37).token == 0L,
@@ -535,28 +569,38 @@ object SourceRestoreGameTests {
         val ar = a.mapIndexed { index, old -> restore(first, old, 38L + index) }
         val br = b.mapIndexed { index, old -> restore(second, old, 38L + index) }
         check(ar.all { it.status == 0 && it.token > 0 } && br.all { it.status == 0 && it.token > 0 } &&
-            (ar + br).map { it.token }.toSet().size == 72 && first.inventoryMenu.slots.drop(46).all { it.item.isEmpty } &&
-            second.inventoryMenu.slots.drop(46).all { it.item.isEmpty }, "natural 36-source capacity restores without a lower cap or pre-Ready contents")
-        ar.forEach { check(CarriedContainerPackets.readyOnServer(first, CarriedContainerPackets.Ready(it.token)), "first player's own new Ready") }
-        br.forEach { check(CarriedContainerPackets.readyOnServer(second, CarriedContainerPackets.Ready(it.token)), "second player's own new Ready") }
-        check(!CarriedContainerAccess.click(first, br.map { it.token }, 991, 0, ClickType.PICKUP) &&
-            !CarriedContainerPackets.readyOnServer(second, CarriedContainerPackets.Ready(ar.last().token)), "cross-player new tokens cannot authorize inventory")
+            (ar + br).map { it.token }.toSet().size == 72 && first.inventoryMenu.slots.size == 46 && second.inventoryMenu.slots.size == 46 &&
+            CarriedContainerAccess.externalSlots(first.inventoryMenu).isEmpty() && CarriedContainerAccess.externalSlots(second.inventoryMenu).isEmpty() &&
+            (46..1017).all { CarriedContainerAccess.interactionSlot(first.inventoryMenu, it) == null && CarriedContainerAccess.interactionSlot(second.inventoryMenu, it) == null },
+            "natural 36-source capacity restores 72 distinct pending tokens without creating either player's bank Slots")
+        val firstPending = carriedStockSnapshot(first)
+        val secondPending = carriedStockSnapshot(second)
+        check(firstPending.owner == first.uuid && secondPending.owner == second.uuid && firstPending.banks.isEmpty() && secondPending.banks.isEmpty() &&
+            ItemStack.matches(firstPending.cursor, firstBeforeClose.cursor) && ItemStack.matches(secondPending.cursor, secondBeforeClose.cursor) &&
+            (0..40).all { ItemStack.matches(firstPending.playerInventory[it], firstBeforeClose.playerInventory[it]) &&
+                ItemStack.matches(secondPending.playerInventory[it], secondBeforeClose.playerInventory[it]) } &&
+            CarriedContainerAccess.accesses(first).map { it.token } == ar.map { it.token } && CarriedContainerAccess.accesses(first).none { it.ready } &&
+            CarriedContainerAccess.accesses(second).map { it.token } == br.map { it.token } && CarriedContainerAccess.accesses(second).none { it.ready },
+            "neither player's pending banks appear in independent stock or alter sources/cursor; each retains only its own 36 new reservations")
+        ar.forEach { check(GameTestCarriedAccess.readyOnServer(first, it.token), "first player's own new Ready") }
+        br.forEach { check(GameTestCarriedAccess.readyOnServer(second, it.token), "second player's own new Ready") }
+        check(!GameTestCarriedAccess.intent(first, br.map { it.token }, 991, 0, ClickType.PICKUP) &&
+            !GameTestCarriedAccess.readyOnServer(second, ar.last().token), "cross-player new tokens cannot authorize inventory")
         a.forEach { close(first, it) }
-        check(CarriedContainerAccess.click(first, ar.map { it.token }, 991, 1, ClickType.PICKUP) &&
-            first.inventoryMenu.carried.count == 2 && first.inventoryMenu.getSlot(991).item.count == 2 &&
+        check(GameTestCarriedAccess.intent(first, ar.map { it.token }, 991, 1, ClickType.PICKUP) &&
+            first.inventoryMenu.carried.count == 2 && GameTestCarriedAccess.item(first.inventoryMenu, 991).count == 2 &&
             first.inventory.getItem(35).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 2 &&
             (0..34).all { first.inventory.getItem(it).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 4 } &&
-            second.inventoryMenu.getSlot(991).item.`is`(Items.DIAMOND) && second.enderChestInventory.getItem(0).count == 6 &&
-            second.inventory.getItem(35).count == 3 && (0..34).all { second.inventoryMenu.getSlot(46 + it * 27).item.count == 7 } &&
+            GameTestCarriedAccess.item(second.inventoryMenu, 991).`is`(Items.DIAMOND) && second.enderChestInventory.getItem(0).count == 6 &&
+            second.inventory.getItem(35).count == 3 && (0..34).all { GameTestCarriedAccess.item(second.inventoryMenu, 46 + it * 27).count == 7 } &&
             firstSlots.indices.all { first.inventoryMenu.getSlot(it) === firstSlots[it] } &&
             secondSlots.indices.all { second.inventoryMenu.getSlot(it) === secondSlots[it] },
             "new final bank commits literal independent contents, stale Close and the other player's ender/siblings/Slots remain isolated")
-        helper.succeed()
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun restoreRedactsNativeFullAndDeltaSyncUntilEachNewReady(helper: GameTestHelper) {
-        val player = player(helper)
+    fun restoreRedactsNativeFullAndDeltaSyncUntilEachNewReady(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        val player = fixture.create()
         val menu = player.inventoryMenu
         player.inventory.setItem(9, box(4))
         player.inventory.setItem(10, box(7))
@@ -580,34 +624,41 @@ object SourceRestoreGameTests {
         deltas.clear()
         val restored = opened.mapIndexed { index, old -> restore(player, old, 12L + index) }
         check(restored.all { it.status == 0 }, "production Restore accepts each still-carried source")
+        val denied = GameTestCarriedAccess.receipt(player, opened.map { it.token }, 46, 0, ClickType.PICKUP)
+        check(denied.status == 4 && denied.stock.banks.isEmpty() && denied.stock.cursor.isEmpty &&
+            denied.stock.epoch == restored.first().epoch && snapshots.size == 1 && snapshots.single().size == 46 &&
+            CarriedContainerAccess.externalSlots(menu).isEmpty(), "pending rejection: status=${denied.status}, epoch=${denied.stock.epoch}/${restored.first().epoch}, " +
+                "banks=${denied.stock.banks.size}, cursor=${denied.stock.cursor.count}, fulls=${snapshots.map { it.size }}, slots=${CarriedContainerAccess.externalSlots(menu).size}")
+        check(
+            !GameTestCarriedAccess.readyOnServer(player, Long.MAX_VALUE), "old intent and forged Ready cannot activate restored banks")
         menu.broadcastFullState()
-        check(!CarriedContainerAccess.click(player, opened.map { it.token }, 46, 0, ClickType.PICKUP) &&
-            !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(Long.MAX_VALUE)), "old Click and forged Ready cannot activate restored banks")
-        menu.broadcastFullState() // Same native resync as a rejected production Click.
         player.enderChestInventory.setItem(0, ItemStack(Items.DIAMOND, 8))
         menu.broadcastChanges()
-        check(snapshots.size == 2 && snapshots.all { it.size == 1018 && it.drop(46).all { stack -> stack.isEmpty } } &&
-            deltas.filter { it.first >= 46 }.all { it.second.isEmpty }, "all pre-Ready full and delta synchronization redacts every restored bank")
-        check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(restored.first().token)) &&
-            snapshots.last()[46].`is`(Items.APPLE) && snapshots.last()[46].count == 4 && snapshots.last().drop(73).all { it.isEmpty },
+        check(snapshots.size == 2 && snapshots.all { it.size == 46 } && deltas.all { it.first < 46 } &&
+            CarriedContainerAccess.externalSlots(menu).isEmpty() && carriedStockSnapshot(player).banks.isEmpty(),
+            "explicit native corrections and rejected-Intent correction exclude every pending bank; pending has no Slots or stock")
+        check(GameTestCarriedAccess.readyOnServer(player, restored.first().token) &&
+            snapshots.last().size == 46 && GameTestCarriedAccess.stockItem(player, 46).`is`(Items.APPLE) &&
+            GameTestCarriedAccess.stockItem(player, 46).count == 4 && CarriedContainerAccess.externalSlots(menu).size == 27,
             "first new Ready reveals only that source's four committed apples")
         deltas.clear()
-        check(CarriedContainerAccess.click(player, listOf(restored.first().token), 46, 1, ClickType.PICKUP) &&
-            deltas.any { it.first == 46 && it.second.count == 2 } && deltas.filter { it.first >= 73 }.all { it.second.isEmpty } &&
-            menu.carried.`is`(Items.APPLE) && menu.carried.count == 2, "native delta sync exposes the Ready bank's two-apple result but never pending siblings")
-        check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(restored[2].token)) &&
-            snapshots.last()[100].`is`(Items.DIAMOND) && snapshots.last()[100].count == 8 && snapshots.last()[73].isEmpty,
+        check(GameTestCarriedAccess.intent(player, listOf(restored.first().token), 46, 1, ClickType.PICKUP) &&
+            GameTestCarriedAccess.stockItem(player, 46).count == 2 && deltas.all { it.first < 46 } && CarriedContainerAccess.externalSlots(menu).size == 27 &&
+            menu.carried.`is`(Items.APPLE) && menu.carried.count == 2, "independent stock exposes the Ready result while native deltas never address banks")
+        check(GameTestCarriedAccess.readyOnServer(player, restored[2].token) &&
+            snapshots.last().size == 46 && GameTestCarriedAccess.stockItem(player, 100).`is`(Items.DIAMOND) &&
+            GameTestCarriedAccess.stockItem(player, 100).count == 8 && CarriedContainerAccess.interactionSlot(menu, 73) == null,
             "ender Ready reads the current real ender inventory while the second shulker remains redacted")
-        check(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(restored[1].token)) &&
-            snapshots.last()[73].`is`(Items.APPLE) && snapshots.last()[73].count == 7 && snapshots.last()[46].count == 2 &&
+        check(GameTestCarriedAccess.readyOnServer(player, restored[1].token) &&
+            snapshots.last().size == 46 && GameTestCarriedAccess.stockItem(player, 73).`is`(Items.APPLE) &&
+            GameTestCarriedAccess.stockItem(player, 73).count == 7 && GameTestCarriedAccess.stockItem(player, 46).count == 2 &&
             player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 2,
             "last Ready reveals seven committed apples without changing its sibling's independent result")
-        helper.succeed()
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun closeDefaultAndRestoringFlagAndRestoreRoundTripThroughProductionCodecs(helper: GameTestHelper) {
-        val player = player(helper)
+    fun closeDefaultAndRestoringFlagAndRestoreRoundTripThroughProductionCodecs(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        val player = fixture.create()
         player.inventory.setItem(9, box(5))
         val opened = open(player, 9, 1)
         val buf = RegistryFriendlyByteBuf(Unpooled.buffer(), player.registryAccess(), ConnectionType.NEOFORGE)
@@ -616,43 +667,43 @@ object SourceRestoreGameTests {
             val ordinary = CarriedContainerPackets.Close.CODEC.decode(buf)
             check(ordinary.token == 53L && !ordinary.restore && buf.readableBytes() == 0, "Close default writes and reads an explicit false flag")
             buf.clear()
-            CarriedContainerPackets.Close.CODEC.encode(buf, CarriedContainerPackets.Close(opened.token, true))
+            CarriedContainerPackets.Close.CODEC.encode(buf, CarriedContainerPackets.Close(opened.token, true, opened.containerId, opened.epoch))
             val restoring = CarriedContainerPackets.Close.CODEC.decode(buf)
             check(restoring.token == opened.token && restoring.restore && buf.readableBytes() == 0 &&
-                CarriedContainerPackets.closeOnServer(player, restoring).token == opened.token, "wire true Close reaches the production restoring-close handler")
+                restoring.epoch == opened.epoch && GameTestCarriedAccess.closeOnServer(player, restoring).token == opened.token,
+                "codec-round-tripped retaining Close carries the original exact host qualification unchanged")
             player.doCloseContainer()
             buf.clear()
             CarriedContainerPackets.Restore.CODEC.encode(buf, CarriedContainerPackets.Restore(opened.token, 2L))
             val request = CarriedContainerPackets.Restore.CODEC.decode(buf)
-            check(request.previousToken == opened.token && request.requestId == 2L && buf.readableBytes() == 0,
-                "Restore wire carries only the previous server token and monotonic request ID")
-            val restored = CarriedContainerPackets.restoreOnServer(player, request)
+            check(request.previousToken == opened.token && request.requestId == 2L && buf.readableBytes() == 0 &&
+                request.containerId == 0 && request.epoch == 0L, "Restore wire freezes the new Unmanaged stage qualification")
+            val restored = GameTestCarriedAccess.restoreOnServer(player, request)
             check(restored.requestId == 2L && restored.status == 0 && restored.token > opened.token && restored.sourceInventoryIndex == 9 &&
-                CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(restored.token)) &&
-                player.inventoryMenu.getSlot(46).item.count == 5, "decoded Restore builds a new pending authorization and reads five real apples after Ready")
+                GameTestCarriedAccess.readyOnServer(player, restored.token) &&
+                GameTestCarriedAccess.item(player.inventoryMenu, 46).count == 5, "unchanged decoded Restore reads five real apples after qualified Ready")
             buf.clear()
-            CarriedContainerPackets.Close.CODEC.encode(buf, CarriedContainerPackets.Close(restored.token))
+            CarriedContainerPackets.Close.CODEC.encode(buf, CarriedContainerPackets.Close(restored.token, false, restored.containerId, restored.epoch))
             val decodedClose = CarriedContainerPackets.Close.CODEC.decode(buf)
-            CarriedContainerPackets.closeOnServer(player, decodedClose)
+            GameTestCarriedAccess.closeOnServer(player, decodedClose)
             check(!decodedClose.restore && buf.readableBytes() == 0 && restore(player, restored, 3L).token == 0L &&
                 player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 5,
                 "decoded ordinary Close creates no ticket and never changes committed contents")
-            helper.succeed()
         } finally { buf.release() }
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun repeatedNativeCloseReturnsTheSoleCursorOnceAcrossFreshRestorations(helper: GameTestHelper) {
-        val player = player(helper)
+    fun repeatedNativeCloseReturnsTheSoleCursorOnceAcrossFreshRestorations(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        val player = fixture.create()
         player.moveTo(helper.absolutePos(net.minecraft.core.BlockPos(2, 1, 2)).center, 0f, 0f)
         val source = box(5)
         player.inventory.setItem(9, source)
         val menu = player.inventoryMenu
         var state = open(player, 9, 1)
         for ((index, expected) in listOf(4 to 1, 3 to 2, 2 to 3).withIndex()) {
-            check(CarriedContainerAccess.click(player, listOf(state.token), 46, 0, ClickType.PICKUP), "pick up the source's real remaining apples")
+            check(GameTestCarriedAccess.intent(player, listOf(state.token), 46, 0, ClickType.PICKUP), "pick up the source's real remaining apples")
             repeat(expected.first) {
-                check(CarriedContainerAccess.click(player, listOf(state.token), 46, 1, ClickType.PICKUP), "native right click puts back one real apple")
+                check(GameTestCarriedAccess.intent(player, listOf(state.token), 46, 1, ClickType.PICKUP), "native right click puts back one real apple")
             }
             check(menu.carried.`is`(Items.APPLE) && menu.carried.count == 1 &&
                 source.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == expected.first, "one apple remains in the sole native cursor")
@@ -666,8 +717,8 @@ object SourceRestoreGameTests {
                 "three native removals return exactly one cursor, with literal inventory/source totals for cycle $index")
             val previous = state
             state = restore(player, previous, 2L + index)
-            check(state.token > previous.token && CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(state.token)) &&
-                menu.carried.isEmpty && menu.getSlot(46).item.count == expected.first,
+            check(state.token > previous.token && GameTestCarriedAccess.readyOnServer(player, state.token) &&
+                menu.carried.isEmpty && GameTestCarriedAccess.item(menu, 46).count == expected.first,
                 "fresh restore reads committed contents without recreating the already-returned cursor")
         }
         close(player, state, false)
@@ -676,28 +727,27 @@ object SourceRestoreGameTests {
             (0..35).sumOf { if (player.inventory.getItem(it).`is`(Items.APPLE)) player.inventory.getItem(it).count else 0 } == 3 &&
             menu.carried.isEmpty && helper.level.getEntitiesOfClass(ItemEntity::class.java, AABB(player.blockPosition()).inflate(3.0))
                 .none { it.item.`is`(Items.APPLE) }, "final native closes conserve the original five apples as two in source, three in player, none dropped")
-        helper.succeed()
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun deathAndDisconnectNativeRemovalDropTheSoleCursorOnceAndClearAllAuthority(helper: GameTestHelper) {
+    fun deathAndDisconnectNativeRemovalDropTheSoleCursorOnceAndClearAllAuthority(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
         val keepRule = helper.level.gameRules.getRule(GameRules.RULE_KEEPINVENTORY)
         val originalKeep = keepRule.get()
         try {
             for (path in 0..2) {
-                val player = player(helper)
+                val player = fixture.create()
                 player.moveTo(helper.absolutePos(net.minecraft.core.BlockPos(2 + path * 8, 1, 2)).center, 0f, 0f)
                 val source = box(5)
                 player.inventory.setItem(9, source)
                 player.inventory.setItem(10, box(7))
                 player.inventory.setItem(11, ItemStack(Items.ENDER_CHEST, 3))
                 val ticketed = open(player, 9, 1)
-                check(CarriedContainerAccess.click(player, listOf(ticketed.token), 46, 1, ClickType.PICKUP) &&
+                check(GameTestCarriedAccess.intent(player, listOf(ticketed.token), 46, 1, ClickType.PICKUP) &&
                     player.inventoryMenu.carried.`is`(Items.APPLE) && player.inventoryMenu.carried.count == 3 &&
                     source.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 2, "native pickup split five real apples into source two and cursor three")
                 close(player, ticketed)
                 val active = open(player, 10, 2)
-                val pending = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(11, 3))
+                val pending = GameTestCarriedAccess.openOnServer(player, 11, 3)
                 if (path < 2) {
                     keepRule.set(path == 0, helper.level.server)
                     player.health = 0f
@@ -714,8 +764,8 @@ object SourceRestoreGameTests {
                 close(player, ticketed)
                 close(player, active)
                 check(restore(player, ticketed, 4).token == 0L &&
-                    !CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(pending.token)) &&
-                    !CarriedContainerAccess.click(player, listOf(active.token), 46, 0, ClickType.PICKUP) &&
+                    !GameTestCarriedAccess.readyOnServer(player, pending.token) &&
+                    !GameTestCarriedAccess.intent(player, listOf(active.token), 46, 0, ClickType.PICKUP) &&
                     CarriedContainerAccess.accesses(player).isEmpty(), "late Restore/Ready/Click/Close cannot revive terminally cleared states")
                 val drops = helper.level.getEntitiesOfClass(ItemEntity::class.java, AABB(player.blockPosition()).inflate(3.0))
                 val cursorDrops = drops.filter { it.item.`is`(Items.APPLE) }
@@ -732,7 +782,6 @@ object SourceRestoreGameTests {
                         "keepInventory death or logout retains the original source's two committed apples")
                 }
             }
-            helper.succeed()
         } finally { keepRule.set(originalKeep, helper.level.server) }
     }
 }

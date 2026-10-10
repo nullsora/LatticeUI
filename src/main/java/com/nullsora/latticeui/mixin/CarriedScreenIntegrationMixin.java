@@ -1,7 +1,9 @@
 package com.nullsora.latticeui.mixin;
 
 import com.nullsora.latticeui.client.SharedOverlayHost;
-import com.nullsora.latticeui.client.SharedOverlayScreenAccess;
+import com.nullsora.latticeui.client.LatticeInventoryScreen;
+import com.nullsora.latticeui.client.CarriedScreenAccess;
+import com.nullsora.latticeui.server.CarriedContainerAccess;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
@@ -21,18 +23,22 @@ import org.spongepowered.asm.mixin.gen.Invoker;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Slice;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import net.minecraft.core.NonNullList;
 
-/** Thin private-state adapters, active only for the attached public host. */
+/** Thin native gesture/slot adapters for both carried hosts. */
 @Mixin(AbstractContainerScreen.class)
-public abstract class SharedOverlayScreenIntegrationMixin extends Screen implements SharedOverlayScreenAccess {
-    protected SharedOverlayScreenIntegrationMixin(Component title) { super(title); }
+public abstract class CarriedScreenIntegrationMixin extends Screen implements CarriedScreenAccess {
+    protected CarriedScreenIntegrationMixin(Component title) { super(title); }
     @Shadow protected boolean isQuickCrafting;
     @Shadow @Final protected Set<Slot> quickCraftSlots;
     @Shadow private Slot clickedSlot;
@@ -54,10 +60,16 @@ public abstract class SharedOverlayScreenIntegrationMixin extends Screen impleme
     @Shadow protected abstract void renderSlot(GuiGraphics gui, Slot slot);
     @Shadow protected abstract void renderSlotHighlight(GuiGraphics gui, Slot slot, int x, int y, float partialTick);
     @Shadow protected abstract void renderTooltip(GuiGraphics gui, int x, int y);
+    @Shadow protected abstract void slotClicked(Slot slot, int slotId, int button, ClickType type);
+    @Shadow public abstract void clearDraggingState();
+    @Unique private Object latticeui$touchscreenGesture;
+    @Unique private long latticeui$hoverGeneration;
     @Invoker("renderFloatingItem")
     protected abstract void latticeui$sharedFloatingItem(GuiGraphics gui, ItemStack stack, int x, int y, String count);
 
     @Override public void latticeui$cancelSharedGesture() {
+        latticeui$touchscreenGesture = null;
+        latticeui$hoverGeneration++;
         isQuickCrafting = false;
         quickCraftSlots.clear();
         clickedSlot = quickdropSlot = lastClickSlot = hoveredSlot = snapbackEnd = null;
@@ -72,11 +84,12 @@ public abstract class SharedOverlayScreenIntegrationMixin extends Screen impleme
     }
 
     @Override public void latticeui$clearSharedFocus() {
+        latticeui$hoverGeneration++;
         clearFocus();
         setDragging(false);
         hoveredSlot = null;
     }
-    @Override public void latticeui$clearSharedHover() { hoveredSlot = null; }
+    @Override public void latticeui$clearSharedHover() { latticeui$hoverGeneration++; hoveredSlot = null; }
     @Override public void latticeui$sharedReleaseCursorSettled() {
         if (((AbstractContainerScreen<?>)(Object)this).getMenu().getCarried().isEmpty()) lastClickTime = 0L;
     }
@@ -163,6 +176,11 @@ public abstract class SharedOverlayScreenIntegrationMixin extends Screen impleme
 
     @Inject(method = "findSlot", at = @At("HEAD"), cancellable = true)
     private void latticeui$externalHit(double x, double y, CallbackInfoReturnable<Slot> cir) {
+        if ((Object)this instanceof LatticeInventoryScreen inventory) {
+            var slot = inventory.externalSlotAt(x, y);
+            if (slot != null) cir.setReturnValue(slot);
+            return;
+        }
         var overlay = SharedOverlayHost.find(this);
         if (overlay != null) {
             var slot = overlay.externalSlotAt(x, y);
@@ -174,6 +192,10 @@ public abstract class SharedOverlayScreenIntegrationMixin extends Screen impleme
     @ModifyExpressionValue(method = "mouseReleased", at = @At(value = "FIELD",
         target = "Lnet/minecraft/world/inventory/AbstractContainerMenu;slots:Lnet/minecraft/core/NonNullList;"), require = 1, allow = 1)
     private NonNullList<Slot> latticeui$shiftCandidates(NonNullList<Slot> nativeSlots) {
+        if ((Object)this instanceof LatticeInventoryScreen inventory) {
+            var view = NonNullList.<Slot>create(); view.addAll(nativeSlots); view.addAll(inventory.externalSlots());
+            return view;
+        }
         var overlay = SharedOverlayHost.find(this);
         if (overlay == null) return nativeSlots;
         var view = NonNullList.<Slot>create(); view.addAll(nativeSlots); view.addAll(overlay.externalSlots());
@@ -183,21 +205,21 @@ public abstract class SharedOverlayScreenIntegrationMixin extends Screen impleme
     @WrapOperation(method = "mouseDragged", at = @At(value = "INVOKE", target = "Ljava/util/Set;add(Ljava/lang/Object;)Z"), require = 1, allow = 1)
     private boolean latticeui$deduplicateDrag(Set<Slot> selected, Object candidate, Operation<Boolean> original) {
         var overlay = SharedOverlayHost.find(this);
-        if (overlay != null && selected.stream().anyMatch(slot -> com.nullsora.latticeui.server.CarriedContainerAccess.sameStockCell(slot, (Slot)candidate))) return false;
+        if ((overlay != null || (Object)this instanceof LatticeInventoryScreen) && selected.stream().anyMatch(slot -> com.nullsora.latticeui.server.CarriedContainerAccess.sameStockCell(slot, (Slot)candidate))) return false;
         return original.call(selected, candidate);
     }
 
     @WrapOperation(method = {"mouseClicked", "mouseDragged"}, at = @At(value = "INVOKE", target = "Lnet/minecraft/Util;getMillis()J"), require = 2, allow = 2)
     private long latticeui$gestureTime(Operation<Long> original) {
         var overlay = SharedOverlayHost.find(this);
-        var time = overlay == null ? null : overlay.eventTime();
+        var time = (Object)this instanceof LatticeInventoryScreen inventory ? inventory.eventTime() : overlay == null ? null : overlay.eventTime();
         return time == null ? original.call() : time;
     }
 
     @WrapOperation(method = {"mouseClicked", "mouseReleased"}, at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/platform/InputConstants;isKeyDown(JI)Z"), require = 4, allow = 4)
     private boolean latticeui$gestureModifier(long window, int key, Operation<Boolean> original) {
         var overlay = SharedOverlayHost.find(this);
-        var shift = overlay == null ? null : overlay.eventShift();
+        var shift = (Object)this instanceof LatticeInventoryScreen inventory ? inventory.eventShift() : overlay == null ? null : overlay.eventShift();
         return shift == null || key != 340 && key != 344 ? original.call(window, key) : shift;
     }
 
@@ -205,7 +227,7 @@ public abstract class SharedOverlayScreenIntegrationMixin extends Screen impleme
         target = "Lnet/minecraft/client/gui/screens/inventory/AbstractContainerScreen;hasShiftDown()Z"), require = 1, allow = 1)
     private boolean latticeui$doubleClickModifier(Operation<Boolean> original) {
         var overlay = SharedOverlayHost.find(this);
-        var shift = overlay == null ? null : overlay.eventShift();
+        var shift = (Object)this instanceof LatticeInventoryScreen inventory ? inventory.eventShift() : overlay == null ? null : overlay.eventShift();
         return shift == null ? original.call() : shift;
     }
 
@@ -213,7 +235,7 @@ public abstract class SharedOverlayScreenIntegrationMixin extends Screen impleme
         target = "Lnet/minecraft/client/gui/screens/inventory/AbstractContainerScreen;hasControlDown()Z"), require = 1, allow = 1)
     private boolean latticeui$dropModifier(Operation<Boolean> original) {
         var overlay = SharedOverlayHost.find(this);
-        var control = overlay == null ? null : overlay.eventControl();
+        var control = (Object)this instanceof LatticeInventoryScreen inventory ? inventory.eventControl() : overlay == null ? null : overlay.eventControl();
         return control == null ? original.call() : control;
     }
 
@@ -223,8 +245,57 @@ public abstract class SharedOverlayScreenIntegrationMixin extends Screen impleme
     @WrapOperation(method = "mouseReleased", at = @At(value = "INVOKE",
         target = "Lnet/minecraft/world/item/ItemStack;isEmpty()Z", ordinal = 6), require = 1, allow = 1)
     private boolean latticeui$settledReleaseCursor(ItemStack carried, Operation<Boolean> original) {
+        if ((Object)this instanceof LatticeInventoryScreen inventory && inventory.deferReleaseCursorCheck()) return false;
         var overlay = SharedOverlayHost.find(this);
         return overlay != null && overlay.deferReleaseCursorCheck() ? false : original.call(carried);
+    }
+
+    // The second canItemQuickReplace is the touchscreen branch, not Shift-double-click.
+    // This slice contains exactly its post-two-PICKUP getCarried, before clearDraggingState.
+    // Cancel only here for Managed hosts; every gate/initial click above remains native.
+    @Inject(method = "mouseReleased(DDI)Z", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/world/inventory/AbstractContainerMenu;getCarried()Lnet/minecraft/world/item/ItemStack;"),
+        slice = @Slice(from = @At(value = "INVOKE", ordinal = 1,
+            target = "Lnet/minecraft/world/inventory/AbstractContainerMenu;canItemQuickReplace(Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/item/ItemStack;Z)Z"),
+            to = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/screens/inventory/AbstractContainerScreen;clearDraggingState()V")),
+        cancellable = true, require = 1, allow = 1)
+    private void latticeui$touchscreenRelease(double x, double y, int button, CallbackInfoReturnable<Boolean> cir) {
+        var screen = (AbstractContainerScreen<?>)(Object)this;
+        if (!CarriedContainerAccess.ownsInteractions(screen.getMenu())) return;
+        var inventory = (Object)this instanceof LatticeInventoryScreen host ? host : null;
+        var overlay = inventory == null ? SharedOverlayHost.find(this) : null;
+        if (inventory == null && overlay == null) return;
+        Slot source = clickedSlot;
+        int address = source.index;
+        ItemStack gestureStack = draggingItem.copy();
+        int startX = Mth.floor(x - screen.getGuiLeft());
+        int startY = Mth.floor(y - screen.getGuiTop());
+        Object gesture = new Object();
+        BooleanSupplier valid = () -> latticeui$touchscreenGesture == gesture && source.index == address && source.isActive()
+            && CarriedContainerAccess.interactionSlot(screen.getMenu(), address) == source;
+        Runnable returnSource = () -> slotClicked(source, address, button, ClickType.PICKUP);
+        Consumer<Boolean> snapback = returning -> {
+            if (returning) {
+                snapbackStartX = startX;
+                snapbackStartY = startY;
+                snapbackEnd = source;
+                snapbackItem = gestureStack;
+                // Animation starts when the return is authoritative, not at an already
+                // expired input timestamp. The continuation retains the input frame/time.
+                snapbackTime = Util.getMillis();
+            } else snapbackItem = ItemStack.EMPTY;
+            latticeui$touchscreenGesture = null;
+        };
+        boolean deferred = inventory != null ? inventory.deferTouchscreenRelease(valid, returnSource, snapback)
+            : overlay.deferTouchscreenRelease(valid, returnSource, snapback);
+        if (!deferred) return;
+        latticeui$touchscreenGesture = gesture;
+        clearDraggingState();
+        isQuickCrafting = false;
+        // The early return also bypasses the native final click-history tail.
+        if (inventory != null) inventory.deferReleaseCursorCheck();
+        else overlay.deferReleaseCursorCheck();
+        cir.setReturnValue(true);
     }
 
     @Inject(method = "renderTooltip", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
@@ -275,18 +346,36 @@ public abstract class SharedOverlayScreenIntegrationMixin extends Screen impleme
 
     @WrapMethod(method = "mouseClicked", require = 1, allow = 1)
     private boolean latticeui$mouseClicked(double x, double y, int button, Operation<Boolean> original) {
+        Slot eventTarget = hoveredSlot;
+        BooleanSupplier nativePress = () -> latticeui$withEventHover(eventTarget, () -> original.call(x, y, button));
+        if ((Object)this instanceof LatticeInventoryScreen inventory) return inventory.nativePress(button, nativePress);
         var overlay = SharedOverlayHost.find((Screen)(Object)this);
-        return overlay == null ? original.call(x, y, button) : overlay.nativeInput(() -> original.call(x, y, button));
+        return overlay == null ? original.call(x, y, button) : overlay.nativePress(button, nativePress);
+    }
+
+    @Unique
+    private boolean latticeui$withEventHover(Slot eventTarget, BooleanSupplier input) {
+        Slot renderHover = hoveredSlot;
+        long generation = latticeui$hoverGeneration;
+        var menu = ((AbstractContainerScreen<?>)(Object)this).getMenu();
+        // A bank address can be reused while this callback waits. Never adopt its new Slot.
+        if (CarriedContainerAccess.ownsInteractions(menu) && eventTarget != null &&
+            (!eventTarget.isActive() || CarriedContainerAccess.interactionSlot(menu, eventTarget.index) != eventTarget)) eventTarget = null;
+        hoveredSlot = eventTarget;
+        try { return input.getAsBoolean(); }
+        finally { if (generation == latticeui$hoverGeneration) hoveredSlot = renderHover; }
     }
 
     @WrapMethod(method = "mouseDragged", require = 1, allow = 1)
     private boolean latticeui$mouseDragged(double x, double y, int button, double dx, double dy, Operation<Boolean> original) {
+        if ((Object)this instanceof LatticeInventoryScreen inventory) return inventory.nativeInput(() -> original.call(x, y, button, dx, dy));
         var overlay = SharedOverlayHost.find((Screen)(Object)this);
         return overlay == null ? original.call(x, y, button, dx, dy) : overlay.nativeInput(() -> original.call(x, y, button, dx, dy));
     }
 
     @WrapMethod(method = "mouseReleased", require = 1, allow = 1)
     private boolean latticeui$mouseReleased(double x, double y, int button, Operation<Boolean> original) {
+        if ((Object)this instanceof LatticeInventoryScreen inventory) return inventory.nativeRelease(button, () -> original.call(x, y, button));
         var overlay = SharedOverlayHost.find((Screen)(Object)this);
         return overlay == null ? original.call(x, y, button) : overlay.nativeRelease(button, () -> original.call(x, y, button));
     }
@@ -295,10 +384,9 @@ public abstract class SharedOverlayScreenIntegrationMixin extends Screen impleme
     private boolean latticeui$keyPressed(int keyCode, int scanCode, int modifiers, Operation<Boolean> original) {
         var overlay = SharedOverlayHost.find((Screen)(Object)this);
         Slot eventTarget = hoveredSlot;
-        return overlay == null ? original.call(keyCode, scanCode, modifiers) : overlay.nativeInput(() -> {
-            hoveredSlot = eventTarget;
-            return original.call(keyCode, scanCode, modifiers);
-        });
+        BooleanSupplier nativeKey = () -> latticeui$withEventHover(eventTarget, () -> original.call(keyCode, scanCode, modifiers));
+        if ((Object)this instanceof LatticeInventoryScreen inventory) return inventory.nativeInput(nativeKey);
+        return overlay == null ? original.call(keyCode, scanCode, modifiers) : overlay.nativeInput(nativeKey);
     }
 
     @Inject(method = {"onClose", "removed"}, at = @At("HEAD"), require = 2, allow = 2)

@@ -14,7 +14,7 @@ object CarriedContainerLifecycle {
     @SubscribeEvent fun tick(event: PlayerTickEvent.Post) {
         (event.entity as? ServerPlayer)?.let {
             CarriedContainerAccess.check(it)
-            SharedOverlayPackets.sendSnapshot(it, onlyChanged = true)
+            CarriedInteractionPackets.sendSnapshot(it, onlyChanged = true)
         }
     }
 

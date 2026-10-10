@@ -22,13 +22,13 @@ public final class LatticeUIClientEvents {
     @SubscribeEvent
     public static void loggedIn(ClientPlayerNetworkEvent.LoggingIn event) {
         ClientTransferLayoutScope.loggedIn(event.getConnection());
-        CarriedContainerClientState.resetForLifecycle();
+        CarriedContainerClientState.connectionOpened(event.getConnection());
     }
 
     @SubscribeEvent
     public static void loggedOut(ClientPlayerNetworkEvent.LoggingOut event) {
         ClientTransferLayoutScope.loggedOut(event.getConnection());
-        CarriedContainerClientState.resetForLifecycle();
+        CarriedContainerClientState.connectionClosed(event.getConnection());
     }
 
     @SubscribeEvent
@@ -68,6 +68,7 @@ public final class LatticeUIClientEvents {
     // frame's stock hit authority before deciding whether this frame has a native surface.
     @SubscribeEvent(priority = EventPriority.HIGHEST, receiveCanceled = true)
     public static void sharedPreRender(ScreenEvent.Render.Pre event) {
+        if (event.getScreen() instanceof LatticeInventoryScreen inventory) inventory.beginScreenFrame();
         var overlay = SharedOverlayHost.find(event.getScreen());
         if (overlay != null) overlay.beginScreenFrame(event.getPartialTick());
     }

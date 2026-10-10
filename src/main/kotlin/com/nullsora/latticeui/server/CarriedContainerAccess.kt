@@ -14,7 +14,6 @@ import net.minecraft.world.SimpleContainer
 import net.minecraft.world.Container
 import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.inventory.ClickType
-import net.minecraft.world.inventory.ContainerSynchronizer
 import net.minecraft.world.inventory.InventoryMenu
 import net.minecraft.world.inventory.ShulkerBoxSlot
 import net.minecraft.world.inventory.Slot
@@ -35,11 +34,10 @@ object CarriedContainerAccess {
     const val RESTORE_DATA_KEY = "latticeui:restore"
     private const val MAX_SAVED_SOURCE_BYTES = 1024 * 1024
     private const val MAX_SAVED_RECORD_BYTES = 8 * 1024 * 1024
-    const val FIRST_SLOT = 46
+    const val VANILLA_INVENTORY_SLOT_COUNT = 46
     const val SLOT_COUNT = 27
     // Every direct main/hotbar source can own a bank; this is not a product parallel cap.
     const val SOURCE_SLOT_COUNT = Inventory.INVENTORY_SIZE
-    const val TOTAL_SLOTS = FIRST_SLOT + SLOT_COUNT * SOURCE_SLOT_COUNT
     private val nextToken = AtomicLong()
     // Server-thread registrations only, removed at revocation (including pending/quit).
     private val sessionSources = Collections.synchronizedMap(IdentityHashMap<ItemStack, BankSession>())
@@ -47,7 +45,7 @@ object CarriedContainerAccess {
 
     @JvmStatic fun beforeSourceCountChange(stack: ItemStack, count: Int) {
         if (count == stack.count) return
-        restoreSources[stack]?.let { removeTicket(controller(it.player.inventoryMenu), it.previousToken) }
+        restoreSources[stack]?.let { removeTicket(restore(it.player), it.previousToken) }
         val session = sessionSources[stack] ?: return
         revoke(session.menu, session)
     }
@@ -57,110 +55,124 @@ object CarriedContainerAccess {
         val access = controller(menu)
         check(access.operationDepth > 0)
         access.operationDepth--
-        if (access.operationDepth == 0) access.banks.mapNotNull { it.finishing }.forEach { finishClose(menu, it) }
+        if (access.operationDepth == 0) {
+            access.banks.values.mapNotNull { it.finishing }.forEach { finishClose(menu, it) }
+            if (access.resetAfterOperation) {
+                access.resetAfterOperation = false
+                (menu as MenuSlotAccess).`latticeui$resetQuickCraft`()
+            }
+        }
+    }
+
+    private fun endManaged(menu: AbstractContainerMenu) {
+        val access = controller(menu)
+        access.endEpoch()
+        // InventoryMenu is reused even when only native cells were enrolled in a drag.
+        if (access.operationDepth == 0) (menu as MenuSlotAccess).`latticeui$resetQuickCraft`()
+        else access.resetAfterOperation = true
     }
 
     internal fun controller(menu: AbstractContainerMenu) = (menu as CarriedContainerSlots).`latticeui$carriedAccess`()
 
+    /** Player lifecycle/archive qualifications are not the Menu's managed epoch. */
+    private fun restore(player: ServerPlayer): PlayerRestoreIntents {
+        val access = controller(player.inventoryMenu)
+        return access.restoreIntents ?: PlayerRestoreIntents().also { access.restoreIntents = it }
+    }
+
+    internal fun acceptRequest(player: ServerPlayer, requestId: Long): Boolean {
+        val intents = restore(player)
+        if (requestId <= 0 || requestId <= intents.lastRequestId) return false
+        intents.lastRequestId = requestId
+        return true
+    }
+
     @JvmStatic fun supportsMenu(menu: AbstractContainerMenu): Boolean = menu is CarriedContainerSlots
 
-    /** Capability is not ownership: rejected/unopened host integrations keep vanilla clicks.
-     * Confirmation stays sticky for this exact host, so malformed or closed banks cannot
-     * fall back to unguarded native interaction. Client mirrors confirm the same host boundary. */
+    /** Management survives the last bank, but ends with this GUI stage, not this player. */
     @JvmStatic fun ownsInteractions(menu: AbstractContainerMenu): Boolean {
-        if (menu is InventoryMenu) return true
-        if (!supportsMenu(menu)) return false
-        val access = controller(menu)
-        return access.tableConfirmed || access.banks.any {
-            it.session != null || it.finishing != null || it.clientKind != null
-        }
+        return supportsMenu(menu) && controller(menu).epoch > 0
     }
 
     @JvmStatic fun nativeSlotCount(menu: AbstractContainerMenu): Int =
-        if (menu is InventoryMenu) FIRST_SLOT else controller(menu).nativeSlots?.size ?: menu.slots.size
+        controller(menu).nativeSlots?.size ?: menu.slots.size
 
     private fun liveSessions(player: ServerPlayer): List<BankSession> {
         val inventory = controller(player.inventoryMenu)
-        return inventory.banks.mapNotNull { it.session } +
-            (inventory.transientHost?.let { controller(it).banks.mapNotNull { bank -> bank.session } } ?: emptyList())
+        return inventory.banks.values.mapNotNull { it.session } +
+            (inventory.transientHost?.let { controller(it).banks.values.mapNotNull { bank -> bank.session } } ?: emptyList())
     }
 
     /** First validated completed host: never adopt replacement Slots during a later Open. */
     @JvmStatic fun pinNativeSlots(menu: AbstractContainerMenu) {
-        if (!supportsMenu(menu) || menu is InventoryMenu) return
+        if (!supportsMenu(menu)) return
         val access = controller(menu)
-        if (access.nativeSlots == null && menu.slots.size == nativeSlotCount(menu))
+        if (access.nativeSlots == null)
             access.nativeSlots = menu.slots.toList().also { access.nativeCoordinates = it.map { s -> Triple(s.index, s.x, s.y) } }
     }
 
     /** Validate the original host table without moving/replacing slots or assuming player-tail shape. */
-    @JvmStatic fun hasNativeShape(menu: AbstractContainerMenu, inventory: Inventory): Boolean {
+    @JvmStatic fun hasNativeShape(menu: AbstractContainerMenu): Boolean {
         if (!supportsMenu(menu)) return false
-        if (menu !is InventoryMenu) {
-            pinNativeSlots(menu)
-            val access = controller(menu)
-            val original = access.nativeSlots ?: return false
-            return menu.slots.size == original.size && original.indices.all {
-                menu.slots[it] === original[it] && Triple(original[it].index, original[it].x, original[it].y) == access.nativeCoordinates!![it]
-            }
+        pinNativeSlots(menu)
+        val access = controller(menu)
+        val original = access.nativeSlots ?: return false
+        return (menu !is InventoryMenu || original.size == VANILLA_INVENTORY_SLOT_COUNT) && menu.slots.size == original.size && original.indices.all {
+            menu.slots[it] === original[it] && Triple(original[it].index, original[it].x, original[it].y) == access.nativeCoordinates!![it]
         }
-        val first = nativeSlotCount(menu)
-        if (menu.slots.size != first && !hasAttachedSlots(menu)) return false
-        return true
     }
 
-    /** Only Ready/accepted client State allocates public real Slots. Host slots never change.
-     * InventoryMenu retains its dedicated appended path; public bank IDs survive close/reuse,
-     * but closed public Slots are removed and a fresh token owns any later real Slot objects. */
+    /** Reserved banks hold only source proof. Ready/accepted client grants allocate real Slots. */
     @JvmStatic fun ensureSlots(menu: AbstractContainerMenu): Boolean {
         if (!supportsMenu(menu)) return false
-        if (menu !is InventoryMenu) {
-            val access = controller(menu)
-            pinNativeSlots(menu)
-            access.banks.filter { it.session?.ready == true || it.clientKind != null }.forEach { bank ->
-                if (bank.slots.isEmpty()) bank.slots = List(SLOT_COUNT) { local ->
-                    CarriedSlot(bank, local, 8 + local % 9 * 18, 18 + local / 9 * 18).also {
-                        it.index = nativeSlotCount(menu) + bank.bankId * SLOT_COUNT + local
-                    }
-                }
-            }
-            return access.banks.any { it.slots.isNotEmpty() }
-        }
-        if (menu.slots.size == nativeSlotCount(menu)) {
-            controller(menu).banks.forEach { bank ->
-                repeat(SLOT_COUNT) { index ->
-                    (menu as MenuSlotAccess).`latticeui$addSlot`(CarriedSlot(bank, index,
-                        8 + index % 9 * 18, 18 + index / 9 * 18))
+        val access = controller(menu)
+        pinNativeSlots(menu)
+        access.banks.values.filter { it.session?.ready == true || it.clientKind != null }.forEach { bank ->
+            if (bank.slots.isEmpty()) bank.slots = List(SLOT_COUNT) { local ->
+                CarriedSlot(bank, local, 8 + local % 9 * 18, 18 + local / 9 * 18).also {
+                    it.index = nativeSlotCount(menu) + bank.bankId * SLOT_COUNT + local
                 }
             }
         }
-        return hasAttachedSlots(menu)
+        return access.banks.values.any { it.slots.isNotEmpty() }
     }
-
-    @JvmStatic fun hasAttachedSlots(menu: AbstractContainerMenu): Boolean =
-        menu is InventoryMenu && supportsMenu(menu) && menu.slots.size == nativeSlotCount(menu) + SLOT_COUNT * controller(menu).banks.size &&
-            (0 until SLOT_COUNT * controller(menu).banks.size).all { index ->
-            val slot = menu.getSlot(nativeSlotCount(menu) + index)
-            slot is CarriedSlot && slot.container === controller(menu).banks[index / SLOT_COUNT] && slot.containerSlot == index % SLOT_COUNT
-        }
 
     private fun nativeSlot(menu: AbstractContainerMenu, slot: Int): Boolean = slot < nativeSlotCount(menu)
 
     @JvmStatic fun externalSlots(menu: AbstractContainerMenu): List<Slot> =
-        if (menu is InventoryMenu) emptyList() else controller(menu).banks.filter { it.usable }.flatMap { it.slots }
+        controller(menu).banks.values.filter { it.session?.ready == true || it.clientKind != null }.flatMap { it.slots }
 
-    fun confirmClientHost(menu: AbstractContainerMenu) { controller(menu).tableConfirmed = true }
+    fun confirmClientHost(menu: AbstractContainerMenu, epoch: Long) {
+        require(epoch > 0)
+        val access = controller(menu)
+        pinNativeSlots(menu)
+        if (access.epoch != epoch) {
+            access.banks.values.forEach { it.releaseClient() }
+            access.banks.clear()
+            access.startEpoch(epoch)
+        }
+    }
+
+    fun endClientHost(menu: AbstractContainerMenu) {
+        val access = controller(menu)
+        access.banks.values.forEach { it.releaseClient() }
+        access.banks.clear()
+        endManaged(menu)
+    }
 
     @JvmStatic fun interactionSlot(menu: AbstractContainerMenu, index: Int): Slot? =
-        if (index < 0) null else if (index < nativeSlotCount(menu) || menu is InventoryMenu) menu.slots.getOrNull(index)
-        else controller(menu).banks.getOrNull((index - nativeSlotCount(menu)) / SLOT_COUNT)?.slots?.getOrNull((index - nativeSlotCount(menu)) % SLOT_COUNT)
+        if (index < 0) null else if (index < nativeSlotCount(menu)) menu.slots.getOrNull(index)
+        else controller(menu).banks[(index - nativeSlotCount(menu)) / SLOT_COUNT]
+            ?.takeIf { it.session?.ready == true || it.clientKind != null }
+            ?.slots?.getOrNull((index - nativeSlotCount(menu)) % SLOT_COUNT)
 
     @JvmStatic fun operationTarget(menu: AbstractContainerMenu, index: Int): Slot? =
-        if (menu is InventoryMenu || !controller(menu).authorized || controller(menu).operationDepth == 0 || index < nativeSlotCount(menu)) null
-        else interactionSlot(menu, index)
+        if (!authorizedOperationActive(menu) || index < nativeSlotCount(menu)) null
+        else controller(menu).banks[(index - nativeSlotCount(menu)) / SLOT_COUNT]?.takeIf { it.usable }
+            ?.slots?.getOrNull((index - nativeSlotCount(menu)) % SLOT_COUNT)
 
-    @JvmStatic fun genericOperationActive(menu: AbstractContainerMenu): Boolean =
-        menu !is InventoryMenu && controller(menu).authorized && controller(menu).operationDepth > 0
+    @JvmStatic fun authorizedOperationActive(menu: AbstractContainerMenu): Boolean =
+        controller(menu).authorized && controller(menu).operationDepth > 0
 
     /** Declaration-owner inspection only; never execute a fake native click to probe permission. */
     @JvmStatic fun hasStandardClickPolicy(menu: AbstractContainerMenu): Boolean =
@@ -190,9 +202,8 @@ object CarriedContainerAccess {
 
     private fun collectView(menu: AbstractContainerMenu): List<Slot> {
         val seen = IdentityHashMap<Any, MutableSet<Int>>()
-        return (menu.slots.toList() + externalSlots(menu).sortedBy {
-            controller(menu).banks[(it.index - nativeSlotCount(menu)) / SLOT_COUNT].session?.token ?: Long.MAX_VALUE
-        }).filter { slot ->
+        val banks = controller(menu).banks.values.filter { it.usable }.sortedBy { (it.session ?: it.finishing)?.token ?: it.clientToken }
+        return (menu.slots.toList() + banks.flatMap { it.slots }).filter { slot ->
             val identity = stockIdentity(slot)
             seen.getOrPut(identity) { mutableSetOf() }.add(slot.containerSlot)
         }
@@ -209,52 +220,14 @@ object CarriedContainerAccess {
             (kind == CarriedKind.ENDER || stack.count == 1 && !hasUnmaterializedLoot(stack))
 
     private fun mayRetainSource(player: ServerPlayer): Boolean =
-        !controller(player.inventoryMenu).retired && !player.isSpectator && !player.gameMode.isCreative &&
+        !restore(player).retired && !player.isSpectator && !player.gameMode.isCreative &&
             player.isAlive && !player.isRemoved && !player.hasDisconnected()
 
     private fun mayInteract(player: ServerPlayer, menu: AbstractContainerMenu): Boolean =
-        mayRetainSource(player) && supportsMenu(menu) && !controller(menu).retired &&
-            player.containerMenu === menu && menu.stillValid(player) && hasNativeShape(menu, player.inventory)
+        mayRetainSource(player) && supportsMenu(menu) && !controller(menu).closed &&
+            player.containerMenu === menu && menu.stillValid(player) && hasNativeShape(menu)
 
     internal fun mayRestoreSaved(player: ServerPlayer): Boolean = mayInteract(player, player.inventoryMenu)
-
-    /** Until the first Ready, vanilla snapshots expose only the host's native slots.
-     * Once the table is confirmed, each bank independently redacts non-Ready contents. */
-    private class PendingAwareSynchronizer(
-        private val delegate: ContainerSynchronizer,
-        private val access: MenuAccessController,
-        private val firstSlot: Int,
-    ) : ContainerSynchronizer {
-        override fun sendInitialData(menu: AbstractContainerMenu, items: NonNullList<ItemStack>, carried: ItemStack, data: IntArray) {
-            val visible = NonNullList.create<ItemStack>()
-            // A later unsupported host mutation must not expose an unconfirmed table or
-            // index beyond this controller's banks when rejection sends a full snapshot.
-            val count = minOf(items.size, firstSlot + if (access.tableConfirmed) SLOT_COUNT * access.banks.size else 0)
-            for (index in 0 until count) visible.add(if (index < firstSlot || access.banks[(index - firstSlot) / SLOT_COUNT].session?.ready == true)
-                items[index] else ItemStack.EMPTY)
-            delegate.sendInitialData(menu, visible, carried, data)
-        }
-
-        override fun sendSlotChange(menu: AbstractContainerMenu, slot: Int, item: ItemStack) {
-            if (slot < firstSlot) delegate.sendSlotChange(menu, slot, item)
-            else if (access.tableConfirmed && slot < firstSlot + SLOT_COUNT * access.banks.size) delegate.sendSlotChange(menu, slot,
-                if (access.banks[(slot - firstSlot) / SLOT_COUNT].session?.ready == true) item else ItemStack.EMPTY)
-        }
-
-        override fun sendCarriedChange(menu: AbstractContainerMenu, item: ItemStack) =
-            delegate.sendCarriedChange(menu, item)
-
-        override fun sendDataChange(menu: AbstractContainerMenu, id: Int, value: Int) =
-            delegate.sendDataChange(menu, id, value)
-    }
-
-    private fun ensureSyncBarrier(menu: AbstractContainerMenu, controller: MenuAccessController) {
-        if (menu !is InventoryMenu) return // Independent banks never enter vanilla's remote table.
-        val access = menu as MenuSlotAccess
-        val synchronizer = access.`latticeui$getSynchronizer`() ?: return
-        if (synchronizer !is PendingAwareSynchronizer)
-            access.`latticeui$setSynchronizer`(PendingAwareSynchronizer(synchronizer, controller, nativeSlotCount(menu)))
-    }
 
     /** Only direct inventory indices 0..35; zero is denial, never a client-owned item snapshot. */
     @JvmStatic fun open(player: ServerPlayer, sourceInventoryIndex: Int): Long {
@@ -268,21 +241,22 @@ object CarriedContainerAccess {
         check(player)
         if (!mayInteract(player, menu) || sourceInventoryIndex !in 0 until SOURCE_SLOT_COUNT) return 0
         val access = controller(menu)
+        if (access.operationDepth != 0 || access.epoch > 0 && access.owner !== player) return 0
         supersedeRestoreSource(player, sourceInventoryIndex)
         val sourceStack = player.inventory.getItem(sourceInventoryIndex)
         val kind = CarriedKind.of(sourceStack) ?: return 0
         if (!kind.enabled() || !legalSource(sourceStack, kind)) return 0
-        if (access.banks.any { bank -> (bank.session ?: bank.finishing)?.let {
+        if (access.banks.values.any { bank -> (bank.session ?: bank.finishing)?.let {
                 it.sourceInventoryIndex == sourceInventoryIndex || it.sourceStack === sourceStack || kind == CarriedKind.ENDER && it.kind == kind
             } == true }) return 0
-        val bank = access.banks.firstOrNull { it.session == null && it.finishing == null } ?: return 0
-        ensureSyncBarrier(menu, access)
+        val bankId = (0 until SOURCE_SLOT_COUNT).firstOrNull { it !in access.banks } ?: return 0
+        val bank = CarriedContainerInventory(access, bankId)
+        if (access.epoch == 0L) access.startEpoch(nextToken.incrementAndGet())
+        access.owner = player
         val session = BankSession(player, menu, bank.bankId, sourceInventoryIndex, sourceStack, nextToken.incrementAndGet(), kind)
+        access.banks[bankId] = bank
         if (menu !is InventoryMenu) {
             controller(player.inventoryMenu).transientHost = menu
-            // Confirm the public host, NOT inventory readiness. If the first pending source
-            // is revoked, its empty correction must still release the client's Ready barrier.
-            access.tableConfirmed = true
         }
         bank.session = session
         sessionSources[sourceStack] = session
@@ -296,26 +270,25 @@ object CarriedContainerAccess {
         val menu = player.containerMenu
         if (!supportsMenu(menu)) return false
         val access = controller(menu)
-        val bank = access.banks.firstOrNull { it.session?.token == token } ?: return false
+        val bank = access.banks.values.firstOrNull { it.session?.token == token } ?: return false
         val session = bank.session ?: return false
-        if (token == 0L || session.token != token || session.player !== player || session.ready ||
+        if (access.operationDepth != 0 || token == 0L || session.token != token || session.player !== player || session.ready ||
             session.batchRequestId != batchRequestId) return false
         if (!valid(session)) {
             revoke(menu, session)
             return false
         }
-        if (menu !is InventoryMenu) session.ready = true
+        session.ready = true
+        bank.bindSession(session)
         if (!ensureSlots(menu)) {
             revoke(menu, session)
             return false
         }
-        session.ready = true
-        bank.bindSession(session)
-        access.tableConfirmed = true
         access.revision++
+        access.stockEstablished = true
         if (menu is InventoryMenu) {
             val ticket = RestoreTicket(session)
-            access.restoreTickets[token] = ticket
+            restore(player).restoreTickets[token] = ticket
             restoreSources[ticket.sourceStack] = ticket
             writePersistedRecord(player)
         }
@@ -331,48 +304,83 @@ object CarriedContainerAccess {
     @JvmStatic fun accesses(player: ServerPlayer): List<Access> {
         check(player)
         if (!supportsMenu(player.containerMenu)) return emptyList()
-        return controller(player.containerMenu).banks.mapNotNull { it.session?.let { session ->
+        return controller(player.containerMenu).banks.values.mapNotNull { it.session?.let { session ->
             Access(session.token, session.bankId, session.sourceInventoryIndex, session.kind, session.ready, session.menu)
         } }
     }
 
+    internal fun acceptsEpoch(player: ServerPlayer, containerId: Int, epoch: Long): Boolean {
+        val menu = player.containerMenu
+        if (epoch <= 0 || !supportsMenu(menu) || menu.containerId != containerId) return false
+        val access = controller(menu)
+        return access.epoch == epoch && access.owner === player && mayInteract(player, menu)
+    }
+
+    internal fun acceptsHostRequest(player: ServerPlayer, containerId: Int, epoch: Long): Boolean {
+        val menu = player.containerMenu
+        return menu.containerId == containerId && mayInteract(player, menu) &&
+            if (ownsInteractions(menu)) acceptsEpoch(player, containerId, epoch) else epoch == 0L
+    }
+
+    internal fun hasToken(player: ServerPlayer, token: Long): Boolean =
+        controller(player.containerMenu).banks.values.any { it.session?.let { session -> session.token == token && session.player === player } == true }
+
+    internal fun hasPendingToken(player: ServerPlayer, token: Long): Boolean =
+        controller(player.containerMenu).banks.values.any { it.session?.let { session -> session.token == token && session.player === player && !session.ready && session.batchRequestId == 0L } == true }
+
+    internal fun flushInvalidations(player: ServerPlayer) {
+        val access = controller(player.containerMenu)
+        val invalidations = access.invalidations.filter { it.epoch == access.epoch && it.containerId == player.containerMenu.containerId }
+        access.invalidations.clear()
+        if (!player.hasDisconnected() && player.connection.hasChannel(State.TYPE))
+            invalidations.forEach(player.connection::send)
+    }
+
     /** Client slots are a synchronized mirror, never the client's ender inventory. */
     @JvmStatic @JvmOverloads fun setClientBank(menu: AbstractContainerMenu, bankId: Int, kind: CarriedKind?, token: Long = 0) {
-        if (!supportsMenu(menu) || bankId !in controller(menu).banks.indices) return
+        if (!supportsMenu(menu) || bankId !in 0 until SOURCE_SLOT_COUNT) return
         require(kind == null || token > 0) { "A client bank requires its accepted Open token" }
-        val bank = controller(menu).banks[bankId]
+        val access = controller(menu)
+        if (kind == null) {
+            access.banks.remove(bankId)?.releaseClient()
+            return
+        }
+        val bank = access.banks[bankId]?.takeIf { it.clientToken == token }
+            ?: CarriedContainerInventory(access, bankId).also {
+                access.banks[bankId]?.releaseClient()
+                access.banks[bankId] = it
+            }
         bank.clientKind = kind
-        bank.clientToken = if (kind == null) 0 else token
-        if (kind == null) bank.bindSession(null)
-        if (kind == null && menu !is InventoryMenu) bank.slots = emptyList()
+        bank.clientToken = token
+        bank.initializeClient()
     }
 
     /** A single native PICKUP_ALL operation scans a virtual view, never a reordered slot table.
      * Retain authorized finishing banks: indirect source removal can revoke during this scan. */
     @JvmStatic fun pickupAllSlots(menu: AbstractContainerMenu): List<Slot>? {
-        if (menu !is InventoryMenu) return controller(menu).operationCandidates
-        val banks = controller(menu).banks.filter { it.usable }.sortedBy {
-            (it.session ?: it.finishing)?.token ?: it.clientToken
-        }
-        if (banks.isEmpty() || !hasAttachedSlots(menu)) return null
-        val seen = Collections.newSetFromMap(IdentityHashMap<Slot, Boolean>())
-        return buildList {
-            fun include(slot: Slot) { if (seen.add(slot)) add(slot) }
-            for (index in 0 until nativeSlotCount(menu)) include(menu.getSlot(index))
-            for (bank in banks) for (local in 0 until SLOT_COUNT)
-                include(menu.getSlot(nativeSlotCount(menu) + bank.bankId * SLOT_COUNT + local))
-        }
+        return controller(menu).operationCandidates
     }
 
     @JvmStatic @JvmOverloads fun close(player: ServerPlayer, token: Long, restore: Boolean = false) {
-        if (!restore) removeTicket(controller(player.inventoryMenu), token)
+        if (!restore) removeTicket(restore(player), token)
         val session = liveSessions(player).firstOrNull { it.token == token } ?: return
         val menu = session.menu
-        val access = controller(menu)
         // Ready already recorded the displayed intent; Close cannot fabricate one from pending.
         val retain = menu is InventoryMenu && restore && session.ready && valid(session)
-        if (retain) access.restoreTickets[token]?.eligible = true
+        if (retain) restore(player).restoreTickets[token]?.eligible = true
         revoke(menu, session, retain = retain)
+    }
+
+    /** Cancels only the retained intent of this exact online grant, not current authority.
+     * Its original managed stage may already have ended. Loaded/catalog tickets have no grant. */
+    internal fun cancelRetainedIntent(player: ServerPlayer, token: Long, containerId: Int, epoch: Long): Boolean {
+        val intents = restore(player)
+        val ticket = intents.restoreTickets[token] ?: return false
+        if (intents.loading || intents.retired || token <= 0 || epoch <= 0 || !ticket.eligible ||
+            ticket.player !== player || ticket.grantMenu !== player.inventoryMenu ||
+            ticket.grantContainerId != containerId || ticket.grantEpoch != epoch) return false
+        removeTicket(intents, token)
+        return true
     }
 
     /** A ticket is consumed once even if revalidation fails; only its server-owned slot is used. */
@@ -380,20 +388,21 @@ object CarriedContainerAccess {
         // Desktop restore is inventory-only. A delayed request on a transient host is
         // not a new source intent and must not consume an unrelated desktop preference.
         if (player.containerMenu !== player.inventoryMenu) return 0
-        val ticket = removeTicket(controller(player.inventoryMenu), previousToken) ?: return 0
+        val ticket = removeTicket(restore(player), previousToken) ?: return 0
         if (!ticket.eligible || !mayInteract(player, player.inventoryMenu) || !valid(ticket)) return 0
         return prepareOpen(player, ticket.sourceInventoryIndex)
     }
 
     internal fun prepareSavedRestoreBatch(player: ServerPlayer, requestId: Long): List<CarriedContainerPackets.SavedRestoreResult> {
         val access = controller(player.inventoryMenu)
-        val candidates = ((access.savedCatalog ?: emptyList()) + access.restoreTickets.values.filter { it.eligible }.sortedBy { it.order }
+        val intents = restore(player)
+        val candidates = ((intents.savedCatalog ?: emptyList()) + intents.restoreTickets.values.filter { it.eligible }.sortedBy { it.order }
             .map { SavedSourceKey(it.sourceInventoryIndex, it.kind) }).distinctBy { it.slot }
-        access.savedCatalog = null
+        intents.savedCatalog = null
         val results = candidates.map { key ->
-            val ticket = access.restoreTickets.values.firstOrNull { it.eligible && it.sourceInventoryIndex == key.slot && it.kind == key.kind }
+            val ticket = intents.restoreTickets.values.firstOrNull { it.eligible && it.sourceInventoryIndex == key.slot && it.kind == key.kind }
             val token = if (ticket == null) 0L else prepareRestore(player, ticket.previousToken)
-            val session = access.banks.firstOrNull { it.session?.token == token }?.session
+            val session = access.banks.values.firstOrNull { it.session?.token == token }?.session
             session?.batchRequestId = requestId
             CarriedContainerPackets.SavedRestoreResult(key.slot, token, if (token > 0) 0 else 4,
                 key.kind, session?.bankId ?: -1)
@@ -407,7 +416,7 @@ object CarriedContainerAccess {
         val access = controller(player.inventoryMenu)
         val tokens = previousTokens.map { previous ->
             prepareRestore(player, previous).also { token ->
-                access.banks.firstOrNull { it.session?.token == token }?.session?.batchRequestId = requestId
+                access.banks.values.firstOrNull { it.session?.token == token }?.session?.batchRequestId = requestId
             }
         }
         access.pendingRestoreBatch = PendingRestoreBatch(requestId, tokens.filter { it > 0 })
@@ -425,30 +434,33 @@ object CarriedContainerAccess {
             tokens.toSet().size == tokens.size
         val selected = if (legal) tokens.toSet() else emptySet()
         batch.tokens.filter { it !in selected }.forEach { token ->
-            access.banks.firstOrNull { it.session?.token == token }?.session?.let { revoke(menu, it) }
+            access.banks.values.firstOrNull { it.session?.token == token }?.session?.let { revoke(menu, it) }
         }
         var accepted = false
         if (legal) tokens.forEach { if (readySession(player, it, requestId)) accepted = true }
         return accepted
     }
 
+    internal fun matchesRestoreBatch(player: ServerPlayer, requestId: Long): Boolean =
+        controller(player.inventoryMenu).pendingRestoreBatch?.requestId == requestId
+
     internal fun cancelRestoreBatch(menu: InventoryMenu) {
         val access = controller(menu)
         val batch = access.pendingRestoreBatch ?: return
         access.pendingRestoreBatch = null
         batch.tokens.forEach { token ->
-            access.banks.firstOrNull { it.session?.token == token }?.session?.let { revoke(menu, it) }
+            access.banks.values.firstOrNull { it.session?.token == token }?.session?.let { revoke(menu, it) }
         }
     }
 
-    private fun removeTicket(access: MenuAccessController, token: Long): RestoreTicket? {
+    private fun removeTicket(access: PlayerRestoreIntents, token: Long): RestoreTicket? {
         val ticket = access.restoreTickets.remove(token) ?: return null
         if (restoreSources[ticket.sourceStack] === ticket) restoreSources.remove(ticket.sourceStack)
         if (!access.loading && !access.retired) writePersistedRecord(ticket.player)
         return ticket
     }
 
-    private fun discardTickets(access: MenuAccessController, matches: (RestoreTicket) -> Boolean) {
+    private fun discardTickets(access: PlayerRestoreIntents, matches: (RestoreTicket) -> Boolean) {
         access.restoreTickets.filterValues(matches).keys.toList().forEach { removeTicket(access, it) }
     }
 
@@ -456,7 +468,7 @@ object CarriedContainerAccess {
     internal fun supersedeRestoreSource(player: ServerPlayer, sourceInventoryIndex: Int) {
         if (player.containerMenu !== player.inventoryMenu || sourceInventoryIndex !in 0 until SOURCE_SLOT_COUNT) return
         val stack = player.inventory.getItem(sourceInventoryIndex)
-        val access = controller(player.inventoryMenu)
+        val access = restore(player)
         val ender = CarriedKind.of(stack) == CarriedKind.ENDER
         access.savedCatalog = access.savedCatalog?.filter { it.slot != sourceInventoryIndex && !(ender && it.kind == CarriedKind.ENDER) }
         discardTickets(access) {
@@ -467,11 +479,12 @@ object CarriedContainerAccess {
     @JvmStatic fun closeMenu(menu: InventoryMenu) {
         cancelRestoreBatch(menu)
         val access = controller(menu)
-        access.banks.mapNotNull { it.session }.forEach {
-            val retain = it.ready && valid(it)
-            if (retain) access.restoreTickets[it.token]?.eligible = true
+        access.banks.values.mapNotNull { it.session }.forEach {
+            val retain = it.ready && mayRetainSource(it.player) && hasNativeShape(menu) && validSource(it)
+            if (retain) restore(it.player).restoreTickets[it.token]?.eligible = true
             revoke(menu, it, retain = retain)
         }
+        endManaged(menu)
     }
 
     @JvmStatic fun closeNativeMenu(player: ServerPlayer) {
@@ -485,29 +498,37 @@ object CarriedContainerAccess {
         if (menu is InventoryMenu) { closeNativeMenu(player); return }
         if (!supportsMenu(menu)) return
         val access = controller(menu)
-        access.retired = true
-        access.banks.mapNotNull { it.session }.filter { it.player === player }.forEach { revoke(menu, it) }
+        if (access.owner != null && access.owner !== player) return
+        access.closed = true
+        access.banks.values.mapNotNull { it.session }.filter { it.player === player }.forEach { revoke(menu, it) }
+        endManaged(menu)
         if (controller(player.inventoryMenu).transientHost === menu) controller(player.inventoryMenu).transientHost = null
     }
 
     /** Lifecycle handoff freezes preferences, not old authority or old object references. */
     @JvmStatic fun clearPlayer(player: ServerPlayer) {
         val access = controller(player.inventoryMenu)
-        if (!access.retired) persistIntents(player, handoff = true)
-        access.retired = true
+        val intents = restore(player)
+        if (!intents.retired) persistIntents(player, handoff = true)
+        intents.retired = true
         bindFrozenSources(player)
-        access.savedCatalog = null
+        intents.savedCatalog = null
         liveSessions(player).forEach { revoke(it.menu, it) }
+        access.transientHost?.let {
+            controller(it).closed = true
+            endManaged(it)
+        }
         access.transientHost = null
         cancelRestoreBatch(player.inventoryMenu)
-        discardTickets(access) { true }
+        discardTickets(intents) { true }
+        endManaged(player.inventoryMenu)
     }
 
     private fun revoke(menu: AbstractContainerMenu, session: BankSession, status: Int = 5, retain: Boolean = false) {
         val access = controller(menu)
-        val bank = access.banks[session.bankId]
+        val bank = access.banks[session.bankId] ?: return
         if (bank.session !== session) return
-        if (!retain) removeTicket(access, session.token)
+        if (!retain) removeTicket(restore(session.player), session.token)
         sessionSources.remove(session.sourceStack)
         session.closeStatus = status
         bank.session = null
@@ -518,21 +539,24 @@ object CarriedContainerAccess {
     }
 
     private fun finishClose(menu: AbstractContainerMenu, session: BankSession) {
-        val bank = controller(menu).banks[session.bankId]
+        val access = controller(menu)
+        val bank = access.banks[session.bankId] ?: return
+        if (bank.finishing !== session) return
         bank.bindSession(null)
-        if (menu !is InventoryMenu) bank.slots = emptyList()
-        controller(menu).revision++
+        bank.slots = emptyList()
+        access.banks.remove(session.bankId)
+        access.revision++
         // If invalidation interrupts a native drag, reset its private quick-craft phase
         // without touching the cursor or a slot. Otherwise the first later vanilla click
         // merely resets the server drag while the client predicts a real inventory action.
         (menu as MenuSlotAccess).`latticeui$resetQuickCraft`()
-        if (session.resyncOnClose) menu.broadcastFullState() else menu.broadcastChanges()
-        if (!session.player.hasDisconnected() && session.player.connection.hasChannel(State.TYPE))
-            session.player.connection.send(State(0, session.token, session.sourceInventoryIndex, session.closeStatus, session.kind, session.bankId, menu.containerId))
+        access.invalidations += State(0, session.token, session.sourceInventoryIndex, session.closeStatus, session.kind,
+            session.bankId, menu.containerId, session.epoch)
+        access.stockEstablished = true
     }
 
     @JvmStatic fun check(player: ServerPlayer) {
-        val access = controller(player.inventoryMenu)
+        val access = restore(player)
         if (access.loading) return
         if (access.retired) {
             pruneFrozen(player)
@@ -543,17 +567,21 @@ object CarriedContainerAccess {
             pruneFrozen(player)
             return
         }
-        discardTickets(controller(player.inventoryMenu)) { !valid(it) }
+        val inventoryAccess = controller(player.inventoryMenu)
+        if (player.containerMenu !== player.inventoryMenu && inventoryAccess.epoch > 0 && inventoryAccess.operationDepth == 0)
+            closeMenu(player.inventoryMenu)
+        inventoryAccess.transientHost?.takeIf { it !== player.containerMenu }?.let { closeHostMenu(player, it) }
+        discardTickets(access) { !valid(it) }
         liveSessions(player).forEach {
             if (!valid(it)) revoke(it.menu, it)
         }
     }
 
     @JvmStatic fun beforeInventoryWrite(player: ServerPlayer, sourceInventoryIndex: Int, replacement: ItemStack) {
-        val access = controller(player.inventoryMenu)
+        val access = restore(player)
         if (access.loading) return
         access.frozenSources[sourceInventoryIndex]?.takeIf { it.stack !== replacement }?.let { cancelFrozen(player, it) }
-        discardTickets(controller(player.inventoryMenu)) {
+        discardTickets(access) {
             it.sourceInventoryIndex == sourceInventoryIndex && it.sourceStack !== replacement
         }
         liveSessions(player).filter {
@@ -562,14 +590,14 @@ object CarriedContainerAccess {
     }
 
     @JvmStatic fun beforeInventoryRemoval(player: ServerPlayer, sourceInventoryIndex: Int) {
-        val access = controller(player.inventoryMenu)
+        val access = restore(player)
         if (access.loading) return
         if (access.retired) {
             // Native non-keep death drops clear the frozen record before a later pickup can revive it.
             access.frozenSources.values.filter { sourceInventoryIndex == -1 || it.slot == sourceInventoryIndex }
                 .toList().forEach { cancelFrozen(player, it) }
         }
-        discardTickets(controller(player.inventoryMenu)) {
+        discardTickets(access) {
             sourceInventoryIndex == -1 || it.sourceInventoryIndex == sourceInventoryIndex
         }
         liveSessions(player).filter {
@@ -578,15 +606,20 @@ object CarriedContainerAccess {
     }
 
     @JvmStatic fun beforeInventoryReferenceRemoval(player: ServerPlayer, stack: ItemStack) {
-        controller(player.inventoryMenu).frozenSources.values.filter { it.stack === stack }.toList()
+        restore(player).frozenSources.values.filter { it.stack === stack }.toList()
             .forEach { cancelFrozen(player, it) }
-        discardTickets(controller(player.inventoryMenu)) { it.sourceStack === stack }
+        discardTickets(restore(player)) { it.sourceStack === stack }
         liveSessions(player).filter { it.sourceStack === stack }
             .forEach { revoke(it.menu, it) }
     }
 
     private fun valid(session: BankSession): Boolean =
         session.kind.enabled() && mayInteract(session.player, session.menu) &&
+            controller(session.menu).epoch == session.epoch && controller(session.menu).owner === session.player &&
+            validSource(session)
+
+    private fun validSource(session: BankSession): Boolean =
+        session.kind.enabled() &&
             session.sourceSlot.container === session.player.inventory &&
             session.sourceSlot.containerSlot == session.sourceInventoryIndex &&
             session.sourceSlot.item === session.sourceStack &&
@@ -604,7 +637,7 @@ object CarriedContainerAccess {
 
     /** Runs before Entity copies NeoForgeData into the SAME native inventory archive. */
     @JvmStatic fun saveNative(player: ServerPlayer) {
-        val access = controller(player.inventoryMenu)
+        val access = restore(player)
         if (access.loading) return
         if (access.retired) {
             pruneFrozen(player)
@@ -614,7 +647,7 @@ object CarriedContainerAccess {
     }
 
     private fun persistIntents(player: ServerPlayer, handoff: Boolean) {
-        val access = controller(player.inventoryMenu)
+        val access = restore(player)
         if (handoff) discardTickets(access) { ticket ->
             !ticket.kind.enabled() || player.isSpectator || player.gameMode.isCreative ||
                 player.inventory.getItem(ticket.sourceInventoryIndex) !== ticket.sourceStack ||
@@ -630,7 +663,7 @@ object CarriedContainerAccess {
     }
 
     private fun writePersistedRecord(player: ServerPlayer) {
-        val access = controller(player.inventoryMenu)
+        val access = restore(player)
         val entries = ListTag()
         val data = CompoundTag().apply {
             putInt("version", 1); putUUID("owner", player.uuid); put("sources", entries)
@@ -673,7 +706,7 @@ object CarriedContainerAccess {
     }
 
     private fun pruneFrozen(player: ServerPlayer) {
-        val access = controller(player.inventoryMenu)
+        val access = restore(player)
         val entries = ListTag()
         savedEntries(player).filter { entry ->
             equivalent(player, entry) && access.frozenSources[entry.getInt("slot")]?.let {
@@ -695,7 +728,7 @@ object CarriedContainerAccess {
     }
 
     private fun bindFrozenSources(player: ServerPlayer) {
-        val access = controller(player.inventoryMenu)
+        val access = restore(player)
         savedEntries(player).forEach { entry ->
             val slot = entry.getInt("slot")
             if (slot !in access.frozenSources && equivalent(player, entry)) {
@@ -707,14 +740,14 @@ object CarriedContainerAccess {
         }
     }
 
-    private fun releaseFrozen(access: MenuAccessController, guard: FrozenSourceGuard) {
+    private fun releaseFrozen(access: PlayerRestoreIntents, guard: FrozenSourceGuard) {
         access.frozenSources.remove(guard.slot)
         val carrier = guard.stack as FrozenSourceCarrier
         if (carrier.`latticeui$getFrozenSource`() === guard) carrier.`latticeui$setFrozenSource`(null)
     }
 
     private fun cancelFrozen(player: ServerPlayer, guard: FrozenSourceGuard) {
-        val access = controller(player.inventoryMenu)
+        val access = restore(player)
         if (access.frozenSources[guard.slot] !== guard) return
         releaseFrozen(access, guard)
         val entries = player.persistentData.getCompound(RESTORE_DATA_KEY).getList("sources", Tag.TAG_COMPOUND.toInt())
@@ -723,7 +756,7 @@ object CarriedContainerAccess {
 
     /** Controlled Entity.load only; ordinary Inventory.load still cancels sources. */
     @JvmStatic fun beginNativeLoad(player: ServerPlayer) {
-        val access = controller(player.inventoryMenu)
+        val access = restore(player)
         access.loading = true
         access.retired = true
         access.frozenSources.values.toList().forEach { releaseFrozen(access, it) }
@@ -733,12 +766,17 @@ object CarriedContainerAccess {
         player.persistentData.remove(RESTORE_DATA_KEY)
         cancelRestoreBatch(player.inventoryMenu)
         liveSessions(player).forEach { revoke(it.menu, it) }
-        access.transientHost = null
+        controller(player.inventoryMenu).transientHost?.let {
+            controller(it).closed = true
+            endManaged(it)
+        }
+        controller(player.inventoryMenu).transientHost = null
         discardTickets(access) { true }
+        endManaged(player.inventoryMenu)
     }
 
     @JvmStatic fun finishNativeLoad(player: ServerPlayer) {
-        val access = controller(player.inventoryMenu)
+        val access = restore(player)
         access.loading = false
         access.retired = !player.isAlive || player.isRemoved || player.hasDisconnected()
         if (access.retired) {
@@ -767,8 +805,8 @@ object CarriedContainerAccess {
         pruneFrozen(old)
         next.persistentData.put(RESTORE_DATA_KEY, old.persistentData.getCompound(RESTORE_DATA_KEY).copy())
         finishNativeLoad(next)
-        if (!controller(next.inventoryMenu).retired) controller(next.inventoryMenu).savedCatalog = catalog
-        val access = controller(old.inventoryMenu)
+        if (!restore(next).retired) restore(next).savedCatalog = catalog
+        val access = restore(old)
         access.frozenSources.values.toList().forEach { releaseFrozen(access, it) }
         old.persistentData.remove(RESTORE_DATA_KEY)
     }
@@ -778,71 +816,37 @@ object CarriedContainerAccess {
         if (!ownsInteractions(menu)) return true
         val access = controller(menu)
         check(player)
-        if (player.containerMenu !== menu || access.retired || menu !is InventoryMenu && !hasNativeShape(menu, player.inventory)) return false
+        if (player.containerMenu !== menu || access.closed || !hasNativeShape(menu)) return false
         // Reject before source revocation: an unversioned source-target implicit scan must
         // not remove the last session and then pass as an ordinary native packet.
-        if (menu !is InventoryMenu && !access.authorized && access.banks.any { it.session != null }) return false
+        if (!access.authorized) return false
         val first = nativeSlotCount(menu)
         var cancel = false
-        access.banks.mapNotNull { it.session }.forEach { session ->
+        access.banks.values.mapNotNull { it.session }.forEach { session ->
             val touched = interactionSlot(menu, slot)?.let { sourceInventoryIndex(it, player.inventory) == session.sourceInventoryIndex } == true
             if (!touched && !(type == ClickType.SWAP && button == session.sourceInventoryIndex)) return@forEach
             val cancelDrag = session.kind == CarriedKind.ENDER && type == ClickType.QUICK_CRAFT
-            val target = access.banks.getOrNull((slot - first) / SLOT_COUNT)?.takeIf { slot >= first }
+            val target = access.banks[(slot - first) / SLOT_COUNT]?.takeIf { slot >= first }
             val sourceSwapIntoEnder = session.ready && access.authorized && access.operationDepth > 0 &&
                 type == ClickType.SWAP && button == session.sourceInventoryIndex && target?.kind == CarriedKind.ENDER && target.usable
             // Only this already-token-validated exchange may use the backing after revocation.
-            // A full final snapshot also clears a client-predicted item in a formerly empty cell.
-            session.resyncOnClose = sourceSwapIntoEnder
             revoke(menu, session, if (cancelDrag) 7 else 5)
             if (cancelDrag || !nativeSlot(menu, slot) && !sourceSwapIntoEnder && target?.usable != true) cancel = true
         }
         // During access no unversioned vanilla packet can touch ANY slot: double-collect and drag
         // can scan slots beyond the clicked one. The tokened payload must route the entire sequence.
         if (cancel) return false
-        return if (access.authorized) nativeSlot(menu, slot) || access.banks.getOrNull((slot - first) / SLOT_COUNT)?.usable == true
-        else access.banks.none { it.session != null } && nativeSlot(menu, slot)
+        return nativeSlot(menu, slot) || access.banks[(slot - first) / SLOT_COUNT]?.usable == true
     }
 
+    /** Execution is available only inside the versioned production Intent handler. */
     @JvmStatic @JvmOverloads fun click(player: ServerPlayer, tokens: List<Long>, slot: Int, button: Int, type: ClickType?, containerId: Int = 0): Boolean {
-        if (player.containerMenu !is InventoryMenu) return clickShared(player, tokens, slot, button, type, containerId)
-        val readyTokens = accesses(player).filter { it.ready }.map { it.token }.toSet()
         val menu = player.containerMenu
-        if (!supportsMenu(menu) || menu.containerId != containerId) return false
-        val first = nativeSlotCount(menu)
-        if (tokens.isEmpty() || tokens.size > SOURCE_SLOT_COUNT || tokens.any { it == 0L } || tokens.toSet().size != tokens.size || tokens.toSet() != readyTokens ||
-            !mayInteract(player, menu) ||
-            type == null || type == ClickType.CLONE ||
-            slot < -999 || slot >= first + controller(menu).banks.size * SLOT_COUNT || slot < 0 && slot != -999 ||
-            slot == -999 && type != ClickType.PICKUP && type != ClickType.QUICK_CRAFT ||
-            type == ClickType.QUICK_CRAFT &&
-                (AbstractContainerMenu.getQuickcraftHeader(button) > 2 ||
-                    AbstractContainerMenu.getQuickcraftHeader(button) == 1 && slot < 0) ||
-            type == ClickType.SWAP && button !in 0..8 && button != 40 ||
-            type in listOf(ClickType.PICKUP, ClickType.QUICK_MOVE, ClickType.THROW, ClickType.PICKUP_ALL) && button !in 0..1
-        ) return false
-        val access = controller(menu)
-        if (slot >= first && access.banks[(slot - first) / SLOT_COUNT].session?.ready != true) return false
-        access.authorized = true
-        // The HEAD source guard runs before the doClick wrapper. Keep its revocation
-        // inside the same stable operation, but only after all token/Ready checks passed.
-        beginOperation(menu)
-        try {
-            menu.clicked(slot, button, type, player)
-        } finally {
-            access.authorized = false
-            endOperation(menu)
-        }
-        menu.broadcastChanges()
-        return true
-    }
-
-    private fun clickShared(player: ServerPlayer, tokens: List<Long>, slot: Int, button: Int, type: ClickType?, containerId: Int): Boolean {
-        val menu = player.containerMenu
+        if (!supportsMenu(menu)) return false
         val access = controller(menu)
         val ready = accesses(player).filter { it.ready }.map { it.token }.toSet()
-        if (!mayInteract(player, menu) || access.operationDepth != 0 || containerId != menu.containerId || !access.tableConfirmed ||
-            ready.isEmpty() && access.banks.any { it.session?.ready == false } ||
+        if (!access.intentDispatch || !mayInteract(player, menu) || access.operationDepth != 0 || containerId != menu.containerId || access.epoch <= 0 ||
+            ready.isEmpty() && access.banks.values.any { it.session?.ready == false } ||
             tokens.size > SOURCE_SLOT_COUNT || tokens.toSet().size != tokens.size || tokens.toSet() != ready ||
             type == null || type == ClickType.CLONE || slot < 0 && slot != -999 ||
             slot == -999 && type != ClickType.PICKUP && type != ClickType.QUICK_CRAFT ||
@@ -851,7 +855,7 @@ object CarriedContainerAccess {
             type in listOf(ClickType.PICKUP, ClickType.QUICK_MOVE, ClickType.THROW, ClickType.PICKUP_ALL) && button !in 0..1 ||
             type == ClickType.QUICK_CRAFT && (AbstractContainerMenu.getQuickcraftHeader(button) > 2 || AbstractContainerMenu.getQuickcraftHeader(button) == 1 && slot < 0)) return false
         val bankTarget = slot >= nativeSlotCount(menu)
-        if (bankTarget && controller(menu).banks[(slot - nativeSlotCount(menu)) / SLOT_COUNT].session?.ready != true) return false
+        if (bankTarget && access.banks[(slot - nativeSlotCount(menu)) / SLOT_COUNT]?.session?.ready != true) return false
         if (bankTarget && !hasStandardClickPolicy(menu) && type in listOf(ClickType.PICKUP_ALL, ClickType.QUICK_CRAFT)) {
             (menu as MenuSlotAccess).`latticeui$resetQuickCraft`()
             player.displayClientMessage(net.minecraft.network.chat.Component.translatable("screen.latticeui.shared.special_click_policy"), true)
@@ -866,17 +870,16 @@ object CarriedContainerAccess {
             else menu.clicked(slot, button, type, player)
         } finally {
             access.operationCandidates = null
-            access.authorized = false
             endOperation(menu)
+            access.authorized = false
             access.revision++
         }
-        menu.broadcastChanges()
         return true
     }
 
-    /** InventoryMenu's normal shift rules auto-equip and do not cover appended slots. Container -> inventory only. */
+    /** Bank Shift reaches only the real player's main/hotbar; original targets keep native Shift. */
     @JvmStatic fun quickMoveFromContainer(menu: AbstractContainerMenu, player: Player, index: Int): ItemStack {
-        val slot = interactionSlot(menu, index) ?: return ItemStack.EMPTY
+        val slot = operationTarget(menu, index) ?: return ItemStack.EMPTY
         if (!slot.hasItem() || !slot.mayPickup(player) || player is ServerPlayer &&
             (menu !== player.containerMenu || !controller(menu).authorized)) return ItemStack.EMPTY
         val item = slot.item
@@ -896,43 +899,76 @@ object CarriedContainerAccess {
         override fun mayPickup(player: Player): Boolean = bank.usable && super.mayPickup(player)
     }
 
-    class MenuAccessController @JvmOverloads constructor(bankCount: Int = SOURCE_SLOT_COUNT) {
-        internal val banks = List(bankCount) { CarriedContainerInventory(this, it) }
+    class CarriedMenuSession {
+        internal val banks = sortedMapOf<Int, CarriedContainerInventory>()
         internal var nativeSlots: List<Slot>? = null
         internal var nativeCoordinates: List<Triple<Int, Int, Int>>? = null
-        internal val epoch = nextToken.incrementAndGet()
+        internal var epoch = 0L
+        internal var owner: ServerPlayer? = null
+        internal var stockEstablished = false
         internal var revision = 0L
-        internal var observedStock: SharedOverlaySnapshot? = null
+        internal var observedStock: CarriedStockSnapshot? = null
         internal var sentStockRevision = -1L
         internal var lastIntentSequence = 0L
         internal var operationCandidates: List<Slot>? = null
         internal var transientHost: AbstractContainerMenu? = null
-        internal var tableConfirmed = false
+        internal var closed = false
+        internal var intentDispatch = false
+        internal val invalidations = mutableListOf<State>()
         internal var operationDepth = 0
+        internal var resetAfterOperation = false
         internal var authorized = false
-        internal var lastRequestId = 0L
-        internal val restoreTickets = linkedMapOf<Long, RestoreTicket>()
         internal var pendingRestoreBatch: PendingRestoreBatch? = null
-        internal var retired = false
-        internal var loading = false
-        internal var savedCatalog: List<SavedSourceKey>? = null
-        internal val frozenSources = linkedMapOf<Int, FrozenSourceGuard>()
+        internal var restoreIntents: PlayerRestoreIntents? = null
+
+        internal fun startEpoch(value: Long) {
+            check(epoch == 0L || banks.isEmpty())
+            epoch = value
+            revision = 0
+            lastIntentSequence = 0
+            observedStock = null
+            sentStockRevision = -1
+            stockEstablished = false
+            invalidations.clear()
+        }
+
+        internal fun endEpoch() {
+            epoch = 0
+            lastIntentSequence = 0
+            observedStock = null
+            sentStockRevision = -1
+            invalidations.clear()
+            owner = null
+            stockEstablished = false
+        }
+    }
+
+    /** One owner per real player inventory. It survives menu stages, never their authority. */
+    internal class PlayerRestoreIntents {
+        var lastRequestId = 0L
+        val restoreTickets = linkedMapOf<Long, RestoreTicket>()
+        var retired = false
+        var loading = false
+        var savedCatalog: List<SavedSourceKey>? = null
+        val frozenSources = linkedMapOf<Int, FrozenSourceGuard>()
     }
 
     internal data class PendingRestoreBatch(val requestId: Long, val tokens: List<Long>)
     internal data class SavedSourceKey(val slot: Int, val kind: CarriedKind)
 
     internal class RestoreTicket(val player: ServerPlayer, val sourceInventoryIndex: Int, val sourceStack: ItemStack,
-                                 val previousToken: Long, val kind: CarriedKind, var expected: Tag, var eligible: Boolean) {
+                                 val previousToken: Long, val kind: CarriedKind, var expected: Tag, var eligible: Boolean,
+                                 val grantMenu: AbstractContainerMenu? = null, val grantEpoch: Long = 0) {
         constructor(session: BankSession) : this(session.player, session.sourceInventoryIndex, session.sourceStack,
-            session.token, session.kind, session.sourceStack.save(session.player.registryAccess()), false)
+            session.token, session.kind, session.sourceStack.save(session.player.registryAccess()), false, session.menu, session.epoch)
+        val grantContainerId = grantMenu?.containerId ?: -1
         val sourceCount = sourceStack.count
         val order = if (previousToken < 0) -previousToken else previousToken
         var shulkerContents = sourceStack.getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
     }
 
     /** One stable bank per independent source. Its menu owns authorization and operation lifetime. */
-    class CarriedContainerInventory internal constructor(private val access: MenuAccessController, internal val bankId: Int) : SimpleContainer(SLOT_COUNT) {
+    class CarriedContainerInventory internal constructor(private val access: CarriedMenuSession, internal val bankId: Int) : Container {
         internal var session: BankSession? = null
         internal var slots: List<Slot> = emptyList()
         internal var clientKind: CarriedKind? = null
@@ -944,38 +980,56 @@ object CarriedContainerAccess {
         internal val stockIdentity: Any get() = backing ?: this
         private var loading = false
 
+        internal fun initializeClient() {
+            if (backing == null) backing = SimpleContainer(SLOT_COUNT)
+        }
+
+        internal fun releaseClient() {
+            clientKind = null
+            clientToken = 0
+            slots = emptyList()
+            bindSession(null)
+        }
+
         internal fun bindSession(next: BankSession?) {
             loading = true
             try {
                 session = next
                 finishing = null
-                backing = next?.takeIf { it.ready && it.kind == CarriedKind.ENDER }?.player?.enderChestInventory
-                for (i in 0 until SLOT_COUNT) super.setItem(i,
-                    if (next == null || next.kind == CarriedKind.ENDER || i >= next.shulkerContents.slots) ItemStack.EMPTY
-                    else next.shulkerContents.getStackInSlot(i))
+                backing = when {
+                    next == null || !next.ready -> null
+                    next.kind == CarriedKind.ENDER -> next.player.enderChestInventory
+                    else -> SimpleContainer(SLOT_COUNT).also { inventory ->
+                        for (i in 0 until minOf(SLOT_COUNT, next.shulkerContents.slots))
+                            inventory.setItem(i, next.shulkerContents.getStackInSlot(i).copy())
+                    }
+                }
             } finally {
                 loading = false
             }
         }
 
-        override fun getItem(index: Int): ItemStack = backing?.getItem(index) ?: super.getItem(index)
+        override fun getContainerSize() = SLOT_COUNT
+        override fun getItem(index: Int): ItemStack = backing?.getItem(index) ?: ItemStack.EMPTY
         override fun removeItem(index: Int, amount: Int): ItemStack =
-            backing?.removeItem(index, amount) ?: super.removeItem(index, amount)
+            (backing?.removeItem(index, amount) ?: ItemStack.EMPTY).also { setChanged() }
         override fun removeItemNoUpdate(index: Int): ItemStack =
-            backing?.removeItemNoUpdate(index) ?: super.removeItemNoUpdate(index)
+            backing?.removeItemNoUpdate(index) ?: ItemStack.EMPTY
         override fun setItem(index: Int, stack: ItemStack) {
-            if (!loading && backing != null) backing!!.setItem(index, stack) else super.setItem(index, stack)
+            backing?.setItem(index, stack)
+            setChanged()
         }
-        override fun isEmpty(): Boolean = backing?.isEmpty ?: super.isEmpty()
+        override fun isEmpty(): Boolean = backing?.isEmpty ?: true
+        override fun stillValid(player: Player) = usable
         override fun clearContent() {
-            if (backing != null) backing!!.clearContent() else super.clearContent()
+            backing?.clearContent()
+            setChanged()
         }
         override fun setChanged() {
             if (!loading) {
                 backing?.setChanged()
                 session?.takeIf { it.ready && it.kind == CarriedKind.SHULKER }?.saveShulkerContents(this)
             }
-            super.setChanged()
         }
     }
 
@@ -984,8 +1038,8 @@ object CarriedContainerAccess {
                                 var ready: Boolean = false) {
         val sourceSlot: Slot = player.inventoryMenu.slots.first { it.container === player.inventory && it.containerSlot == sourceInventoryIndex }
         val sourceCount = sourceStack.count
+        val epoch = controller(menu).epoch
         var closeStatus = 5
-        var resyncOnClose = false
         var batchRequestId = 0L
         var shulkerContents: ItemContainerContents = if (kind == CarriedKind.SHULKER)
             sourceStack.getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY) else ItemContainerContents.EMPTY
@@ -998,7 +1052,7 @@ object CarriedContainerAccess {
             }
             // Select before changing CONTAINER: the retained backpack ticket must still
             // describe this exact legal source, not just share a slot/type with this overlay.
-            val ticket = if (menu is InventoryMenu) controller(player.inventoryMenu).restoreTickets[token]
+            val ticket = if (menu is InventoryMenu) restore(player).restoreTickets[token]
                 else restoreSources[sourceStack]?.takeIf {
                     it.player === player && it.eligible && it.sourceInventoryIndex == sourceInventoryIndex &&
                         it.sourceStack === sourceStack && it.kind == kind && it.sourceCount == sourceCount &&
@@ -1014,7 +1068,6 @@ object CarriedContainerAccess {
                 writePersistedRecord(player)
             }
             player.inventory.setItem(sourceInventoryIndex, sourceStack)
-            menu.broadcastChanges()
         }
     }
 }

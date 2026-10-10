@@ -29,8 +29,6 @@
   "screen.latticeui.carried_container.untitled": "Without title",
   "screen.latticeui.carried_container.end": "End access",
   "screen.latticeui.carried_container.no_room": "No room for a carried container.",
-  "screen.latticeui.chest_prototype.shulker_only": "The chest prototype supports one carried shulker, not an ender chest.",
-  "screen.latticeui.chest_prototype.one_shulker": "The chest prototype supports only one carried shulker at a time.",
   "screen.latticeui.carried_container.pending": "Waiting for the server to open the carried container.",
   "screen.latticeui.carried_container.closing": "Waiting for the server to finish closing the carried container.",
   "screen.latticeui.carried_container.finish_drag": "Finish the current item drag before opening a carried container.",

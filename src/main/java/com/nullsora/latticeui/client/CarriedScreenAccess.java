@@ -4,8 +4,8 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.world.inventory.Slot;
 
-/** Ordinary client bridge, deliberately outside the reserved Mixin package. */
-public interface SharedOverlayScreenAccess {
+/** Native Screen bridge for both carried hosts, deliberately outside the reserved Mixin package. */
+public interface CarriedScreenAccess {
     void latticeui$cancelSharedGesture();
     boolean latticeui$sharedGestureActive();
     void latticeui$clearSharedFocus();

@@ -20,6 +20,6 @@ public abstract class ClientPacketListenerRespawnMixin {
     )
     private void latticeui$revokeBeforeRespawn(ClientboundRespawnPacket packet, CallbackInfo callback) {
         // Off-thread dispatch throws at the guard; only its main-thread replay reaches here.
-        CarriedContainerClientState.resetForLifecycle();
+        CarriedContainerClientState.resetForLifecycle(((ClientPacketListener)(Object)this).getConnection());
     }
 }

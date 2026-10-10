@@ -6,9 +6,98 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertDoesNotThrow
+import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent
+import net.minecraft.network.Connection
+import net.minecraft.network.protocol.PacketFlow
+import org.objectweb.asm.ClassReader
+import org.objectweb.asm.Opcodes
+import org.objectweb.asm.tree.ClassNode
+import org.objectweb.asm.tree.MethodInsnNode
 import org.junit.jupiter.api.Test
 
 class CarriedContainerClientStateTest {
+    @Test
+    fun `production delayed real logout qualifies its connection by reference and cannot release an unrelated barrier`() {
+        CarriedContainerClientState.reset()
+        try {
+            val old = Connection(PacketFlow.CLIENTBOUND)
+            val current = Connection(PacketFlow.CLIENTBOUND)
+            val identity = CarriedOwnerIdentity(Any(), Any(), Any(), java.util.UUID.randomUUID(), Any(), current, 1)
+            assertFalse(identity.sameEnvironment(CarriedOwnerIdentity(identity.screen, identity.menu, identity.player,
+                identity.playerId, identity.world, old, 1)))
+            val grant = CarriedContainerPackets.State(3100, 3101, 9, 0, bankId = 0, containerId = 7, epoch = 41)
+            CarriedContainerClientState.opened(grant)
+            assertTrue(CarriedContainerClientState.beginClosing(grant.token))
+            assertDoesNotThrow { LatticeUIClientEvents.loggedOut(ClientPlayerNetworkEvent.LoggingOut(null, null, old)) }
+            assertTrue(CarriedContainerClientState.awaitingClose)
+            // No actual Screen/player is attached in this worker. Separately pin the
+            // production owner predicate to reference qualification, not a global reset.
+            val node = ClassNode()
+            javaClass.classLoader.getResourceAsStream("com/nullsora/latticeui/client/CarriedContainerClientState.class")!!.use {
+                ClassReader(it).accept(node, 0)
+            }
+            val predicates = node.methods.filter { it.name.startsWith("connectionClosed") &&
+                it.instructions.filterIsInstance<MethodInsnNode>().any { call -> call.name == "getConnection" } }
+            assertTrue(predicates.isNotEmpty())
+            assertTrue(predicates.all { method -> method.instructions.any { it.opcode == Opcodes.IF_ACMPNE || it.opcode == Opcodes.IF_ACMPEQ } })
+            assertFalse(node.methods.single { it.name == "connectionClosed" }.instructions.filterIsInstance<MethodInsnNode>()
+                .any { it.name == "reset" || it.name == "resetForLifecycle" })
+        } finally { CarriedContainerClientState.reset() }
+    }
+
+    @Test
+    fun `production null logout notification neither throws nor releases an unrelated closing barrier`() {
+        CarriedContainerClientState.reset()
+        try {
+            val grant = CarriedContainerPackets.State(3000, 3001, 9, 0, bankId = 0, containerId = 7, epoch = 40)
+            CarriedContainerClientState.opened(grant)
+            assertTrue(CarriedContainerClientState.beginClosing(grant.token))
+            assertDoesNotThrow { LatticeUIClientEvents.loggedOut(ClientPlayerNetworkEvent.LoggingOut(null, null, null)) }
+            assertTrue(CarriedContainerClientState.awaitingClose, "an unqualified logout cannot identify any grant owner")
+        } finally { CarriedContainerClientState.reset() }
+    }
+
+    @Test
+    fun `owner identity never adopts replacement screen menu player world connection or generation`() {
+        val screen = Any(); val menu = Any(); val player = Any(); val world = Any(); val connection = Any()
+        val playerId = java.util.UUID.randomUUID()
+        val identity = CarriedOwnerIdentity(screen, menu, player, playerId, world, connection, 1)
+        fun candidate(s: Any = screen, m: Any = menu, p: Any = player, w: Any = world, c: Any = connection, generation: Long = 1) =
+            CarriedOwnerIdentity(s, m, p, playerId, w, c, generation)
+        assertTrue(identity.sameHost(candidate()))
+        assertFalse(identity.sameHost(candidate(s = Any())))
+        assertFalse(identity.sameHost(candidate(m = Any())))
+        assertFalse(identity.sameHost(candidate(generation = 2)))
+        assertFalse(identity.sameEnvironment(candidate(p = Any()))) // Same UUID, different actual player.
+        assertFalse(identity.sameEnvironment(candidate(w = Any())))
+        assertFalse(identity.sameEnvironment(candidate(c = Any())))
+        assertTrue(identity.sameEnvironment(candidate(s = Any(), m = Any(), generation = 2)))
+    }
+
+    @Test
+    fun `Close acknowledgement and invalidation qualify the exact grant epoch not just container or token`() {
+        CarriedContainerClientState.reset()
+        try {
+            val grant = CarriedContainerPackets.State(2000, 2001, 9, 0, bankId = 0, containerId = 7, epoch = 30)
+            CarriedContainerClientState.opened(grant)
+            assertFalse(CarriedContainerClientState.invalidated(grant.copy(requestId = 0, status = 5, epoch = 29)))
+            assertEquals(listOf(grant), CarriedContainerClientState.accesses)
+            assertTrue(CarriedContainerClientState.beginClosing(grant.token))
+            CarriedContainerClientState.acceptClosed(CarriedContainerPackets.Closed(grant.token, 7, 29))
+            assertTrue(CarriedContainerClientState.awaitingClose)
+            CarriedContainerClientState.acceptClosed(CarriedContainerPackets.Closed(grant.token, 8, 30))
+            assertTrue(CarriedContainerClientState.awaitingClose)
+            CarriedContainerClientState.acceptClosed(CarriedContainerPackets.Closed(grant.token, 7, 30))
+            assertFalse(CarriedContainerClientState.awaitingClose)
+            val next = grant.copy(requestId = 2002, token = 2003, epoch = 31)
+            CarriedContainerClientState.opened(next)
+            CarriedContainerClientState.acceptClosed(CarriedContainerPackets.Closed(grant.token, 7, 30))
+            assertFalse(CarriedContainerClientState.invalidated(grant.copy(requestId = 0, status = 5)))
+            assertEquals(listOf(next), CarriedContainerClientState.accesses)
+        } finally { CarriedContainerClientState.reset() }
+    }
+
     @Test
     fun `shared host accepts separate shulker banks and one ender but cannot grant a duplicate ender view`() {
         CarriedContainerClientState.reset()
@@ -30,115 +119,6 @@ class CarriedContainerClientStateTest {
         } finally { CarriedContainerClientState.reset() }
     }
 
-    @Test
-    fun `a retired public source permits only its same native callback to finish through surviving sibling tokens`() {
-        CarriedContainerClientState.reset()
-        try {
-            val a = CarriedContainerPackets.State(1100, 1101, 9, 0, bankId = 0, containerId = 7)
-            val b = CarriedContainerPackets.State(1102, 1103, 10, 0, bankId = 35, containerId = 7)
-            CarriedContainerClientState.opened(a)
-            CarriedContainerClientState.opened(b)
-            val closed = mutableListOf<Long>()
-            CarriedContainerClientState.withNativeInput(7, { closed += it }) {
-                assertTrue(CarriedContainerClientState.sourceMovedWithinInput(7, a.token))
-                assertEquals(listOf(b.token), CarriedContainerClientState.readyTokens(7))
-                assertTrue(CarriedContainerClientState.mayContinueNativeClick(7, 0, 63))
-                assertFalse(CarriedContainerClientState.mayContinueNativeClick(7, 63, 63))
-                assertFalse(CarriedContainerClientState.mayContinueNativeClick(8, 0, 63))
-                assertFalse(CarriedContainerClientState.maySendVanillaClick)
-            }
-            assertEquals(listOf(a.token), closed)
-            assertFalse(CarriedContainerClientState.mayContinueNativeClick(7, 0, 63))
-            CarriedContainerClientState.closed(a.token)
-            assertEquals(listOf(b.token), CarriedContainerClientState.readyTokens(7))
-        } finally { CarriedContainerClientState.reset() }
-    }
-
-    @Test
-    fun `one native source pickup destination and optional return finish before Close without reauthorizing a bank`() {
-        CarriedContainerClientState.reset()
-        try {
-            val state = CarriedContainerPackets.State(900, 901, 0, 0, bankId = 0, containerId = 7)
-            CarriedContainerClientState.opened(state)
-            val wire = mutableListOf<String>()
-            CarriedContainerClientState.withNativeInput(7, { token -> wire += "Close $token"; wire += "cleanup" }) {
-                assertEquals(listOf(901L), CarriedContainerClientState.readyTokens(7))
-                wire += "token pickup 54"
-                assertTrue(CarriedContainerClientState.sourceMovedWithinInput(7, 901))
-                assertTrue(CarriedContainerClientState.readyTokens(7).isEmpty())
-                assertFalse(CarriedContainerClientState.openRequested(902))
-                assertFalse(CarriedContainerClientState.maySendVanillaClick) // other gestures remain blocked
-                assertTrue(CarriedContainerClientState.mayContinueNativeClick(7, 0, 63))
-                wire += "native destination 0"
-                assertTrue(CarriedContainerClientState.mayContinueNativeClick(7, 54, 63))
-                wire += "native return 54"
-                assertFalse(CarriedContainerClientState.mayContinueNativeClick(7, 63, 63))
-                assertFalse(CarriedContainerClientState.mayContinueNativeClick(8, 0, 63))
-                assertEquals(listOf("token pickup 54", "native destination 0", "native return 54"), wire)
-            }
-            assertEquals(listOf("token pickup 54", "native destination 0", "native return 54", "Close 901", "cleanup"), wire)
-            assertFalse(CarriedContainerClientState.mayContinueNativeClick(7, 0, 63))
-            assertFalse(CarriedContainerClientState.maySendVanillaClick)
-            CarriedContainerClientState.closed(900)
-            assertFalse(CarriedContainerClientState.maySendVanillaClick)
-            CarriedContainerClientState.closed(901)
-            assertTrue(CarriedContainerClientState.maySendVanillaClick)
-        } finally { CarriedContainerClientState.reset() }
-    }
-
-    @Test
-    fun `source keyboard cleanup belongs to its callback and cannot reset the next mouse gesture after Closed`() {
-        CarriedContainerClientState.reset()
-        try {
-            CarriedContainerClientState.opened(CarriedContainerPackets.State(910, 911, 0, 0, bankId = 0, containerId = 7))
-            val events = mutableListOf<String>()
-            CarriedContainerClientState.withNativeInput(7, { token -> events += "Close $token"; events += "keyboard cleanup" }) {
-                events += "token Q"
-                assertTrue(CarriedContainerClientState.sourceMovedWithinInput(7, 911))
-                assertEquals(listOf("token Q"), events)
-            }
-            assertEquals(listOf("token Q", "Close 911", "keyboard cleanup"), events)
-            assertFalse(CarriedContainerClientState.mayContinueNativeClick(7, 0, 63))
-            assertFalse(CarriedContainerClientState.openRequested(912))
-            CarriedContainerClientState.closed(911)
-            CarriedContainerClientState.withNativeInput(7, { events += "unexpected delayed cleanup" }) {
-                assertTrue(CarriedContainerClientState.maySendVanillaClick)
-                events += "new mouse press"
-            }
-            CarriedContainerClientState.withNativeInput(7, { events += "unexpected delayed cleanup" }) {
-                assertTrue(CarriedContainerClientState.maySendVanillaClick)
-                events += "new mouse double click"
-            }
-            assertEquals(listOf("token Q", "Close 911", "keyboard cleanup", "new mouse press", "new mouse double click"), events)
-        } finally { CarriedContainerClientState.reset() }
-    }
-
-    @Test
-    fun `exceptional native source callback still closes and cleans up without lending continuation to nested or later callbacks`() {
-        CarriedContainerClientState.reset()
-        try {
-            CarriedContainerClientState.opened(CarriedContainerPackets.State(920, 921, 0, 0, bankId = 0, containerId = 7))
-            val events = mutableListOf<String>()
-            assertThrows(IllegalStateException::class.java) {
-                CarriedContainerClientState.withNativeInput(7, { token -> events += "Close $token"; events += "cleanup" }) {
-                    assertTrue(CarriedContainerClientState.sourceMovedWithinInput(7, 921))
-                    CarriedContainerClientState.withNativeInput(7, { events += "unexpected nested close" }) {
-                        assertFalse(CarriedContainerClientState.mayContinueNativeClick(7, 0, 63))
-                    }
-                    assertTrue(CarriedContainerClientState.mayContinueNativeClick(7, 0, 63))
-                    throw IllegalStateException("native callback failed")
-                }
-            }
-            assertEquals(listOf("Close 921", "cleanup"), events)
-            assertFalse(CarriedContainerClientState.mayContinueNativeClick(7, 0, 63))
-            assertTrue(CarriedContainerClientState.awaitingClose)
-            CarriedContainerClientState.closed(921)
-            CarriedContainerClientState.withNativeInput(7, { events += "unexpected late close" }) {
-                assertTrue(CarriedContainerClientState.maySendVanillaClick)
-            }
-            assertEquals(listOf("Close 921", "cleanup"), events)
-        } finally { CarriedContainerClientState.reset() }
-    }
     @Test
     fun `chest and inventory banks keep separate receipts and stale host invalidation cannot revoke either`() {
         CarriedContainerClientState.reset()
