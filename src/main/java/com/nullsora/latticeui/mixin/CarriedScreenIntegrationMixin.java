@@ -353,6 +353,16 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
         return overlay == null ? original.call(x, y, button) : overlay.nativePress(button, nativePress);
     }
 
+    // AbstractContainerScreen calls Screen's child widgets before resolving its native Slot.
+    // A visible bank owns that target even after the user removes the body's protection.
+    @WrapOperation(method = "mouseClicked", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/gui/screens/Screen;mouseClicked(DDI)Z"), require = 1, allow = 1)
+    private boolean latticeui$nativeWidgets(Screen screen, double x, double y, int button, Operation<Boolean> original) {
+        var overlay = SharedOverlayHost.find((Screen)(Object)this);
+        return overlay == null ? original.call(screen, x, y, button)
+            : overlay.nativeWidgetClick(x, y, () -> original.call(screen, x, y, button));
+    }
+
     @Unique
     private boolean latticeui$withEventHover(Slot eventTarget, BooleanSupplier input) {
         Slot renderHover = hoveredSlot;

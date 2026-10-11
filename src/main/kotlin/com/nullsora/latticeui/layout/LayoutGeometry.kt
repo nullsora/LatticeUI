@@ -65,7 +65,7 @@ internal object LayoutGeometry {
         viewportHeight: Int,
         candidate: LayoutParticipant,
         blockers: List<ResolvedPlacement>,
-        protectedBounds: UiRect? = null,
+        protectedRegions: List<UiRect> = emptyList(),
     ): Boolean {
         val candidateBounds = bounds(
             viewportWidth,
@@ -75,7 +75,7 @@ internal object LayoutGeometry {
             candidate.anchor,
         )
         return isFullyInViewport(candidateBounds, viewportWidth, viewportHeight) &&
-            protectedBounds?.intersects(candidateBounds) != true &&
+            protectedRegions.none { it.intersects(candidateBounds) } &&
             blockers.none { candidateBounds.intersects(it.bounds) }
     }
 
@@ -83,7 +83,7 @@ internal object LayoutGeometry {
         viewportWidth: Int,
         viewportHeight: Int,
         participants: List<LayoutParticipant>,
-        protectedBounds: UiRect? = null,
+        protectedRegions: List<UiRect> = emptyList(),
     ): GeometryResolution {
         val accepted = mutableListOf<ResolvedPlacement>()
         val collapsed = mutableSetOf<String>()
@@ -97,7 +97,7 @@ internal object LayoutGeometry {
                     participant.anchor,
                 )
                 if (isFullyInViewport(bounds, viewportWidth, viewportHeight) &&
-                    protectedBounds?.intersects(bounds) != true && accepted.none { it.bounds.intersects(bounds) }) {
+                    protectedRegions.none { it.intersects(bounds) } && accepted.none { it.bounds.intersects(bounds) }) {
                     accepted += ResolvedPlacement(participant.instanceId, bounds)
                 } else {
                     collapsed += participant.instanceId
@@ -115,13 +115,13 @@ internal object LayoutGeometry {
         currentResolution: GeometryResolution,
         prospectiveParticipants: List<LayoutParticipant>,
         requireCandidateAccepted: Boolean,
-        protectedBounds: UiRect? = null,
+        protectedRegions: List<UiRect> = emptyList(),
     ): Boolean {
-        if (!isPlacementValid(viewportWidth, viewportHeight, candidate, blockers, protectedBounds)) {
+        if (!isPlacementValid(viewportWidth, viewportHeight, candidate, blockers, protectedRegions)) {
             return false
         }
 
-        val prospective = resolve(viewportWidth, viewportHeight, prospectiveParticipants, protectedBounds)
+        val prospective = resolve(viewportWidth, viewportHeight, prospectiveParticipants, protectedRegions)
         return preservesAccepted(currentResolution, prospective) &&
             (!requireCandidateAccepted || prospective.isAccepted(candidate.instanceId))
     }

@@ -58,7 +58,7 @@ class LayoutSession(
     private fun positionPool(type: ModuleType) = if (type == ModuleType.CARRIED_ENDER) enderPositionHistory else shulkerPositionHistory
     private var viewportWidth = 0
     private var viewportHeight = 0
-    private var protectedBounds: UiRect? = null
+    private var protectedRegions: List<UiRect> = emptyList()
     private var nextInstanceNumber = 1
     internal var layoutRevision = 0L
         private set
@@ -146,17 +146,20 @@ class LayoutSession(
         recalculateWhenPreviewCleared(hadDragPreview)
     }
 
-    /** Runtime native-GUI rectangle only; never persisted or used to rewrite saved offsets. */
-    fun setProtectedBounds(bounds: UiRect?) {
-        require(bounds == null || (bounds.left.isFinite() && bounds.top.isFinite() &&
-            bounds.width > 0.0 && bounds.height > 0.0 && bounds.right.isFinite() && bounds.bottom.isFinite())) {
-            "Protected bounds must be a finite positive rectangle"
+    /** Runtime native-GUI rectangles only; gaps remain usable and saved offsets never change. */
+    fun setProtectedRegions(regions: List<UiRect>) {
+        require(regions.all { it.left.isFinite() && it.top.isFinite() && it.width > 0.0 &&
+            it.height > 0.0 && it.right.isFinite() && it.bottom.isFinite() }) {
+            "Protected regions must be finite positive rectangles"
         }
-        val hadDragPreview = clearInput()
-        if (protectedBounds == bounds && !hadDragPreview) return
-        protectedBounds = bounds
+        val copy = regions.toList()
+        if (protectedRegions == copy) return
+        clearInput()
+        protectedRegions = copy
         recalculateLayout()
     }
+
+    fun setProtectedBounds(bounds: UiRect?) = setProtectedRegions(listOfNotNull(bounds))
 
     fun toggleMode() {
         setMode(if (mode == LayoutMode.USE) LayoutMode.EDIT else LayoutMode.USE)
@@ -388,7 +391,7 @@ class LayoutSession(
         if (intersectsProtectedBounds(proposed)) return failedMutation(hadDragPreview)
         if (!instance.hidden) {
             val accepted = evaluatePlacement {
-                val resolution = LayoutGeometry.resolve(viewportWidth, viewportHeight, participantsWith(instance, proposed), protectedBounds)
+                val resolution = LayoutGeometry.resolve(viewportWidth, viewportHeight, participantsWith(instance, proposed), protectedRegions)
                 LayoutGeometry.preservesAccepted(layoutCache.committedResolution, resolution, instance.instanceId) &&
                     (!layoutCache.committedResolution.isAccepted(instance.instanceId) || resolution.isAccepted(instance.instanceId))
             }
@@ -740,14 +743,15 @@ class LayoutSession(
         else -> {
             // A collapsed module may still be outside the viewport after this step. Only
             // already expanded modules need protection until it can fit again.
-            val resolution = LayoutGeometry.resolve(viewportWidth, viewportHeight, participantsWith(instance, proposed), protectedBounds)
+            val resolution = LayoutGeometry.resolve(viewportWidth, viewportHeight, participantsWith(instance, proposed), protectedRegions)
             !intersectsProtectedBounds(proposed) && LayoutGeometry.preservesAccepted(layoutCache.committedResolution, resolution)
         }
     }
 
-    private fun intersectsProtectedBounds(participant: LayoutParticipant): Boolean = protectedBounds?.intersects(
-        LayoutGeometry.bounds(viewportWidth, viewportHeight, participant.gridOffset, participant.size, participant.anchor),
-    ) == true
+    private fun intersectsProtectedBounds(participant: LayoutParticipant): Boolean {
+        val bounds = LayoutGeometry.bounds(viewportWidth, viewportHeight, participant.gridOffset, participant.size, participant.anchor)
+        return protectedRegions.any { it.intersects(bounds) }
+    }
 
     private inline fun <T> evaluatePlacement(block: () -> T): T {
         val startedAt = System.nanoTime()
@@ -796,7 +800,7 @@ class LayoutSession(
             layoutCache.committedResolution,
             participants,
             requireCandidateAccepted = !target.hidden,
-            protectedBounds = protectedBounds,
+            protectedRegions = protectedRegions,
         )
     }
 
@@ -804,7 +808,7 @@ class LayoutSession(
         layoutCache.hit(screenX, screenY)
 
     private fun recalculateLayout() {
-        layoutCache.recalculate(viewportWidth, viewportHeight, moduleInstances, currentDragPreview(), protectedBounds)
+        layoutCache.recalculate(viewportWidth, viewportHeight, moduleInstances, currentDragPreview(), protectedRegions)
     }
 
     private fun currentDragPreview(): DragPreview? = (inputCapture as? InputCapture.Edit)?.let { capture ->
@@ -884,7 +888,7 @@ class LayoutSession(
         val proposed = control.toLayoutParticipant().copy(anchor = LayoutAnchor.TOP_LEFT)
         val placement = (sequenceOf(preferredOffset) + LayoutGeometry.candidateOffsets(viewportWidth, viewportHeight))
             .firstOrNull { offset -> LayoutGeometry.isPlacementValid(viewportWidth, viewportHeight,
-                proposed.copy(gridOffset = offset), emptyList(), protectedBounds) } ?: return
+                proposed.copy(gridOffset = offset), emptyList(), protectedRegions) } ?: return
         control.anchor = LayoutAnchor.TOP_LEFT
         control.gridOffset = placement
         layoutRevision++

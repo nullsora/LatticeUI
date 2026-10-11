@@ -11,6 +11,86 @@ import org.junit.jupiter.api.Test
 
 class LayoutSessionTest {
     @Test
+    fun `adding restoring and anchor snapping use every protected rectangle without filling the gap`() {
+        val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_OFFHAND)).also { it.resize(181, 91) }
+        layout.setMode(LayoutMode.EDIT)
+        assertTrue(layout.removeModule(layout.moduleViews.single().instanceId))
+        val left = UiRect(0.0, 0.0, 90.5, 91.0)
+        val right = UiRect(108.5, 0.0, 72.5, 91.0)
+        layout.setProtectedRegions(listOf(left, right))
+        assertTrue(layout.canAdd(ModuleType.INVENTORY_OFFHAND))
+        val added = requireNotNull(layout.addModule(ModuleType.INVENTORY_OFFHAND))
+        assertEquals(UiRect(90.5, 45.5, 18.0, 18.0), added.displayBounds)
+        assertFalse(layout.setAnchor(added.instanceId, LayoutAnchor.TOP_LEFT), "half pixel snapping cannot cross the left protection edge")
+        assertEquals(added, layout.moduleViews.single())
+        assertTrue(layout.hideModule(added.instanceId))
+        layout.setProtectedRegions(listOf(left, right, added.displayBounds!!))
+        assertTrue(layout.restoreModule(added.instanceId))
+        assertEquals(UiRect(90.5, 27.5, 18.0, 18.0), layout.moduleViews.single().displayBounds)
+        assertTrue(layout.removeModule(added.instanceId))
+        layout.setProtectedRegions(listOf(left, right, UiRect(90.5, 0.0, 18.0, 91.0)))
+        assertFalse(layout.canAdd(ModuleType.INVENTORY_OFFHAND))
+        assertNull(layout.addModule(ModuleType.INVENTORY_OFFHAND))
+        assertTrue(layout.moduleViews.isEmpty())
+    }
+
+    @Test
+    fun `unchanged runtime protection refresh preserves an edit drag but a changed collection cancels it`() {
+        val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
+        val regions = listOf(UiRect(300.0, 200.0, 176.0, 166.0), UiRect(100.0, 200.0, 150.0, 166.0))
+        layout.setProtectedRegions(regions)
+        layout.setMode(LayoutMode.EDIT)
+        assertTrue(layout.mouseClicked(10.0, 10.0, 0))
+        assertTrue(layout.mouseDragged(19.0, 10.0, 0))
+        layout.setProtectedRegions(regions.toList())
+        assertTrue(layout.hasInputCapture)
+        assertEquals(GridOffset(2, 1), layout.moduleViews.single().dragPreviewOffset)
+        layout.setProtectedRegions(regions + UiRect(18.0, 9.0, 36.0, 63.0))
+        assertFalse(layout.hasInputCapture)
+        assertEquals(GridOffset(1, 1), layout.moduleViews.single().gridOffset)
+        assertEquals(0L, layout.layoutRevision)
+    }
+
+    @Test
+    fun `independent protected regions reject each conflict but leave their gap usable without saved drift`() {
+        val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(900, 594) }
+        val control = layout.moduleViews.single()
+        val regions = mutableListOf(UiRect(0.0, 0.0, 450.0, 594.0), UiRect(612.0, 0.0, 288.0, 594.0))
+        val revision = layout.layoutRevision
+        layout.setProtectedRegions(regions)
+        regions.clear()
+        assertTrue(layout.moduleViews.single().isTemporarilyCollapsed)
+        assertEquals(control.gridOffset, layout.moduleViews.single().gridOffset)
+        assertEquals(revision, layout.layoutRevision)
+        val plan = requireNotNull(layout.planCarriedContainerOpen(false))
+        val carried = requireNotNull(layout.activateCarriedContainer(plan))
+        assertEquals(UiRect(450.0, 297.0, 162.0, 54.0), carried.displayBounds)
+        layout.setMode(LayoutMode.EDIT)
+        assertTrue(layout.mouseClicked(451.0, 298.0, 0))
+        assertTrue(layout.mouseDragged(442.0, 298.0, 0))
+        assertFalse(layout.moduleViews.last().isDragPreviewValid)
+        assertTrue(layout.mouseReleased(442.0, 298.0, 0))
+        assertEquals(carried.gridOffset, layout.moduleViews.last().gridOffset)
+        assertTrue(layout.mouseClicked(451.0, 298.0, 0))
+        assertTrue(layout.mouseDragged(460.0, 298.0, 0))
+        assertFalse(layout.moduleViews.last().isDragPreviewValid)
+        val committedRevision = layout.layoutRevision
+        layout.setProtectedRegions(listOf(UiRect(0.0, 0.0, 900.0, 594.0)))
+        assertFalse(layout.hasInputConsumption)
+        assertFalse(layout.mouseReleased(460.0, 298.0, 0))
+        assertEquals(committedRevision, layout.layoutRevision)
+        assertEquals(carried.gridOffset, layout.moduleViews.last().gridOffset)
+        layout.setProtectedRegions(emptyList())
+        assertEquals(carried.displayBounds, layout.moduleViews.last().displayBounds)
+        assertEquals(control.displayBounds, layout.moduleViews.first().displayBounds)
+        for (invalid in listOf(UiRect(Double.NaN, 0.0, 1.0, 1.0), UiRect(0.0, 0.0, 0.0, 1.0),
+            UiRect(0.0, 0.0, Double.POSITIVE_INFINITY, 1.0))) {
+            assertThrows(IllegalArgumentException::class.java) { layout.setProtectedRegions(listOf(invalid)) }
+        }
+        assertEquals(carried.displayBounds, layout.moduleViews.last().displayBounds)
+    }
+
+    @Test
     fun `variant definitions require the native slot count and complete cells inside their footprint`() {
         fun define(grid: ModuleGridSize, offsets: List<ModuleSlotOffset>) =
             ModuleVariant("example", "example", grid, 4, offsets)
@@ -316,7 +396,7 @@ class LayoutSessionTest {
         val overlay = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(900, 594) }
         val stalePlan = requireNotNull(overlay.planCarriedContainerOpen(true))
         val nativeBounds = UiRect(405.0, 252.0, 180.0, 180.0)
-        overlay.setProtectedBounds(nativeBounds)
+        overlay.setProtectedRegions(listOf(UiRect(0.0, 0.0, 1.0, 1.0), nativeBounds))
         assertNull(overlay.activateCarriedContainer(stalePlan))
         val active = requireNotNull(overlay.activateCarriedContainer(requireNotNull(overlay.planCarriedContainerOpen(true))))
         val bounds = active.displayBounds!!
@@ -350,13 +430,13 @@ class LayoutSessionTest {
         val active = requireNotNull(overlay.activateCarriedContainer(requireNotNull(overlay.planCarriedContainerOpen(false))))
         assertEquals(UiRect(450.5, 297.5, 162.0, 54.0), active.displayBounds)
         val nativeBounds = UiRect(450.0, 296.0, 180.0, 1.4)
-        overlay.setProtectedBounds(nativeBounds)
+        overlay.setProtectedRegions(listOf(UiRect(0.0, 0.0, 1.0, 1.0), nativeBounds))
         overlay.setMode(LayoutMode.EDIT)
         assertFalse(overlay.setAnchor(active.instanceId, LayoutAnchor.TOP_LEFT), "rounding up cannot expand into the native GUI")
         assertEquals(active, overlay.moduleViews.single { it.instanceId == active.instanceId })
 
         val growthBlocker = UiRect(450.0, 351.5, 180.0, 180.0)
-        overlay.setProtectedBounds(growthBlocker)
+        overlay.setProtectedRegions(listOf(UiRect(0.0, 0.0, 1.0, 1.0), growthBlocker))
         assertTrue(overlay.setVariant(active.instanceId, "titled"))
         val titled = overlay.moduleViews.single { it.instanceId == active.instanceId }
         assertFalse(titled.displayBounds!!.intersects(growthBlocker))

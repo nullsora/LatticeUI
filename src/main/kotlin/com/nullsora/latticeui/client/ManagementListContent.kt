@@ -19,6 +19,7 @@ internal class ManagementListContent(
     private val openTransfer: () -> Unit,
     private val requestRebuild: () -> Unit,
     private val endCarriedContainer: (String, Boolean) -> Unit = { _, _ -> },
+    private val openProtection: (() -> Unit)? = null,
 ) : ManagementContent {
     private var page = 0
     private var entries: List<ModuleView> = emptyList()
@@ -37,7 +38,7 @@ internal class ManagementListContent(
         page = page.coerceIn(0, pageCount - 1)
         entries = all.drop(page * PAGE_SIZE).take(PAGE_SIZE)
 
-        val entryTop = PANEL_CONTROL_HEIGHT + PANEL_GAP
+        val entryTop = (PANEL_CONTROL_HEIGHT + PANEL_GAP) * if (openProtection == null) 1 else 2
         val compact = surface.width < COMPACT_ACTION_WIDTH
         val entryHeight = if (compact) COMPACT_ENTRY_HEIGHT else ENTRY_HEIGHT
         val noticeTop = entryTop + entries.size * entryHeight + PANEL_GAP
@@ -50,6 +51,11 @@ internal class ManagementListContent(
         surface.button(surface.left, 0, surface.width, Component.translatable("screen.latticeui.manage.add.open")) {
             openAdd()
         }.active = session.moduleTypes.isNotEmpty()
+        openProtection?.let { open ->
+            surface.button(surface.left, PANEL_CONTROL_HEIGHT + PANEL_GAP, surface.width,
+                Component.translatable("screen.latticeui.protection.open"),
+                Tooltip.create(Component.translatable("screen.latticeui.protection.warning"))) { open() }
+        }
         entries.forEachIndexed { index, module ->
             addEntry(module, layout.entryTop + index * layout.entryHeight)
         }

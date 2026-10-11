@@ -23,7 +23,6 @@ import org.spongepowered.asm.mixin.gen.Invoker;
 public abstract class InventorySlotDisplayMixin {
     @Shadow private Slot snapbackEnd;
     @Shadow private long snapbackTime;
-    @Shadow private ItemStack draggingItem;
 
     @Invoker("renderFloatingItem")
     abstract void latticeui$renderFloatingItem(GuiGraphics graphics, ItemStack stack, int x, int y, String count);
@@ -51,15 +50,15 @@ public abstract class InventorySlotDisplayMixin {
     @Redirect(method = "render", at = @At(value = "FIELD", target = "Lnet/minecraft/world/inventory/Slot;x:I"), require = 1, allow = 1)
     private int latticeui$snapbackX(Slot slot) {
         if ((Object)this instanceof LatticeInventoryScreen inventory) return inventory.latticeuiSnapbackCoordinate(slot, true);
-        var overlay = SharedOverlayHost.find((Screen)(Object)this);
-        return overlay == null ? slot.x : overlay.snapbackCoordinate(slot, true);
+        // Shared hosts map snapback only in their final deferred pass. A non-deferred
+        // (invalid/unowned) original render must retain its complete native coordinates.
+        return slot.x;
     }
 
     @Redirect(method = "render", at = @At(value = "FIELD", target = "Lnet/minecraft/world/inventory/Slot;y:I"), require = 1, allow = 1)
     private int latticeui$snapbackY(Slot slot) {
         if ((Object)this instanceof LatticeInventoryScreen inventory) return inventory.latticeuiSnapbackCoordinate(slot, false);
-        var overlay = SharedOverlayHost.find((Screen)(Object)this);
-        return overlay == null ? slot.y : overlay.snapbackCoordinate(slot, false);
+        return slot.y;
     }
 
     @Redirect(method = "render", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/screens/inventory/AbstractContainerScreen;renderFloatingItem(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/world/item/ItemStack;IILjava/lang/String;)V", ordinal = 1), require = 1, allow = 1)
@@ -76,22 +75,9 @@ public abstract class InventorySlotDisplayMixin {
             }
         } else {
             var overlay = SharedOverlayHost.find((Screen)(Object)this);
-            if (overlay == null) {
-                latticeui$renderFloatingItem(graphics, stack, x, y, count);
-                return;
-            }
-            if (overlay.deferNativeCursor()) return;
-            if (SharedOverlayHost.find((Screen)(Object)this) != overlay) {
-                latticeui$renderFloatingItem(graphics, stack, x, y, count);
-                return;
-            }
-            float progress = Math.min(1f, (Util.getMillis() - this.snapbackTime) / 100f);
-            graphics.pose().pushPose();
-            try {
-                graphics.pose().translate(overlay.snapbackFraction(this.snapbackEnd, true) * progress,
-                    overlay.snapbackFraction(this.snapbackEnd, false) * progress, 600f);
-                latticeui$renderFloatingItem(graphics, stack, x, y, count);
-            } finally { graphics.pose().popPose(); }
+            if (overlay != null && overlay.deferNativeCursor()) return;
+            // Invalid/relinquished/unproven hosts keep the entire original drawing path.
+            latticeui$renderFloatingItem(graphics, stack, x, y, count);
         }
     }
 
@@ -99,20 +85,7 @@ public abstract class InventorySlotDisplayMixin {
     @Redirect(method = "render", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/screens/inventory/AbstractContainerScreen;renderFloatingItem(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/world/item/ItemStack;IILjava/lang/String;)V", ordinal = 0), require = 1, allow = 1)
     private void latticeui$sharedCursor(AbstractContainerScreen<?> screen, GuiGraphics graphics, ItemStack stack, int x, int y, String count) {
         var overlay = SharedOverlayHost.find((Screen)(Object)this);
-        if (overlay == null) {
-            latticeui$renderFloatingItem(graphics, stack, x, y, count);
-            return;
-        }
-        if (overlay.deferNativeCursor()) return;
-        if (SharedOverlayHost.find((Screen)(Object)this) != overlay) {
-            latticeui$renderFloatingItem(graphics, stack, x, y, count);
-            return;
-        }
-        graphics.pose().pushPose();
-        try {
-            graphics.pose().translate(overlay.cursorFraction(true, x + screen.getGuiLeft() + 8),
-                overlay.cursorFraction(false, y + screen.getGuiTop() + (draggingItem.isEmpty() ? 8 : 16)), 600f);
-            latticeui$renderFloatingItem(graphics, stack, x, y, count);
-        } finally { graphics.pose().popPose(); }
+        if (overlay != null && overlay.deferNativeCursor()) return;
+        latticeui$renderFloatingItem(graphics, stack, x, y, count);
     }
 }

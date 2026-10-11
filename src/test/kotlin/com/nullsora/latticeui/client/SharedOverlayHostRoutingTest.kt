@@ -19,10 +19,121 @@ import net.neoforged.bus.api.BusBuilder
 import net.neoforged.bus.api.Event
 import net.neoforged.bus.api.EventPriority
 import net.neoforged.bus.api.ICancellableEvent
+import com.nullsora.latticeui.server.CarriedContainerAccess
+import com.nullsora.latticeui.server.CarriedContainerSlots
+import com.nullsora.latticeui.server.CarriedKind
+import net.minecraft.SharedConstants
+import net.minecraft.server.Bootstrap
+import net.minecraft.world.SimpleContainer
+import net.minecraft.world.entity.player.Player
+import net.minecraft.world.inventory.AbstractContainerMenu
+import net.minecraft.world.inventory.Slot
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.Items
+import net.neoforged.fml.loading.LoadingModList
 
 class SharedOverlayHostRoutingTest {
     private class RenderPre : Event(), ICancellableEvent
     private class RenderPost : Event()
+
+    @Test
+    fun `unsupported native geometry is rejected before protection persistence preconditions can throw`() {
+        val body = UiRect(30.0, 20.0, 176.0, 166.0)
+        assertTrue(supportedSharedOverlayGeometry(body, mapOf("body" to body)))
+        assertFalse(supportedSharedOverlayGeometry(body.copy(width = 0.0)))
+        assertFalse(supportedSharedOverlayGeometry(body.copy(height = 5000.0)))
+        assertFalse(supportedSharedOverlayGeometry(body.copy(left = Double.NaN)))
+        assertFalse(supportedSharedOverlayGeometry(body, mapOf("recipe_book" to UiRect(2_000_000.0, 0.0, 147.0, 166.0))))
+        assertFalse(supportedSharedOverlayGeometry(body, (0..128).associate { "recipe_tabs:$it" to UiRect(10.0, 10.0, 35.0, 27.0) }))
+    }
+
+    @Test
+    fun `geometry retirement owns exactly the matching observed release and never invents or permanently retains a press`() {
+        val routing = SharedOverlayHostRouting({ SharedOverlayHostRouting.Context(true, true, false, false) }, {})
+        routing.retirePointerInput(capturedButton = 0, nativePressedButton = null) // settings press, rebuilt controls
+        assertFalse(routing.consumeRetiredRelease(1), "unrelated release is still native")
+        assertTrue(routing.consumeRetiredRelease(0), "settings mutation cannot pass its matching release through")
+        assertFalse(routing.consumeRetiredRelease(0), "later native release is not permanently blocked without a new press")
+        routing.retirePointerInput(null, null) // Resize when a native callback has not run, or idle geometry change.
+        assertFalse(routing.consumeRetiredRelease(0), "resize must not invent native mouse input")
+        routing.retirePointerInput(null, 1) // Only an actually executed nativePress can supply this button.
+        routing.newPointerPress(1)
+        assertFalse(routing.consumeRetiredRelease(1), "new native gesture replaces the retired one")
+    }
+
+    @Test
+    fun `policy withdrawal primitives retire real bank slots and old coordinates but retain native epoch FIFO`() {
+        // Real bank/native Slot primitives and production FIFO at the agreed session seam.
+        // These are withdrawal primitives, not execution of the Host/Owner close path.
+        // No woven Screen, transport or GameTest authority is exercised here.
+        if (LoadingModList.get() == null) LoadingModList.of(emptyList(), emptyList(), emptyList(), emptyList(), emptyMap())
+        SharedConstants.tryDetectVersion(); Bootstrap.bootStrap()
+        val menu = object : AbstractContainerMenu(null, 7), CarriedContainerSlots {
+            private val access = CarriedContainerAccess.CarriedMenuSession()
+            init { addSlot(Slot(SimpleContainer(1), 0, 8, 8)) }
+            override fun `latticeui$carriedAccess`() = access
+            override fun quickMoveStack(player: Player, slot: Int): ItemStack = ItemStack.EMPTY
+            override fun stillValid(player: Player) = true
+        }
+        CarriedContainerClientState.reset()
+        try {
+            val native = menu.slots.single()
+            native.set(ItemStack(Items.STONE, 4))
+            CarriedContainerAccess.confirmClientHost(menu, 61)
+            CarriedContainerAccess.setClientBank(menu, 0, CarriedKind.SHULKER, 62)
+            assertTrue(CarriedContainerAccess.ensureSlots(menu))
+            val bank = CarriedContainerAccess.externalSlots(menu).first()
+            assertTrue(bank.mayPlace(ItemStack(Items.STONE)))
+            CarriedContainerClientState.opened(CarriedContainerPackets.State(63, 62, 9, 0, bankId = 0, epoch = 61, containerId = 7))
+            val sent = mutableListOf<CarriedInteractionSession.Command<Slot>>()
+            val fifo = CarriedInteractionSession<Slot>({ menu.stateId }, { sent += it }, {})
+            fifo.bind(61)
+            fifo.receive(CarriedInteractionSession.Receipt(61, 1, 0, menu.stateId, 0)) {}
+            fifo.nativeCallback { fifo.submit(native); true }
+            fifo.nativeCallback { bank.safeInsert(native.item.copy()); error("retired coordinate must never operate the hidden bank") }
+            fifo.cancelNativeCallbacks()
+            assertTrue(CarriedContainerClientState.beginClosing(62))
+            // This is the actual mirror-withdrawal primitive called by Owner.invalidated.
+            CarriedContainerAccess.setClientBank(menu, 0, null)
+            assertTrue(CarriedContainerClientState.readyTokens.isEmpty())
+            assertTrue(CarriedContainerClientState.awaitingClose)
+            assertFalse(bank.mayPlace(ItemStack(Items.STONE)))
+            assertEquals(1, bank.safeInsert(ItemStack(Items.STONE)).count, "stale real Slot reference rejects new placement")
+            assertNull(CarriedContainerAccess.interactionSlot(menu, bank.index))
+            assertTrue(CarriedContainerAccess.externalSlots(menu).isEmpty())
+            assertTrue(CarriedContainerAccess.ownsInteractions(menu), "last bank close is not Screen/epoch close")
+            assertEquals(native, CarriedContainerAccess.interactionSlot(menu, 0))
+            CarriedContainerClientState.closed(62)
+            assertFalse(CarriedContainerClientState.awaitingClose)
+            assertTrue(fifo.receive(CarriedInteractionSession.Receipt(61, 2, 1, menu.stateId, 0)) {})
+            fifo.nativeCallback { fifo.submit(native); true }
+            assertEquals(2, sent.size)
+            assertEquals(61L, sent.last().epoch)
+            assertEquals(2L, sent.last().sequence)
+            assertEquals(native, sent.last().intent)
+            assertFalse(fifo.receive(CarriedInteractionSession.Receipt(61, 1, 0, menu.stateId, 0)) { native.set(ItemStack.EMPTY) })
+            assertEquals(4, native.item.count, "stale pre-close snapshot cannot overwrite native stock")
+        } finally { CarriedContainerClientState.reset() }
+    }
+
+    @Test
+    fun `disabled native and recipe frames retain one last cursor pass above their settings without public modules`() {
+        val frame = SharedOverlayRenderFrame()
+        frame.begin(false)
+        assertFalse(frame.presentation(false).drawCursor, "unknown custom surface has no proven cursor to defer")
+        frame.nativeSurface()
+        val native = frame.presentation(false)
+        assertFalse(native.drawModules)
+        assertTrue(native.drawCursor, "disabled settings still need the sole last native cursor pass")
+        assertTrue(frame.paintOverlay())
+        assertFalse(frame.paintOverlay(), "a second Post cannot redraw settings or cursor")
+        frame.begin(false)
+        frame.recipeSurface()
+        assertTrue(frame.presentation(false).drawCursor)
+        assertFalse(frame.presentation(false).drawModules)
+        assertTrue(frame.paintOverlay())
+        assertFalse(frame.paintOverlay())
+    }
 
     @Test
     fun `source count guard is statically injected at setCount HEAD not a deferred sync observation`() {
@@ -143,12 +254,53 @@ class SharedOverlayHostRoutingTest {
     }
 
     @Test
-    fun `recipe protection includes vanilla tabs and native body at narrow and wide sizes`() {
+    fun `recipe regions constrain layout independently and leave the native gap free`() {
+        val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(640, 360) }
+        val body = UiRect(321.0, 97.0, 176.0, 166.0)
+        val book = UiRect(160.0, 97.0, 147.0, 166.0)
+        val tab = UiRect(128.0, 98.0, 37.0, 31.0)
+        val regions = sharedOverlayProtectedRegions(body, book, listOf(tab))
+        assertEquals(listOf(body, book, tab), regions.values.toList())
+        layout.setProtectedRegions(regions.values.toList())
+        assertFalse(regions.values.any { it.contains(314.0, 150.0) }, "14px native gap must not become one bounding-box reservation")
+        assertEquals(mapOf("body" to body), sharedOverlayProtectedRegions(body, null, emptyList()))
+    }
+
+    @Test
+    fun `recipe protection retains independently positioned body at narrow and wide sizes`() {
         val narrowBody = UiRect(92.0, 37.0, 176.0, 166.0)
-        assertEquals(UiRect(76.0, 37.0, 192.0, 166.0), sharedOverlayProtectedBounds(narrowBody, 360, 240, true))
-        assertEquals(narrowBody, sharedOverlayProtectedBounds(narrowBody, 360, 240, false))
+        val narrowBook = UiRect(106.0, 37.0, 147.0, 166.0)
+        assertEquals(narrowBook, sharedOverlayProtectedRegions(narrowBody, narrowBook, emptyList())["recipe_book"])
+        assertEquals(mapOf("body" to narrowBody), sharedOverlayProtectedRegions(narrowBody, null, emptyList()))
         val wideBody = UiRect(321.0, 97.0, 176.0, 166.0)
-        assertEquals(UiRect(130.0, 97.0, 367.0, 166.0), sharedOverlayProtectedBounds(wideBody, 640, 360, true))
+        assertEquals(wideBody, sharedOverlayProtectedRegions(wideBody, UiRect(160.0, 97.0, 147.0, 166.0), emptyList())["body"])
+    }
+
+    @Test
+    fun `native child widget click has one super dispatch before findSlot and one exact bank priority wrapper`() {
+        fun readClass(name: String) = ClassNode().also { node ->
+            requireNotNull(javaClass.classLoader.getResourceAsStream("$name.class")).use { ClassReader(it).accept(node, 0) }
+        }
+        val native = readClass("net/minecraft/client/gui/screens/inventory/AbstractContainerScreen")
+        val click = native.methods.single { it.name == "mouseClicked" && it.desc == "(DDI)Z" }
+        val calls = click.instructions.filterIsInstance<MethodInsnNode>()
+        val target = "Lnet/minecraft/client/gui/screens/Screen;mouseClicked(DDI)Z"
+        val dispatch = calls.single { "L${it.owner};${it.name}${it.desc}" == target }
+        assertEquals(Opcodes.INVOKESPECIAL, dispatch.opcode)
+        assertTrue(calls.indexOf(dispatch) < calls.indexOfFirst { it.name == "findSlot" })
+        val mixin = readClass("com/nullsora/latticeui/mixin/CarriedScreenIntegrationMixin")
+        val wrapper = mixin.methods.flatMap { it.visibleAnnotations.orEmpty() }
+            .filter { it.desc == "Lcom/llamalad7/mixinextras/injector/wrapoperation/WrapOperation;" }
+            .map { it.values.chunked(2).associate { entry -> entry[0] as String to entry[1] } }
+            .single { settings ->
+                val at = (settings["at"] as List<*>).single() as AnnotationNode
+                at.values.chunked(2).any { it[0] == "target" && it[1] == target }
+            }
+        assertEquals(listOf("mouseClicked"), wrapper["method"])
+        assertEquals(1, wrapper["require"])
+        assertEquals(1, wrapper["allow"])
+        val at = ((wrapper["at"] as List<*>).single() as AnnotationNode).values.chunked(2).associate { it[0] as String to it[1] }
+        assertEquals("INVOKE", at["value"])
     }
 
     @Test

@@ -11,8 +11,42 @@ import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.objectweb.asm.ClassReader
+import org.objectweb.asm.tree.AnnotationNode
+import org.objectweb.asm.tree.ClassNode
+import org.objectweb.asm.tree.MethodInsnNode
 
 class InventorySlotDisplayTest {
+    @Test
+    fun `both native floating item sites have exactly one cursor or snapback redirect at pinned ordinals`() {
+        val target = "Lnet/minecraft/client/gui/screens/inventory/AbstractContainerScreen;renderFloatingItem(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/world/item/ItemStack;IILjava/lang/String;)V"
+        fun readClass(name: String) = ClassNode().also { node ->
+            requireNotNull(javaClass.classLoader.getResourceAsStream("$name.class")).use { ClassReader(it).accept(node, 0) }
+        }
+        val native = readClass("net/minecraft/client/gui/screens/inventory/AbstractContainerScreen")
+        val render = native.methods.single { it.name == "render" && it.desc == "(Lnet/minecraft/client/gui/GuiGraphics;IIF)V" }
+        assertEquals(2, render.instructions.filterIsInstance<MethodInsnNode>().count {
+            "L${it.owner};${it.name}${it.desc}" == target
+        })
+        val mixin = readClass("com/nullsora/latticeui/mixin/InventorySlotDisplayMixin")
+        val redirects = mixin.methods.flatMap { it.visibleAnnotations.orEmpty() }
+            .filter { it.desc == "Lorg/spongepowered/asm/mixin/injection/Redirect;" }
+            .map { it.values.chunked(2).associate { entry -> entry[0] as String to entry[1] } }
+            .filter { settings ->
+                val at = settings["at"] as AnnotationNode
+                at.values.chunked(2).any { it[0] == "target" && it[1] == target }
+            }
+        assertEquals(2, redirects.size)
+        assertEquals(setOf(0, 1), redirects.map { settings ->
+            assertEquals(listOf("render"), settings["method"])
+            assertEquals(1, settings["require"])
+            assertEquals(1, settings["allow"])
+            val at = (settings["at"] as AnnotationNode).values.chunked(2).associate { it[0] as String to it[1] }
+            assertEquals("INVOKE", at["value"])
+            at["ordinal"] as Int
+        }.toSet())
+    }
+
     @Test
     fun `a sparse bank thirty five has only its own logical addresses and leaves native display unchanged`() {
         val session = LayoutSession().also { it.resize(801, 601) }

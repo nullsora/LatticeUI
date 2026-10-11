@@ -1,17 +1,32 @@
 package com.nullsora.latticeui.client
 
 import com.nullsora.latticeui.layout.UiRect
-import kotlin.math.min
-import kotlin.math.max
+/** Independent native regions: the gap between book and container is not protected. */
+internal fun sharedOverlayProtectedRegions(body: UiRect, book: UiRect?, tabs: List<UiRect?>): Map<String, UiRect> =
+    linkedMapOf("body" to body).apply {
+        if (book != null) {
+            put("recipe_book", book)
+            tabs.forEachIndexed { index, bounds -> if (bounds != null) put("recipe_tabs:$index", bounds) }
+        }
+    }
 
-/** Vanilla book body and tab strip, joined with the original GUI's protected rectangle. */
-internal fun sharedOverlayProtectedBounds(body: UiRect, width: Int, height: Int, bookVisible: Boolean): UiRect {
-    if (!bookVisible) return body
-    val left = (width - 147) / 2 - (if (width < 379) 0 else 86) - 30
-    val top = (height - 166) / 2
-    val x = min(body.left, left.toDouble()); val y = min(body.top, top.toDouble())
-    return UiRect(x, y, max(body.right, left + 177.0) - x, max(body.bottom, top + 166.0) - y)
+/** Respect the protection format's geometry bounds before calling its strict session API. */
+internal fun supportedSharedOverlayGeometry(body: UiRect, regions: Map<String, UiRect> = emptyMap()): Boolean {
+    fun valid(rect: UiRect): Boolean = rect.left.isFinite() && rect.top.isFinite() &&
+        rect.left in -1_000_000.0..1_000_000.0 && rect.top in -1_000_000.0..1_000_000.0 &&
+        rect.width > 0 && rect.width <= 4096 && rect.height > 0 && rect.height <= 4096 &&
+        rect.right.isFinite() && rect.bottom.isFinite()
+    return valid(body) && (regions.keys + "body").size <= 128 && regions.values.all {
+        valid(it) && valid(it.translated(-body.left, -body.top))
+    }
 }
+
+/** The native Screen's child-widget phase only; its subsequent slot gesture remains native. */
+internal fun sharedOverlayNativeWidgetClick(visibleBankTarget: Boolean, nativeWidgets: () -> Boolean): Boolean =
+    if (visibleBankTarget) false else nativeWidgets()
+
+/** Whether the host may close ahead of the original Screen's recipe/search key handling. */
+internal fun sharedOverlayOwnsCloseKey(overlayEnabled: Boolean, inputBlocked: Boolean): Boolean = overlayEnabled || inputBlocked
 
 /** Screen-independent host lifecycle/input boundary. Native callbacks remain native algorithms. */
 internal class SharedOverlayHostRouting(
@@ -23,6 +38,16 @@ internal class SharedOverlayHostRouting(
     private enum class Route { HOST, BLOCKED, NATIVE }
     private var phase = Phase.ATTACHED
     private var acquiredInventory = false
+    private val retiredReleases = mutableSetOf<Int>()
+
+    /** Only observed presses own a retired release. A geometry update is not a native press. */
+    fun retirePointerInput(capturedButton: Int?, nativePressedButton: Int?) {
+        capturedButton?.let(retiredReleases::add)
+        nativePressedButton?.let(retiredReleases::add)
+    }
+
+    fun newPointerPress(button: Int) { retiredReleases.remove(button) }
+    fun consumeRetiredRelease(button: Int): Boolean = retiredReleases.remove(button)
 
     private fun route(): Route {
         if (phase == Phase.RELINQUISHED) return if (observe().live) Route.NATIVE else Route.BLOCKED
@@ -67,6 +92,8 @@ internal class SharedOverlayHostRouting(
 }
 
 /** Per-frame presentation boundary, including Screen.Render.Post fallback when base render is skipped. */
+internal data class SharedOverlayPresentationPlan(val drawModules: Boolean, val drawCursor: Boolean)
+
 internal class SharedOverlayRenderFrame {
     private var recipeScreen = false
     private var nativeSurface = false
@@ -74,6 +101,7 @@ internal class SharedOverlayRenderFrame {
     val stockInputAllowed get() = painted && drawsCursor
     val nativeStockVisible get() = nativeSurface
     val drawsCursor get() = nativeSurface || recipeScreen
+    fun presentation(overlayEnabled: Boolean) = SharedOverlayPresentationPlan(overlayEnabled, drawsCursor)
     fun begin(recipeScreen: Boolean) { this.recipeScreen = recipeScreen; nativeSurface = false; painted = false }
     fun nativeSurface() { nativeSurface = true }
     fun recipeSurface() { recipeScreen = true }
