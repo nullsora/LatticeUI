@@ -4,7 +4,7 @@
 任务：[Core Issue 16](../../.scratch/latticeui-core/issues/16-protected-regions-manual-fallback.md)。
 规格：[本体规格](../../.scratch/latticeui-core/spec.md)，用户本次确认见任务 Comments。
 
-状态：实现、完整自动化及一次独立复审／第 1 轮定向核验通过，任务转 `ready-for-human`。Minecraft 客户端由用户验收，不提前写任务完成字段。此票为本地 Markdown，无在线 issue／PR 地址，不虚构会话关联。
+状态：2026-10-11 的实现、完整自动化及第 1 轮定向核验记录保留；2026-10-12 用户启动反馈中的注入签名错误已修复，签名回归及原代理第 2 轮定向核验通过。修复后完整回归首次有 1 项 GameTest 失败，单次诊断运行未复现，记为未定位后续，不宣称修复后所有回归稳定通过。实际 CLIENT 启动仍需用户重新确认，不提前写任务完成字段。此票为本地 Markdown，无在线 issue／PR 地址，不虚构会话关联。
 
 ## 交付与证据边界
 
@@ -60,9 +60,18 @@
 
 ### 第 1 轮定向结论
 
-Standards 原代理确认 ST-01、ST-02 均解决，ST-03 维持 FOLLOW_UP；Spec 原代理确认 SP-01、SP-02 均解决。两轴各自的有限回归检查均无新增 finding，不追加第 2 轮或广度审查。Standards 共 3 项（2 个阻塞已解决、1 个维护性后续）；Spec 共 2 项（2 个阻塞已解决）。主代理结合下面完整自动化接受代码交付，实际客户端仍待用户。
+Standards 原代理确认 ST-01、ST-02 均解决，ST-03 维持 FOLLOW_UP；Spec 原代理确认 SP-01、SP-02 均解决。两轴各自的有限回归检查均无新增 finding，当时未追加第 2 轮或广度审查。Standards 共 3 项（2 个阻塞已解决、1 个维护性后续）；Spec 共 2 项（2 个阻塞已解决）。主代理结合下面完整自动化接受代码交付，实际客户端仍待用户。后续启动反馈与第 2 轮另记，不覆盖本轮历史。
 
-## 最终完整自动化与产物
+### 2026-10-12：用户启动反馈与第 2 轮最小修复
+
+- **U-01：`BLOCKER → resolved`（签名修复，第 2 轮定向确认；实际启动待重试）。** 用户执行 `./gradlew.bat runClient --console=plain`，在真实 CLIENT 的 Mixin APPLY 阶段失败，Java／Gradle 退出 1。错误精确指向第 1 轮 SP-01 新增的 `latticeui$nativeWidgets`：接收者参数为 `Screen`，MixinExtras 对该 `INVOKESPECIAL` 父类调用要求当前目标类 `AbstractContainerScreen`。并非配置缓存、GL 或原物品逻辑失败。
+- 修改仅为 handler 的首参数改成 `AbstractContainerScreen<?>`；`@At` 调用 owner 仍为 `Screen`，保留原 `require=1/allow=1`、可见 bank 优先及未覆盖原控件路径，没有删除注入或用泛化强转逃避校验。
+- 之前的单元／GameTest 不运行此客户端类的真实 weaving；原静态注入测试只验证目标和调用次数，漏了 handler 接收者 descriptor。此次在同一必要平台契约边界补完整签名断言。用户运行日志已提供明确原因，无需清缓存／制造无依据多假设；没有把新增签名静态断言当作实际启动测试。
+- RED：`/tmp/opencode/latticeui-issue16-startup-signature-red.log`，退出 1，单项签名断言失败（不是编译失败），expected 为 `AbstractContainerScreen` 的完整 descriptor，actual 为 `Screen`。GREEN：`latticeui-issue16-startup-signature-green.log/.xml`，退出 0，SharedOverlayHostRouting 23/23，零失败／错误／跳过。
+- `latticeui-issue16-startup-signature-build.log`：四项编译及 `build -x test` 退出 0，测试 Java `NO-SOURCE`；该步骤未执行完整回归。修复遵守原代理最多两轮定向协议，不新增广度审查代理。原运行时启动反馈作为真实复现，修复后的 CLIENT 启动及游戏操作仍由用户执行，不伪造代理启动记录。
+- 原 Standards／Spec 代理第 2 轮分别核对 MixinExtras 0.5.3 对 `INVOKESPECIAL` receiver 使用当前目标类的规则，确认 U-01 修复，原 SP-01 输入优先和原生操作回调未改变，均无新增 finding。审查预算两轮已用完；未开启第三轮或新增广度代理。
+
+## 2026-10-11 完整自动化与产物（原提交）
 
 最终仅运行一次完整命令：`test --rerun build runGameTestServer --rerun --offline --no-daemon --console=plain`，日志 `/tmp/opencode/latticeui-issue16-main-final-full.log`。
 
@@ -70,6 +79,15 @@ Standards 原代理确认 ST-01、ST-02 均解决，ST-03 维持 FOLLOW_UP；Spe
 - JUnit 18 份 XML，254 项：250 实际通过、0 失败、0 错误、4 个上文说明的 Windows 符号链接权限 skip。最终新增管理 11/11、路由 23/23、槽位显示 16/16、保护设置 8 项／7 实际通过／1 skip。
 - required GameTest 161/161，9.340 秒。原生服务端保存玩家、三个维度全部 chunk，`All dimensions are saved` 与 `Game test server shutting down`，正常关服退出；没有过滤 required namespace。
 - 产物 `build/libs/latticeui-1.0.0.jar`，1,103,970 字节、292 个 class，SHA-256 `9d2939ed1e84fc3a04a203f449e751d4cf1f30fcefe9a68ed8be90c01fcd2791`。已检查 jar 中新增保护类与 client-only Accessor 注册，全部 292 个编译 class 与 jar 字节一致。中英语言键集合一致，新增保护相关键 30 个。协议仍为 **11**（本票不改服务端）；两端安装同一新 jar，不沿用旧产物哈希。
+
+## 2026-10-12 修复后回归与当前产物
+
+- 完整命令同上，日志 `/tmp/opencode/latticeui-issue16-startup-final-full.log`：退出 **1**。JUnit 18 份 XML、254 项，250 通过／4 个权限 skip／零失败错误；required GameTest **160/161**。既有 `deathAndDisconnectNativeRemovalDropTheSoleCursorOnceAndClearAllAuthority` 在 path 0 的“恰好一组 3 苹果 cursor 掉落”合取断言失败，日志未打印实际失败分支。正常保存并关服不改变此失败结论。
+- **G-01：`FOLLOW_UP`，未定位的守恒测试失败。** 新 handler 仅在 client mixin 列表注册，本轮 GameTest 为 `Env=SERVER`，测试源与服务端逻辑未改；这排除该签名的直接服务端 weaving 路径，但不证明失败仅是 flake。有限调查发现 fixture 共用 level、掉落未清理，实体查询还取决于 section 可见性；具体原因未确认，也不能据此断言真实物品逻辑无问题。
+- 只做一次诊断性 GameTest 运行：临时添加前后掉落 UUID／数量／位置、cursor／库存总数等观察，保留原断言和全部 required 测试。`latticeui-issue16-startup-probe-observed.log` 退出 **0**，required **161/161**、8.501 秒；path 0 前无掉落、后恰好一个 3 苹果实体，cursor 和玩家苹果总数均为零，另两条路径也通过。此运行没有复现首次失败，**不是失败原因已定位或修复的证据**。未继续重复直到通过，未过滤／放宽／跳过该用例。
+- 主代理按最小 CLIENT 启动修复范围停止扩大调查，保留 G-01 与两次相反结果；不改服务端算法或既有测试条件，不提前结案 Issue 16。临时诊断全部用 patch 移除，`SourceRestoreGameTests.kt` 与 HEAD 无差异，生产源码中无诊断标签。
+- 清理后 `compileKotlin compileJava compileTestKotlin compileTestJava build -x test --offline --no-daemon --console=plain`，日志 `latticeui-issue16-startup-clean-build.log`，退出 **0**，`BUILD SUCCESSFUL in 10s`。生产 Kotlin／Java 从缓存恢复，测试 Kotlin／jar UP-TO-DATE，测试 Java `NO-SOURCE`；此命令不声称重新运行 JUnit／GameTest。
+- **当前修复产物**：`build/libs/latticeui-1.0.0.jar`，1,103,969 字节，SHA-256 `1ceecdcfa1a3128ccb328e351fda9f8ffb949478b9bf18b7c40c9501dbc3699b`。292 个编译 class 与 jar 字节一致，jar 无临时诊断标签；协议仍为 **11**。上节哈希是原提交历史产物，重新测试时使用这里的新文件。修复后的真实 CLIENT 启动尚未由代理执行，用户须重新运行确认。
 
 ## 待用户 Minecraft 验收
 

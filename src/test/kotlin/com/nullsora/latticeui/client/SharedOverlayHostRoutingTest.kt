@@ -289,13 +289,20 @@ class SharedOverlayHostRoutingTest {
         assertEquals(Opcodes.INVOKESPECIAL, dispatch.opcode)
         assertTrue(calls.indexOf(dispatch) < calls.indexOfFirst { it.name == "findSlot" })
         val mixin = readClass("com/nullsora/latticeui/mixin/CarriedScreenIntegrationMixin")
-        val wrapper = mixin.methods.flatMap { it.visibleAnnotations.orEmpty() }
-            .filter { it.desc == "Lcom/llamalad7/mixinextras/injector/wrapoperation/WrapOperation;" }
-            .map { it.values.chunked(2).associate { entry -> entry[0] as String to entry[1] } }
-            .single { settings ->
-                val at = (settings["at"] as List<*>).single() as AnnotationNode
-                at.values.chunked(2).any { it[0] == "target" && it[1] == target }
-            }
+        val (wrapperMethod, wrapper) = mixin.methods.flatMap { method ->
+            method.visibleAnnotations.orEmpty()
+                .filter { it.desc == "Lcom/llamalad7/mixinextras/injector/wrapoperation/WrapOperation;" }
+                .map { method to it.values.chunked(2).associate { entry -> entry[0] as String to entry[1] } }
+        }.single { (_, settings) ->
+            val at = (settings["at"] as List<*>).single() as AnnotationNode
+            at.values.chunked(2).any { it[0] == "target" && it[1] == target }
+        }
+        // Precise static signature contract, not woven CLIENT startup or Screen execution.
+        // INVOKESPECIAL uses the current target class as receiver, not the call owner Screen.
+        assertEquals(
+            "(Lnet/minecraft/client/gui/screens/inventory/AbstractContainerScreen;DDILcom/llamalad7/mixinextras/injector/wrapoperation/Operation;)Z",
+            wrapperMethod.desc,
+        )
         assertEquals(listOf("mouseClicked"), wrapper["method"])
         assertEquals(1, wrapper["require"])
         assertEquals(1, wrapper["allow"])

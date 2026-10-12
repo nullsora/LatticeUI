@@ -35,3 +35,12 @@ Phase: P4
 - 最终完整 Windows Gradle 退出 0：`/tmp/opencode/latticeui-issue16-main-final-full.log`，`BUILD SUCCESSFUL in 32s`。JUnit 254 项／250 实际通过／4 Windows 符号链接权限跳过／零失败错误；required GameTest 161/161，全部维度保存并正常关服。测试与 GameTest 实际重新执行，编译和 jar 输入未变为 UP-TO-DATE，不据此声称重新编译。
 - 产物 `build/libs/latticeui-1.0.0.jar`，1,103,970 字节，SHA-256 `9d2939ed1e84fc3a04a203f449e751d4cf1f30fcefe9a68ed8be90c01fcd2791`；协议仍为 11，双端使用同一新 jar。新配方书 Accessor 仅注册在 client mixin 列表。
 - 代码及自动化交付完成，`Status: ready-for-human`。上方实际客户端验收项仍待用户，未写 `Completion: completed`，不解除后续任务完成依赖、不启动 Issue 17、不推送。客户端验收步骤见验证记录末节；不把真实 Slot／FIFO 原语、Button／EditBox、静态注入点契约或服务端 GameTest 扩写为完整 Screen／网络／GPU 操作记录。
+
+### 2026-10-12：用户无法启动，最小签名修复
+
+- 用户真实 `runClient` 日志显示 CLIENT APPLY 失败：第 1 轮修复新增的 `CarriedScreenIntegrationMixin.latticeui$nativeWidgets` 的 `INVOKESPECIAL` wrapper 接收者应为 `AbstractContainerScreen`，实现误写 `Screen`。主代理接受为本票启动 `BLOCKER U-01`，不是缓存／显卡问题；历史自动化通过不代表客户端 weaving 已执行。
+- 前台原实施代理先补完整 descriptor 的必要注入契约，RED 为单项断言失败、退出 1；最小修改 handler 首参数后整文件 23/23 GREEN，编译及 build 退出 0。不删注入、不降低 required 次数，不改原控件／槽位操作算法。
+- 原 Standards／Spec 代理第 2 轮定向均确认 U-01 签名修复，无新增 finding，原输入保护不回退；不增加广度审查、不改已记录历史。实际启动需用户再次执行，不宣称代理已代跑客户端。本票依旧未结案。
+- 修复后完整回归 `/tmp/opencode/latticeui-issue16-startup-final-full.log` 退出 1：JUnit 250 通过／4 个权限 skip／零失败；GameTest 160/161，既有死亡／退出 cursor 守恒用例 path 0 失败。保留为 `FOLLOW_UP G-01`：原因未定位，不因 CLIENT 签名不在服务端加载就声称是 flake。
+- 单次临时诊断运行 `latticeui-issue16-startup-probe-observed.log` 退出 0，GameTest 161/161；path 0 实际一组 3 苹果掉落、cursor／库存苹果零。未复现不是已修复；未重复直到通过、不改断言、不扩展服务端任务。临时诊断已全部移除，既有测试与 HEAD 一致，两次结果及限定调查见验证记录。
+- 干净产物重新构建退出 0：`build/libs/latticeui-1.0.0.jar`，1,103,969 字节，SHA-256 `1ceecdcfa1a3128ccb328e351fda9f8ffb949478b9bf18b7c40c9501dbc3699b`。全部 292 个 class 与编译输出相同、无诊断标签，协议仍为 11；实际 CLIENT 启动与 Issue 16 操作清单继续由用户验收。

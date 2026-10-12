@@ -357,7 +357,8 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
     // A visible bank owns that target even after the user removes the body's protection.
     @WrapOperation(method = "mouseClicked", at = @At(value = "INVOKE",
         target = "Lnet/minecraft/client/gui/screens/Screen;mouseClicked(DDI)Z"), require = 1, allow = 1)
-    private boolean latticeui$nativeWidgets(Screen screen, double x, double y, int button, Operation<Boolean> original) {
+    // MixinExtras requires the target-class receiver for this INVOKESPECIAL super call.
+    private boolean latticeui$nativeWidgets(AbstractContainerScreen<?> screen, double x, double y, int button, Operation<Boolean> original) {
         var overlay = SharedOverlayHost.find((Screen)(Object)this);
         return overlay == null ? original.call(screen, x, y, button)
             : overlay.nativeWidgetClick(x, y, () -> original.call(screen, x, y, button));
