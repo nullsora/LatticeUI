@@ -15,7 +15,6 @@ internal class ModuleSettingsContent(
     private val surface: ManagementSurface,
     private val instanceId: String,
     private val showNotice: (Component?) -> Unit,
-    private val onBack: () -> Unit,
     private val requestRebuild: () -> Unit,
 ) : ManagementContent {
     private var module: ModuleView? = null
@@ -27,13 +26,12 @@ internal class ModuleSettingsContent(
         Component.translatable("screen.latticeui.manage.settings.title",
             Component.translatable(it.type.titleTranslationKey), it.instanceNumber)
     } ?: Component.translatable("screen.latticeui.manage.title")
-    override val height: Int get() = backTop + PANEL_CONTROL_HEIGHT
+    override val height: Int get() = noticeTop + PANEL_NOTICE_HEIGHT
     override val noticeTop: Int get() = anchorGridTop + 3 * (PANEL_CONTROL_HEIGHT + PANEL_GAP)
     private val anchorLabelTop: Int get() = module?.type?.variants?.takeIf { it.isNotEmpty() }?.let { variants ->
         VARIANT_BUTTON_TOP + variants.size * (PANEL_CONTROL_HEIGHT + PANEL_GAP) + 4
     } ?: ANCHOR_LABEL_TOP
     private val anchorGridTop: Int get() = anchorLabelTop + 11
-    private val backTop: Int get() = noticeTop + PANEL_NOTICE_HEIGHT + PANEL_GAP
 
     override fun prepare() {
         module = session.moduleViews.firstOrNull { it.instanceId == instanceId }
@@ -82,9 +80,6 @@ internal class ModuleSettingsContent(
                 showNotice(if (changed) null else Component.translatable("screen.latticeui.manage.change_rejected"))
                 requestRebuild()
             }.active = editable && view.anchor != anchor
-        }
-        surface.button(surface.left, backTop, surface.width, Component.translatable("screen.latticeui.manage.back")) {
-            onBack()
         }
     }
 

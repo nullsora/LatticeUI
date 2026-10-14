@@ -14,7 +14,7 @@ public interface CarriedScreenAccess {
     boolean latticeui$sharedEnrolled(Slot slot);
     void latticeui$addSharedWidget(Button button);
     void latticeui$removeSharedWidget(Button button);
-    void latticeui$renderSharedSlotsAndCursor(GuiGraphics gui, int x, int y, float partialTick, Runnable foreground, boolean drawCursor);
+    void latticeui$renderUiCursor(GuiGraphics gui, int x, int y);
     void latticeui$renderExternalSlots(GuiGraphics gui, int x, int y, float partialTick);
     void latticeui$sharedReleaseCursorSettled();
 }

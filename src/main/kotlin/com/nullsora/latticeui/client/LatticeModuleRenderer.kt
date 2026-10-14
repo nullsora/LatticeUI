@@ -2,7 +2,6 @@ package com.nullsora.latticeui.client
 
 import com.nullsora.latticeui.layout.GRID_SIZE
 import com.nullsora.latticeui.layout.EditGridGuide
-import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.ModuleType
 import com.nullsora.latticeui.layout.ModuleView
 import com.nullsora.latticeui.layout.UiRect
@@ -16,42 +15,56 @@ import net.minecraft.client.renderer.RenderType
 import net.minecraft.resources.ResourceLocation
 
 internal object LatticeModuleRenderer {
-    fun render(
+    fun renderControlsBackground(gui: GuiGraphics, bounds: UiRect?) {
+        if (bounds == null) return
+        UiLayers.render(gui, UiSurface.CONTROLS, NativeUiPath.NONE) {
+            gui.pose().pushPose()
+            try {
+                gui.pose().translate(bounds.left.toFloat(), bounds.top.toFloat(), 0f)
+                gui.fill(0, 0, bounds.width.toInt(), bounds.height.toInt(), CONTROLS_BACKGROUND)
+            } finally { gui.pose().popPose() }
+        }
+    }
+    fun renderContent(
         guiGraphics: GuiGraphics,
         viewportWidth: Int,
         viewportHeight: Int,
-        mode: LayoutMode,
-        editGridGuide: EditGridGuide?,
-        modules: List<ModuleView>,
         plan: ModuleDrawingPlan,
         shulkerColors: Map<String, Int> = emptyMap(),
     ) {
         withViewportScissor(guiGraphics, viewportWidth, viewportHeight) {
-            if (mode == LayoutMode.EDIT && editGridGuide != null) {
+            UiLayers.render(guiGraphics, UiSurface.MODULE, NativeUiPath.NONE) {
+                drawQuads(guiGraphics, plan.committedQuads, shulkerColors)
+            }
+        }
+    }
+
+    fun renderEditing(guiGraphics: GuiGraphics, viewportWidth: Int, viewportHeight: Int,
+        editGridGuide: EditGridGuide?, modules: List<ModuleView>, plan: ModuleDrawingPlan,
+        shulkerColors: Map<String, Int> = emptyMap()) {
+        withViewportScissor(guiGraphics, viewportWidth, viewportHeight) {
+            if (editGridGuide != null) UiLayers.render(guiGraphics, UiSurface.GRID, NativeUiPath.NONE) {
                 renderGrid(guiGraphics, viewportWidth, viewportHeight, editGridGuide)
-                guiGraphics.flush() // The edit guide must be behind the translucent atlas.
             }
-            // Commit all atlas quads with ordered vertices in one draw.
-            drawQuads(guiGraphics, plan.committedQuads, shulkerColors)
-            modules.forEach { module ->
-                if (module.isDragging) return@forEach
-                val bounds = module.displayBounds ?: return@forEach
-                if (module.type == ModuleType.INVENTORY_CONTROLS && mode == LayoutMode.EDIT) {
-                    val highlight = ControlModuleGeometry(bounds).editHighlight
-                    renderTranslatedFill(guiGraphics, bounds.left, bounds.top, highlight.left.toInt(), highlight.top.toInt(),
-                        highlight.right.toInt(), highlight.bottom.toInt(), CONTROL_ACTIVE)
-                }
-                if (mode == LayoutMode.EDIT) {
+            UiLayers.render(guiGraphics, UiSurface.MODULE_PREVIEW, NativeUiPath.NONE) {
+                drawQuads(guiGraphics, plan.preview, shulkerColors)
+            }
+            UiLayers.render(guiGraphics, UiSurface.EDIT_OUTLINE, NativeUiPath.NONE) {
+                modules.forEach { module ->
+                    if (module.isDragging) return@forEach
+                    val bounds = module.displayBounds ?: return@forEach
+                    if (module.type == ModuleType.INVENTORY_CONTROLS) {
+                        val highlight = ControlModuleGeometry(bounds).editHighlight
+                        renderTranslatedFill(guiGraphics, bounds.left, bounds.top, highlight.left.toInt(), highlight.top.toInt(),
+                            highlight.right.toInt(), highlight.bottom.toInt(), CONTROL_ACTIVE)
+                    }
                     renderTranslatedOutline(guiGraphics, bounds, moduleOutlineColor(module))
                 }
-            }
-            // Submit static edit overlays before the preview. Buffered outlines from neighbours
-            // must not cover its invalid-drop warning when it overlaps another module.
-            if (plan.preview.isNotEmpty()) guiGraphics.flush()
-            drawQuads(guiGraphics, plan.preview, shulkerColors)
-            modules.forEach { module ->
-                if (module.isDragging) module.displayBounds?.let { bounds ->
-                    renderTranslatedOutline(guiGraphics, bounds, moduleOutlineColor(module))
+                guiGraphics.flush()
+                modules.forEach { module ->
+                    if (module.isDragging) module.displayBounds?.let { bounds ->
+                        renderTranslatedOutline(guiGraphics, bounds, moduleOutlineColor(module))
+                    }
                 }
             }
         }
@@ -181,6 +194,7 @@ internal object LatticeModuleRenderer {
             .setDepthTestState(RenderStateShard.LEQUAL_DEPTH_TEST)
             .createCompositeState(false))
     private val CONTROL_ACTIVE = 0xFF539269.toInt()
+    private val CONTROLS_BACKGROUND = 0xFF141B2A.toInt()
     private val MODULE_OUTLINE = 0xFF8AA4C8.toInt()
     private val DRAG_VALID_OUTLINE = 0xFF75D88A.toInt()
     private val DRAG_INVALID_OUTLINE = 0xFFFF6B6B.toInt()

@@ -31,10 +31,222 @@ import net.minecraft.world.inventory.Slot
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.neoforged.fml.loading.LoadingModList
+import com.mojang.blaze3d.vertex.PoseStack
 
 class SharedOverlayHostRoutingTest {
     private class RenderPre : Event(), ICancellableEvent
     private class RenderPost : Event()
+
+    @Test
+    fun `recipe key adapters retain original book entry and pinned native bank parent signatures`() {
+        // Fixed platform descriptors/receivers only, not woven Screen key execution.
+        fun readClass(name: String) = ClassNode().also { node ->
+            requireNotNull(javaClass.classLoader.getResourceAsStream("$name.class")).use { ClassReader(it).accept(node, 0) }
+        }
+        val prefix = "net/minecraft/client/gui/screens/"
+        val parent = prefix + "inventory/AbstractContainerScreen"
+        for ((screen, book, adapter) in listOf(
+            listOf("CraftingScreen", "RecipeBookComponent", "SharedOverlayCraftingScreenMixin"),
+            listOf("AbstractFurnaceScreen", "AbstractFurnaceRecipeBookComponent", "SharedOverlayFurnaceScreenMixin"),
+        )) {
+            val nativeKey = readClass(prefix + "inventory/$screen").methods.single { it.name == "keyPressed" && it.desc == "(III)Z" }
+            val calls = nativeKey.instructions.filterIsInstance<MethodInsnNode>()
+            val bookCall = calls.single { it.owner == prefix + "recipebook/$book" && it.name == "keyPressed" }
+            assertEquals("(III)Z", bookCall.desc)
+            assertEquals(Opcodes.INVOKEVIRTUAL, bookCall.opcode)
+            val parentCall = calls.single { it.owner == parent && it.name == "keyPressed" }
+            assertEquals("(III)Z", parentCall.desc)
+            assertEquals(Opcodes.INVOKESPECIAL, parentCall.opcode)
+            val wrapper = readClass("com/nullsora/latticeui/mixin/$adapter").methods.flatMap { method -> method.visibleAnnotations.orEmpty()
+                .filter { it.desc == "Lcom/llamalad7/mixinextras/injector/wrapmethod/WrapMethod;" }
+                .map { method to it.values.chunked(2).associate { entry -> entry[0] as String to entry[1] } }
+            }.single { (_, settings) -> (settings["method"] as List<*>).any { (it as String).startsWith("keyPressed") } }
+            assertEquals(listOf("keyPressed(III)Z"), wrapper.second["method"])
+            assertEquals("(IIILcom/llamalad7/mixinextras/injector/wrapoperation/Operation;)Z", wrapper.first.desc)
+            assertEquals(1, wrapper.second["require"])
+            assertEquals(1, wrapper.second["allow"])
+        }
+        val bookKey = readClass(prefix + "recipebook/RecipeBookComponent").methods.single { it.name == "keyPressed" && it.desc == "(III)Z" }
+        val nativeCalls = bookKey.instructions.filterIsInstance<MethodInsnNode>()
+        for ((name, descriptor) in listOf("keyPressed" to "(III)Z", "isFocused" to "()Z", "isVisible" to "()Z")) {
+            assertTrue(nativeCalls.any { it.owner == "net/minecraft/client/gui/components/EditBox" && it.name == name && it.desc == descriptor })
+        }
+        assertTrue(nativeCalls.any { it.name == "isOffsetNextToMainGUI" && it.desc == "()Z" })
+        assertTrue(nativeCalls.any { it.name == "setVisible" && it.desc == "(Z)V" })
+    }
+
+    @Test
+    fun `recipe tooltip adapters intercept actual page and ghost submissions with exact native descriptors`() {
+        // Static 1.21.1 emission-site and registration contracts, not CLIENT weaving.
+        fun readClass(name: String) = ClassNode().also { node ->
+            requireNotNull(javaClass.classLoader.getResourceAsStream("$name.class")).use { ClassReader(it).accept(node, 0) }
+        }
+        val recipePackage = "net/minecraft/client/gui/screens/recipebook/"
+        val gui = "net/minecraft/client/gui/GuiGraphics"
+        val pageTooltip = "(Lnet/minecraft/client/gui/Font;Ljava/util/List;II)V"
+        val ghostTooltip = "(Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/world/item/ItemStack;)V"
+        val config = requireNotNull(javaClass.classLoader.getResourceAsStream("latticeui.mixins.json")).reader().use {
+            com.google.gson.JsonParser.parseReader(it).asJsonObject
+        }
+        for ((nativeClass, nativeMethod, tooltipDesc, adapter) in listOf(
+            listOf("RecipeBookPage", "renderTooltip(L$gui;II)V", pageTooltip, "RecipeBookPageTooltipMixin"),
+            listOf("RecipeBookComponent", "renderGhostRecipeTooltip(L$gui;IIII)V", ghostTooltip, "RecipeBookGhostTooltipMixin"),
+        )) {
+            val target = "L$gui;renderComponentTooltip$tooltipDesc"
+            val native = readClass(recipePackage + nativeClass)
+            val method = native.methods.single { it.name + it.desc == nativeMethod }
+            val call = method.instructions.filterIsInstance<MethodInsnNode>().single { "L${it.owner};${it.name}${it.desc}" == target }
+            assertEquals(Opcodes.INVOKEVIRTUAL, call.opcode)
+            val mixin = readClass("com/nullsora/latticeui/mixin/$adapter")
+            val (wrapper, settings) = mixin.methods.flatMap { handler -> handler.visibleAnnotations.orEmpty()
+                .filter { it.desc == "Lcom/llamalad7/mixinextras/injector/wrapoperation/WrapOperation;" }
+                .map { handler to it.values.chunked(2).associate { entry -> entry[0] as String to entry[1] } }
+            }.single()
+            assertEquals(listOf(nativeMethod), settings["method"])
+            assertEquals(1, settings["require"])
+            assertEquals(1, settings["allow"])
+            val at = ((settings["at"] as List<*>).single() as AnnotationNode).values.chunked(2).associate { it[0] as String to it[1] }
+            assertEquals(target, at["target"])
+            assertEquals("INVOKE", at["value"])
+            assertEquals("(L$gui;" + tooltipDesc.substring(1, tooltipDesc.length - 2) + "Lcom/llamalad7/mixinextras/injector/wrapoperation/Operation;)V", wrapper.desc)
+            assertTrue(config.getAsJsonArray("client").any { it.asString == adapter })
+            assertFalse(config.getAsJsonArray("mixins").any { it.asString == adapter })
+        }
+    }
+
+    @Test
+    fun `native source background preserves native origin below item and count without lowering module stages`() {
+        // Real PoseStack / pinned native offsets, not GPU pixels or a woven Screen.
+        val pose = PoseStack()
+        pose.translate(17.0f, 23.0f, 1000.0f)
+        UiLayers.place(pose, UiSurface.NATIVE_SOURCE_BACKGROUND, NativeUiPath.NONE)
+        val sourceDepth = pose.last().pose().m32()
+        assertEquals(1000.0f, sourceDepth, "L00 keeps the original native origin")
+        pose.pushPose()
+        pose.translate(0.0f, 0.0f, 100.0f) // AbstractContainerScreen.renderSlot.
+        pose.translate(0.0f, 0.0f, 150.0f) // GuiGraphics.renderItem.
+        assertEquals(1250.0f, pose.last().pose().m32())
+        assertTrue(sourceDepth < pose.last().pose().m32())
+        pose.popPose()
+        pose.pushPose()
+        pose.translate(0.0f, 0.0f, 100.0f)
+        pose.translate(0.0f, 0.0f, 200.0f) // Native item-count decorations.
+        assertEquals(1300.0f, pose.last().pose().m32())
+        pose.popPose()
+        assertEquals(sourceDepth, pose.last().pose().m32(), "native highlight uses this depth after the background flush")
+        UiLayers.place(pose, UiSurface.MODULE, NativeUiPath.NONE)
+        assertEquals(2000.0f, pose.last().pose().m32())
+        UiLayers.place(pose, UiSurface.MANAGEMENT, NativeUiPath.NONE)
+        assertEquals(5200.0f, pose.last().pose().m32())
+    }
+
+    @Test
+    fun `pinned native floating suppression and staged slot tooltip keep exact descriptors and receiver contracts`() {
+        // Necessary static platform contracts only: neither CLIENT weaving nor GPU execution.
+        fun readClass(name: String) = ClassNode().also { node ->
+            requireNotNull(javaClass.classLoader.getResourceAsStream("$name.class")).use { ClassReader(it).accept(node, 0) }
+        }
+        val container = "net/minecraft/client/gui/screens/inventory/AbstractContainerScreen"
+        val native = readClass(container)
+        val renderDesc = "(Lnet/minecraft/client/gui/GuiGraphics;IIF)V"
+        val floating = "L$container;renderFloatingItem(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/world/item/ItemStack;IILjava/lang/String;)V"
+        assertEquals(2, native.methods.single { it.name == "render" && it.desc == renderDesc }.instructions.filterIsInstance<MethodInsnNode>().count {
+            "L${it.owner};${it.name}${it.desc}" == floating
+        })
+        val display = readClass("com/nullsora/latticeui/mixin/InventorySlotDisplayMixin")
+        val cursorAdapters = display.methods.flatMap { method -> method.visibleAnnotations.orEmpty()
+            .filter { it.desc == "Lorg/spongepowered/asm/mixin/injection/Redirect;" }
+            .map { method to it.values.chunked(2).associate { entry -> entry[0] as String to entry[1] } }
+        }.filter { (_, settings) ->
+            val at = settings["at"] as AnnotationNode
+            at.values.chunked(2).any { it[0] == "target" && it[1] == floating }
+        }
+        assertEquals(2, cursorAdapters.size)
+        val ordinals = mutableSetOf<Int>()
+        cursorAdapters.forEach { (method, settings) ->
+            assertEquals(listOf("render$renderDesc"), settings["method"])
+            assertEquals("(L$container;Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/world/item/ItemStack;IILjava/lang/String;)V", method.desc)
+            assertEquals(1, settings["require"])
+            assertEquals(1, settings["allow"])
+            val at = (settings["at"] as AnnotationNode).values.chunked(2).associate { it[0] as String to it[1] }
+            ordinals += at["ordinal"] as Int
+        }
+        assertEquals(setOf(0, 1), ordinals, "both carried and snapback visuals use the same final channel")
+        val integration = readClass("com/nullsora/latticeui/mixin/CarriedScreenIntegrationMixin")
+        val tooltip = integration.methods.flatMap { method -> method.visibleAnnotations.orEmpty()
+            .filter { it.desc == "Lcom/llamalad7/mixinextras/injector/wrapmethod/WrapMethod;" }
+            .map { method to it.values.chunked(2).associate { entry -> entry[0] as String to entry[1] } }
+        }.single { (_, settings) -> settings["method"] == listOf("renderTooltip(Lnet/minecraft/client/gui/GuiGraphics;II)V") }
+        assertEquals("(Lnet/minecraft/client/gui/GuiGraphics;IILcom/llamalad7/mixinextras/injector/wrapoperation/Operation;)V", tooltip.first.desc)
+        assertEquals(1, tooltip.second["require"])
+        assertEquals(1, tooltip.second["allow"])
+    }
+
+    @Test
+    fun `visible surface backgrounds own covered pointers while hidden surfaces tooltip and cursor cannot intercept`() {
+        val hits = listOf(
+            UiSurfaceHit(UiSurface.MODULE, UiRect(0.0, 0.0, 80.0, 80.0)),
+            UiSurfaceHit(UiSurface.PROTECTION, UiRect(0.0, 0.0, 80.0, 80.0)),
+            UiSurfaceHit(UiSurface.CONTROLS, UiRect(0.0, 0.0, 36.0, 63.0)),
+            UiSurfaceHit(UiSurface.MANAGEMENT, UiRect(10.0, 10.0, 60.0, 60.0)),
+            UiSurfaceHit(UiSurface.BANNER, UiRect(0.0, 60.0, 80.0, 10.0)),
+            UiSurfaceHit(UiSurface.POPUP, UiRect(0.0, 0.0, 80.0, 80.0), visible = false),
+            UiSurfaceHit(UiSurface.TOOLTIP, UiRect(0.0, 0.0, 80.0, 80.0)),
+            UiSurfaceHit(UiSurface.CURSOR, UiRect(0.0, 0.0, 80.0, 80.0)),
+        )
+        assertEquals(UiSurface.MANAGEMENT, UiLayers.pointerOwner(20.0, 20.0, hits), "management background covers controls and edit labels")
+        assertEquals(UiSurface.BANNER, UiLayers.pointerOwner(20.0, 65.0, hits))
+        assertEquals(UiSurface.CONTROLS, UiLayers.pointerOwner(5.0, 5.0, hits), "entry background, not just its button")
+        assertEquals(UiSurface.PROTECTION, UiLayers.pointerOwner(75.0, 75.0, hits))
+        assertNull(UiLayers.pointerOwner(90.0, 90.0, hits))
+        assertEquals(UiSurface.CONTROLS, UiLayers.pointerOwner(20.0, 20.0, hits.map {
+            if (it.surface == UiSurface.MANAGEMENT) it.copy(visible = false) else it
+        }), "a collapsed management page no longer owns input")
+    }
+
+    @Test
+    fun `absolute UI stages discard inherited Z and pin native text and floating item inside their bands`() {
+        val pose = PoseStack()
+        pose.translate(10.0f, 20.0f, 2350.0f)
+        UiLayers.place(pose, UiSurface.MANAGEMENT, NativeUiPath.NONE)
+        assertEquals(5200.0f, pose.last().pose().m32(), "management must cover native button text/shadow offsets, not share the controls' depth")
+        assertEquals(10.0f, pose.last().pose().m30())
+        assertEquals(20.0f, pose.last().pose().m31())
+        UiLayers.place(pose, UiSurface.TOOLTIP, NativeUiPath.TOOLTIP)
+        pose.translate(0.0f, 0.0f, 400.0f) // Actual 1.21.1 tooltip background/text offset.
+        assertEquals(7000.0f, pose.last().pose().m32())
+        UiLayers.place(pose, UiSurface.CURSOR, NativeUiPath.FLOATING)
+        pose.translate(0.0f, 0.0f, 232.0f) // Native floating origin, not the old outer +600.
+        assertEquals(8200.0f, pose.last().pose().m32())
+        pose.translate(0.0f, 0.0f, 200.0f) // Native count decorations stay in L70.
+        assertEquals(8400.0f, pose.last().pose().m32())
+        UiLayers.place(pose, UiSurface.SLOT, NativeUiPath.SLOT)
+        pose.translate(0.0f, 0.0f, 100.0f)
+        assertEquals(2200.0f, pose.last().pose().m32())
+        pose.translate(0.0f, 0.0f, 200.0f)
+        assertEquals(2400.0f, pose.last().pose().m32())
+    }
+
+    @Test
+    fun `a painted known native frame owns exactly one final cursor channel including disabled settings`() {
+        val frame = SharedOverlayRenderFrame()
+        frame.begin(false)
+        assertFalse(frame.claimCursor(), "no cursor before a proven native surface and its UI pass")
+        frame.nativeSurface()
+        assertFalse(frame.claimCursor(), "native render must not steal the tail before management and tooltips")
+        assertTrue(frame.paintOverlay())
+        assertTrue(frame.claimCursor())
+        assertFalse(frame.claimCursor(), "another Post or tail cannot draw a second cursor")
+        frame.begin(false)
+        assertTrue(frame.paintOverlay())
+        assertFalse(frame.claimCursor(), "unknown self-drawn surfaces keep their original cursor algorithm")
+        frame.begin(false)
+        frame.recipeSurface()
+        assertTrue(frame.paintOverlay())
+        assertFalse(frame.presentation(false).drawModules)
+        assertTrue(frame.claimCursor(), "surviving disabled settings still require the sole final cursor")
+        assertFalse(frame.claimCursor())
+    }
 
     @Test
     fun `unsupported native geometry is rejected before protection persistence preconditions can throw`() {

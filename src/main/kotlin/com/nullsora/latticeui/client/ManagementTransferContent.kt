@@ -15,7 +15,6 @@ internal class ManagementTransferContent(
     private val session: LayoutSession,
     private val surface: ManagementSurface,
     private val showNotice: (Component?) -> Unit,
-    private val back: () -> Unit,
     private val exportFileName: () -> String?,
     private val listFiles: () -> List<String>,
     private val exportLayout: () -> LayoutTransferResult,
@@ -25,6 +24,7 @@ internal class ManagementTransferContent(
 ) : ManagementContent {
     private var selectedFile: String? = null
     private var confirmImport = false
+    val hasConfirmation get() = confirmImport
     private var ignoredTypes: List<String> = emptyList()
     private var lastExportFileName: String? = null
     private var files: List<String> = emptyList()
@@ -48,6 +48,8 @@ internal class ManagementTransferContent(
         page = 0
     }
 
+    fun cancelConfirmation() { confirmImport = false }
+
     override fun prepare() {
         if (exportFileName() == null) {
             lastExportFileName = null
@@ -65,10 +67,6 @@ internal class ManagementTransferContent(
     }
 
     override fun build() {
-        surface.button(surface.left, BACK_TOP, surface.width, Component.translatable("screen.latticeui.manage.back")) {
-            reset()
-            back()
-        }
         val name = exportFileName()
         surface.button(surface.left, EXPORT_TOP, surface.width, Component.translatable("screen.latticeui.transfer.export"),
             lastExportFileName?.let { Tooltip.create(Component.literal(it)) }) {
@@ -173,8 +171,7 @@ internal class ManagementTransferContent(
     private companion object {
         const val PAGE_SIZE = 5
         const val FILE_STEP = PANEL_CONTROL_HEIGHT + PANEL_GAP
-        const val BACK_TOP = 0
-        const val EXPORT_TOP = BACK_TOP + PANEL_CONTROL_HEIGHT + 6
+        const val EXPORT_TOP = 0
         const val HINT_TOP = EXPORT_TOP + PANEL_CONTROL_HEIGHT + 7
         const val EXPORT_NAME_TOP = HINT_TOP + 20
         const val FILE_LABEL_TOP = EXPORT_NAME_TOP + 14

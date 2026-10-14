@@ -1,12 +1,12 @@
 # Issue 16：保护区域与手动兜底验证
 
-日期：2026-10-11。固定基线：`e2a4e168b7eff5690b65003d6466c085fd7e72ca`。
+原实现：2026-10-11，固定基线 `e2a4e168b7eff5690b65003d6466c085fd7e72ca`。UI 修订交付：2026-10-14，固定基线 `836531853578806b16498d99d694d985d216aea3`。
 任务：[Core Issue 16](../../.scratch/latticeui-core/issues/16-protected-regions-manual-fallback.md)。
 规格：[本体规格](../../.scratch/latticeui-core/spec.md)，用户本次确认见任务 Comments。
 
-状态：2026-10-11 的实现、完整自动化及第 1 轮定向核验记录保留；2026-10-12 用户启动反馈中的注入签名错误已修复，签名回归及原代理第 2 轮定向核验通过。修复后完整回归首次有 1 项 GameTest 失败，单次诊断运行未复现，记为未定位后续，不宣称修复后所有回归稳定通过。实际 CLIENT 启动仍需用户重新确认，不提前写任务完成字段。此票为本地 Markdown，无在线 issue／PR 地址，不虚构会话关联。
+状态：2026-10-14 新 UI 修订代码与自动化交付完成，`ready-for-human`；未执行 Minecraft 实机验收、不写完成字段。一次新范围广度复审与两轮原代理定向结束，全部阻塞解决。联合回归首次因旧 adapter 测试断言退出 1（GameTest 161/161）；仅修正测试后最终 JUnit／build 退出 0，266 通过／4 权限 skip。原实现／启动签名修复及全部历史发现保留，尤其 G-01 尚未定位，不因本轮通过宣称已修复或稳定全绿。本地 Markdown 无在线 issue／PR 地址，不虚构关联。
 
-## 交付与证据边界
+## 交付与证据边界（2026-10-11 旧候选）
 
 - 独立保护矩形贯穿布局编辑会话，不以包围框保护空隙，不改公共布局保存坐标。保护默认主体、工作台／熔炉家族配方书与实际可见标签；配方书开关／主体移动动态更新。
 - 具体 Screen + Menu 类组合、世界／服务器隔离；相对主体 GUI 像素坐标；自动区域也可修改／删除，固定风险提示，可恢复默认。默认区域更新无磁盘 IO；修改即时安全保存到独立侧车，失败保留原 live 设置和用户文件。
@@ -80,16 +80,94 @@ Standards 原代理确认 ST-01、ST-02 均解决，ST-03 维持 FOLLOW_UP；Spe
 - required GameTest 161/161，9.340 秒。原生服务端保存玩家、三个维度全部 chunk，`All dimensions are saved` 与 `Game test server shutting down`，正常关服退出；没有过滤 required namespace。
 - 产物 `build/libs/latticeui-1.0.0.jar`，1,103,970 字节、292 个 class，SHA-256 `9d2939ed1e84fc3a04a203f449e751d4cf1f30fcefe9a68ed8be90c01fcd2791`。已检查 jar 中新增保护类与 client-only Accessor 注册，全部 292 个编译 class 与 jar 字节一致。中英语言键集合一致，新增保护相关键 30 个。协议仍为 **11**（本票不改服务端）；两端安装同一新 jar，不沿用旧产物哈希。
 
-## 2026-10-12 修复后回归与当前产物
+## 2026-10-12 修复后回归与当时产物
 
 - 完整命令同上，日志 `/tmp/opencode/latticeui-issue16-startup-final-full.log`：退出 **1**。JUnit 18 份 XML、254 项，250 通过／4 个权限 skip／零失败错误；required GameTest **160/161**。既有 `deathAndDisconnectNativeRemovalDropTheSoleCursorOnceAndClearAllAuthority` 在 path 0 的“恰好一组 3 苹果 cursor 掉落”合取断言失败，日志未打印实际失败分支。正常保存并关服不改变此失败结论。
 - **G-01：`FOLLOW_UP`，未定位的守恒测试失败。** 新 handler 仅在 client mixin 列表注册，本轮 GameTest 为 `Env=SERVER`，测试源与服务端逻辑未改；这排除该签名的直接服务端 weaving 路径，但不证明失败仅是 flake。有限调查发现 fixture 共用 level、掉落未清理，实体查询还取决于 section 可见性；具体原因未确认，也不能据此断言真实物品逻辑无问题。
 - 只做一次诊断性 GameTest 运行：临时添加前后掉落 UUID／数量／位置、cursor／库存总数等观察，保留原断言和全部 required 测试。`latticeui-issue16-startup-probe-observed.log` 退出 **0**，required **161/161**、8.501 秒；path 0 前无掉落、后恰好一个 3 苹果实体，cursor 和玩家苹果总数均为零，另两条路径也通过。此运行没有复现首次失败，**不是失败原因已定位或修复的证据**。未继续重复直到通过，未过滤／放宽／跳过该用例。
 - 主代理按最小 CLIENT 启动修复范围停止扩大调查，保留 G-01 与两次相反结果；不改服务端算法或既有测试条件，不提前结案 Issue 16。临时诊断全部用 patch 移除，`SourceRestoreGameTests.kt` 与 HEAD 无差异，生产源码中无诊断标签。
 - 清理后 `compileKotlin compileJava compileTestKotlin compileTestJava build -x test --offline --no-daemon --console=plain`，日志 `latticeui-issue16-startup-clean-build.log`，退出 **0**，`BUILD SUCCESSFUL in 10s`。生产 Kotlin／Java 从缓存恢复，测试 Kotlin／jar UP-TO-DATE，测试 Java `NO-SOURCE`；此命令不声称重新运行 JUnit／GameTest。
-- **当前修复产物**：`build/libs/latticeui-1.0.0.jar`，1,103,969 字节，SHA-256 `1ceecdcfa1a3128ccb328e351fda9f8ffb949478b9bf18b7c40c9501dbc3699b`。292 个编译 class 与 jar 字节一致，jar 无临时诊断标签；协议仍为 **11**。上节哈希是原提交历史产物，重新测试时使用这里的新文件。修复后的真实 CLIENT 启动尚未由代理执行，用户须重新运行确认。
+- **当时修复产物（历史）**：`build/libs/latticeui-1.0.0.jar`，1,103,969 字节，SHA-256 `1ceecdcfa1a3128ccb328e351fda9f8ffb949478b9bf18b7c40c9501dbc3699b`。292 个编译 class 与 jar 字节一致，jar 无临时诊断标签；协议仍为 **11**。此哈希已被下文 UI 修订候选替代。修复后的真实 CLIENT 启动当时尚未由代理执行，仍不推断用户所有游戏操作已通过。
+
+## 2026-10-13 UI 反馈与后续验收修订
+
+用户提供实机保护页截图，显示页面冗余、区域操作埋得深及 `#1` 编号覆盖管理内容；这是用户的 UI 反馈，不是代理操作记录，也不推断所有原库存／网络路径已验证。
+
+- 用户确认[管理导航与统一就地编辑设计](../ui-editing-design.md)及 [ADR 0007](../adr/0007-owned-ui-navigation-and-layer-bands.md)。Issue 16 新增导航、精简、层级与保护拖动验收，改 `ready-for-agent`；[Issue 25](../../.scratch/latticeui-core/issues/25-unified-in-place-editing.md) 依赖 16，实施统一就地面板／数字／下拉与旧属性页替换。
+- 本轮只有文档／任务和已确认术语更新，没有生产／测试代码改动，没有重跑 Gradle或生成新 jar。上节产物和所有复审记录仍是旧候选证据，不证明新 UI 已通过。
+- 新验收必须覆盖管理子页收起恢复／返回、保护工具页面绑定、模式按钮切换、停用／只读一级入口、保护拖动／出屏移回、编号遮挡与最高目标命中。详细矩阵见设计第 6 节，不能用旧测试结果替代。
+- 历史 ST／SP／U-01／G-01 裁定保留，不清空发现或把设计访谈当新增实现复审。原预算已使用的两轮核验不改写；新 UI 开工时主代理须按新增范围重新评估审查安排，不通过不断新开广度代理掩盖未收敛问题。
+
+## 2026-10-13：UI 修订实施与新范围复审
+
+- 用户重新授权实施，明确继续当前 `main`，保留并接续 8 份交接设计文档。新范围固定基线 `836531853578806b16498d99d694d985d216aea3`；不实施 Issue 25、不重开库存协议／已接受的随身访问重构。
+- 前台实施代理：会话／管理／保护 `ses_ecc47a08bffeS3r6a7EXXrxb1t`，两宿主／原生适配／层带 `ses_ecc12bbd5ffe60vgBk0HzchOZ2`。采用已确认布局编辑会话 seam 的逐片 RED→GREEN，含可达原生 Button、取消释放及真实文件失败；固定平台注入点和 PoseStack 仅为限定契约证据。
+- 本轮按新增范围重新设定审查预算：一次 Standards／Spec 广度复审，最多两轮同代理定向核验；历史 ST／SP／U-01／G-01 不清空、不重写。审查完整 staged WIP：`git diff --cached 836531853578806b16498d99d694d985d216aea3 --`，36 文件（包含新文件及接续设计文档）；HEAD 与基线相同、commit list 为空，不以空三点 diff 代审。
+- Standards 代理 `ses_ecbc86055ffejRWA0ilTptRLVi`；Spec 代理 `ses_ecbc8604bffeoAW3CV5Xdzu67b`。广度发现如下，主代理接受三个不同根因的阻塞，批量修复后复用原代理核验；候选未据此通过最终验收。
+
+### Standards（新范围）
+
+| ID | 发现及依据 | 主代理裁定／状态 |
+| --- | --- | --- |
+| STUI-01 | 公共层原生来源槽标记抬到 L10，原槽物品仍在原生深度，背景深度写入遮挡图标／数量。违反来源背景契约及集中原生偏移／批次约束。 | `BLOCKER → resolved`；与 SPUI-01 同根因，原代理第 1 轮确认 L00 背景及 flush 修复。 |
+| STUI-02 | 原槽 tooltip 后无条件排入配方书回调，关闭／无命中时空回调替换唯一 pending，吞掉有效槽位提示。违反有效命中目标 tooltip 归属。 | `BLOCKER → resolved`；与 SPUI-02 同根因，原代理第 1 轮确认实际提交点入队／空候选拒绝。 |
+| STUI-03 | 两宿主重复 tooltip owner／身份匹配／二次有效性检查，存在 possible Duplicated Code。 | `FOLLOW_UP`；heuristic，当前不因维护性偏好扩大本票。 |
+
+### Spec（新范围）
+
+| ID | 发现及依据 | 主代理裁定／状态 |
+| --- | --- | --- |
+| SPUI-01 | L10 来源标记遮住 L00 原槽物品／数量，违背本体规格的来源背景和原生槽位显示语义。 | `BLOCKER → resolved`；与 STUI-01 同根因，原代理第 1 轮确认。 |
+| SPUI-02 | 配方书关闭的 tooltip 无操作回调覆盖原槽 tooltip，停用公共层也受影响。 | `BLOCKER → resolved`；与 STUI-02 同根因，原代理第 1 轮确认。 |
+| SPUI-03 | 工作台／炉类 key wrapper 在公共槽悬停时调用父类，跳过原配方书搜索 E／窄书 Esc 的优先级。违反设计第 4.3 节的原键盘语义。 | `BLOCKER → resolved`；原代理第 1 轮确认 Esc／配置的库存关闭键保留原 Screen 入口，其他 bank 热键沿原父类算法。 |
+
+### 第 1 轮修复与定向结论
+
+- 来源背景使用集中 `NATIVE_SOURCE_BACKGROUND` 保留 L00 caller origin，不重绘原物品、不提升全部原 GUI。`RecipeBookPageTooltipMixin`／`RecipeBookGhostTooltipMixin` 只截获原生实际 tooltip 内容提交，均仅注册于 client；空候选不替换有效提示。`NativeRecipeKeys` 让关闭键继续走原配方 Screen，其他公共槽键保留父类算法。
+- `/tmp/opencode/latticeui-issue16-ui-review1-fixes.patch` 保存已跟踪文件修复；两个新 Mixin 及其 client 注册也在复审 staged 范围内。`ui-review1-native-*`、`tooltip-*`、`key-*` 保存 RED／GREEN；`final-<TestClass>.log/.xml` 汇总六文件 105 项零失败／错误／跳过，但部分执行为 UP-TO-DATE／FROM-CACHE，不称全部重新运行。
+- 两核心实际强制重跑：`latticeui-issue16-ui-review1-rerun-SharedOverlayHostRoutingTest.log/.xml`（30/30）、`...rerun-ScreenProtectionManagementTest.log/.xml`（14/14），`test --rerun --no-build-cache` 退出 0。两轴原代理第 1 轮均确认所有既有生产阻塞解决，无新增 finding；STUI-03 仍 FOLLOW_UP。
+
+### 联合回归发现与第 2 轮最小测试修正
+
+| ID | 发现 | 主代理裁定／结果 |
+| --- | --- | --- |
+| TUI-01 | 全 JUnit 中 `CarriedInteractionSessionTest` 旧编译契约只认识 `nativeInput/nativePress/nativeRelease`，未识别新增公共层键盘入口 `nativeKeyInput`。 | `BLOCKER → resolved`；单文件实际 RED 后，只改该既有测试，逐宿主／事件精确校验入口及 descriptor，比旧名称集合更严格。生产入口仍接原 FIFO，无生产修改；两位原代理第 2 轮均确认，无新增 finding。 |
+
+- RED：`latticeui-issue16-ui-final-adapter-red.log`，单文件重现旧断言。GREEN：`...final-adapter-green.log/.xml`，10/10 实际通过，测试 Kotlin 实际编译；生产编译 UP-TO-DATE，测试 Java NO-SOURCE。
+- 新范围预算至此用完：一次两轴广度、两轮原代理定向，没有第三轮／新增广度。Standards 3 个发现（2 阻塞已解决、1 维护性后续），Spec 3 个阻塞均已解决；联合回归 TUI-01 也已解决。历史裁定不变，均不是 woven Screen／GPU 验收记录。
+
+## 2026-10-14：最终自动化与当前 UI 候选
+
+1. 一次完整联合命令：`test --rerun build runGameTestServer --rerun --no-build-cache --offline --no-daemon --console=plain`，`/tmp/opencode/latticeui-issue16-ui-main-final-full.log`，退出 **1**，`BUILD FAILED in 38s`。
+   - JUnit 18 份 XML、270 项：265 通过／1 个 TUI-01 失败／4 Windows 符号链接权限 skip／零错误；原 XML 保存在 `/tmp/opencode/latticeui-issue16-ui-main-final-full-xml/`，没有用后续 GREEN 覆盖。
+   - required GameTest **161/161**；所有维度保存并正常关服。G-01 这次未复现，**不表示原因已定位、已修复或稳定全绿**。未过滤测试、不改服务端、不放宽守恒断言。
+2. TUI-01 只改测试后，最终全 JUnit＋build：`test --rerun build --no-build-cache --offline --no-daemon --console=plain`，`/tmp/opencode/latticeui-issue16-ui-main-final-junit-build.log`，退出 **0**，`BUILD SUCCESSFUL in 19s`。
+   - 18 份 XML、270 项：**266 实际通过／4 skip／零失败错误**；最终 XML 独立保存在 `...ui-main-final-junit-build-xml/`。test 实际执行；生产编译、jar 输入未变，为 UP-TO-DATE，未声称再次编译或重新生成不同产物。
+   - skip 仍为既有四项 Windows 符号链接权限限制（布局 2、传输 1、保护侧车 1），不算实际通过。不因测试修正再次跑 GameTest 凑全绿；上次 GameTest 与当前候选的生产代码／资源相同。
+3. **当前候选**：`build/libs/latticeui-1.0.0.jar`，**1,155,044 字节**，SHA-256 **`91b6e926363afeb629d6a37623cdac21bd758b692a3517343d1c78adc9e8e404`**。
+   - 309 个 class 与 Kotlin／Java 编译输出逐字节一致，无多余／缺失 class；新增两个 tooltip Mixin 及原保护 Accessor 只在 client 列表。
+   - 中英语言键各 187 个、集合一致；协议仍为 **11**。双端使用同一 jar。
+
+其他定向证据位于 `/tmp/opencode/latticeui-issue16-ui-*.log`：导航、工具切换、紧凑操作、可用性、拖动、取消、移回、失效目标、非有限指针和真实文件冲突逐片 RED→GREEN。部分早期 RED 为新增适配接口未编译，不冒称行为断言 RED。在线 metadata 下载失败、音频 fixture 初始化失败也保留，不伪装为业务失败；后续使用既有离线缓存及仅音频边界替身。
+
+## 当前 UI 候选待用户 Minecraft 验收
+
+以下优先于末尾旧候选清单；没有代理脚本操作、截图或 GPU 验收记录。
+
+1. 双端安装上节 jar，确认客户端正常启动。背包及箱子／工作台／炉类分别检查模块、原槽图标／数量、来源浅绿背景、tooltip、鼠标持有物和触屏 snapback；打开／关闭配方书时，原槽提示不能消失。
+2. 所有现有子页（添加、模块设置、导入导出、界面保护）滚动后收起／重开，页面、有效选中目标与滚动保持；隐藏旧控件不接收输入／tooltip。唯一右下“返回”退一级，一级“收起”不关闭 GUI。
+3. 使用态不能打开模块属性页；模块编辑中的移动、尺寸、变体／锚点仍共用编辑。结束模块编辑关闭所有面板，下一次 ⚙ 从一级开始。
+4. 空 cursor、无原物品手势／等待时打开界面保护，立即进入互斥保护工具；失败留原页面。返回恢复有效入口模式；保护中按编辑按钮直接切模块编辑，旧返回记录不覆盖最新选择。
+5. 保护页仅一份紧凑风险与短作用范围；无伪路径／进入编辑／x/y／整页保存按钮。小窗口滚动可达添加、删除、恢复默认、选中信息、宽高步进及固定返回；步进 tooltip 说明 ±1／±9 GUI 像素。
+6. 拖主体／配方默认框与手动框，不跳中心、保持抓取偏移，允许重叠／部分出屏；列表可选择被覆盖区域，选中框只在编辑层内提升。拖动经过模块不提前结束访问；松开保存成功才约束、冲突模块位置不漂移。
+7. Esc、返回、收起、切工具、GUI 关闭、窗口／原主体变化取消未提交拖动；后续匹配释放不穿透。完全出屏区域仅点“移回视口”才恢复可抓部分，尺寸与其他区域不改；保存失败保留旧坐标／文件并明确状态。
+8. 配方区域消失不留框／命中，重新出现继续使用保存覆盖。区域编号／边界／拖动预览在各种缩放与奇数视口中均被管理背景遮住，面板空白不点击／提示下层；cursor 始终唯一且在最上。
+9. 停用／只读在一级说明，最小 ⚙ 回同一级；停用隐藏模块／结束访问但不删除设置／位置，不提前结束 Owner／epoch。重新启用不自动重开访问、不直接进保护。原生搜索 E／窄配方书 Esc 在公共槽悬停时仍有原优先级；等待屏障仍能安全关闭。
+10. 按旧库存矩阵验证实际物品操作、两布局作用域与导入导出隔离。Issue 25 的统一数字输入／下拉／八加一就地面板不在本候选，Issue 16 人工通过前不写完成字段。
 
 ## 待用户 Minecraft 验收
+
+下列保留原候选的清单及原链接锚点；新 UI 另按上节和已确认设计验收，不把旧操作入口当作新规范。
 
 1. 双端安装同一新 jar。箱子主体保护不变；工作台、熔炉、烟熏炉、高炉分别开关配方书，宽／窄窗口、奇数视口和 GUI 缩放下检查主体、书体与各可见标签边界，空隙不是包围框保护。
 2. ⚙ → 界面保护：确认类组合／作用范围及风险提示；cursor 非空或原生拖拽未结束不能安全进入编辑。EDIT 下点击、拖拽、数字键／丢弃及原配方控件均不操作库存／穿透。

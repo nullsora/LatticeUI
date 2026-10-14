@@ -12,6 +12,11 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class ManagementPanelWarningTest {
+    private fun click(panel: ManagementPanel, button: Button) {
+        assertTrue(button.visible && button.active)
+        assertTrue(withNativeWidgetAudio { panel.mouseClicked(button.x + 1.0, button.y + 1.0, 0) })
+        assertTrue(panel.mouseReleased(button.x + 1.0, button.y + 1.0, 0))
+    }
     @Test
     fun `warning strip stays outside even a scrolled open panel without moving its toolbar edge`() {
         val session = LayoutSession()
@@ -50,7 +55,7 @@ class ManagementPanelWarningTest {
         assertTrue(panel.blocksPointer(370.0, 120.0))
         assertFalse(panel.blocksPointer(395.0, 120.0))
         assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.reset") && it.active })
-        assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.close") })
+        assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.manage.close") })
         buttons.clear()
         session.setMode(LayoutMode.EDIT)
         panel.rebuild(800, 600, controls = UiRect(8.0, 8.0, 36.0, 63.0)) { it.also(buttons::add) }
@@ -75,17 +80,17 @@ class ManagementPanelWarningTest {
         }
         fun reset(key: String) = buttons.single { it.message == Component.translatable(key) }
         rebuild()
-        reset("screen.latticeui.reset").onPress()
+        click(panel, reset("screen.latticeui.reset"))
         assertEquals(6, session.visibleModuleViews.size)
         rebuild()
         assertTrue(reset("screen.latticeui.reset.confirm").active)
         time += 5001
         panel.updateConfirmation() // Idle screen visually disarms without another click or rebuild.
         assertTrue(reset("screen.latticeui.reset").active)
-        reset("screen.latticeui.reset").onPress() // Expired: this is a new first press.
+        click(panel, reset("screen.latticeui.reset")) // Expired: this is a new first press.
         assertEquals(6, session.visibleModuleViews.size)
         rebuild()
-        reset("screen.latticeui.reset.confirm").onPress()
+        click(panel, reset("screen.latticeui.reset.confirm"))
         assertEquals(7, session.visibleModuleViews.size)
         assertEquals(LayoutMode.USE, session.mode)
         rebuild()

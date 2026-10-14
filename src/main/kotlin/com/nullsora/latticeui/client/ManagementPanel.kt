@@ -13,7 +13,6 @@ import net.minecraft.Util
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.Button
-import net.minecraft.client.gui.components.Tooltip
 import net.minecraft.network.chat.Component
 import java.nio.file.Path
 
@@ -39,49 +38,47 @@ internal class ManagementPanel(
     private val protectionTextHeight: (Component, Int) -> Int = { _, _ -> 96 },
 ) {
     private val surface = ManagementSurface()
+    val ui = LayoutUiSession(session, protection, protectionEditAllowed, protectionChanged)
+    val tool get() = ui.tool
+    val modulesEditable get() = ui.modulesEditable
+    val protectionEditable get() = ui.protectionEditable
+    val page get() = ui.page
     private val list = ManagementListContent(session, surface, ::showNotice, ::openSettings, ::openAdd, ::openTransfer, requestRebuild, endCarriedContainer,
-        if (protection == null) null else ::openProtection)
-    private val add = ManagementAddContent(session, surface, ::showNotice, ::backToList, requestRebuild)
-    private val transfer = ManagementTransferContent(session, surface, ::showNotice, ::backToList,
+        if (protection == null) null else ::openProtection, protection, ::setProtectionEnabled, protectionTextHeight)
+    private val add = ManagementAddContent(session, surface, ::showNotice, requestRebuild)
+    private val transfer = ManagementTransferContent(session, surface, ::showNotice,
         exportFileName, listTransferFiles, exportLayout, importLayout, openExportDirectory, requestRebuild)
     private var settings: ModuleSettingsContent? = null
-    private var showingAdd = false
-    private var showingTransfer = false
-    private var showingProtection = false
-    private val protectionContent = protection?.let { settings -> ScreenProtectionContent(session, settings,
-        requireNotNull(protectionKey), protectionScope, surface, {
-            if (protectionEditAllowed()) toggleEditMode(true, false)
-            else showNotice(Component.translatable("screen.latticeui.inventory.edit_requires_empty_cursor"))
-            requestRebuild()
-        }, protectionChanged, requestRebuild, ::backToList, protectionTextHeight) }
+    private val showingProtection get() = ui.page == ManagementPage.PROTECTION
+    private val protectionContent = protection?.let { ScreenProtectionContent(ui, surface, requestRebuild, protectionTextHeight) }
     private var content: ManagementContent? = null
     private val footerButtons = mutableListOf<Button>()
-    private var protectionRiskButton: Button? = null
-    private var open = false
     private var bounds: UiRect? = null
     private var notice: Component? = null
-    private var capturedButton: Int? = null
     private var resetConfirmationUntil = 0L
 
-    val isOpen: Boolean get() = open
-    val hasPointerCapture: Boolean get() = capturedButton != null
-    val isProtectionOpen: Boolean get() = open && showingProtection
-    val gridReferenceInstanceId: String? get() = if (open) settings?.selectedModule?.instanceId else null
+    val isOpen: Boolean get() = ui.visible
+    val pointerBounds: UiRect? get() = bounds?.takeIf { isOpen }
+    val hasPointerCapture: Boolean get() = ui.capturedButton != null
+    val isProtectionOpen: Boolean get() = showingProtection
+    val gridReferenceInstanceId: String? get() = ui.moduleTarget
 
     /** Runtime fallback only; the collapsed control's saved anchor/offset are not relocated. */
     fun sharedControlsBounds(): UiRect = if (protection?.enabled == false) UiRect(0.0, 0.0, 20.0, 20.0)
         else session.visibleModuleViews.firstOrNull { it.type == ModuleType.INVENTORY_CONTROLS }?.displayBounds
         ?: UiRect(0.0, 0.0, ModuleType.INVENTORY_CONTROLS.defaultSize.width.toDouble(), ModuleType.INVENTORY_CONTROLS.defaultSize.height.toDouble())
 
-    fun toggleEditMode(cursorEmpty: Boolean, nativeGestureActive: Boolean): Boolean {
-        if (protection?.enabled == false) return false
-        if (session.mode == LayoutMode.USE && (!cursorEmpty || nativeGestureActive)) {
+    fun toggleEditMode(cursorEmpty: Boolean, nativeGestureActive: Boolean, waiting: Boolean = false): Boolean {
+        if (!ui.toggleMode(cursorEmpty, nativeGestureActive, waiting)) {
             showNotice(Component.translatable("screen.latticeui.inventory.edit_requires_empty_cursor"))
             return false
         }
-        session.toggleMode()
-        if (session.mode == LayoutMode.USE) protectionContent?.cancelDraft()
+        settings = null
+        protectionContent?.cancelDraft()
+        transfer.reset()
+        surface.resetScroll()
         cancelInput()
+        retireWidgets()
         clearNotice()
         clearNativeInput()
         requestRebuild()
@@ -89,26 +86,17 @@ internal class ManagementPanel(
     }
 
     fun toggleOpen() {
-        cancelInput() // The control module cancels input before changing surfaces.
-        open = !open
-        notice = null
-        if (!open) {
-            settings = null
-            showingAdd = false
-            showingTransfer = false
-            showingProtection = false
-            protectionContent?.cancelDraft()
-            surface.resetScroll()
-        }
+        cancelInput()
+        ui.toggleVisible()
+        retireWidgets()
+        clearNativeInput()
     }
 
     fun resetAfterLayoutReset() {
         resetConfirmationUntil = 0L
         list.resetPage()
         settings = null
-        showingAdd = false
-        showingTransfer = false
-        showingProtection = false
+        ui.navigate(ManagementPage.MAIN)
         protectionContent?.cancelDraft()
         surface.resetScroll()
         notice = Component.translatable("screen.latticeui.manage.reset_complete")
@@ -116,29 +104,131 @@ internal class ManagementPanel(
 
     fun showNotice(message: Component?) { notice = message }
     fun clearNotice() { notice = null }
+    private fun retireWidgets() {
+        bounds = null
+        content = null
+        footerButtons.forEach { it.visible = false; it.setFocused(false); it.setTooltip(null) }
+        footerButtons.clear()
+        surface.clearWidgets()
+    }
+
     fun cancelInput() {
-        capturedButton = null
-        if (resetConfirmationUntil != 0L) notice = null
+        ui.cancelInput()
+        val hadTransferConfirmation = transfer.hasConfirmation
+        transfer.cancelConfirmation()
+        if (resetConfirmationUntil != 0L || hadTransferConfirmation) notice = null
         resetConfirmationUntil = 0L
     }
 
-    fun blocksPointer(mouseX: Double, mouseY: Double): Boolean = bounds?.contains(mouseX, mouseY) == true
+    fun validation() {
+        val previousPage = page
+        if (ui.validate()) {
+            settings = null
+            if (page != ManagementPage.TRANSFER) transfer.reset()
+            if (page != previousPage) surface.resetScroll()
+            cancelInput()
+            retireWidgets()
+            clearNativeInput()
+        }
+    }
+
+    fun syncGeometry(screenWidth: Int, screenHeight: Int) {
+        ui.syncGeometry(screenWidth, screenHeight)
+        validation()
+    }
+
+    fun syncGeometry(body: UiRect, automatic: Map<String, UiRect>, screenWidth: Int, screenHeight: Int) {
+        protection?.updateGeometry(body, automatic)
+        syncGeometry(screenWidth, screenHeight)
+    }
+
+    /** Esc retreats one UI layer; false preserves native escape/search/close semantics. */
+    fun handleEscape(): Boolean {
+        validation()
+        if (hasPointerCapture || resetConfirmationUntil != 0L || transfer.hasConfirmation) {
+            cancelInput()
+            clearNativeInput()
+            requestRebuild()
+            return true
+        }
+        if (page != ManagementPage.MAIN) {
+            backToList()
+            return true
+        }
+        if (!isOpen) return false
+        toggleOpen()
+        requestRebuild()
+        return true
+    }
+
+    fun close(clearHostFocus: Boolean = true) {
+        ui.close()
+        settings = null
+        transfer.reset()
+        list.resetPage()
+        cancelInput()
+        retireWidgets()
+        surface.resetScroll()
+        notice = null
+        if (clearHostFocus) clearNativeInput()
+    }
+
+    fun setProtectionEnabled(enabled: Boolean): Boolean {
+        val saved = ui.setProtectionEnabled(enabled)
+        validation()
+        if (saved) {
+            cancelInput()
+            settings = null
+            surface.resetScroll()
+            clearNativeInput()
+        }
+        showNotice(protection?.warning?.let { Component.translatable("screen.latticeui.protection.warning.${it.name.lowercase()}") })
+        requestRebuild()
+        return saved
+    }
+
+    fun blocksPointer(mouseX: Double, mouseY: Double): Boolean = isOpen && bounds?.contains(mouseX, mouseY) == true
 
     fun blocksInventoryInput(mouseX: Double, mouseY: Double): Boolean = session.mode == LayoutMode.EDIT || blocksPointer(mouseX, mouseY)
 
     fun capturePointerIfInside(mouseX: Double, mouseY: Double, button: Int): Boolean {
         if (!blocksPointer(mouseX, mouseY)) return false
-        capturedButton = button
+        ui.capture(button)
         return true
     }
 
     fun releasePointerCapture(button: Int): Boolean {
-        val captured = capturedButton ?: return false
-        if (captured == button) capturedButton = null
-        return true
+        return ui.release(button)
+    }
+
+    /** Hosts dispatch this before native widgets/slots; blank panel space is also an owner. */
+    fun mouseClicked(mouseX: Double, mouseY: Double, button: Int): Boolean {
+        validation()
+        if (hasPointerCapture || ui.awaitingRelease(button)) return true
+        if (capturePointerIfInside(mouseX, mouseY, button)) {
+            val footer = footerButtons.asReversed().firstOrNull { it.visible && it.active && it.isMouseOver(mouseX, mouseY) }
+            if (footer != null) footer.mouseClicked(mouseX, mouseY, button)
+            else surface.click(mouseX, mouseY, button)
+            return true
+        }
+        return ui.mouseClicked(mouseX, mouseY, button).also { if (it) requestRebuild() }
+    }
+
+    fun mouseDragged(mouseX: Double, mouseY: Double, button: Int): Boolean {
+        validation()
+        return ui.mouseDragged(mouseX, mouseY, button)
+    }
+
+    fun mouseReleased(mouseX: Double, mouseY: Double, button: Int): Boolean {
+        validation()
+        return ui.mouseReleased(mouseX, mouseY, button).also {
+            validation()
+            if (it) requestRebuild()
+        }
     }
 
     fun mouseScrolled(mouseX: Double, mouseY: Double, scrollY: Double): Boolean {
+        validation()
         if (!blocksPointer(mouseX, mouseY)) return false
         if (surface.contains(mouseX, mouseY) && scrollY != 0.0 && surface.scrollBy(scrollY)) {
             requestRebuild()
@@ -156,25 +246,24 @@ internal class ManagementPanel(
 
     fun rebuild(screenWidth: Int, screenHeight: Int, warningInset: Int = 0,
         controls: UiRect? = null, addWidget: (Button) -> Button) {
+        syncGeometry(screenWidth, screenHeight)
+        validation()
         // Keep the original press even if its button disappears during navigation/mutation.
         // Only a matching release, explicit cancellation, or Screen.init resize clears it.
-        bounds = null
-        content = null
-        footerButtons.clear()
-        protectionRiskButton = null
-        surface.clearWidgets()
-        if (!open) return
+        retireWidgets()
+        if (!isOpen) return
 
         val panel = panelBounds(screenWidth, screenHeight, warningInset, controls)
         bounds = panel
         surface.prepare(contentBoundsFor(panel))
         if (settings != null && settings?.exists() != true) {
             settings = null
+            ui.navigate(ManagementPage.MAIN)
             surface.resetScroll()
         }
         val selected = when {
-            showingTransfer -> transfer
-            showingAdd -> add
+            ui.page == ManagementPage.TRANSFER -> transfer
+            ui.page == ManagementPage.ADD -> add
             showingProtection -> requireNotNull(protectionContent)
             else -> settings ?: list
         }
@@ -182,13 +271,6 @@ internal class ManagementPanel(
         surface.bind(selected.height, addWidget)
         content = selected
         selected.build()
-        if (showingProtection) {
-            val risk = Button.builder(Component.translatable("screen.latticeui.protection.risk_short")) {}
-                .bounds(surface.left, panel.top.toInt() + HEADER_HEIGHT, surface.width.coerceAtLeast(1), PANEL_CONTROL_HEIGHT)
-                .tooltip(Tooltip.create(Component.translatable("screen.latticeui.protection.warning"))).build()
-            risk.visible = panel.width > PADDING * 2 && panel.height >= HEADER_HEIGHT + FOOTER_HEIGHT + PROTECTION_RISK_HEIGHT
-            protectionRiskButton = addWidget(risk)
-        }
         if (panel.width >= 64 && panel.height >= HEADER_HEIGHT + FOOTER_HEIGHT) {
             val left = panel.left.toInt() + PADDING
             val right = panel.right.toInt() - PADDING
@@ -209,46 +291,58 @@ internal class ManagementPanel(
                 }
                 requestRebuild()
             }.bounds(left, top, controlWidth, PANEL_CONTROL_HEIGHT).build()
-            addWidget(reset).also(footerButtons::add)
-            reset.active = protection?.enabled != false && !showingProtection
-            addWidget(Button.builder(Component.translatable("screen.latticeui.close")) {
-                closeScreen()
+            if (!showingProtection && protection?.enabled != false) {
+                addWidget(reset).also(footerButtons::add)
+                reset.active = protection?.enabled != false
+            }
+            addWidget(Button.builder(Component.translatable(if (ui.page == ManagementPage.MAIN)
+                "screen.latticeui.manage.close" else "screen.latticeui.manage.back")) {
+                if (ui.page == ManagementPage.MAIN) toggleOpen() else backToList()
+                requestRebuild()
             }.bounds(right - controlWidth, top, controlWidth, PANEL_CONTROL_HEIGHT).build()).also(footerButtons::add)
         }
     }
 
     fun render(gui: GuiGraphics, font: Font, mouseX: Int, mouseY: Int, partialTick: Float) {
+        validation()
         updateConfirmation()
         val panel = bounds ?: return
         val selected = content ?: return
-        val left = panel.left.toInt()
-        val top = panel.top.toInt()
-        val right = panel.right.toInt()
-        val bottom = panel.bottom.toInt()
-        gui.fill(left, top, right, bottom, BACKGROUND)
-        gui.renderOutline(left, top, right - left, bottom - top, OUTLINE)
-        val scrollHint = if (surface.maxScroll > 0) Component.translatable("screen.latticeui.manage.scroll_hint") else null
-        val hintWidth = scrollHint?.let { font.width(ClientText.clipped(font, it, HINT_WIDTH)) } ?: 0
-        ClientText.draw(gui, font, selected.header, surface.left, top + 6,
-            surface.width - hintWidth - if (scrollHint == null) 0 else PANEL_GAP, TEXT_COLOR)
-        if (scrollHint != null) {
-            ClientText.draw(gui, font, scrollHint, surface.right - hintWidth, top + 6, hintWidth, STATUS_COLOR)
+        UiLayers.render(gui, UiSurface.MANAGEMENT, NativeUiPath.NONE) {
+            val left = panel.left.toInt()
+            val top = panel.top.toInt()
+            val right = panel.right.toInt()
+            val bottom = panel.bottom.toInt()
+            gui.fill(left, top, right, bottom, BACKGROUND)
+            gui.renderOutline(left, top, right - left, bottom - top, OUTLINE)
+            gui.flush() // Opaque occluding surface before labels, widgets and their scissor.
+            val scrollHint = if (surface.maxScroll > 0) Component.translatable("screen.latticeui.manage.scroll_hint") else null
+            val hintWidth = scrollHint?.let { font.width(ClientText.clipped(font, it, HINT_WIDTH)) } ?: 0
+            ClientText.draw(gui, font, selected.header, surface.left, top + 6,
+                surface.width - hintWidth - if (scrollHint == null) 0 else PANEL_GAP, TEXT_COLOR)
+            if (scrollHint != null) {
+                ClientText.draw(gui, font, scrollHint, surface.right - hintWidth, top + 6, hintWidth, STATUS_COLOR)
+            }
+            surface.renderClipped(gui, mouseX, mouseY, partialTick) {
+                selected.render(gui, font)
+                ClientText.wrapped(gui, font, panelNotice(selected),
+                    surface.left, surface.y(selected.noticeTop) + 1, surface.width, STATUS_COLOR)
+            }
+            footerButtons.forEach { it.render(gui, mouseX, mouseY, partialTick) }
         }
-        surface.renderClipped(gui, mouseX, mouseY, partialTick) {
-            selected.render(gui, font)
-            ClientText.wrapped(gui, font, panelNotice(selected),
-                surface.left, surface.y(selected.noticeTop) + 1, surface.width, STATUS_COLOR)
-        }
-        footerButtons.forEach { it.render(gui, mouseX, mouseY, partialTick) }
-        protectionRiskButton?.render(gui, mouseX, mouseY, partialTick)
     }
 
     private fun openSettings(instanceId: String) {
+        if (!modulesEditable) {
+            showNotice(Component.translatable("screen.latticeui.manage.edit_required"))
+            requestRebuild()
+            return
+        }
         resetConfirmationUntil = 0L
         // Do not cancel capture here: the press that opened settings still owns its release.
         clearNativeInput()
-        settings = ModuleSettingsContent(session, surface, instanceId, ::showNotice, ::backToList, requestRebuild)
-        showingAdd = false
+        settings = ModuleSettingsContent(session, surface, instanceId, ::showNotice, requestRebuild)
+        ui.navigate(ManagementPage.MODULE_SETTINGS, instanceId)
         notice = null
         surface.resetScroll()
         requestRebuild()
@@ -256,12 +350,14 @@ internal class ManagementPanel(
 
     fun openProtection() {
         if (protectionContent == null) return
+        if (!ui.openProtection()) {
+            showNotice(protection?.warning?.let { Component.translatable("screen.latticeui.protection.warning.${it.name.lowercase()}") }
+                ?: Component.translatable("screen.latticeui.inventory.edit_requires_empty_cursor"))
+            requestRebuild()
+            return
+        }
         resetConfirmationUntil = 0L
-        open = true
         settings = null
-        showingAdd = false
-        showingTransfer = false
-        showingProtection = true
         notice = null
         clearNativeInput()
         surface.resetScroll()
@@ -269,6 +365,7 @@ internal class ManagementPanel(
     }
 
     fun renderProtectionRegions(gui: GuiGraphics, font: Font, body: UiRect) {
+        validation()
         if (isProtectionOpen) protectionContent?.renderRegions(gui, font, body)
     }
 
@@ -276,8 +373,7 @@ internal class ManagementPanel(
         resetConfirmationUntil = 0L
         clearNativeInput()
         settings = null
-        showingTransfer = false
-        showingAdd = true
+        ui.navigate(ManagementPage.ADD)
         notice = null
         surface.resetScroll()
         requestRebuild()
@@ -287,8 +383,7 @@ internal class ManagementPanel(
         resetConfirmationUntil = 0L
         clearNativeInput()
         settings = null
-        showingAdd = false
-        showingTransfer = true
+        ui.navigate(ManagementPage.TRANSFER)
         notice = null
         transfer.reset()
         surface.resetScroll()
@@ -299,16 +394,16 @@ internal class ManagementPanel(
         resetConfirmationUntil = 0L
         clearNativeInput()
         settings = null
-        showingAdd = false
-        showingTransfer = false
-        showingProtection = false
-        if (protection?.enabled == false) open = false
+        ui.back()
+        transfer.reset()
+        protectionContent?.cancelDraft()
         notice = null
         surface.resetScroll()
         requestRebuild()
     }
 
     private fun panelNotice(selected: ManagementContent): Component? = when {
+        selected === list && list.protectionExplanation != null -> null
         selected === protectionContent -> notice
         selected === transfer -> notice ?: if (session.mode == LayoutMode.USE) {
             Component.translatable("screen.latticeui.manage.edit_required")
@@ -345,7 +440,7 @@ internal class ManagementPanel(
     private fun contentBoundsFor(panel: UiRect): UiRect {
         val left = (panel.left.toInt() + PADDING).coerceAtMost(panel.right.toInt())
         val right = (panel.right.toInt() - PADDING).coerceAtLeast(left)
-        val top = (panel.top.toInt() + HEADER_HEIGHT + if (showingProtection) PROTECTION_RISK_HEIGHT else 0).coerceAtMost(panel.bottom.toInt())
+        val top = (panel.top.toInt() + HEADER_HEIGHT).coerceAtMost(panel.bottom.toInt())
         val bottom = (panel.bottom.toInt() - BOTTOM_INSET - FOOTER_HEIGHT).coerceAtLeast(top)
         return UiRect(left.toDouble(), top.toDouble(), (right - left).toDouble(), (bottom - top).toDouble())
     }
@@ -357,7 +452,6 @@ internal class ManagementPanel(
         const val RESET_CONFIRM_MILLIS = 5000L
         const val PADDING = 6
         const val HEADER_HEIGHT = 20
-        const val PROTECTION_RISK_HEIGHT = PANEL_CONTROL_HEIGHT + PANEL_GAP
         const val BOTTOM_INSET = 3
         const val HINT_WIDTH = 36
         val BACKGROUND = 0xFF141B2A.toInt()

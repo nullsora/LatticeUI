@@ -61,9 +61,10 @@ public abstract class InventorySlotDisplayMixin {
         return slot.y;
     }
 
-    @Redirect(method = "render", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/screens/inventory/AbstractContainerScreen;renderFloatingItem(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/world/item/ItemStack;IILjava/lang/String;)V", ordinal = 1), require = 1, allow = 1)
+    @Redirect(method = "render(Lnet/minecraft/client/gui/GuiGraphics;IIF)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/screens/inventory/AbstractContainerScreen;renderFloatingItem(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/world/item/ItemStack;IILjava/lang/String;)V", ordinal = 1), require = 1, allow = 1)
     private void latticeui$fractionalSnapback(AbstractContainerScreen<?> screen, GuiGraphics graphics, ItemStack stack, int x, int y, String count) {
         if ((Object)this instanceof LatticeInventoryScreen inventory) {
+            if (inventory.deferNativeCursor()) return;
             float progress = Math.min(1f, (Util.getMillis() - this.snapbackTime) / 100f);
             graphics.pose().pushPose();
             try {
@@ -81,9 +82,10 @@ public abstract class InventorySlotDisplayMixin {
         }
     }
 
-    // The original screen renders the sole carried/dragging visual; only its subpixel origin changes.
-    @Redirect(method = "render", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/screens/inventory/AbstractContainerScreen;renderFloatingItem(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/world/item/ItemStack;IILjava/lang/String;)V", ordinal = 0), require = 1, allow = 1)
+    // Only proven hosts defer their original visual to the sole final channel.
+    @Redirect(method = "render(Lnet/minecraft/client/gui/GuiGraphics;IIF)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/screens/inventory/AbstractContainerScreen;renderFloatingItem(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/world/item/ItemStack;IILjava/lang/String;)V", ordinal = 0), require = 1, allow = 1)
     private void latticeui$sharedCursor(AbstractContainerScreen<?> screen, GuiGraphics graphics, ItemStack stack, int x, int y, String count) {
+        if ((Object)this instanceof LatticeInventoryScreen inventory && inventory.deferNativeCursor()) return;
         var overlay = SharedOverlayHost.find((Screen)(Object)this);
         if (overlay != null && overlay.deferNativeCursor()) return;
         latticeui$renderFloatingItem(graphics, stack, x, y, count);

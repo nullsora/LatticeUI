@@ -4,6 +4,7 @@ import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.ModuleView
 import com.nullsora.latticeui.layout.ModuleType
+import com.nullsora.latticeui.layout.ScreenProtectionSession
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.Tooltip
@@ -20,11 +21,20 @@ internal class ManagementListContent(
     private val requestRebuild: () -> Unit,
     private val endCarriedContainer: (String, Boolean) -> Unit = { _, _ -> },
     private val openProtection: (() -> Unit)? = null,
+    private val protection: ScreenProtectionSession? = null,
+    private val setProtectionEnabled: (Boolean) -> Unit = {},
+    private val textHeight: (Component, Int) -> Int = { _, _ -> PANEL_NOTICE_HEIGHT },
 ) : ManagementContent {
     private var page = 0
     private var entries: List<ModuleView> = emptyList()
     private var pageCount = 1
     private lateinit var layout: Layout
+    private var explanationTop = 0
+    private var explanationHeight = 0
+    val protectionExplanation: Component? get() = protection?.let { settings ->
+        settings.warning?.let { Component.translatable("screen.latticeui.protection.warning.${it.name.lowercase()}") }
+            ?: if (!settings.enabled) Component.translatable("screen.latticeui.protection.disabled_short") else null
+    }
 
     override val header: Component get() = Component.translatable("screen.latticeui.manage.title")
     override val height: Int get() = layout.height
@@ -33,12 +43,21 @@ internal class ManagementListContent(
     fun resetPage() { page = 0 }
 
     override fun prepare() {
+        explanationHeight = protectionExplanation?.let { textHeight(it, surface.width).coerceAtLeast(9) + PANEL_GAP } ?: 0
+        if (protection?.enabled == false) {
+            entries = emptyList()
+            explanationTop = 23
+            val noticeTop = explanationTop + explanationHeight
+            layout = Layout(0, 0, true, noticeTop, 0, noticeTop + PANEL_NOTICE_HEIGHT)
+            return
+        }
         val all = session.moduleViews
         pageCount = ((all.size + PAGE_SIZE - 1) / PAGE_SIZE).coerceAtLeast(1)
         page = page.coerceIn(0, pageCount - 1)
         entries = all.drop(page * PAGE_SIZE).take(PAGE_SIZE)
 
-        val entryTop = (PANEL_CONTROL_HEIGHT + PANEL_GAP) * if (openProtection == null) 1 else 2
+        explanationTop = (PANEL_CONTROL_HEIGHT + PANEL_GAP) * if (openProtection == null) 1 else 3
+        val entryTop = explanationTop + explanationHeight
         val compact = surface.width < COMPACT_ACTION_WIDTH
         val entryHeight = if (compact) COMPACT_ENTRY_HEIGHT else ENTRY_HEIGHT
         val noticeTop = entryTop + entries.size * entryHeight + PANEL_GAP
@@ -48,13 +67,22 @@ internal class ManagementListContent(
     }
 
     override fun build() {
+        if (protection?.enabled == false) {
+            surface.button(surface.left, 0, surface.width, Component.translatable("screen.latticeui.protection.enable")) {
+                setProtectionEnabled(true)
+            }.active = protection.writable
+            return
+        }
         surface.button(surface.left, 0, surface.width, Component.translatable("screen.latticeui.manage.add.open")) {
             openAdd()
         }.active = session.moduleTypes.isNotEmpty()
         openProtection?.let { open ->
             surface.button(surface.left, PANEL_CONTROL_HEIGHT + PANEL_GAP, surface.width,
-                Component.translatable("screen.latticeui.protection.open"),
-                Tooltip.create(Component.translatable("screen.latticeui.protection.warning"))) { open() }
+                Component.translatable("screen.latticeui.protection.open")) { open() }
+        }
+        protection?.let { settings ->
+            surface.button(surface.left, 2 * (PANEL_CONTROL_HEIGHT + PANEL_GAP), surface.width,
+                Component.translatable("screen.latticeui.protection.disable")) { setProtectionEnabled(false) }.active = settings.writable
         }
         entries.forEachIndexed { index, module ->
             addEntry(module, layout.entryTop + index * layout.entryHeight)
@@ -136,6 +164,13 @@ internal class ManagementListContent(
     }
 
     override fun render(gui: GuiGraphics, font: Font) {
+        protectionExplanation?.let { message ->
+            if (surface.width > 0) font.split(message, surface.width).forEachIndexed { index, line ->
+                gui.drawString(font, line, surface.left, surface.y(explanationTop) + index * 9,
+                    if (protection?.warning != null) 0xFFFF7777.toInt() else STATUS_COLOR)
+            }
+        }
+        if (protection?.enabled == false) return
         entries.forEachIndexed { index, module ->
             val rowTop = surface.y(layout.entryTop + index * layout.entryHeight)
             val name = Component.translatable("screen.latticeui.manage.entry",

@@ -1,6 +1,9 @@
 package com.nullsora.latticeui.mixin;
 
 import com.nullsora.latticeui.client.SharedOverlayHost;
+import com.nullsora.latticeui.client.UiLayers;
+import com.nullsora.latticeui.client.UiSurface;
+import com.nullsora.latticeui.client.NativeUiPath;
 import com.nullsora.latticeui.client.LatticeInventoryScreen;
 import com.nullsora.latticeui.client.CarriedScreenAccess;
 import com.nullsora.latticeui.server.CarriedContainerAccess;
@@ -107,27 +110,17 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
     }
     @Override public boolean latticeui$sharedEnrolled(Slot slot) { return isQuickCrafting && quickCraftSlots.contains(slot); }
 
-    /** Furnace-only deferred overlay pass. Native routines, native cursor/gesture fields;
+    /** Sole final cursor channel for both hosts. Native routines, native cursor/gesture fields;
      * never a second inventory/cursor or a copy of the native Screen's body/widgets. */
-    @Override public void latticeui$renderSharedSlotsAndCursor(GuiGraphics gui, int x, int y, float partialTick, Runnable foreground, boolean drawCursor) {
+    @Override public void latticeui$renderUiCursor(GuiGraphics gui, int x, int y) {
         var screen = (AbstractContainerScreen<?>)(Object)this;
         var overlay = SharedOverlayHost.find(screen);
-        if (overlay == null) return;
+        var inventory = (Object)this instanceof LatticeInventoryScreen host ? host : null;
+        if (overlay == null && inventory == null) return;
         gui.flush();
         gui.pose().pushPose();
         try {
             gui.pose().translate(screen.getGuiLeft(), screen.getGuiTop(), 0f);
-            if (overlay.nativeBodyHidden() || hoveredSlot != null && overlay.isBankSlot(hoveredSlot)) hoveredSlot = null;
-            for (var slot : overlay.externalSlots()) {
-                if (!overlay.isBankSlot(slot) || !slot.isActive()) continue;
-                overlay.renderSlot(gui, slot, () -> renderSlot(gui, slot));
-                if (overlay.slotHit(slot, x, y)) {
-                    hoveredSlot = slot;
-                    overlay.renderSlot(gui, slot, () -> renderSlotHighlight(gui, slot, x, y, partialTick));
-                }
-            }
-            foreground.run();
-            if (drawCursor) {
             ItemStack stack = draggingItem.isEmpty() ? screen.getMenu().getCarried() : draggingItem;
             String count = null;
             if (!draggingItem.isEmpty() && isSplittingStack) stack = stack.copyWithCount(Mth.ceil(stack.getCount() / 2f));
@@ -138,28 +131,30 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
             if (!stack.isEmpty() || count != null) {
                 gui.pose().pushPose();
                 try {
-                    gui.pose().translate(overlay.cursorFraction(true, x), overlay.cursorFraction(false, y), 600f);
-                    latticeui$sharedFloatingItem(gui, stack, x - screen.getGuiLeft() - 8,
-                        y - screen.getGuiTop() - (draggingItem.isEmpty() ? 8 : 16), count);
+                    gui.pose().translate(inventory != null ? inventory.cursorFraction(true, x) : overlay.cursorFraction(true, x),
+                        inventory != null ? inventory.cursorFraction(false, y) : overlay.cursorFraction(false, y), 0f);
+                    final ItemStack cursorStack = stack;
+                    final String cursorCount = count;
+                    UiLayers.render(gui, UiSurface.CURSOR, NativeUiPath.FLOATING, () ->
+                        latticeui$sharedFloatingItem(gui, cursorStack, x - screen.getGuiLeft() - 8,
+                            y - screen.getGuiTop() - (draggingItem.isEmpty() ? 8 : 16), cursorCount));
                 } finally { gui.pose().popPose(); }
             }
             if (!snapbackItem.isEmpty() && snapbackEnd != null) {
                 float progress = Math.min(1f, (Util.getMillis() - snapbackTime) / 100f);
-                int endX = overlay.snapbackCoordinate(snapbackEnd, true);
-                int endY = overlay.snapbackCoordinate(snapbackEnd, false);
+                int endX = inventory != null ? inventory.latticeuiSnapbackCoordinate(snapbackEnd, true) : overlay.snapbackCoordinate(snapbackEnd, true);
+                int endY = inventory != null ? inventory.latticeuiSnapbackCoordinate(snapbackEnd, false) : overlay.snapbackCoordinate(snapbackEnd, false);
                 gui.pose().pushPose();
                 try {
-                    gui.pose().translate(overlay.snapbackFraction(snapbackEnd, true) * progress,
-                        overlay.snapbackFraction(snapbackEnd, false) * progress, 600f);
-                    latticeui$sharedFloatingItem(gui, snapbackItem,
+                    gui.pose().translate((inventory != null ? inventory.latticeuiSnapbackFraction(snapbackEnd, true) : overlay.snapbackFraction(snapbackEnd, true)) * progress,
+                        (inventory != null ? inventory.latticeuiSnapbackFraction(snapbackEnd, false) : overlay.snapbackFraction(snapbackEnd, false)) * progress, 0f);
+                    UiLayers.render(gui, UiSurface.CURSOR, NativeUiPath.FLOATING, () -> latticeui$sharedFloatingItem(gui, snapbackItem,
                         snapbackStartX + (int)((endX - snapbackStartX) * progress),
-                        snapbackStartY + (int)((endY - snapbackStartY) * progress), null);
+                        snapbackStartY + (int)((endY - snapbackStartY) * progress), null));
                 } finally { gui.pose().popPose(); }
                 if (progress >= 1f) snapbackItem = ItemStack.EMPTY;
             }
-            }
         } finally { gui.pose().popPose(); }
-        if (hoveredSlot != null && overlay.isBankSlot(hoveredSlot) && !overlay.suppressSlotTooltip()) renderTooltip(gui, x, y);
     }
 
     @Override public void latticeui$renderExternalSlots(GuiGraphics gui, int x, int y, float partialTick) {
@@ -169,9 +164,10 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
             overlay.renderSlot(gui, slot, () -> renderSlot(gui, slot));
             if (overlay.slotHit(slot, x, y)) {
                 hoveredSlot = slot;
-                overlay.renderSlot(gui, slot, () -> renderSlotHighlight(gui, slot, x, y, partialTick));
+                overlay.renderSlotHighlight(gui, slot, () -> renderSlotHighlight(gui, slot, x, y, partialTick));
             }
         }
+        if (hoveredSlot != null && overlay.isBankSlot(hoveredSlot) && !overlay.suppressSlotTooltip()) renderTooltip(gui, x, y);
     }
 
     @Inject(method = "findSlot", at = @At("HEAD"), cancellable = true)
@@ -298,10 +294,15 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
         cir.setReturnValue(true);
     }
 
-    @Inject(method = "renderTooltip", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
-    private void latticeui$hideCoveredTooltip(GuiGraphics gui, int x, int y, CallbackInfo ci) {
+    @WrapMethod(method = "renderTooltip(Lnet/minecraft/client/gui/GuiGraphics;II)V", require = 1, allow = 1)
+    private void latticeui$slotTooltip(GuiGraphics gui, int x, int y, Operation<Void> original) {
+        if ((Object)this instanceof LatticeInventoryScreen inventory) {
+            inventory.queueSlotTooltip(() -> original.call(gui, x, y));
+            return;
+        }
         var overlay = SharedOverlayHost.find(this);
-        if (overlay != null && overlay.suppressSlotTooltip()) ci.cancel();
+        if (overlay == null) original.call(gui, x, y);
+        else if (!overlay.suppressSlotTooltip()) overlay.queueSlotTooltip(hoveredSlot != null && overlay.isBankSlot(hoveredSlot), () -> original.call(gui, x, y));
     }
 
     @WrapMethod(method = "render", require = 1, allow = 1)
@@ -329,7 +330,7 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
                                      float partialTick, Operation<Void> original) {
         var overlay = SharedOverlayHost.find((Screen)(Object)this);
         if (overlay == null) original.call(screen, gui, slot, x, y, partialTick);
-        else overlay.renderSlot(gui, slot, () -> { original.call(screen, gui, slot, x, y, partialTick); });
+        else overlay.renderSlotHighlight(gui, slot, () -> { original.call(screen, gui, slot, x, y, partialTick); });
     }
 
     @Inject(method = "hasClickedOutside", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
@@ -397,7 +398,7 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
         Slot eventTarget = hoveredSlot;
         BooleanSupplier nativeKey = () -> latticeui$withEventHover(eventTarget, () -> original.call(keyCode, scanCode, modifiers));
         if ((Object)this instanceof LatticeInventoryScreen inventory) return inventory.nativeInput(nativeKey);
-        return overlay == null ? original.call(keyCode, scanCode, modifiers) : overlay.nativeInput(nativeKey);
+        return overlay == null ? original.call(keyCode, scanCode, modifiers) : overlay.nativeKeyInput(keyCode, scanCode, nativeKey);
     }
 
     @Inject(method = {"onClose", "removed"}, at = @At("HEAD"), require = 2, allow = 2)

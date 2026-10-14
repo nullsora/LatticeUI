@@ -26,7 +26,18 @@ internal fun sharedOverlayNativeWidgetClick(visibleBankTarget: Boolean, nativeWi
     if (visibleBankTarget) false else nativeWidgets()
 
 /** Whether the host may close ahead of the original Screen's recipe/search key handling. */
-internal fun sharedOverlayOwnsCloseKey(overlayEnabled: Boolean, inputBlocked: Boolean): Boolean = overlayEnabled || inputBlocked
+internal fun sharedOverlayOwnsCloseKey(inputBlocked: Boolean): Boolean = inputBlocked
+
+enum class NativeRecipeKeyRoute { ORIGINAL_SCREEN, BANK_PARENT }
+
+/** Native adapter choice after the host's waiting/navigation guards, not inventory authority. */
+object NativeRecipeKeys {
+    @JvmStatic fun isCloseKey(keyCode: Int, inventoryClose: Boolean): Boolean =
+        keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE || inventoryClose
+
+    @JvmStatic fun route(bankTarget: Boolean, keyCode: Int, inventoryClose: Boolean): NativeRecipeKeyRoute =
+        if (bankTarget && !isCloseKey(keyCode, inventoryClose)) NativeRecipeKeyRoute.BANK_PARENT else NativeRecipeKeyRoute.ORIGINAL_SCREEN
+}
 
 /** Screen-independent host lifecycle/input boundary. Native callbacks remain native algorithms. */
 internal class SharedOverlayHostRouting(
@@ -98,12 +109,18 @@ internal class SharedOverlayRenderFrame {
     private var recipeScreen = false
     private var nativeSurface = false
     private var painted = false
+    private var cursorClaimed = false
     val stockInputAllowed get() = painted && drawsCursor
     val nativeStockVisible get() = nativeSurface
     val drawsCursor get() = nativeSurface || recipeScreen
     fun presentation(overlayEnabled: Boolean) = SharedOverlayPresentationPlan(overlayEnabled, drawsCursor)
-    fun begin(recipeScreen: Boolean) { this.recipeScreen = recipeScreen; nativeSurface = false; painted = false }
+    fun begin(recipeScreen: Boolean) { this.recipeScreen = recipeScreen; nativeSurface = false; painted = false; cursorClaimed = false }
     fun nativeSurface() { nativeSurface = true }
     fun recipeSurface() { recipeScreen = true }
     fun paintOverlay(): Boolean { if (painted) return false; painted = true; return true }
+    fun claimCursor(): Boolean {
+        if (!painted || !drawsCursor || cursorClaimed) return false
+        cursorClaimed = true
+        return true
+    }
 }

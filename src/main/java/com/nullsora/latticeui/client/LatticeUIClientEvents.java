@@ -79,6 +79,16 @@ public final class LatticeUIClientEvents {
         if (overlay != null) overlay.renderPost(event.getGuiGraphics(), event.getMouseX(), event.getMouseY());
     }
 
+    // ClientHooks posts Post after Screen.renderWithTooltip, even on a canceled Pre. Only
+    // a proven native/recipe frame claims this last channel; unknown cursors stay native.
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void finalUiCursor(ScreenEvent.Render.Post event) {
+        if (event.getScreen() instanceof LatticeInventoryScreen inventory)
+            inventory.finishUiFrame(event.getGuiGraphics(), event.getMouseX(), event.getMouseY());
+        var overlay = SharedOverlayHost.find(event.getScreen());
+        if (overlay != null) overlay.finishUiFrame(event.getGuiGraphics(), event.getMouseX(), event.getMouseY());
+    }
+
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void sharedKey(ScreenEvent.KeyPressed.Pre event) {
         var overlay = SharedOverlayHost.find(event.getScreen());

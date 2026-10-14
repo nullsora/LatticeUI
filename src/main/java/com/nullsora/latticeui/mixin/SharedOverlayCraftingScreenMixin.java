@@ -2,12 +2,11 @@ package com.nullsora.latticeui.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
-import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.nullsora.latticeui.client.SharedOverlayHost;
+import com.nullsora.latticeui.client.NativeRecipeKeyRoute;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.CraftingScreen;
-import net.minecraft.client.gui.screens.recipebook.RecipeBookComponent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.CraftingMenu;
@@ -34,20 +33,15 @@ public abstract class SharedOverlayCraftingScreenMixin extends AbstractContainer
         var overlay = SharedOverlayHost.find(this);
         return overlay != null && overlay.bankSlotAt(x, y) ? super.mouseClicked(x, y, button) : original.call(x, y, button);
     }
-    @WrapMethod(method = "keyPressed", require = 1, allow = 1)
+    @WrapMethod(method = "keyPressed(III)Z", require = 1, allow = 1)
     private boolean latticeui$key(int key, int scan, int modifiers, Operation<Boolean> original) {
         var overlay = SharedOverlayHost.find(this);
-        return overlay != null && overlay.bankAtPointer() ? super.keyPressed(key, scan, modifiers) : original.call(key, scan, modifiers);
+        return overlay != null && overlay.nativeRecipeKeyRoute(key, scan) == NativeRecipeKeyRoute.BANK_PARENT
+            ? super.keyPressed(key, scan, modifiers) : original.call(key, scan, modifiers);
     }
     @Inject(method = "hasClickedOutside", at = @At("HEAD"), cancellable = true, require = 1, allow = 1)
     private void latticeui$inside(double x, double y, int left, int top, int button, CallbackInfoReturnable<Boolean> cir) {
         var overlay = SharedOverlayHost.find(this);
         if (overlay != null && overlay.moduleAt(x, y)) cir.setReturnValue(false);
-    }
-    @WrapOperation(method = "render", at = @At(value = "INVOKE",
-        target = "Lnet/minecraft/client/gui/screens/recipebook/RecipeBookComponent;renderTooltip(Lnet/minecraft/client/gui/GuiGraphics;IIII)V"), require = 1, allow = 1)
-    private void latticeui$bookTooltip(RecipeBookComponent book, GuiGraphics gui, int left, int top, int x, int y, Operation<Void> original) {
-        var overlay = SharedOverlayHost.find(this);
-        if (overlay == null || !overlay.blocksNativeTooltip()) original.call(book, gui, left, top, x, y);
     }
 }

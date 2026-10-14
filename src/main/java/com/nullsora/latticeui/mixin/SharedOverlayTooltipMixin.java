@@ -3,6 +3,7 @@ package com.nullsora.latticeui.mixin;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.nullsora.latticeui.client.SharedOverlayHost;
+import com.nullsora.latticeui.client.LatticeInventoryScreen;
 import com.nullsora.latticeui.client.SharedOverlayTooltipAccess;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
@@ -56,6 +57,10 @@ public abstract class SharedOverlayTooltipMixin implements SharedOverlayTooltipA
     private void latticeui$tooltip(GuiGraphics gui, Font font, List<FormattedCharSequence> lines,
                                    ClientTooltipPositioner positioner, int x, int y, Operation<Void> original) {
         if (latticeui$retiredTooltips.contains(lines)) return;
+        if ((Object)this instanceof LatticeInventoryScreen inventory) {
+            inventory.renderDeferredTooltip(gui, lines, () -> original.call(gui, font, lines, positioner, x, y));
+            return;
+        }
         var host = SharedOverlayHost.find((Screen)(Object)this);
         if (host == null) original.call(gui, font, lines, positioner, x, y);
         else host.renderDeferredTooltip(gui, lines, () -> { original.call(gui, font, lines, positioner, x, y); });

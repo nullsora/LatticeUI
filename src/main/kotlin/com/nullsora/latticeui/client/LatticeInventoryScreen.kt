@@ -62,6 +62,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private var overlayCapturedButton: Int? = null
     private var renderingSlots = false
     private var stockSurfaceVisible = false
+    private val renderFrame = SharedOverlayRenderFrame()
+    private val tooltips = UiTooltipQueue()
     private var nativeShapeValid = true
     private var renderPartialTick = 0f
     private var editWarningUntil = 0L
@@ -130,6 +132,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         },
         openExportDirectory = ::openExportDirectory,
         endCarriedContainer = { id, remember -> endCarriedContainer(id, remember) },
+        protectionEditAllowed = { !carriedInputBlocked && !interactions.busy && menu.carried.isEmpty &&
+            inventoryDragButton == null && !nativeBridge.`latticeui$sharedGestureActive`() },
     ) }
 
     private fun openExportDirectory(path: Path): Boolean = try {
@@ -174,6 +178,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         if (interactions.epoch != 0L) cancelNativeGesture()
         panel.cancelInput()
         session.resize(width, height)
+        panel.syncGeometry(width, height)
         session.collapsedCarriedContainerIds.toList().forEach { endCarriedContainer(it, true) }
         refreshDisplay()
         rebuildInventoryWidgets()
@@ -202,6 +207,9 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             return
         }
         super.containerTick()
+        val previousPage = panel.page
+        panel.syncGeometry(width, height)
+        if (previousPage != panel.page) rebuildInventoryWidgets()
         carriedBindings.toMap().forEach { (id, state) ->
             if (id in session.collapsedCarriedContainerIds) endCarriedContainer(id, true)
             else if (state.token !in CarriedContainerClientState.readyTokens)
@@ -217,6 +225,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
 
     override fun render(gui: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
         stockSurfaceVisible = true // Actual native frame, not just Screen.Render.Post.
+        renderFrame.nativeSurface()
         val drawStartedAt = if (performance.isRecording) System.nanoTime() else 0L
         renderPartialTick = partialTick
         val window = minecraft!!.window
@@ -229,12 +238,13 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         } finally {
             renderingSlots = false
         }
-        renderTooltip(gui, mouseX, mouseY)
-        carriedBindings.forEach { (id, state) ->
+        if (session.mode == LayoutMode.USE && !carriedInputBlocked && !isOverlayAt(pointerX, pointerY)) renderTooltip(gui, mouseX, mouseY)
+        if (session.mode == LayoutMode.USE && !carriedInputBlocked && !interactions.busy && menu.carried.isEmpty) carriedBindings.forEach { (id, state) ->
             val title = session.visibleModuleViews.firstOrNull { it.instanceId == id && it.variantId == "titled" }?.displayBounds
             if (title != null && pointerX >= title.left && pointerX < title.right &&
                 pointerY >= title.top && pointerY < title.top + 9 && !isOverlayAt(pointerX, pointerY)) {
-                carriedContainerTitle(state)?.let { gui.renderTooltip(font, it, mouseX, mouseY) }
+                carriedContainerTitle(state)?.let { text -> tooltips.enqueue({ session.mode == LayoutMode.USE && !carriedInputBlocked &&
+                    !interactions.busy && menu.carried.isEmpty && !isOverlayAt(pointerX, pointerY) }, Runnable { gui.renderTooltip(font, text, mouseX, mouseY) }) }
             }
         }
         if (drawStartedAt != 0L) {
@@ -258,54 +268,54 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     override fun renderBg(gui: GuiGraphics, partialTick: Float, mouseX: Int, mouseY: Int) {
         // The original 176x166 crafting texture does not describe this modular layout.
         val modules = session.visibleModuleViews
-        LatticeModuleRenderer.render(gui, width, height, session.mode,
-            if (session.mode == LayoutMode.EDIT) session.editGridGuide(panel.gridReferenceInstanceId) else null,
-            modules, drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, modules),
+        LatticeModuleRenderer.renderContent(gui, width, height, drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, modules),
             carriedBindings.filterValues { it.kind == CarriedKind.SHULKER }.mapValues { shulkerColor(it.value) })
-        carriedBindings.forEach { (id, state) ->
-            modules.firstOrNull { it.instanceId == id && it.variantId == "titled" }?.displayBounds?.let { bounds ->
-                val text = carriedContainerTitle(state)
-                if (text != null) {
-                    val width = 156
-                    val clipped = if (font.width(text) <= width) text else Component.literal(
-                        font.substrByWidth(text, width - font.width("…")).string + "…")
+        UiLayers.render(gui, UiSurface.MODULE, NativeUiPath.NONE) {
+            carriedBindings.forEach { (id, state) ->
+                modules.firstOrNull { it.instanceId == id && it.variantId == "titled" }?.displayBounds?.let { bounds ->
+                    val text = carriedContainerTitle(state)
+                    if (text != null) {
+                        val width = 156
+                        val clipped = if (font.width(text) <= width) text else Component.literal(
+                            font.substrByWidth(text, width - font.width("…")).string + "…")
+                        val pose = gui.pose()
+                        pose.pushPose()
+                        try {
+                            pose.translate(bounds.left.toFloat(), bounds.top.toFloat(), 0f)
+                            UiLayers.render(gui, UiSurface.MODULE_LABEL, NativeUiPath.NONE) { ClientText.draw(gui, font, clipped, 3, 0, width, -1) }
+                        } finally { pose.popPose() }
+                    }
+                }
+            }
+            carriedBindings.values.forEach { state ->
+                val sourceInventoryIndex = state.sourceInventoryIndex
+                val index = if (sourceInventoryIndex < 9) sourceInventoryIndex + 36 else sourceInventoryIndex
+                display.rect(index)?.let { rect ->
                     val pose = gui.pose()
                     pose.pushPose()
                     try {
-                        pose.translate(bounds.left.toFloat(), bounds.top.toFloat(), 0f)
-                        ClientText.draw(gui, font, clipped, 3, 0, width, -1)
+                        pose.translate((rect.left - 1).toFloat(), (rect.top - 1).toFloat(), 0f)
+                        gui.fill(0, 0, 18, 18, 0xA080D998.toInt())
                     } finally { pose.popPose() }
                 }
             }
-        }
-        carriedBindings.values.forEach { state ->
-            val sourceInventoryIndex = state.sourceInventoryIndex
-            val index = if (sourceInventoryIndex < 9) sourceInventoryIndex + 36 else sourceInventoryIndex
-            display.rect(index)?.let { rect ->
-                val pose = gui.pose()
-                pose.pushPose()
-                try {
-                    pose.translate((rect.left - 1).toFloat(), (rect.top - 1).toFloat(), 0f)
-                    gui.fill(0, 0, 18, 18, 0xA080D998.toInt())
-                } finally { pose.popPose() }
+            val bounds = modules.firstOrNull { it.type == ModuleType.PLAYER_PREVIEW }?.displayBounds ?: return@render
+            val player = minecraft?.player ?: return@render
+            // Keep half-pixel layout origins in the pose; vanilla's integer scissor is inset from the frame.
+            val baseX = floor(bounds.left).toInt()
+            val baseY = floor(bounds.top).toInt()
+            val fractionX = (bounds.left - baseX).toFloat()
+            val fractionY = (bounds.top - baseY).toFloat()
+            val pose = gui.pose()
+            pose.pushPose()
+            try {
+                pose.translate(fractionX, fractionY, 0f)
+                UiLayers.render(gui, UiSurface.AVATAR, NativeUiPath.AVATAR) { InventoryScreen.renderEntityInInventoryFollowsMouse(gui,
+                    baseX + 2, baseY + 2, baseX + bounds.width.toInt() - 2, baseY + bounds.height.toInt() - 2,
+                    30, 0.0625f, pointerX.toFloat() - fractionX, pointerY.toFloat() - fractionY, player) }
+            } finally {
+                pose.popPose()
             }
-        }
-        val bounds = modules.firstOrNull { it.type == ModuleType.PLAYER_PREVIEW }?.displayBounds ?: return
-        val player = minecraft?.player ?: return
-        // Keep half-pixel layout origins in the pose; vanilla's integer scissor is inset from the frame.
-        val baseX = floor(bounds.left).toInt()
-        val baseY = floor(bounds.top).toInt()
-        val fractionX = (bounds.left - baseX).toFloat()
-        val fractionY = (bounds.top - baseY).toFloat()
-        val pose = gui.pose()
-        pose.pushPose()
-        try {
-            pose.translate(fractionX, fractionY, 0f)
-            InventoryScreen.renderEntityInInventoryFollowsMouse(gui,
-                baseX + 2, baseY + 2, baseX + bounds.width.toInt() - 2, baseY + bounds.height.toInt() - 2,
-                30, 0.0625f, pointerX.toFloat() - fractionX, pointerY.toFloat() - fractionY, player)
-        } finally {
-            pose.popPose()
         }
     }
 
@@ -325,45 +335,58 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         val pose = gui.pose()
         pose.pushPose()
         try {
-            pose.translate(-leftPos.toFloat(), -topPos.toFloat(), 350f)
+            pose.translate(-leftPos.toFloat(), -topPos.toFloat(), 0f)
+            if (panel.modulesEditable) {
+                val modules = session.visibleModuleViews
+                LatticeModuleRenderer.renderEditing(gui, width, height, session.editGridGuide(panel.gridReferenceInstanceId),
+                    modules, drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, modules),
+                    carriedBindings.filterValues { it.kind == CarriedKind.SHULKER }.mapValues { shulkerColor(it.value) })
+            }
+            LatticeModuleRenderer.renderControlsBackground(gui, controlsBounds)
+            UiLayers.render(gui, UiSurface.CONTROLS, NativeUiPath.NONE) {
+                controlGeometry?.let { geometry ->
+                    pose.pushPose()
+                    try {
+                        pose.translate(geometry.fractionX, geometry.fractionY, 0f)
+                        val widgetMouseX = geometry.renderMouseX(pointerX)
+                        val widgetMouseY = geometry.renderMouseY(pointerY)
+                        controlButtons.forEach { it.render(gui, widgetMouseX, widgetMouseY, renderPartialTick) }
+                    } finally {
+                        pose.popPose()
+                    }
+                }
+            }
             panel.render(gui, font, mouseX, mouseY, renderPartialTick)
-            controlGeometry?.let { geometry ->
-                pose.pushPose()
-                try {
-                    pose.translate(geometry.fractionX, geometry.fractionY, 0f)
-                    val widgetMouseX = geometry.renderMouseX(pointerX)
-                    val widgetMouseY = geometry.renderMouseY(pointerY)
-                    controlButtons.forEach { it.render(gui, widgetMouseX, widgetMouseY, renderPartialTick) }
-                } finally {
-                    pose.popPose()
+            UiLayers.render(gui, UiSurface.BANNER, NativeUiPath.NONE) {
+                if (performance.isRecording) {
+                    gui.fill(4, height - 17, 22, height - 3, 0xD0802424.toInt())
+                    gui.drawString(font, "REC", 5, height - 15, -1)
                 }
-            }
-            if (performance.isRecording) {
-                gui.fill(4, height - 17, 22, height - 3, 0xD0802424.toInt())
-                gui.drawString(font, "REC", 5, height - 15, -1)
-            }
-            if (Util.getMillis() < editWarningUntil) {
-                val message = Component.translatable("screen.latticeui.inventory.edit_requires_empty_cursor")
-                val warning = editWarningBounds()
-                gui.fill(warning.left.toInt(), warning.top.toInt(), warning.right.toInt(), warning.bottom.toInt(), 0xE0982929.toInt())
-                ClientText.draw(gui, font, message, 6, warning.top.toInt() + 3, (width - 12).coerceAtLeast(0), -1)
-            }
-            if (Util.getMillis() < carriedContainerNoticeUntil) {
-                carriedContainerNotice?.let { message ->
-                    val top = (height - 38).coerceAtLeast(0)
-                    gui.fill(0, top, width, top + 19, 0xE0982929.toInt())
-                    ClientText.draw(gui, font, message, 6, top + 4, (width - 12).coerceAtLeast(0), -1)
+                if (Util.getMillis() < editWarningUntil) {
+                    val message = Component.translatable("screen.latticeui.inventory.edit_requires_empty_cursor")
+                    val warning = editWarningBounds()
+                    gui.fill(warning.left.toInt(), warning.top.toInt(), warning.right.toInt(), warning.bottom.toInt(), 0xE0982929.toInt())
+                    ClientText.draw(gui, font, message, 6, warning.top.toInt() + 3, (width - 12).coerceAtLeast(0), -1)
                 }
-            }
-            warningKey()?.let { key ->
-                val top = (height - 19).coerceAtLeast(0)
-                gui.fill(0, top, width, height, 0xE0982929.toInt())
-                ClientText.draw(gui, font, Component.translatable(key), 6, top + 4, (width - 12).coerceAtLeast(0), -1)
+                if (Util.getMillis() < carriedContainerNoticeUntil) {
+                    carriedContainerNotice?.let { message ->
+                        val top = (height - 38).coerceAtLeast(0)
+                        gui.fill(0, top, width, top + 19, 0xE0982929.toInt())
+                        ClientText.draw(gui, font, message, 6, top + 4, (width - 12).coerceAtLeast(0), -1)
+                    }
+                }
+                warningKey()?.let { key ->
+                    val top = (height - 19).coerceAtLeast(0)
+                    gui.fill(0, top, width, height, 0xE0982929.toInt())
+                    ClientText.draw(gui, font, Component.translatable(key), 6, top + 4, (width - 12).coerceAtLeast(0), -1)
+                }
             }
         } finally {
             pose.popPose()
         }
+        if (isWarningAt(pointerX, pointerY)) setTooltipForNextRenderPass(emptyList())
         gui.flush() // Submit controls before vanilla draws the floating cursor item.
+        renderFrame.paintOverlay()
     }
 
     override fun renderSlot(gui: GuiGraphics, slot: Slot) {
@@ -373,7 +396,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         pose.pushPose()
         try {
             pose.translate((rect.left - leftPos - slot.x).toFloat(), (rect.top - topPos - slot.y).toFloat(), 0f)
-            super.renderSlot(gui, slot) // Includes vanilla item, count, quick-craft preview and decoration.
+            UiLayers.render(gui, UiSurface.SLOT, NativeUiPath.SLOT) { super.renderSlot(gui, slot) }
         } finally {
             pose.popPose()
         }
@@ -385,7 +408,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         pose.pushPose()
         try {
             pose.translate((rect.left - leftPos - slot.x).toFloat(), (rect.top - topPos - slot.y).toFloat(), 0f)
-            super.renderSlotHighlight(gui, slot, mouseX, mouseY, partialTick)
+            UiLayers.render(gui, UiSurface.SLOT_HIGHLIGHT, NativeUiPath.NONE) { super.renderSlotHighlight(gui, slot, mouseX, mouseY, partialTick) }
         } finally {
             pose.popPose()
         }
@@ -400,7 +423,29 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     }
 
     fun externalSlots(): List<Slot> = CarriedContainerAccess.externalSlots(menu)
-    fun beginScreenFrame() { stockSurfaceVisible = false; hoveredSlot = null }
+    fun beginScreenFrame() { stockSurfaceVisible = false; hoveredSlot = null; renderFrame.begin(false); tooltips.clear() }
+    fun deferNativeCursor(): Boolean = stockSurfaceVisible && !removedOnce && !closeRequested && minecraft?.screen === this
+    fun cursorFraction(x: Boolean, integerMouse: Int): Float = ((if (x) pointerX else pointerY) - integerMouse).toFloat()
+    fun finishUiFrame(gui: GuiGraphics, mouseX: Int, mouseY: Int) {
+        if (!deferNativeCursor()) { tooltips.clear(); return }
+        tooltips.render(gui)
+        if (renderFrame.claimCursor()) nativeBridge.`latticeui$renderUiCursor`(gui, mouseX, mouseY)
+    }
+    fun queueSlotTooltip(render: Runnable) {
+        tooltips.enqueue({ session.mode == LayoutMode.USE && !carriedInputBlocked && menu.carried.isEmpty && !isOverlayAt(pointerX, pointerY) }, render)
+    }
+    fun renderDeferredTooltip(gui: GuiGraphics, lines: List<net.minecraft.util.FormattedCharSequence>, render: Runnable) {
+        val owner = pointerSurface(pointerX, pointerY)
+        val widgets = when (owner) {
+            UiSurface.MANAGEMENT -> panelButtons
+            UiSurface.CONTROLS -> controlButtons
+            else -> emptyList()
+        }
+        val ours = widgets.any { it.visible && it.isHovered && it.tooltip?.toCharSequence(minecraft!!) === lines }
+        tooltips.enqueue({ pointerSurface(pointerX, pointerY) == owner && owner != UiSurface.BANNER &&
+            if (ours) widgets.any { it.visible && it.isHovered && it.tooltip?.toCharSequence(minecraft!!) === lines }
+            else session.mode == LayoutMode.USE && !carriedInputBlocked && !isOverlayAt(pointerX, pointerY) }, render)
+    }
     fun externalSlotAt(x: Double, y: Double): Slot? = externalSlots().firstOrNull { it.isActive && latticeuiSlotHit(it, x, y) }
     fun nativeInput(input: BooleanSupplier): Boolean = interactions.nativeInput {
         nativeShapeValid = CarriedContainerAccess.hasNativeShape(menu)
@@ -452,44 +497,58 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     }
 
     private fun isWarningAt(x: Double, y: Double): Boolean =
+        (performance.isRecording && x >= 4 && x < 22 && y >= height - 17 && y < height - 3) ||
         (Util.getMillis() < editWarningUntil && editWarningBounds().contains(x, y)) ||
+        (Util.getMillis() < carriedContainerNoticeUntil && x >= 0 && x < width &&
+            y >= (height - 38).coerceAtLeast(0) && y < (height - 19).coerceAtLeast(0)) ||
         (warningKey() != null && y >= (height - 19).coerceAtLeast(0) && y < height && x >= 0 && x < width)
 
     private fun isOverlayAt(x: Double, y: Double): Boolean = isWarningAt(x, y) ||
-        panel.blocksPointer(x, y) || controlButtonBounds.any { it.contains(x, y) }
+        panel.blocksPointer(x, y) || controlsBounds?.contains(x, y) == true
+    private fun pointerSurface(x: Double, y: Double): UiSurface? = UiLayers.pointerOwner(x, y, buildList {
+        controlsBounds?.let { add(UiSurfaceHit(UiSurface.CONTROLS, it)) }
+        panel.pointerBounds?.let { add(UiSurfaceHit(UiSurface.MANAGEMENT, it)) }
+        if (performance.isRecording) add(UiSurfaceHit(UiSurface.BANNER, UiRect(4.0, (height - 17).toDouble(), 18.0, 14.0)))
+        if (Util.getMillis() < editWarningUntil) add(UiSurfaceHit(UiSurface.BANNER, editWarningBounds()))
+        if (Util.getMillis() < carriedContainerNoticeUntil) add(UiSurfaceHit(UiSurface.BANNER,
+            UiRect(0.0, (height - 38).coerceAtLeast(0).toDouble(), width.toDouble(), 19.0)))
+        if (warningKey() != null) add(UiSurfaceHit(UiSurface.BANNER,
+            UiRect(0.0, (height - 19).coerceAtLeast(0).toDouble(), width.toDouble(), 19.0)))
+    })
 
     override fun mouseClicked(mouseX: Double, mouseY: Double, button: Int): Boolean {
+        panel.syncGeometry(width, height)
         if (carriedInputBlocked) return true
-        if (session.hasInputConsumption || panel.hasPointerCapture || overlayCapturedButton != null) return true
-        if (isWarningAt(mouseX, mouseY)) {
+        if (panel.hasPointerCapture || overlayCapturedButton != null) return true
+        val owner = pointerSurface(mouseX, mouseY)
+        if (owner == UiSurface.BANNER) {
             overlayCapturedButton = button
             hoveredSlot = null
             return true
         }
-        if (isOverlayAt(mouseX, mouseY)) {
-            if (panel.capturePointerIfInside(mouseX, mouseY, button)) {
-                overlayCapturedButton = button
-                // Calling AbstractContainerScreen.mouseClicked for an empty panel area would invoke
-                // AbstractContainerScreen's outside-click path. Dispatch only actual widgets.
-                panelButtons.firstOrNull { it.isMouseOver(mouseX, mouseY) }?.mouseClicked(mouseX, mouseY, button)
-            } else if (controlButtonBounds.any { it.contains(mouseX, mouseY) }) {
-                overlayCapturedButton = button
-                controlGeometry?.let { geometry ->
-                    val widgetX = geometry.widgetMouseX(mouseX)
-                    val widgetY = geometry.widgetMouseY(mouseY)
-                    controlButtons.firstOrNull { it.isMouseOver(widgetX, widgetY) }?.mouseClicked(widgetX, widgetY, button)
-                }
+        if (owner == UiSurface.MANAGEMENT) {
+            panel.mouseClicked(mouseX, mouseY, button)
+            clearNativeWidgetInput()
+            return true
+        }
+        // Controls precede editing blank/object routing, so editing never steals the gear.
+        if (controlButtonBounds.any { it.contains(mouseX, mouseY) }) {
+            overlayCapturedButton = button
+            controlGeometry?.let { geometry ->
+                val widgetX = geometry.widgetMouseX(mouseX)
+                val widgetY = geometry.widgetMouseY(mouseY)
+                controlButtons.asReversed().firstOrNull { it.visible && it.active && it.isMouseOver(widgetX, widgetY) }
+                    ?.mouseClicked(widgetX, widgetY, button)
             }
-            hoveredSlot = null
+            clearNativeWidgetInput()
             return true
         }
-        if (session.mode == LayoutMode.USE && controlsBounds?.contains(mouseX, mouseY) == true) {
+        if (!panel.modulesEditable && controlsBounds?.contains(mouseX, mouseY) == true) {
             overlayCapturedButton = button
             hoveredSlot = null
             return true
         }
-        if (session.mode == LayoutMode.EDIT) {
-            session.mouseClicked(mouseX, mouseY, button)
+        if (panel.mouseClicked(mouseX, mouseY, button)) {
             clearNativeWidgetInput()
             return true
         }
@@ -497,16 +556,16 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     }
 
     override fun mouseDragged(mouseX: Double, mouseY: Double, button: Int, dragX: Double, dragY: Double): Boolean {
-        if (carriedInputBlocked) return true
-        if (session.mode == LayoutMode.EDIT || session.hasInputConsumption) {
-            session.mouseDragged(mouseX, mouseY, button)
+        panel.syncGeometry(width, height)
+        if (carriedInputBlocked) panel.cancelInput()
+        if (panel.mouseDragged(mouseX, mouseY, button)) {
             refreshDisplay()
             if (session.visibleModuleViews.firstOrNull { it.type == ModuleType.INVENTORY_CONTROLS }?.displayBounds != controlsBounds) {
                 rebuildInventoryWidgets()
             }
             return true
         }
-        if (overlayCapturedButton != null || panel.hasPointerCapture || isOverlayAt(mouseX, mouseY)) return true
+        if (carriedInputBlocked || session.mode == LayoutMode.EDIT || overlayCapturedButton != null || isOverlayAt(mouseX, mouseY)) return true
         if (interactions.busy) return super.mouseDragged(mouseX, mouseY, button, dragX, dragY)
         // Vanilla enrolls its drag preview here, before emitting the batched protocol on release.
         // Cancel before enrollment, so the entire cursor survives and no selected slot is written.
@@ -526,11 +585,26 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     }
 
     override fun mouseMoved(mouseX: Double, mouseY: Double) {
+        panel.syncGeometry(width, height)
         hoveredSlot = null // Never retain a slot keyboard target after the pointer enters a widget.
+        if (carriedInputBlocked || session.mode == LayoutMode.EDIT || isOverlayAt(mouseX, mouseY)) return
         super.mouseMoved(mouseX, mouseY)
     }
 
     override fun mouseReleased(mouseX: Double, mouseY: Double, button: Int): Boolean {
+        panel.syncGeometry(width, height)
+        if (carriedInputBlocked) panel.cancelInput()
+        // Always dispatch: cancellation clears hasPointerCapture but still owns this release.
+        // It must not enter the busy native FIFO fast path or complete/drop native stock.
+        if (panel.mouseReleased(mouseX, mouseY, button)) {
+            refreshDisplay()
+            clearNativeWidgetInput()
+            return true
+        }
+        if (cancelledInventoryDragButton == button) {
+            cancelledInventoryDragButton = null
+            return true
+        }
         if (interactions.busy && !carriedInputBlocked && session.mode == LayoutMode.USE && overlayCapturedButton == null)
             return super.mouseReleased(mouseX, mouseY, button)
         val ender = carriedBindings.entries.firstOrNull { it.value.kind == CarriedKind.ENDER }
@@ -542,45 +616,24 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                 showCarriedContainerNotice("screen.latticeui.ender.redrag")
             }
         }
-        if (cancelledInventoryDragButton == button) {
-            cancelledInventoryDragButton = null
-            return true
-        }
         if (carriedInputBlocked) {
             if (overlayCapturedButton == button) overlayCapturedButton = null
-            panel.releasePointerCapture(button)
             if (inventoryDragButton == button) inventoryDragButton = null
             clearNativeWidgetInput()
             return true
         }
-        if (overlayCapturedButton == button) {
-            overlayCapturedButton = null
-            panel.releasePointerCapture(button)
-            if (inventoryDragButton == button || isQuickCrafting) {
-                super.mouseReleased(mouseX, mouseY, button)
-                inventoryDragButton = null
-            }
+        if (overlayCapturedButton != null) {
+            if (overlayCapturedButton == button) overlayCapturedButton = null
             clearNativeWidgetInput()
             return true
         }
-        if (session.mode == LayoutMode.EDIT || session.hasInputConsumption) {
-            val captured = session.hasInputCapture
-            session.mouseReleased(mouseX, mouseY, button)
-            refreshDisplay()
-            if (captured && !session.hasInputCapture) rebuildInventoryWidgets()
-            return true
-        }
-        val panelConsumed = panel.releasePointerCapture(button)
-        if ((inventoryDragButton == button || isQuickCrafting) && (panelConsumed || isOverlayAt(mouseX, mouseY))) {
+        if (session.mode == LayoutMode.EDIT) return true
+        if ((inventoryDragButton == button || isQuickCrafting) && isOverlayAt(mouseX, mouseY)) {
             // Finish vanilla QUICK_CRAFT rather than stranding its private drag state. The
             // overlay is an inside, slotless target, not an outside drop.
             val result = super.mouseReleased(mouseX, mouseY, button)
             inventoryDragButton = null
             return result
-        }
-        if (panelConsumed) {
-            clearNativeWidgetInput()
-            return true
         }
         if (isOverlayAt(mouseX, mouseY)) {
             clearNativeWidgetInput()
@@ -592,13 +645,23 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     }
 
     override fun mouseScrolled(mouseX: Double, mouseY: Double, scrollX: Double, scrollY: Double): Boolean {
+        panel.syncGeometry(width, height)
         if (carriedInputBlocked) return true
+        if (isWarningAt(mouseX, mouseY)) return true
         if (session.mode == LayoutMode.EDIT && !panel.blocksPointer(mouseX, mouseY)) return true
         if (panel.mouseScrolled(mouseX, mouseY, scrollY)) return true
         return if (isOverlayAt(mouseX, mouseY)) true else super.mouseScrolled(mouseX, mouseY, scrollX, scrollY)
     }
 
     override fun keyPressed(keyCode: Int, scanCode: Int, modifiers: Int): Boolean {
+        val closeKey = keyCode == GLFW.GLFW_KEY_ESCAPE || minecraft!!.options.keyInventory.isActiveAndMatches(InputConstants.getKey(keyCode, scanCode))
+        if (closeKey && (carriedInputBlocked || interactions.busy)) {
+            onClose()
+            return true
+        }
+        panel.syncGeometry(width, height)
+        if (keyCode == GLFW.GLFW_KEY_ESCAPE && panel.handleEscape()) return true
+        if (closeKey) return super.keyPressed(keyCode, scanCode, modifiers)
         if (keyCode == GLFW.GLFW_KEY_F8) {
             if (!performanceToggleHeld) {
                 performanceToggleHeld = true
@@ -608,10 +671,6 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                     panel.showNotice(Component.translatable("screen.latticeui.performance.started"))
                 }
             }
-            return true
-        }
-        if (keyCode == GLFW.GLFW_KEY_ESCAPE || minecraft!!.options.keyInventory.isActiveAndMatches(InputConstants.getKey(keyCode, scanCode))) {
-            onClose()
             return true
         }
         if (CarriedContainerKeyMappings.OPEN_KEY.isActiveAndMatches(InputConstants.getKey(keyCode, scanCode))) {
@@ -875,7 +934,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         pendingSavedRestore = 0L
         if (this::session.isInitialized) {
             session.cancelInput()
-            panel.cancelInput()
+            panel.close()
             carriedBindings.keys.toList().forEach { id ->
                 val presentation = if (normalClose) session.captureCarriedContainerPresentation(id) else null
                 endCarriedContainer(id, true, notifyServer = !lifecycleLoss,
@@ -902,6 +961,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             }
             pendingCarriedContainerOpen = null
             pendingSavedRestore = 0L
+            panel.close()
             session.close()
             store?.saveIfChanged(session)
             warningKey()?.let { minecraft?.gui?.setOverlayMessage(Component.translatable(it), false) }
@@ -958,6 +1018,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         if (!this::session.isInitialized) return
         captureCommittedPresentations()
         persistPresentations()
+        panel.close()
         carriedBindings.keys.toList().forEach {
             endCarriedContainer(it, true, notifyServer = false, preservePresentation = true)
         }
@@ -1009,14 +1070,11 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             controlButtonBounds += geometry.visibleButton(index)
         }
         addControl(0, "E", if (session.mode == LayoutMode.USE) "screen.latticeui.mode.switch_to_edit" else "screen.latticeui.mode.switch_to_use") {
-            if (carriedInputBlocked || interactions.busy) return@addControl
-            if (session.mode == LayoutMode.USE && (!menu.carried.isEmpty || isQuickCrafting || inventoryDragButton != null)) {
-                panel.showNotice(Component.translatable("screen.latticeui.inventory.edit_requires_empty_cursor"))
+            if (!panel.toggleEditMode(menu.carried.isEmpty,
+                    inventoryDragButton != null || nativeBridge.`latticeui$sharedGestureActive`(),
+                    waiting = carriedInputBlocked || interactions.busy)) {
                 editWarningUntil = Util.getMillis() + 3000L
             } else {
-                session.toggleMode()
-                panel.cancelInput()
-                panel.clearNotice()
                 editWarningUntil = 0L
             }
             clearNativeWidgetInput()
@@ -1038,5 +1096,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private fun clearNativeWidgetInput() {
         clearFocus()
         setDragging(false)
+        hoveredSlot = null
+        setTooltipForNextRenderPass(emptyList())
+        tooltips.clear()
     }
 }

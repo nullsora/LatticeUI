@@ -17,12 +17,7 @@ import net.minecraft.client.renderer.texture.TextureManager
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.packs.resources.ResourceManager
-import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertNotNull
-import org.junit.jupiter.api.Assertions.assertNull
-import org.junit.jupiter.api.Assertions.assertTrue
-import org.junit.jupiter.api.Assertions.fail
+import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -30,77 +25,411 @@ import java.nio.file.Files
 import java.nio.file.StandardOpenOption
 import java.nio.channels.FileChannel
 
-/** User-facing management/edit session; no Minecraft Screen, GPU, or replacement inventory. */
+/** Layout editing, reachable management actions and real protection files; not a woven Screen/GPU. */
 class ScreenProtectionManagementTest {
     @TempDir lateinit var root: Path
     private val key = ScreenProtectionKey("net.minecraft.client.gui.screens.inventory.CraftingScreen", "net.minecraft.world.inventory.CraftingMenu")
     private val scope = LayoutScope.multiplayer("protection-management.example")
+    private val body = UiRect(312.0, 217.0, 176.0, 166.0)
+    private fun text(name: String) = Component.translatable("screen.latticeui.protection.$name")
+    private fun settings() = ScreenProtectionStore(root).open(scope, key).also { it.updateGeometry(body, emptyMap()) }
 
     private inner class Editor(val settings: ScreenProtectionSession, var width: Int = 800, var height: Int = 600) {
+        var safe = true
+        var resizeAfterCommit = false
         val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(width, height); it.setProtectedRegions(settings.effectiveRegions) }
         val buttons = mutableListOf<Button>()
         val panel = ManagementPanel(layout, {}, {}, protection = settings, protectionKey = key,
-            protectionChanged = { layout.setProtectedRegions(settings.effectiveRegions) })
-        init { panel.openProtection(); rebuild() }
-        fun rebuild() { buttons.clear(); panel.rebuild(width, height, controls = panel.sharedControlsBounds()) { it.also(buttons::add) } }
-        fun button(component: Component) = buttons.single { it.message == component }
-        fun button(name: String) = button(Component.translatable("screen.latticeui.protection.$name"))
-        fun reveal(component: Component): Button {
+            protectionEditAllowed = { safe }, protectionTextHeight = { _, _ -> 18 },
+            protectionChanged = ::protectionSaved)
+        private fun protectionSaved() {
+            layout.setProtectedRegions(settings.effectiveRegions)
+            if (resizeAfterCommit) {
+                width++
+                layout.resize(width, height)
+                panel.syncGeometry(width, height)
+                rebuild()
+            }
+        }
+        init { panel.toggleOpen(); rebuild() }
+        fun rebuild() { buttons.clear(); panel.rebuild(width, height, controls = UiRect(0.0, 0.0, 36.0, 63.0)) { it.also(buttons::add) } }
+        fun reveal(component: Component, occurrence: Int = 0): Button {
             repeat(100) {
                 rebuild()
-                button(component).takeIf { it.visible }?.let { return it }
-                // Scroll using the public panel input path, not its private surface state.
-                panel.mouseScrolled(80.0, 60.0, if (button(component).y < 50) 1.0 else -1.0)
+                val target = buttons.filter { it.message == component }[occurrence]
+                if (target.visible) return target
+                assertTrue(panel.mouseScrolled(80.0, 60.0, if (target.y < 28) 1.0 else -1.0))
             }
-            fail<Unit>("Button did not become visible: $component")
-            error("unreachable")
+            error("Button did not become visible: $component")
         }
-        fun press(component: Component) {
-            val target = reveal(component)
-            assertTrue(target.visible)
-            assertTrue(target.active)
-            assertTrue(panel.capturePointerIfInside(target.x + 1.0, target.y + 1.0, 0))
-            target.onPress()
+        fun press(component: Component, occurrence: Int = 0) {
+            val target = reveal(component, occurrence)
+            assertTrue(target.visible && target.active)
+            assertTrue(target.isMouseOver(target.x + 1.0, target.y + 1.0))
+            assertTrue(withNativeWidgetAudio { panel.mouseClicked(target.x + 1.0, target.y + 1.0, 0) })
+            assertTrue(panel.mouseReleased(target.x + 1.0, target.y + 1.0, 0))
             rebuild()
-            if (component == Component.translatable("screen.latticeui.protection.edit")) {
-                // Mode transition explicitly cancels panel input; Host separately owns its release.
-                assertFalse(panel.hasPointerCapture)
-            } else assertTrue(panel.releasePointerCapture(0), "a rebuilt panel still owns this press's matching release")
         }
-        fun press(name: String) = press(Component.translatable("screen.latticeui.protection.$name"))
-        fun select(index: Int) = press(buttons.single { it.message.string.startsWith("#$index ") }.message)
+        fun press(name: String) = press(text(name))
+        fun protect() { press("open") }
+        fun back() = press(Component.translatable("screen.latticeui.manage.back"))
+        fun select(index: Int) {
+            rebuild()
+            press(buttons.single { it.message.string.startsWith("#$index ") }.message)
+        }
     }
 
     @Test
-    fun `disabled idle protection returns inventory key to a real focused search widget while waiting retains safe close`() {
-        val settings = ScreenProtectionStore(root).open(scope, key)
-        settings.updateGeometry(UiRect(312.0, 217.0, 176.0, 166.0), emptyMap())
-        val editor = Editor(settings)
+    fun `resolved UI escape preserves recipe screen close keys at a real bank hit while number and drop use the native bank parent`() {
+        val editor = Editor(settings()); editor.protect()
+        assertTrue(sharedOverlayOwnsCloseKey(true), "a wait retains safe Close before UI navigation")
+        assertEquals(ManagementPage.PROTECTION, editor.panel.page)
+        assertTrue(editor.panel.handleEscape()) // Actual protection page returns to main.
+        assertEquals(LayoutMode.USE, editor.layout.mode)
+        assertTrue(editor.panel.handleEscape()) // Main collapses, not Screen close.
+        assertFalse(editor.panel.handleEscape()) // No UI layer remains: route to native Screen.
+        assertFalse(sharedOverlayOwnsCloseKey(false))
+        val bank = requireNotNull(editor.layout.activateCarriedContainer(requireNotNull(editor.layout.planCarriedContainerOpen(true))))
+        val display = InventorySlotDisplay(editor.layout.visibleModuleViews, mapOf(bank.instanceId to 46))
+        val rect = requireNotNull(display.rect(46))
+        val bankHit = display.hits(46, rect.left + 1, rect.top + 1)
+        assertTrue(bankHit)
+        val close = net.minecraft.client.KeyMapping("key.latticeui.test.recipe_close", org.lwjgl.glfw.GLFW.GLFW_KEY_E,
+            net.minecraft.client.KeyMapping.CATEGORY_INVENTORY)
+        fun route(key: Int) = NativeRecipeKeys.route(bankHit, key, close.matches(key, 0))
+        val fontSet = FontSet(TextureManager(ResourceManager.Empty.INSTANCE), ResourceLocation.withDefaultNamespace("default"))
+        val search = EditBox(Font({ fontSet }, false), 120, 18, Component.literal("Recipe search"))
+        search.value = "stone"
+        search.setFocused(true)
+        assertTrue(search.canConsumeInput())
+        assertFalse(search.keyPressed(org.lwjgl.glfw.GLFW.GLFW_KEY_E, 0, 0))
+        // EditBox alone does not consume E: vanilla RecipeBookComponent's focused-search
+        // guard must still execute through the original Screen entry (source contract below).
+        assertEquals(NativeRecipeKeyRoute.ORIGINAL_SCREEN, route(org.lwjgl.glfw.GLFW.GLFW_KEY_E))
+        assertEquals("stone", search.value)
+        assertEquals(NativeRecipeKeyRoute.ORIGINAL_SCREEN, route(org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE))
+        assertEquals(NativeRecipeKeyRoute.BANK_PARENT, route(org.lwjgl.glfw.GLFW.GLFW_KEY_1))
+        assertEquals(NativeRecipeKeyRoute.BANK_PARENT, route(org.lwjgl.glfw.GLFW.GLFW_KEY_Q))
+        close.setKey(com.mojang.blaze3d.platform.InputConstants.Type.KEYSYM.getOrCreate(org.lwjgl.glfw.GLFW.GLFW_KEY_Q))
+        assertEquals(NativeRecipeKeyRoute.ORIGINAL_SCREEN, route(org.lwjgl.glfw.GLFW.GLFW_KEY_Q), "configured inventory close key, not hardcoded E")
+        assertEquals(NativeRecipeKeyRoute.ORIGINAL_SCREEN, NativeRecipeKeys.route(false, org.lwjgl.glfw.GLFW.GLFW_KEY_1, false))
+    }
+
+    @Test
+    fun `empty or covered recipe tooltip candidates retain the valid native slot tooltip including disabled overlay`() {
+        // Real setting actions/files and native Slot/item text feed the presentation queue.
+        // The fixed-version submission contracts separately cover book/page/ghost conditions;
+        // this does not execute a woven Screen or render GPU tooltips.
+        withNativeWidgetAudio { Unit }
+        for (enabled in listOf(true, false)) {
+            val editor = Editor(settings())
+            if (!enabled) editor.press("disable") else if (!editor.settings.enabled) editor.press("enable")
+            val slot = net.minecraft.world.inventory.Slot(net.minecraft.world.SimpleContainer(1), 0, 8, 8)
+            slot.set(net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.STONE, 4))
+            val slotLines = listOf(slot.item.hoverName)
+            val recipeLines = listOf(net.minecraft.world.item.Items.CRAFTING_TABLE.defaultInstance.hoverName)
+            val noGpu = Runnable { error("This test observes the presentation plan, not GPU callbacks") }
+            val queue = UiTooltipQueue()
+            val nativeVisible = { editor.layout.mode == LayoutMode.USE && !editor.panel.blocksPointer(350.0, 240.0) }
+            repeat(3) { // Closed book, no hovered page button, no matching ghost ingredient.
+                queue.enqueue(slotLines, nativeVisible, noGpu)
+                queue.enqueue(emptyList(), nativeVisible, noGpu)
+                assertEquals(slotLines, queue.take()?.lines)
+                assertNull(queue.take(), "only one tooltip candidate leaves the queue")
+            }
+            queue.enqueue(slotLines, nativeVisible, noGpu)
+            queue.enqueue(recipeLines, { !editor.panel.blocksPointer(80.0, 60.0) }, noGpu)
+            assertEquals(slotLines, queue.take()?.lines, "management-covered recipes cannot replace a native hint")
+            queue.enqueue(slotLines, nativeVisible, noGpu)
+            queue.enqueue(recipeLines, nativeVisible, noGpu)
+            assertEquals(recipeLines, queue.take()?.lines, "only a real valid native recipe submission takes precedence")
+            assertNull(queue.take())
+        }
+    }
+
+    @Test
+    fun `protection entry is safe and return restores entry mode while a later mode button wins`() {
+        val editor = Editor(settings())
+        editor.safe = false
+        editor.protect()
+        assertFalse(editor.panel.isProtectionOpen)
+        assertEquals(LayoutMode.USE, editor.layout.mode)
+        editor.safe = true; editor.protect()
+        assertTrue(editor.panel.isProtectionOpen)
+        assertEquals(LayoutMode.EDIT, editor.layout.mode)
+        editor.panel.toggleOpen(); editor.rebuild()
+        assertTrue(editor.panel.isProtectionOpen)
+        editor.panel.toggleOpen(); editor.back()
+        assertEquals(LayoutMode.USE, editor.layout.mode)
+        assertTrue(editor.panel.isOpen)
+        assertTrue(editor.panel.toggleEditMode(true, false)); editor.rebuild()
+        editor.protect(); editor.back()
+        assertEquals(LayoutMode.EDIT, editor.layout.mode)
+        editor.protect()
+        assertTrue(editor.panel.toggleEditMode(true, false))
+        assertEquals(LayoutMode.EDIT, editor.layout.mode)
+        assertFalse(editor.panel.isProtectionOpen)
+        assertTrue(editor.panel.toggleEditMode(true, false))
+        assertEquals(LayoutMode.USE, editor.layout.mode)
+        assertFalse(editor.panel.isOpen)
+        editor.panel.toggleOpen(); editor.rebuild()
+        assertTrue(editor.buttons.any { it.message == text("open") })
+        assertFalse(editor.buttons.any { it.message == Component.translatable("screen.latticeui.manage.back") })
+    }
+
+    @Test
+    fun `compact protection actions are reachable and commit each width height add delete and default action immediately`() {
+        val editor = Editor(settings(), 175, 145)
+        val entry = editor.reveal(text("open"))
+        assertNull(entry.tooltip, "entry has no risk warning")
+        editor.protect(); editor.select(1)
+        assertFalse(editor.buttons.any { it.message in listOf(text("save"), text("cancel"), text("edit"), text("risk_short"), Component.literal("Screen + Menu"), Component.translatable("screen.latticeui.reset")) })
+        assertEquals(1, editor.buttons.count { it.message == Component.translatable("screen.latticeui.manage.back") })
+        assertNotNull(editor.reveal(Component.literal("+"), 0).tooltip)
+        editor.press(Component.literal("+"), 0)
+        assertEquals(177.0, editor.settings.regions.single().relativeBounds!!.width)
+        editor.press(Component.literal("++"), 1)
+        assertEquals(175.0, editor.settings.regions.single().relativeBounds!!.height)
+        editor.press("add")
+        assertEquals(2, editor.settings.regions.size)
+        assertEquals(UiRect(0.0, 0.0, 18.0, 18.0), editor.settings.regions.last().relativeBounds)
+        editor.press("delete")
+        assertEquals(1, editor.settings.regions.size)
+        editor.press("defaults")
+        assertEquals(listOf(body), editor.settings.effectiveRegions)
+        assertTrue(editor.settings.regions.none { it.modified })
+        val reopened = settings()
+        assertEquals(editor.settings.effectiveRegions, reopened.effectiveRegions)
+    }
+
+    @Test
+    fun `disabled and read only protection stay at first level and enabling never reopens editing or access`() {
+        val editor = Editor(settings(), 175, 145)
+        val before = editor.layout.moduleViews
+        editor.protect(); editor.back(); editor.press("disable")
+        assertFalse(editor.settings.enabled)
+        assertEquals(LayoutMode.USE, editor.layout.mode)
+        assertFalse(editor.panel.isProtectionOpen)
+        assertEquals(UiRect(0.0, 0.0, 20.0, 20.0), editor.panel.sharedControlsBounds())
+        assertFalse(editor.buttons.any { it.message == Component.translatable("screen.latticeui.manage.add.open") })
+        assertFalse(editor.panel.blocksInventoryInput(170.0, 144.0))
+        editor.press("enable")
+        assertEquals(before, editor.layout.moduleViews)
+        assertEquals(LayoutMode.USE, editor.layout.mode)
+        assertFalse(editor.panel.isProtectionOpen)
+        assertFalse(editor.layout.moduleViews.any { it.type.isCarried })
+
+        val readOnly = ScreenProtectionStore(root).open(null, key).also { it.updateGeometry(body, emptyMap()) }
+        val readonlyEditor = Editor(readOnly)
+        readonlyEditor.protect()
+        assertEquals(ScreenProtectionWarning.NO_SCOPE, readOnly.warning)
+        assertFalse(readonlyEditor.panel.isProtectionOpen)
+        assertEquals(LayoutMode.USE, readonlyEditor.layout.mode)
+        assertFalse(readonlyEditor.reveal(text("disable")).active)
+        assertEquals(listOf(body), readOnly.effectiveRegions)
+    }
+
+    @Test
+    fun `idle enabled or disabled overlay returns keys to native recipe search while waiting retains safe close`() {
+        val editor = Editor(settings())
         editor.press("disable")
         val before = editor.layout.moduleViews
-        // Real EditBox and Font measurement, without textures/rendering or a fake RecipeBook
-        // key algorithm. Only the close-key policy's continuation is exercised headlessly.
         val fontSet = FontSet(TextureManager(ResourceManager.Empty.INSTANCE), ResourceLocation.withDefaultNamespace("default"))
         val search = EditBox(Font({ fontSet }, false), 120, 18, Component.literal("Recipe search"))
         search.setFocused(true)
         assertTrue(search.canConsumeInput())
-        if (!sharedOverlayOwnsCloseKey(settings.enabled, false)) assertTrue(search.charTyped('e', 0))
-        assertEquals("e", search.value, "host must not close first and prevent the native search from accepting inventory-key text")
-        assertFalse(settings.enabled)
+        if (!sharedOverlayOwnsCloseKey(false)) assertTrue(search.charTyped('e', 0))
+        assertEquals("e", search.value)
         assertEquals(LayoutMode.USE, editor.layout.mode)
         assertEquals(before, editor.layout.moduleViews)
-        assertTrue(sharedOverlayOwnsCloseKey(settings.enabled, true), "waiting Close/stock retains safe escape")
-        assertTrue(sharedOverlayOwnsCloseKey(true, false), "enabled host retains its existing close path")
+        assertTrue(sharedOverlayOwnsCloseKey(true))
+        editor.press("enable")
+        if (!sharedOverlayOwnsCloseKey(false)) assertTrue(search.charTyped('e', 0))
+        assertEquals("ee", search.value, "enabled overlay must also preserve native recipe key precedence")
+        assertFalse(sharedOverlayOwnsCloseKey(false), "idle Esc belongs to native recipe navigation, not unconditional Screen close")
+    }
+
+    @Test
+    fun `a committed protection release survives synchronous native geometry rebuild and leaves the next drag usable`() {
+        val editor = Editor(settings()); editor.protect()
+        editor.resizeAfterCommit = true
+        assertTrue(editor.panel.mouseClicked(350.0, 250.0, 0))
+        assertTrue(editor.panel.mouseDragged(355.0, 253.0, 0))
+        assertTrue(editor.panel.mouseReleased(355.0, 253.0, 0))
+        assertFalse(editor.panel.hasPointerCapture)
+        assertFalse(editor.panel.mouseReleased(355.0, 253.0, 0), "a completed release must not be re-retired by the save's geometry rebuild")
+        assertTrue(editor.panel.mouseClicked(355.0, 253.0, 0))
+        assertTrue(editor.panel.mouseDragged(361.0, 257.0, 0))
+        assertTrue(editor.panel.mouseReleased(361.0, 257.0, 0))
+        assertEquals(UiRect(11.0, 7.0, 176.0, 166.0), editor.settings.regions.single().relativeBounds)
+        assertEquals(editor.settings.effectiveRegions, settings().effectiveRegions)
+    }
+
+    @Test
+    fun `protection drag keeps fractional grab offset previews only and saves on release without moving modules`() {
+        val settings = settings()
+        assertTrue(settings.update("body", UiRect(0.25, 0.5, 176.0, 166.0)))
+        val editor = Editor(settings)
+        val originalModules = editor.layout.moduleViews
+        val original = settings.effectiveRegions.single()
+        val bytes = Files.readAllBytes(ScreenProtectionStore(root).path(scope, key))
+        editor.protect()
+        val x = original.left + 17.0; val y = original.top + 13.0
+        assertTrue(editor.panel.mouseClicked(x, y, 0))
+        assertTrue(editor.panel.mouseDragged(x + 9.4, y - 3.2, 0))
+        assertEquals(listOf(original), settings.effectiveRegions, "dragging must not change live constraints")
+        assertArrayEquals(bytes, Files.readAllBytes(ScreenProtectionStore(root).path(scope, key)))
+        assertTrue(editor.panel.mouseReleased(x + 9.4, y - 3.2, 0))
+        assertEquals(UiRect(321.25, 214.5, 176.0, 166.0), settings.effectiveRegions.single())
+        assertEquals(originalModules, editor.layout.moduleViews)
+        assertEquals(UiRect(9.25, -2.5, 176.0, 166.0), settings.regions.single().relativeBounds)
+        assertEquals(settings.effectiveRegions, settings().effectiveRegions)
+    }
+
+    @Test
+    fun `escape collapse tool exit GUI close and automatic geometry changes cancel preview and swallow only its matching release`() {
+        val cancellations: List<(Editor) -> Unit> = listOf(
+            { assertTrue(it.panel.handleEscape()) },
+            { it.panel.toggleOpen() },
+            { assertTrue(it.panel.toggleEditMode(true, false)) },
+            { it.panel.close() },
+            { it.settings.updateGeometry(body.translated(10.0, 0.0), emptyMap()); it.panel.syncGeometry(800, 600) },
+            { it.width = 801; it.panel.syncGeometry(801, 600) },
+        )
+        cancellations.forEachIndexed { index, cancel ->
+            val store = ScreenProtectionStore(root.resolve("cancel-$index"))
+            val settings = store.open(scope, key).also { it.updateGeometry(body, emptyMap()) }
+            val editor = Editor(settings); editor.protect()
+            assertTrue(editor.panel.mouseClicked(350.0, 240.0, 0))
+            assertTrue(editor.panel.mouseDragged(378.0, 251.0, 0))
+            cancel(editor)
+            assertFalse(editor.panel.hasPointerCapture)
+            assertFalse(editor.panel.mouseReleased(378.0, 251.0, 1), "an unrelated release is not the cancelled gesture")
+            assertTrue(editor.panel.mouseReleased(378.0, 251.0, 0))
+            assertFalse(editor.panel.mouseReleased(378.0, 251.0, 0), "matching release is swallowed exactly once")
+            assertEquals(UiRect(0.0, 0.0, 176.0, 166.0), settings.regions.single().relativeBounds)
+            assertFalse(Files.exists(store.path(scope, key)), "cancel must not create a protection snapshot")
+        }
+    }
+
+    @Test
+    fun `non finite drag or release cancels the entire protection gesture instead of saving its last normal preview`() {
+        for (invalidOnDrag in listOf(true, false)) {
+            for ((index, coordinate) in listOf(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY).withIndex()) {
+                val store = ScreenProtectionStore(root.resolve("non-finite-$invalidOnDrag-$index"))
+                val settings = store.open(scope, key).also { it.updateGeometry(body, emptyMap()) }
+                assertTrue(settings.update("body", UiRect(0.25, 0.5, 176.0, 166.0)))
+                val file = store.path(scope, key)
+                val bytes = Files.readAllBytes(file)
+                val editor = Editor(settings); editor.protect()
+                val before = settings.effectiveRegions
+                val modules = editor.layout.moduleViews
+                assertTrue(editor.panel.mouseClicked(350.0, 250.0, 0))
+                assertTrue(editor.panel.mouseDragged(359.0, 254.0, 0))
+                assertNotNull(editor.panel.ui.regionPreview)
+                if (invalidOnDrag) assertTrue(editor.panel.mouseDragged(coordinate, 254.0, 0))
+                else assertTrue(editor.panel.mouseReleased(359.0, coordinate, 0))
+                assertFalse(editor.panel.hasPointerCapture)
+                assertNull(editor.panel.ui.regionPreview)
+                assertFalse(editor.panel.mouseReleased(359.0, 254.0, 1))
+                assertEquals(invalidOnDrag, editor.panel.mouseReleased(359.0, 254.0, 0), "only the still-pending matching release is swallowed")
+                assertFalse(editor.panel.mouseReleased(359.0, 254.0, 0))
+                assertEquals(before, settings.effectiveRegions)
+                assertEquals(modules, editor.layout.moduleViews)
+                assertArrayEquals(bytes, Files.readAllBytes(file))
+            }
+        }
+    }
+
+    @Test
+    fun `fully offscreen active protection has an explicit reachable recovery preserving its size and siblings`() {
+        val settings = settings()
+        val id = requireNotNull(settings.add(UiRect(1000.25, -2000.5, 4096.0, 101.5)))
+        val before = settings.effectiveRegions
+        val editor = Editor(settings)
+        editor.protect(); editor.select(2)
+        assertEquals(before, settings.effectiveRegions, "selection never repairs stored coordinates")
+        editor.press("recover")
+        assertEquals(body, settings.effectiveRegions.first())
+        assertEquals(UiRect(0.0, 0.0, 4096.0, 101.5), settings.regions.single { it.id == id }.relativeBounds)
+        assertEquals(settings.effectiveRegions, settings().effectiveRegions)
+        assertFalse(editor.buttons.any { it.message == text("recover") })
+    }
+
+    @Test
+    fun `overlap chooses the stable top region until a covered region is selected from the list and recipe overrides sleep while hidden`() {
+        val settings = settings()
+        val manual = requireNotNull(settings.add(UiRect(10.0, 10.0, 100.0, 100.0)))
+        val editor = Editor(settings); editor.protect()
+        assertTrue(editor.panel.mouseClicked(350.0, 250.0, 0))
+        assertEquals(manual, editor.panel.ui.regionTarget)
+        assertTrue(editor.panel.mouseReleased(350.0, 250.0, 0))
+        editor.select(1)
+        assertTrue(editor.panel.mouseClicked(350.0, 250.0, 0))
+        assertEquals("body", editor.panel.ui.regionTarget)
+        assertTrue(editor.panel.mouseDragged(351.0, 250.0, 0))
+        assertEquals("body", editor.panel.ui.protectionOverlays.last().id)
+        assertTrue(editor.panel.mouseReleased(351.0, 250.0, 0))
+        assertEquals(UiRect(1.0, 0.0, 176.0, 166.0), settings.regions.single { it.id == "body" }.relativeBounds)
+        assertEquals(UiRect(10.0, 10.0, 100.0, 100.0), settings.regions.single { it.id == manual }.relativeBounds)
+
+        val book = UiRect(150.0, 217.0, 147.0, 166.0)
+        settings.updateGeometry(body, linkedMapOf("body" to body, "recipe_book" to book))
+        assertTrue(settings.update("recipe_book", UiRect(-152.0, 0.0, 147.0, 166.0)))
+        editor.panel.syncGeometry(800, 600); editor.rebuild(); editor.select(2)
+        assertEquals("recipe_book", editor.panel.ui.regionTarget)
+        settings.updateGeometry(body, emptyMap())
+        editor.panel.syncGeometry(800, 600); editor.rebuild()
+        assertNull(editor.panel.ui.regionTarget)
+        assertTrue(editor.panel.ui.protectionOverlays.none { it.id == "recipe_book" })
+        assertTrue(settings.regions.single { it.id == "recipe_book" }.modified)
+        settings.updateGeometry(body, linkedMapOf("body" to body, "recipe_book" to book))
+        editor.panel.syncGeometry(800, 600)
+        assertEquals(UiRect(160.0, 217.0, 147.0, 166.0), editor.panel.ui.protectionOverlays.single { it.id == "recipe_book" }.bounds)
+    }
+
+    @Test
+    fun `step and drag save failures retain the previous live geometry file and modules then read only failure exits protection`() {
+        val settings = settings()
+        assertTrue(settings.update("body", UiRect(0.25, 0.5, 176.0, 166.0)))
+        val editor = Editor(settings); editor.protect(); editor.select(1)
+        val before = settings.effectiveRegions
+        val modules = editor.layout.moduleViews
+        val file = ScreenProtectionStore(root).path(scope, key)
+        val bytes = Files.readAllBytes(file)
+        FileChannel.open(file.resolveSibling("${file.fileName}.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel ->
+            channel.lock().use {
+                editor.press(Component.literal("+"), 0)
+                assertEquals(ScreenProtectionWarning.SAVE_FAILED, settings.warning)
+                assertEquals(before, settings.effectiveRegions)
+                assertArrayEquals(bytes, Files.readAllBytes(file))
+                assertTrue(editor.panel.mouseClicked(350.0, 250.0, 0))
+                assertTrue(editor.panel.mouseDragged(359.0, 250.0, 0))
+                assertTrue(editor.panel.mouseReleased(359.0, 250.0, 0))
+                assertEquals(before, settings.effectiveRegions)
+                assertArrayEquals(bytes, Files.readAllBytes(file))
+                assertEquals(modules, editor.layout.moduleViews)
+            }
+        }
+        editor.press(Component.literal("+"), 0)
+        assertEquals(177.0, settings.regions.single().relativeBounds!!.width)
+        assertNull(settings.warning)
+        val external = Files.readAllBytes(file) + byteArrayOf(10)
+        Files.write(file, external)
+        editor.press(Component.literal("+"), 0)
+        assertEquals(ScreenProtectionWarning.EXTERNAL_CHANGE, settings.warning)
+        assertEquals(177.0, settings.regions.single().relativeBounds!!.width)
+        assertArrayEquals(external, Files.readAllBytes(file))
+        assertFalse(editor.panel.isProtectionOpen)
+        assertEquals(ManagementPage.MAIN, editor.panel.page)
+        assertFalse(editor.reveal(text("disable")).active)
     }
 
     @Test
     fun `deleting body protection lets a bank slot win over the real underlying recipe button only on its visible target`() {
-        val settings = ScreenProtectionStore(root).open(scope, key)
-        settings.updateGeometry(UiRect(312.0, 217.0, 176.0, 166.0), emptyMap())
-        val editor = Editor(settings)
-        editor.press("edit"); editor.select(1); editor.press("delete")
-        assertTrue(settings.effectiveRegions.isEmpty())
-        assertTrue(editor.panel.toggleEditMode(true, false)); editor.rebuild()
+        val editor = Editor(settings())
+        editor.protect(); editor.select(1); editor.press("delete"); editor.back()
+        assertTrue(editor.settings.effectiveRegions.isEmpty())
         val bank = requireNotNull(editor.layout.activateCarriedContainer(requireNotNull(editor.layout.planCarriedContainerOpen(false))))
         val bounds = requireNotNull(bank.displayBounds)
         editor.layout.setMode(LayoutMode.EDIT)
@@ -111,257 +440,18 @@ class ScreenProtectionManagementTest {
         val display = InventorySlotDisplay(editor.layout.visibleModuleViews, mapOf(bank.instanceId to 46))
         val x = 322.0; val y = 257.0
         val bankTarget = display.visibleSlotIndices.singleOrNull { display.hits(it, x, y) }
-        assertNotNull(bankTarget, "review reproduction must hit the final visible bank mapping")
+        assertNotNull(bankTarget)
         var recipeOpen = false
-        val recipeButton = Button.builder(Component.literal("Recipe book")) { recipeOpen = !recipeOpen }
-            .bounds(317, 251, 20, 18).build()
+        val recipeButton = Button.builder(Component.literal("Recipe book")) { recipeOpen = !recipeOpen }.bounds(317, 251, 20, 18).build()
         assertTrue(recipeButton.visible && recipeButton.active && recipeButton.isMouseOver(x, y))
-        // Exercise the real visible Button's click action without AbstractWidget's Minecraft
-        // audio singleton. Screen child dispatch itself is checked as an exact injection contract.
         assertFalse(sharedOverlayNativeWidgetClick(bankTarget != null) { recipeButton.onClick(x, y); true })
-        assertFalse(recipeOpen, "the covered native recipe button cannot steal the bank's native slot gesture")
-        assertEquals(bankTarget, display.visibleSlotIndices.single { display.hits(it, x, y) })
-
-        // An uncovered native widget remains native; the covered recipe button need not
-        // have an uncovered pixel (adjacent native slot hit envelopes can be contiguous).
-        val uncoveredButton = Button.builder(Component.literal("Uncovered native control")) { recipeOpen = !recipeOpen }
-            .bounds(650, 450, 20, 18).build()
-        val uncoveredTarget = display.visibleSlotIndices.any { display.hits(it, 655.0, 455.0) }
-        assertFalse(uncoveredTarget)
-        assertTrue(uncoveredButton.visible && uncoveredButton.active && uncoveredButton.isMouseOver(655.0, 455.0))
-        assertTrue(sharedOverlayNativeWidgetClick(uncoveredTarget) { uncoveredButton.onClick(655.0, 455.0); true })
+        assertFalse(recipeOpen)
+        val uncovered = Button.builder(Component.literal("Uncovered native control")) { recipeOpen = !recipeOpen }.bounds(650, 450, 20, 18).build()
+        assertTrue(uncovered.visible && uncovered.active && uncovered.isMouseOver(655.0, 455.0))
+        assertTrue(sharedOverlayNativeWidgetClick(display.visibleSlotIndices.any { display.hits(it, 655.0, 455.0) }) { uncovered.onClick(655.0, 455.0); true })
         assertTrue(recipeOpen)
-        assertTrue(settings.setEnabled(false))
-        assertTrue(sharedOverlayNativeWidgetClick(settings.enabled && bankTarget != null) { recipeButton.onClick(x, y); true })
-        assertFalse(recipeOpen, "disabled overlay cannot bypass the original button")
-    }
-
-    @Test
-    fun `unsaved protection preview cannot return after leaving edit or closing management`() {
-        val settings = ScreenProtectionStore(root).open(scope, key)
-        settings.updateGeometry(UiRect(312.0, 217.0, 176.0, 166.0), emptyMap())
-        val editor = Editor(settings)
-        editor.layout.setMode(LayoutMode.EDIT); editor.rebuild()
-        editor.press("add")
-        assertTrue(editor.reveal(Component.translatable("screen.latticeui.protection.save")).active)
-        assertTrue(editor.panel.toggleEditMode(true, false)); editor.rebuild()
-        assertTrue(editor.panel.toggleEditMode(true, false)); editor.rebuild()
-        assertFalse(editor.button("save").active, "returning to EDIT must not resurrect an abandoned preview")
-        editor.press("add")
-        editor.panel.toggleOpen(); editor.rebuild()
-        editor.panel.openProtection(); editor.rebuild()
-        assertFalse(editor.button("save").active)
-        assertEquals(1, settings.regions.size)
-    }
-
-    @Test
-    fun `disable from protection editing returns to use and cancels its draft without deleting layout`() {
-        val settings = ScreenProtectionStore(root).open(scope, key)
-        settings.updateGeometry(UiRect(312.0, 217.0, 176.0, 166.0), emptyMap())
-        val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
-        val before = layout.moduleViews
-        val panel = ManagementPanel(layout, {}, {}, protection = settings, protectionKey = key)
-        panel.openProtection()
-        val buttons = mutableListOf<Button>()
-        fun rebuild() { buttons.clear(); panel.rebuild(800, 600, controls = panel.sharedControlsBounds()) { it.also(buttons::add) } }
-        fun press(name: String) = buttons.single { it.message == Component.translatable(name) }.onPress()
-        rebuild(); press("screen.latticeui.protection.add"); rebuild()
-        press("screen.latticeui.protection.disable"); rebuild()
-        assertEquals(LayoutMode.USE, layout.mode)
-        assertEquals(before, layout.moduleViews)
-        assertFalse(settings.enabled)
-        val frame = SharedOverlayRenderFrame().also { it.begin(false); it.nativeSurface(); it.paintOverlay() }
-        assertFalse(frame.presentation(settings.enabled).drawModules, "retained saved modules are not public presentation while disabled")
-        assertTrue(frame.presentation(settings.enabled).drawCursor)
-        assertEquals(UiRect(0.0, 0.0, 20.0, 20.0), panel.sharedControlsBounds())
-        assertFalse(panel.toggleEditMode(true, false))
-        assertFalse(buttons.single { it.message == Component.translatable("screen.latticeui.protection.save") }.active)
-        press("screen.latticeui.protection.enable"); rebuild()
-        assertEquals(LayoutMode.USE, layout.mode)
-        assertTrue(frame.presentation(settings.enabled).drawModules)
-        assertFalse(layout.moduleViews.any { it.type.isCarried }, "reenable is not a new access grant or implicit restore")
-        assertEquals(1, settings.regions.size, "disabled unsaved manual preview cannot return on reenable")
-    }
-
-    @Test
-    fun `disabled screen keeps only a minimal settings entry and never reenters layout editing`() {
-        val settings = ScreenProtectionStore(root).open(scope, key)
-        settings.updateGeometry(UiRect(312.0, 217.0, 176.0, 166.0), emptyMap())
-        val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
-        val before = layout.moduleViews
-        val panel = ManagementPanel(layout, {}, {}, protection = settings, protectionKey = key)
-        assertTrue(settings.setEnabled(false))
-        assertEquals(UiRect(0.0, 0.0, 20.0, 20.0), panel.sharedControlsBounds())
-        assertFalse(panel.toggleEditMode(true, false))
-        assertEquals(LayoutMode.USE, layout.mode)
-        panel.openProtection()
-        val buttons = mutableListOf<Button>()
-        panel.rebuild(175, 145, controls = panel.sharedControlsBounds()) { it.also(buttons::add) }
-        assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.protection.enable") })
-        assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.manage.add.open") })
-        assertFalse(panel.blocksInventoryInput(160.0, 140.0))
-        assertFalse(buttons.single { it.message == Component.translatable("screen.latticeui.protection.enable") }.visible)
-        repeat(40) {
-            if (buttons.single { it.message == Component.translatable("screen.latticeui.protection.enable") }.visible) return@repeat
-            assertTrue(panel.mouseScrolled(80.0, 60.0, -1.0))
-            buttons.clear()
-            panel.rebuild(175, 145, controls = panel.sharedControlsBounds()) { it.also(buttons::add) }
-        }
-        val enable = buttons.single { it.message == Component.translatable("screen.latticeui.protection.enable") }
-        assertTrue(enable.visible, "small viewport must actually expose the enable button via scrolling")
-        assertTrue(enable.active)
-        assertTrue(panel.capturePointerIfInside(enable.x + 1.0, enable.y + 1.0, 0))
-        enable.onPress()
-        assertTrue(panel.releasePointerCapture(0))
-        assertTrue(settings.enabled)
-        assertEquals(before, layout.moduleViews)
-        assertFalse(layout.moduleViews.any { it.type.isCarried })
-    }
-
-    @Test
-    fun `default region risk remains visible above scrolled protection controls on a small viewport`() {
-        val settings = ScreenProtectionStore(root).open(scope, key)
-        settings.updateGeometry(UiRect(30.0, 20.0, 176.0, 166.0), emptyMap())
-        assertTrue(settings.setEnabled(false))
-        val editor = Editor(settings, 175, 145)
-        val risk = Component.translatable("screen.latticeui.protection.risk_short")
-        assertTrue(editor.buttons.any { it.message == risk && it.visible })
-        val enable = editor.reveal(Component.translatable("screen.latticeui.protection.enable"))
-        val warning = editor.button(risk)
-        assertTrue(warning.visible, "scrolling cannot hide the modification/deletion risk")
-        assertNotNull(warning.tooltip)
-        assertTrue(warning.y + warning.height <= enable.y, "fixed warning must not overlap a visible content button")
-    }
-
-    @Test
-    fun `unknown scope exposes read only default protection without attempting to save edits`() {
-        val settings = ScreenProtectionStore(root).open(null, key)
-        val body = UiRect(312.0, 217.0, 176.0, 166.0)
-        settings.updateGeometry(body, emptyMap())
-        val editor = Editor(settings)
-        assertEquals(ScreenProtectionWarning.NO_SCOPE, settings.warning)
-        assertFalse(settings.writable)
-        assertFalse(editor.button("edit").active)
-        assertFalse(editor.button("disable").active)
-        assertFalse(editor.button("add").active)
-        assertFalse(settings.setEnabled(false))
-        assertEquals(listOf(body), settings.effectiveRegions)
-        assertEquals(LayoutMode.USE, editor.layout.mode)
-        assertFalse(Files.exists(ScreenProtectionStore(root).path(scope, key)))
-    }
-
-    @Test
-    fun `failed immediate save reports storage warning and keeps live geometry until a successful retry`() {
-        val store = ScreenProtectionStore(root)
-        val settings = store.open(scope, key)
-        val body = UiRect(312.0, 217.0, 176.0, 166.0)
-        settings.updateGeometry(body, emptyMap())
-        val editor = Editor(settings)
-        val before = editor.layout.moduleViews
-        editor.press("edit"); editor.select(1); editor.press(Component.literal("x +9"))
-        val file = store.path(scope, key)
-        Files.createDirectories(root)
-        FileChannel.open(file.resolveSibling("${file.fileName}.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel ->
-            channel.lock().use {
-                editor.press("save")
-                assertEquals(ScreenProtectionWarning.SAVE_FAILED, settings.warning)
-                assertEquals(listOf(body), settings.effectiveRegions)
-                assertEquals(before, editor.layout.moduleViews)
-                assertFalse(Files.exists(file), "failed lock acquisition must not create a settings snapshot")
-                assertTrue(editor.button("save").active, "the rejected draft remains available to retry or cancel")
-            }
-        }
-        editor.press("save")
-        assertNull(settings.warning)
-        assertEquals(listOf(body.translated(9.0, 0.0)), settings.effectiveRegions)
-        assertTrue(Files.exists(file))
-        val reopened = store.open(scope, key)
-        reopened.updateGeometry(body, emptyMap())
-        assertEquals(settings.effectiveRegions, reopened.effectiveRegions)
-    }
-
-    @Test
-    fun `automatic regions can be edited deleted and restored while recipe overrides sleep when closed`() {
-        val settings = ScreenProtectionStore(root).open(scope, key)
-        val body = UiRect(321.0, 97.0, 176.0, 166.0)
-        val book = UiRect(160.0, 97.0, 147.0, 166.0)
-        settings.updateGeometry(body, sharedOverlayProtectedRegions(body, book, emptyList()))
-        val editor = Editor(settings)
-        val before = editor.layout.moduleViews
-        editor.press("edit")
-        editor.select(2); editor.press(Component.literal("x +9")); editor.press("save")
-        assertEquals(UiRect(169.0, 97.0, 147.0, 166.0), settings.effectiveRegions.last())
-        settings.updateGeometry(body, sharedOverlayProtectedRegions(body, null, emptyList()))
-        editor.layout.setProtectedRegions(settings.effectiveRegions); editor.rebuild()
-        assertFalse(settings.regions.single { it.id == "recipe_book" }.active)
-        assertEquals(listOf(body), settings.effectiveRegions, "closed book must not leave an edited ghost reservation")
-        val movedBody = body.translated(20.0, 10.0)
-        val movedBook = book.translated(20.0, 10.0)
-        settings.updateGeometry(movedBody, sharedOverlayProtectedRegions(movedBody, movedBook, emptyList()))
-        editor.layout.setProtectedRegions(settings.effectiveRegions); editor.rebuild()
-        assertTrue(settings.regions.single { it.id == "recipe_book" }.active)
-        assertEquals(UiRect(189.0, 107.0, 147.0, 166.0), settings.effectiveRegions.last())
-        editor.select(1); editor.press("delete")
-        assertTrue(settings.regions.single { it.id == "body" }.deleted)
-        assertEquals(1, settings.effectiveRegions.size)
-        editor.press("defaults")
-        assertEquals(listOf(movedBody, movedBook), settings.effectiveRegions)
-        assertTrue(settings.regions.none { it.modified || it.deleted })
-        assertEquals(before, editor.layout.moduleViews)
-        val reopened = ScreenProtectionStore(root).open(scope, key)
-        reopened.updateGeometry(movedBody, sharedOverlayProtectedRegions(movedBody, movedBook, emptyList()))
-        assertEquals(settings.effectiveRegions, reopened.effectiveRegions)
-    }
-
-    @Test
-    fun `invalid preview cannot be submitted and cancel leaves both protection and layout unchanged`() {
-        val settings = ScreenProtectionStore(root).open(scope, key)
-        settings.updateGeometry(UiRect(312.0, 217.0, 176.0, 166.0), emptyMap())
-        val editor = Editor(settings)
-        val before = editor.layout.moduleViews
-        editor.press("edit"); editor.press("add")
-        repeat(2) { editor.press(Component.literal("w -9")) }
-        val save = editor.reveal(Component.translatable("screen.latticeui.protection.save"))
-        assertFalse(save.active)
-        assertFalse(save.mouseClicked(save.x + 1.0, save.y + 1.0, 0), "native inactive widget cannot submit zero width")
-        assertEquals(1, settings.regions.size)
-        editor.press("cancel")
-        assertFalse(editor.button("save").active)
-        assertEquals(before, editor.layout.moduleViews)
-        assertEquals(UiRect(312.0, 217.0, 176.0, 166.0), settings.effectiveRegions.single())
-    }
-
-    @Test
-    fun `protection management changes automatic body only after safe edit and explicit save then reopens`() {
-        val settings = ScreenProtectionStore(root).open(scope, key)
-        settings.updateGeometry(UiRect(312.0, 217.0, 176.0, 166.0), emptyMap())
-        val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600); it.setProtectedRegions(settings.effectiveRegions) }
-        val original = layout.moduleViews
-        var safe = false
-        val buttons = mutableListOf<Button>()
-        val panel = ManagementPanel(layout, {}, {}, protection = settings, protectionKey = key,
-            protectionScope = Component.literal("test world"), protectionEditAllowed = { safe },
-            protectionChanged = { layout.setProtectedRegions(settings.effectiveRegions) })
-        panel.toggleOpen()
-        fun rebuild() { buttons.clear(); panel.rebuild(800, 600, controls = UiRect(0.0, 0.0, 36.0, 63.0)) { it.also(buttons::add) } }
-        fun press(name: String) = buttons.single { it.message == Component.translatable(name) }.onPress()
-        rebuild()
-        assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.protection.open") })
-        press("screen.latticeui.protection.open"); rebuild()
-        press("screen.latticeui.protection.edit"); rebuild()
-        assertEquals(LayoutMode.USE, layout.mode)
-        safe = true
-        press("screen.latticeui.protection.edit"); rebuild()
-        assertEquals(LayoutMode.EDIT, layout.mode)
-        assertTrue(panel.blocksInventoryInput(400.0, 300.0))
-        buttons.single { it.message.string.startsWith("#1") }.onPress(); rebuild()
-        buttons.single { it.message == Component.literal("x +9") }.onPress(); rebuild()
-        assertEquals(0.0, settings.regions.single().relativeBounds!!.left, "preview is not saved")
-        press("screen.latticeui.protection.save"); rebuild()
-        assertEquals(9.0, settings.regions.single().relativeBounds!!.left)
-        assertEquals(original, layout.moduleViews, "protection is not a saved module coordinate mutation")
-        val reopened = ScreenProtectionStore(root).open(scope, key)
-        reopened.updateGeometry(UiRect(321.0, 220.0, 176.0, 166.0), emptyMap())
-        assertEquals(UiRect(330.0, 220.0, 176.0, 166.0), reopened.effectiveRegions.single())
+        assertTrue(editor.settings.setEnabled(false))
+        assertTrue(sharedOverlayNativeWidgetClick(editor.settings.enabled && bankTarget != null) { recipeButton.onClick(x, y); true })
+        assertFalse(recipeOpen)
     }
 }

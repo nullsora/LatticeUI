@@ -253,7 +253,14 @@ class CarriedInteractionSessionTest {
         for (method in listOf("latticeui\$mouseClicked", "latticeui\$mouseDragged", "latticeui\$mouseReleased", "latticeui\$keyPressed")) {
             val inputs = calls(mixin, method)
             for (host in listOf("LatticeInventoryScreen", "SharedOverlayHost")) {
-                assertTrue(inputs.any { it.owner == client + host && it.name in listOf("nativeInput", "nativePress", "nativeRelease") }, "$host $method")
+                val (entry, descriptor) = when {
+                    method == "latticeui\$keyPressed" && host == "SharedOverlayHost" ->
+                        "nativeKeyInput" to "(IILjava/util/function/BooleanSupplier;)Z"
+                    method == "latticeui\$mouseClicked" -> "nativePress" to "(ILjava/util/function/BooleanSupplier;)Z"
+                    method == "latticeui\$mouseReleased" -> "nativeRelease" to "(ILjava/util/function/BooleanSupplier;)Z"
+                    else -> "nativeInput" to "(Ljava/util/function/BooleanSupplier;)Z"
+                }
+                assertTrue(inputs.any { it.owner == client + host && it.name == entry && it.desc == descriptor }, "$host $method")
             }
         }
         val activation = calls(client + "CarriedContainerClientState", "activate")

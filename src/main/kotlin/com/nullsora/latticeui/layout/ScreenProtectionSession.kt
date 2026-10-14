@@ -56,6 +56,9 @@ class ScreenProtectionSession internal constructor(
     val enabled: Boolean get() = data.enabled
     private var body: UiRect? = null
     private var automatic: Map<String, UiRect> = emptyMap()
+    val bodyBounds: UiRect? get() = body
+    var geometryRevision: Long = 0L
+        private set
 
     /** Absolute GUI pixels in, relative-to-body logical pixels out. No filesystem work here. */
     fun updateGeometry(body: UiRect, automatic: Map<String, UiRect>) {
@@ -67,8 +70,10 @@ class ScreenProtectionSession internal constructor(
         require(automatic["body"] == null || automatic["body"] == body)
         val copy = automatic.toMap() + ("body" to body)
         require(copy.size <= ScreenProtectionLimits.MAX_REGIONS)
+        if (this.body == body && this.automatic == copy) return
         this.body = body
         this.automatic = copy
+        geometryRevision++
     }
 
     val regions: List<ScreenProtectionRegion>

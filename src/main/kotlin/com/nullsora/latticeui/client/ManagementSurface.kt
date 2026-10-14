@@ -27,6 +27,7 @@ internal class ManagementSurface {
     val maxScroll: Int get() = (contentHeight - viewport.height.roundToInt()).coerceAtLeast(0)
 
     fun clearWidgets() {
+        widgets.forEach { it.visible = false; it.setFocused(false); it.setTooltip(null) }
         widgets.clear()
         addWidget = null
     }
@@ -45,6 +46,13 @@ internal class ManagementSurface {
     fun y(relative: Int): Int = viewport.top.toInt() + relative - scroll
 
     fun contains(x: Double, y: Double): Boolean = viewport.contains(x, y)
+
+    /** Caller has already assigned the visible panel surface as the pointer owner. */
+    fun click(x: Double, y: Double, button: Int): Boolean {
+        if (!contains(x, y)) return false
+        val target = widgets.asReversed().firstOrNull { it.visible && it.active && it.isMouseOver(x, y) } ?: return false
+        return target.mouseClicked(x, y, button)
+    }
 
     fun scrollBy(delta: Double): Boolean {
         val step = if (delta > 0) -23 else 23
@@ -79,12 +87,13 @@ internal class ManagementSurface {
     fun renderClipped(gui: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float, drawContent: () -> Unit) {
         val region = viewport
         if (region.width <= 0 || region.height <= 0) return
+        gui.flush()
         gui.enableScissor(region.left.toInt(), region.top.toInt(), region.right.toInt(), region.bottom.toInt())
         try {
             drawContent()
             widgets.forEach { it.render(gui, mouseX, mouseY, partialTick) }
         } finally {
-            gui.disableScissor()
+            try { gui.flush() } finally { gui.disableScissor() }
         }
     }
 }

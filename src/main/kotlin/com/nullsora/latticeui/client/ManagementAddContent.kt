@@ -11,7 +11,6 @@ internal class ManagementAddContent(
     private val session: LayoutSession,
     private val surface: ManagementSurface,
     private val showNotice: (Component?) -> Unit,
-    private val onBack: () -> Unit,
     private val requestRebuild: () -> Unit,
 ) : ManagementContent {
     override val header: Component get() = Component.translatable("screen.latticeui.manage.add.title")
@@ -21,9 +20,6 @@ internal class ManagementAddContent(
     override fun prepare() = Unit
 
     override fun build() {
-        surface.button(surface.left, 0, surface.width, Component.translatable("screen.latticeui.manage.back")) {
-            onBack()
-        }
         session.moduleTypes.forEachIndexed { index, type ->
             surface.button(surface.left, TYPE_TOP + index * TYPE_STEP, surface.width,
                 Component.translatable(type.addTranslationKey)) {
@@ -38,6 +34,6 @@ internal class ManagementAddContent(
 
     private companion object {
         const val TYPE_STEP = PANEL_CONTROL_HEIGHT + PANEL_GAP
-        const val TYPE_TOP = PANEL_CONTROL_HEIGHT + 6
+        const val TYPE_TOP = 0
     }
 }

@@ -38,7 +38,7 @@ class InventorySlotDisplayTest {
             }
         assertEquals(2, redirects.size)
         assertEquals(setOf(0, 1), redirects.map { settings ->
-            assertEquals(listOf("render"), settings["method"])
+            assertEquals(listOf("render(Lnet/minecraft/client/gui/GuiGraphics;IIF)V"), settings["method"])
             assertEquals(1, settings["require"])
             assertEquals(1, settings["allow"])
             val at = (settings["at"] as AnnotationNode).values.chunked(2).associate { it[0] as String to it[1] }
