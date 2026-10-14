@@ -391,10 +391,18 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         }
         val geometry = controlGeometry
         if (geometry != null && geometry.buttons.indices.any { geometry.visibleButton(it).contains(x, y) }) {
+            val clickControl = {
+                val widgetX = geometry.widgetMouseX(x)
+                val widgetY = geometry.widgetMouseY(y)
+                controlButtons.asReversed().firstOrNull { it.visible && it.active && it.isMouseOver(widgetX, widgetY) }?.mouseClicked(widgetX, widgetY, button)
+                Unit
+            }
+            if (!inputBlocked() && !interactions.busy && panel.beginControlPress(geometry, x, y, button, clickControl)) {
+                clearNativeFocus()
+                return true
+            }
             capturedButton = button
-            val widgetX = geometry.widgetMouseX(x)
-            val widgetY = geometry.widgetMouseY(y)
-            controlButtons.asReversed().firstOrNull { it.visible && it.active && it.isMouseOver(widgetX, widgetY) }?.mouseClicked(widgetX, widgetY, button)
+            clickControl()
             clearNativeFocus()
             return true
         }
@@ -888,9 +896,11 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         persistCommitted() // Any newly raised disk warning must affect this very rebuild's inset.
         fun addControl(index: Int, label: String, tooltip: String, action: () -> Unit) {
             val rect = controlGeometry!!.widgetButton(index)
+            val hint = Component.translatable(tooltip)
+            if (controlGeometry!!.compact && panel.modulesEditable) hint.append("\n").append(Component.translatable("screen.latticeui.controls.compact_drag"))
             val button = Button.builder(Component.literal(label)) { action() }
                 .bounds(rect.left.toInt(), rect.top.toInt(), rect.width.toInt(), rect.height.toInt())
-                .tooltip(Tooltip.create(Component.translatable(tooltip))).build()
+                .tooltip(Tooltip.create(hint)).build()
             bridge.`latticeui$addSharedWidget`(button)
             controlButtons += button
         }

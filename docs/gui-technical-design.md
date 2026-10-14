@@ -416,4 +416,6 @@ Issue 16 随本票完成导航／层级治理、保护页精简、1 GUI 像素�
 
 `UiLayers` 定义绝对层带、稳定表面顺序及固定原生偏移；两宿主延后有效 tooltip，再在 `ScreenEvent.Render.Post` 末尾使用唯一原生 cursor／snapback 通道。原 GUI 来源槽背景仍属 L00，不抬到 L10 遮住原物品。配方书 page／ghost 提示只在原生实际提交内容时入队；配方书关闭键保留原 Screen 入口。L30／L50 仅预留，不提前实现 Issue 25。
 
+同日追加的控制模块反馈修复：L40 遮挡基底之上复用 `ModuleDrawingPlan.centerTiles` 的真实图集提交，按尺寸缓存，不再用纯色替代可见中间 tile。四款控制变体的按钮几何由实际占位生成；紧凑款编辑态通过 `LayoutUiSession.beginControlPress` 复用模块捕获、区分短按与拖动，其他状态保留原按钮路径。所选尺寸也用于公共层运行时兜底；控制模块不产生库存槽，完整尺寸与操作契约见本体规格。
+
 两票仍沿布局编辑会话／真实文件验证，库存回归保留原真实 Slot 与 FIFO 边界。本次代码、两轴复审及自动化证据见[验证记录](verification/issue-16-protected-regions-manual-fallback.md)；真实 CLIENT weaving／GPU／操作仍待用户，不声称既有 G-01 失败已解决。

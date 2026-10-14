@@ -24,7 +24,7 @@ data class ModuleVariant(
     val size: ModuleSize = gridSize.toPixels()
 
     init {
-        require(expectedSlotCount > 0 && slotOffsets.size == expectedSlotCount) {
+        require(expectedSlotCount >= 0 && slotOffsets.size == expectedSlotCount) {
             "Variant $stableId needs $expectedSlotCount slot offsets"
         }
         require(slotOffsets.all { it.x >= 0 && it.y >= 0 &&
@@ -80,10 +80,16 @@ enum class ModuleType(
         titleTranslationKey = "screen.latticeui.module.inventory_controls",
         addTranslationKey = "screen.latticeui.module.inventory_controls",
         singleton = true,
-        minGridSize = ModuleGridSize(4, 7),
-        maxGridSize = ModuleGridSize(4, 7),
+        minGridSize = ModuleGridSize(2, 2),
+        maxGridSize = ModuleGridSize(7, 7),
         stepGridSize = ModuleGridSize(1, 1),
         defaultGridSize = ModuleGridSize(4, 7),
+        variants = listOf(
+            ModuleVariant("standard_vertical", "screen.latticeui.manage.controls_variant.standard_vertical", ModuleGridSize(4, 7), 0, emptyList()),
+            ModuleVariant("standard_horizontal", "screen.latticeui.manage.controls_variant.standard_horizontal", ModuleGridSize(7, 4), 0, emptyList()),
+            ModuleVariant("compact_horizontal", "screen.latticeui.manage.controls_variant.compact_horizontal", ModuleGridSize(4, 2), 0, emptyList()),
+            ModuleVariant("compact_vertical", "screen.latticeui.manage.controls_variant.compact_vertical", ModuleGridSize(2, 4), 0, emptyList()),
+        ),
     ),
     INVENTORY_EQUIPMENT(
         stableId = "inventory_equipment",

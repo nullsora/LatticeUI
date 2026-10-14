@@ -181,7 +181,8 @@ class LayoutSessionTest {
             .also { it.resize(801, 601) }
         layout.loadSaved(listOf(
             SavedModule(ModuleType.INVENTORY_CONTROLS.stableId, "controls-1", GridOffset(12, 0),
-                LayoutAnchor.CENTER, ModuleType.INVENTORY_CONTROLS.defaultSize, false),
+                LayoutAnchor.CENTER, ModuleType.INVENTORY_CONTROLS.defaultSize, false,
+                variantId = ModuleType.INVENTORY_CONTROLS.defaultVariantId),
             SavedModule(ModuleType.INVENTORY_MAIN.stableId, "main-2", GridOffset(-9, -3),
                 LayoutAnchor.CENTER, ModuleType.INVENTORY_MAIN.defaultSize, false),
         ))

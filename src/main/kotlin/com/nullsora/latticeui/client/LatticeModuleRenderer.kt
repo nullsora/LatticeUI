@@ -15,13 +15,23 @@ import net.minecraft.client.renderer.RenderType
 import net.minecraft.resources.ResourceLocation
 
 internal object LatticeModuleRenderer {
+    private var controlsTileSize: Pair<Double, Double>? = null
+    private var controlsTiles: List<TextureQuad> = emptyList()
+
     fun renderControlsBackground(gui: GuiGraphics, bounds: UiRect?) {
         if (bounds == null) return
+        val size = bounds.width to bounds.height
+        if (controlsTileSize != size) {
+            controlsTiles = ModuleDrawingPlan.centerTiles(UiRect(0.0, 0.0, bounds.width, bounds.height))
+            controlsTileSize = size
+        }
         UiLayers.render(gui, UiSurface.CONTROLS, NativeUiPath.NONE) {
             gui.pose().pushPose()
             try {
                 gui.pose().translate(bounds.left.toFloat(), bounds.top.toFloat(), 0f)
                 gui.fill(0, 0, bounds.width.toInt(), bounds.height.toInt(), CONTROLS_BACKGROUND)
+                gui.flush() // Submit the opaque occluder before the real atlas center.
+                drawQuads(gui, controlsTiles, emptyMap())
             } finally { gui.pose().popPose() }
         }
     }

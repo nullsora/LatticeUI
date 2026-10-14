@@ -149,8 +149,11 @@ class LayoutTransferTest {
         assertEquals(18, record.get("height").asInt)
         assertTrue(root.getAsJsonArray("modules").map { it.asJsonObject }
             .filter { it.get("type").asString !in setOf(ModuleType.INVENTORY_EQUIPMENT.stableId,
-                ModuleType.INVENTORY_CRAFTING.stableId) }
+                ModuleType.INVENTORY_CRAFTING.stableId, ModuleType.INVENTORY_CONTROLS.stableId) }
             .none { it.has("variant") })
+        val control = root.getAsJsonArray("modules").map { it.asJsonObject }
+            .single { it.get("type").asString == ModuleType.INVENTORY_CONTROLS.stableId }
+        assertEquals("standard_vertical", control.get("variant").asString)
         val target = open(store, "variant-target", ModuleType.entries)
         target.setMode(LayoutMode.EDIT)
         assertEquals(LayoutTransferResult.Imported(7, 0, emptyList<String>()),

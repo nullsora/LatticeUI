@@ -64,9 +64,12 @@ internal class ManagementPanel(
     val gridReferenceInstanceId: String? get() = ui.moduleTarget
 
     /** Runtime fallback only; the collapsed control's saved anchor/offset are not relocated. */
-    fun sharedControlsBounds(): UiRect = if (protection?.enabled == false) UiRect(0.0, 0.0, 20.0, 20.0)
-        else session.visibleModuleViews.firstOrNull { it.type == ModuleType.INVENTORY_CONTROLS }?.displayBounds
-        ?: UiRect(0.0, 0.0, ModuleType.INVENTORY_CONTROLS.defaultSize.width.toDouble(), ModuleType.INVENTORY_CONTROLS.defaultSize.height.toDouble())
+    fun sharedControlsBounds(): UiRect {
+        if (protection?.enabled == false) return UiRect(0.0, 0.0, 20.0, 20.0)
+        val controls = session.moduleViews.firstOrNull { it.type == ModuleType.INVENTORY_CONTROLS }
+        val size = controls?.size ?: ModuleType.INVENTORY_CONTROLS.defaultSize
+        return controls?.displayBounds ?: UiRect(0.0, 0.0, size.width.toDouble(), size.height.toDouble())
+    }
 
     fun toggleEditMode(cursorEmpty: Boolean, nativeGestureActive: Boolean, waiting: Boolean = false): Boolean {
         if (!ui.toggleMode(cursorEmpty, nativeGestureActive, waiting)) {
@@ -200,6 +203,9 @@ internal class ManagementPanel(
     fun releasePointerCapture(button: Int): Boolean {
         return ui.release(button)
     }
+
+    fun beginControlPress(geometry: ControlModuleGeometry, mouseX: Double, mouseY: Double, button: Int, click: () -> Unit): Boolean =
+        ui.beginControlPress(geometry, mouseX, mouseY, button, click)
 
     /** Hosts dispatch this before native widgets/slots; blank panel space is also an owner. */
     fun mouseClicked(mouseX: Double, mouseY: Double, button: Int): Boolean {

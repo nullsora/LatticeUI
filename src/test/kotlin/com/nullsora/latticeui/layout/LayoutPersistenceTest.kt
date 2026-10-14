@@ -177,8 +177,9 @@ class LayoutPersistenceTest {
         val transferRoot = JsonParser.parseString(Files.readString(export.path)).asJsonObject
         assertEquals(setOf("version", "kind", "nextInstanceNumber", "modules"), transferRoot.keySet())
         val exportedControl = transferRoot.getAsJsonArray("modules").single().asJsonObject
-        assertEquals(setOf("type", "instanceId", "gridX", "gridY", "anchor", "width", "height", "hidden"), exportedControl.keySet())
+        assertEquals(setOf("type", "instanceId", "gridX", "gridY", "anchor", "width", "height", "hidden", "variant"), exportedControl.keySet())
         assertEquals("inventory_controls", exportedControl.get("type").asString)
+        assertEquals("standard_vertical", exportedControl.get("variant").asString)
         overlay.close()
         assertTrue(store.saveIfChanged(overlay))
 

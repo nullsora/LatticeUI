@@ -533,13 +533,22 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         }
         // Controls precede editing blank/object routing, so editing never steals the gear.
         if (controlButtonBounds.any { it.contains(mouseX, mouseY) }) {
-            overlayCapturedButton = button
-            controlGeometry?.let { geometry ->
-                val widgetX = geometry.widgetMouseX(mouseX)
-                val widgetY = geometry.widgetMouseY(mouseY)
-                controlButtons.asReversed().firstOrNull { it.visible && it.active && it.isMouseOver(widgetX, widgetY) }
-                    ?.mouseClicked(widgetX, widgetY, button)
+            val geometry = controlGeometry
+            val clickControl = {
+                if (geometry != null) {
+                    val widgetX = geometry.widgetMouseX(mouseX)
+                    val widgetY = geometry.widgetMouseY(mouseY)
+                    controlButtons.asReversed().firstOrNull { it.visible && it.active && it.isMouseOver(widgetX, widgetY) }
+                        ?.mouseClicked(widgetX, widgetY, button)
+                }
+                Unit
             }
+            if (geometry != null && !interactions.busy && panel.beginControlPress(geometry, mouseX, mouseY, button, clickControl)) {
+                clearNativeWidgetInput()
+                return true
+            }
+            overlayCapturedButton = button
+            clickControl()
             clearNativeWidgetInput()
             return true
         }
@@ -1062,10 +1071,12 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         fun addControl(index: Int, label: String, tooltipKey: String, action: () -> Unit) {
             val geometry = controlGeometry ?: return
             val widget = geometry.widgetButton(index)
+            val tooltip = Component.translatable(tooltipKey)
+            if (geometry.compact && panel.modulesEditable) tooltip.append("\n").append(Component.translatable("screen.latticeui.controls.compact_drag"))
             // Render once on the elevated overlay plane; register only for narration and focus.
             val button = addWidget(Button.builder(Component.literal(label)) { action() }
                 .bounds(widget.left.toInt(), widget.top.toInt(), widget.width.toInt(), widget.height.toInt())
-                .tooltip(Tooltip.create(Component.translatable(tooltipKey))).build())
+                .tooltip(Tooltip.create(tooltip)).build())
             controlButtons += button
             controlButtonBounds += geometry.visibleButton(index)
         }

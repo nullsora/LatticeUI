@@ -2,6 +2,7 @@ package com.nullsora.latticeui.client
 
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.LayoutMode
+import com.nullsora.latticeui.layout.ModuleType
 import com.nullsora.latticeui.layout.ScreenProtectionSession
 import com.nullsora.latticeui.layout.ScreenProtectionRegion
 import com.nullsora.latticeui.layout.ScreenProtectionLimits
@@ -40,6 +41,10 @@ internal class LayoutUiSession(
     private var protectionGeometryRevision = protection?.geometryRevision
     private data class ProtectionDrag(val id: String, val start: UiRect, val x: Double, val y: Double, val geometryRevision: Long, var preview: UiRect)
     private var protectionDrag: ProtectionDrag? = null
+    private data class ControlPress(val x: Double, val y: Double, val click: () -> Unit) {
+        fun draggedTo(x: Double, y: Double): Boolean = (x - this.x) * (x - this.x) + (y - this.y) * (y - this.y) >= 9.0
+    }
+    private var controlPress: ControlPress? = null
     private var protectionEntryMode: LayoutMode? = null
     val tool: UiEditTool get() = when {
         layout.mode == LayoutMode.USE -> UiEditTool.USE
@@ -250,6 +255,19 @@ internal class LayoutUiSession(
         capturedLayoutRevision = layout.layoutRevision
     }
 
+    /** Compact buttons leave no empty handle. In module editing the existing module capture
+     * owns the press; release activates a click only if it never crossed 3 GUI pixels. */
+    fun beginControlPress(geometry: ControlModuleGeometry, x: Double, y: Double, button: Int, click: () -> Unit): Boolean {
+        validate()
+        if (!modulesEditable || !geometry.compact || button != 0) return false
+        if (capturedButton != null || awaitingRelease(button)) return true
+        if (layout.visibleModuleViews.none { it.type == ModuleType.INVENTORY_CONTROLS && it.displayBounds == geometry.bounds } ||
+            geometry.buttons.indices.none { geometry.visibleButton(it).contains(x, y) }) return false
+        if (!mouseClicked(x, y, button)) return false
+        controlPress = ControlPress(x, y, click)
+        return true
+    }
+
     fun mouseClicked(x: Double, y: Double, button: Int): Boolean {
         validate()
         if (capturedButton != null || button in cancelledReleases) return true
@@ -283,6 +301,10 @@ internal class LayoutUiSession(
         if (button in cancelledReleases) return true
         if (capturedButton == null) return false
         if (capturedButton != button) return true
+        controlPress?.let {
+            if (!it.draggedTo(x, y)) return true
+            controlPress = null
+        }
         when (captureOwner) {
             CaptureOwner.MODULE -> layout.mouseDragged(x, y, button)
             CaptureOwner.PROTECTION -> updatePreview(x, y)
@@ -297,11 +319,18 @@ internal class LayoutUiSession(
         if (cancelledReleases.remove(button)) return true
         if (capturedButton == null) return false
         if (capturedButton != button) return true
+        val click = controlPress?.takeUnless { it.draggedTo(x, y) }?.click
+        controlPress = null
         val owner = captureOwner
         // Saving can synchronously rebuild native geometry. This release already arrived;
         // reentrant cancellation must not leave it fenced as a future release.
         capturedButton = null
         captureOwner = null
+        if (click != null) {
+            layout.cancelInput()
+            click()
+            return true
+        }
         when (owner) {
             CaptureOwner.MODULE -> layout.mouseReleased(x, y, button)
             CaptureOwner.PROTECTION -> {
@@ -325,13 +354,19 @@ internal class LayoutUiSession(
         capturedButton = null
         captureOwner = null
         protectionDrag = null
+        controlPress = null
         layout.cancelInput()
     }
 
     fun release(button: Int): Boolean {
         if (cancelledReleases.remove(button)) return true
         val captured = capturedButton ?: return false
-        if (captured == button) { capturedButton = null; captureOwner = null }
+        if (captured == button) {
+            if (controlPress != null) layout.cancelInput()
+            controlPress = null
+            capturedButton = null
+            captureOwner = null
+        }
         return true
     }
 }

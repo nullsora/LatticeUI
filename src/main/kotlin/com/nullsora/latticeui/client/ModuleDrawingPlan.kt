@@ -65,15 +65,7 @@ internal class ModuleDrawingPlan private constructor(
                 val bounds = module.displayBounds!!
                 val base = if (module.isDragging) preview else background
                 val cells = cells(module).map { it.translated(bounds.left, bounds.top) }
-                // The supplied nine-slice has a 9px transparent margin with a fine outer line.
-                // Its center covers the footprint; the corner and side slices extend beyond it.
-                for (y in 0 until bounds.height.toInt() step 9) for (x in 0 until bounds.width.toInt() step 9) {
-                    val rect = UiRect(bounds.left + x, bounds.top + y,
-                        minOf(9.0, bounds.width - x), minOf(9.0, bounds.height - y))
-                    if (cells.none { it.left <= rect.left && it.top <= rect.top && it.right >= rect.right && it.bottom >= rect.bottom }) {
-                        base += TextureQuad(rect, 9, 9)
-                    }
-                }
+                base += centerTiles(bounds, cells)
                 val neighbours = if (module.isDragging) emptyList() else committed.filter { it.first !== module }
                 val kept = if (module.isDragging) edgeSegments(module.instanceId, bounds, emptyList())
                     else retainedEdges.getValue(module.instanceId)
@@ -134,6 +126,18 @@ internal class ModuleDrawingPlan private constructor(
                 }
             }
             return ModuleDrawingPlan(background, slots, arrows, preview, edges)
+        }
+
+        /** The nine-slice center covers the footprint; decorative sides/corners stay outside.
+         * Controls reuse these same tiles in their higher surface, without rebuilding a layout. */
+        fun centerTiles(bounds: UiRect, cells: List<UiRect> = emptyList()): List<TextureQuad> = buildList {
+            for (y in 0 until bounds.height.toInt() step 9) for (x in 0 until bounds.width.toInt() step 9) {
+                val rect = UiRect(bounds.left + x, bounds.top + y,
+                    minOf(9.0, bounds.width - x), minOf(9.0, bounds.height - y))
+                if (cells.none { it.left <= rect.left && it.top <= rect.top && it.right >= rect.right && it.bottom >= rect.bottom }) {
+                    add(TextureQuad(rect, 9, 9))
+                }
+            }
         }
 
         private fun cells(module: ModuleView): List<UiRect> = when (module.type) {

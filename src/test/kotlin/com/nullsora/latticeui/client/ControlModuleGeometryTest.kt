@@ -40,7 +40,8 @@ class ControlModuleGeometryTest {
         val session = LayoutSession(LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CONTROLS))
             .also { it.resize(801, 601) }
         session.loadSaved(listOf(SavedModule(ModuleType.INVENTORY_CONTROLS.stableId, "controls-1",
-            GridOffset(12, 0), LayoutAnchor.CENTER, ModuleType.INVENTORY_CONTROLS.defaultSize, false)))
+            GridOffset(12, 0), LayoutAnchor.CENTER, ModuleType.INVENTORY_CONTROLS.defaultSize, false,
+            variantId = ModuleType.INVENTORY_CONTROLS.defaultVariantId)))
         val geometry = ControlModuleGeometry(session.visibleModuleViews.single().displayBounds!!)
         assertEquals(UiRect(508.5, 300.5, 36.0, 63.0), geometry.bounds)
         assertEquals(UiRect(514.5, 305.5, 24.0, 24.0), geometry.visibleButton(0))

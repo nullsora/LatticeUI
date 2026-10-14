@@ -4,7 +4,7 @@
 任务：[Core Issue 16](../../.scratch/latticeui-core/issues/16-protected-regions-manual-fallback.md)。
 规格：[本体规格](../../.scratch/latticeui-core/spec.md)，用户本次确认见任务 Comments。
 
-状态：2026-10-14 新 UI 修订代码与自动化交付完成，`ready-for-human`；未执行 Minecraft 实机验收、不写完成字段。一次新范围广度复审与两轮原代理定向结束，全部阻塞解决。联合回归首次因旧 adapter 测试断言退出 1（GameTest 161/161）；仅修正测试后最终 JUnit／build 退出 0，266 通过／4 权限 skip。原实现／启动签名修复及全部历史发现保留，尤其 G-01 尚未定位，不因本轮通过宣称已修复或稳定全绿。本地 Markdown 无在线 issue／PR 地址，不虚构关联。
+状态：2026-10-14 UI 修订及随后控制模块反馈补丁均完成代码与限定自动化交付，`ready-for-human`；未执行 Minecraft 实机验收、不写完成字段。最新候选含正确的控制模块中间 tile、四款变体及紧凑编辑拖动；一次完整联合回归退出 0，JUnit 274 通过／4 权限 skip，GameTest 161/161。首轮 UI 的广度／两轮定向及控制补丁的限定核验历史分别保留，所有阻塞解决；尤其 G-01 尚未定位，不因通过宣称已修复或稳定全绿。本地 Markdown 无在线 issue／PR 地址，不虚构关联。
 
 ## 交付与证据边界（2026-10-11 旧候选）
 
@@ -138,6 +138,8 @@ Standards 原代理确认 ST-01、ST-02 均解决，ST-03 维持 FOLLOW_UP；Spe
 
 ## 2026-10-14：最终自动化与当前 UI 候选
 
+本节为 `86f307d` 首轮 UI 交付历史，产物已由下方“控制模块中间 tile 与四变体补丁”的最新候选替代；不覆盖初次失败及修复记录。
+
 1. 一次完整联合命令：`test --rerun build runGameTestServer --rerun --no-build-cache --offline --no-daemon --console=plain`，`/tmp/opencode/latticeui-issue16-ui-main-final-full.log`，退出 **1**，`BUILD FAILED in 38s`。
    - JUnit 18 份 XML、270 项：265 通过／1 个 TUI-01 失败／4 Windows 符号链接权限 skip／零错误；原 XML 保存在 `/tmp/opencode/latticeui-issue16-ui-main-final-full-xml/`，没有用后续 GREEN 覆盖。
    - required GameTest **161/161**；所有维度保存并正常关服。G-01 这次未复现，**不表示原因已定位、已修复或稳定全绿**。未过滤测试、不改服务端、不放宽守恒断言。
@@ -149,6 +151,57 @@ Standards 原代理确认 ST-01、ST-02 均解决，ST-03 维持 FOLLOW_UP；Spe
    - 中英语言键各 187 个、集合一致；协议仍为 **11**。双端使用同一 jar。
 
 其他定向证据位于 `/tmp/opencode/latticeui-issue16-ui-*.log`：导航、工具切换、紧凑操作、可用性、拖动、取消、移回、失效目标、非有限指针和真实文件冲突逐片 RED→GREEN。部分早期 RED 为新增适配接口未编译，不冒称行为断言 RED。在线 metadata 下载失败、音频 fixture 初始化失败也保留，不伪装为业务失败；后续使用既有离线缓存及仅音频边界替身。
+
+## 2026-10-14：控制模块中间 tile 与四变体补丁
+
+补丁基线 `86f307d8659d9c4c8af1390bf40b6d1f5ba4e12e`。用户明确保留原大竖款并新增三款，最终为标准竖向 `36×63`（默认）、标准横向 `63×36`、紧凑横向 `36×18`、紧凑竖向 `18×36` GUI 像素；不是中间问答中的“总计三款”。
+
+### 复现、实现及测试边界
+
+- 原前台实施代理 `ses_ecc12bbd5ffe60vgBk0HzchOZ2` 建立最小行为 RED，并完成真实 tile、变体及几何纵向片；多次工具中断后主代理接续已落盘成果，补齐公共兜底、管理动作、回归 fixture 与后续拖动修复，未丢弃子代理成果。
+- `ControlModuleRenderingTest` 实际执行 `LatticeModuleRenderer → GuiGraphics → VertexConsumer` 提交，只在测试端替换 GPU 上传及 flush／scissor 边界。真实 atlas texel 为 `#FFD8D8D8`，原 L10 提交正确，却被随后 L40 的 `#FF141B2A` 无纹理 fill 盖住。`latticeui-controls-tile-minimal-red.log/.xml` 记录稳定单项行为失败；`...tile-green.log` 记录修复通过。
+- 保留 L40 不透明遮挡基底，在其上复用同一中心 tile 生成器／atlas 提交，并按宽高缓存；不降回 L10、不让 L20 编辑辅助透出。四尺寸切换及绘制输出回归通过；该证据不执行 GPU shader／深度测试／真实 scissor，也不声称 Minecraft 画面已验收。
+- 控制模块注册四个零库存槽变体，其他已有模块仍遵守自身原生槽数约束。`ControlModuleGeometry` 按实际占位提供 24 像素标准／18 像素紧凑按钮，沿奇数视口与九锚点对齐绘制／命中；公共层折叠兜底保留所选尺寸，不写回布局。
+- 用户确认的布局编辑会话 seam 覆盖真实文件保存／重开、使用态拒绝切换、必需控制模块唯一／不可隐藏删除、可见管理变体按钮、两按钮操作和兜底。手动旧 fixture 更新为明确的默认变体，导出断言显式加入控制变体；没有删除无效变体拒绝检查。
+- 布局文件新增控制变体字段，遵循 `AGENTS.md` 开发期不迁移／不向后兼容策略；旧无变体控制记录按已有无效布局恢复及原文件保护流程处理，建议更新前备份。未改库存协议或 Issue 25。
+
+### 限定补丁核验及裁定
+
+首轮 UI 审查预算已结束；本次用户追加渲染反馈与四变体是新的有限补丁范围。主代理明确复用原 Standards／Spec 代理做一次限定补丁核验、一次同根因修复后的定向确认，未新增广度代理，也不把它冒充旧预算的第三轮。历史 ST／SP／STUI／SPUI／TUI／G-01 不重置。
+
+#### Standards（控制补丁）
+
+| ID | 发现 | 主代理裁定／结果 |
+| --- | --- | --- |
+| CST-01 | 两个 18×18 按钮铺满紧凑款，宿主先派发按钮，原空白拖动入口消失；不能靠扩大装饰命中补救。 | `BLOCKER → resolved`；编辑态紧凑左键借原 MODULE capture，3 GUI 像素阈值区分拖动与短按，拖动不触发按钮。原代理定向确认，无新增 finding。 |
+
+#### Spec（控制补丁）
+
+| ID | 发现 | 主代理裁定／结果 |
+| --- | --- | --- |
+| CSP-01 | 与 CST-01 同根因，新增紧凑款不能保持规格要求的模块直接拖动。 | `BLOCKER → resolved`；两宿主均先接统一紧凑手势入口，原 9 像素模块拖动／保存路径保留；原代理定向确认，无新增 finding。 |
+
+短按松开时先退休捕获、取消布局预览，再执行当前有效原生按钮。跨过阈值后本次不再点击；即使没有 drag 回调，远处释放也不误触按钮。Esc、几何／变体变化、真实导入复用 ID 和关闭取消候选，匹配释放仍被吞掉。标准款、使用态、保护工具与运行时兜底保留原按钮路径，紧凑编辑态 tooltip 提示短按／拖动。
+
+两轴各一项阻塞，均已解决，最严重项分别为 CST-01／CSP-01；无新增维护性发现，既有 STUI-03 继续 FOLLOW_UP。
+
+### 定向及最终验证
+
+- `latticeui-controls-variants-red/green.log`、`...geometry-red/green.log` 留存变体／几何纵向证据。`...fallback-red.log` 最初为 fixture 未实际存文件，不算行为 RED；修正 fixture 后 `...fallback-behavior-red.log` 明确为所选 `63×36` 被兜底成 `36×63`，`...fallback-green.log` 修复通过。
+- `...targeted-confirm.log` 的两项失败是旧序列化断言假定控制模块无变体；修正为显式变体契约后，`...targeted-green.log` 实际通过九文件 147 项：144 通过／3 权限 skip／零失败错误，XML 独立保存在同名 `-xml/`。
+- `...drag-entry-red.log` 为新增手势接口不存在导致编译失败，不冒称行为 RED。`...drag-entry-green.log` 及 `...drag-cancel-green.log` 实际通过真实 Button／布局／文件回归；覆盖横竖紧凑款、两按钮、两布局作用域、短按／拖动、无 drag 回调的释放及失效取消。原生宿主路由另经源码核对，不把组合测试当成 woven Screen。
+- 最后**一次完整联合命令**：`test --rerun build runGameTestServer --rerun --no-build-cache --offline --no-daemon --console=plain`，`/tmp/opencode/latticeui-controls-main-final-full.log`，退出 **0**，`BUILD SUCCESSFUL in 37s`。
+  - JUnit 20 份 XML、278 项：**274 实际通过／4 Windows 符号链接权限 skip／零失败错误**。XML 保存在 `/tmp/opencode/latticeui-controls-main-final-full-xml/`；test 实际执行。编译及 jar 在此前定向步骤已更新，最终为 UP-TO-DATE，不称重新编译。
+  - required GameTest **161/161**，全部维度保存并正常关服；未过滤／放宽原守恒测试。G-01 此次未复现，不表示已定位或修复。
+- **最新产物**：`build/libs/latticeui-1.0.0.jar`，**1,160,834 字节**，SHA-256 **`0a59bb2090104e786463b923664cc67ccffd0e9cc343c0c8d9e7f9e2f2090b24`**；310 个 class 与编译输出逐字节一致，无多余／缺失类。中英键各 192 个、集合一致；协议仍为 **11**。汇总在 `/tmp/opencode/latticeui-controls-final-summary.json`。
+
+### 控制补丁待用户 Minecraft 验收
+
+1. 双端使用最新 jar；更新前备份布局。确认原竖款与同面积横款的按钮间隙显示真实中间 tile，而非深色纯色板；编辑辅助不从入口底下透出，管理面板及唯一 cursor 的层级不倒退。
+2. 两宿主分别在模块编辑下经 ⚙ → 界面控制“设置”选择四款，确认占位／按钮／原位置、保存重开及窗口缩放命中一致。公共层冲突折叠时入口仍采用所选尺寸、不漂移保存位置；停用的最小 ⚙ 保持原语义。
+3. 紧凑编辑态短按松开 E／⚙ 执行对应动作，拖任一按钮只移动模块、松手不误切模式／面板；Esc、切模式、收起、关闭及几何变化取消旧操作，释放不穿透原 GUI。标准款外沿拖动及使用态按钮仍正常。
+
+以下保留首轮 UI 候选完整验收矩阵；本补丁画面通过前仍不结案 Issue 16、不解锁 Issue 25。
 
 ## 当前 UI 候选待用户 Minecraft 验收
 

@@ -429,7 +429,8 @@ class InventoryLayoutTest {
         assertTrue(session.moduleViews.single().isVisible)
 
         session.loadSaved(listOf(SavedModule(ModuleType.INVENTORY_CONTROLS.stableId,
-            "inventory_controls-9", GridOffset(1, 1), LayoutAnchor.TOP_LEFT, ModuleSize(36, 63), true)))
+            "inventory_controls-9", GridOffset(1, 1), LayoutAnchor.TOP_LEFT, ModuleSize(36, 63), true,
+            variantId = ModuleType.INVENTORY_CONTROLS.defaultVariantId)))
         assertEquals("inventory_controls-9", session.moduleViews.single().instanceId)
         assertTrue(session.moduleViews.single().isVisible)
         assertFalse(session.savedModules().single().hidden)
