@@ -378,7 +378,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             clearNativeFocus()
             return true
         }
-        if (owner == UiSurface.MANAGEMENT) {
+        if (owner == UiSurface.MANAGEMENT || owner == UiSurface.PROTECTION) {
             panel.mouseClicked(x, y, button)
             clearNativeFocus()
             return true
@@ -691,6 +691,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         controlsBounds?.contains(x, y) == true || bannerAt(x, y)
     private fun pointerSurface(x: Double, y: Double): UiSurface? = UiLayers.pointerOwner(x, y, buildList {
         controlsBounds?.let { add(UiSurfaceHit(UiSurface.CONTROLS, it)) }
+        panel.ui.protectionOverlays.forEach { add(UiSurfaceHit(UiSurface.PROTECTION, it.bounds)) }
         panel.pointerBounds?.let { add(UiSurfaceHit(UiSurface.MANAGEMENT, it)) }
         if (protection.enabled && warningKey() != null) add(UiSurfaceHit(UiSurface.BANNER, warningBounds()))
         if (protection.enabled && Util.getMillis() < noticeUntil) add(UiSurfaceHit(UiSurface.BANNER, noticeBounds()))
@@ -765,7 +766,8 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
 
     private fun renderModules(gui: GuiGraphics) {
         if (disposed || !renderFrame.presentation(protection.enabled).drawModules) return
-        val modules = session.visibleModuleViews
+        val modules = panel.sharedDisplayModules()
+        if (panel.modulesEditable) LatticeModuleRenderer.renderGridGuide(gui, screen.width, screen.height, session.editGridGuide(panel.gridReferenceInstanceId))
         LatticeModuleRenderer.renderContent(gui, screen.width, screen.height, drawingPlan.forLayout(session.layoutMetrics.calculationCount, modules),
             bindings.filterValues { it.kind == CarriedKind.SHULKER }.mapValues { (_, state) ->
                 (ShulkerBoxBlock.getColorFromItem(player.inventory.getItem(state.sourceInventoryIndex).item)
@@ -793,26 +795,29 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         gui.pose().pushPose()
         try {
             gui.pose().translate(-screen.guiLeft.toFloat(), -screen.guiTop.toFloat(), 0f)
+            if (protection.enabled) LatticeModuleRenderer.renderControls(gui, screen.width, screen.height,
+                drawingPlan.forLayout(session.layoutMetrics.calculationCount, panel.sharedDisplayModules()))
+            UiLayers.render(gui, UiSurface.CONTROLS, NativeUiPath.NONE) {
+                val ownsPointer = pointerSurface(pointerX, pointerY) == UiSurface.CONTROLS
+                if (!protection.enabled) controlButtons.forEach { it.render(gui, if (ownsPointer) mouseX else Int.MIN_VALUE, if (ownsPointer) mouseY else Int.MIN_VALUE, partialTick) }
+                controlGeometry?.let { geometry ->
+                    gui.pose().pushPose()
+                    try {
+                        gui.pose().translate(geometry.fractionX, geometry.fractionY, 0f)
+                        controlButtons.forEach { it.render(gui, if (ownsPointer) geometry.renderMouseX(pointerX) else Int.MIN_VALUE,
+                            if (ownsPointer) geometry.renderMouseY(pointerY) else Int.MIN_VALUE, partialTick) }
+                    } finally { gui.pose().popPose() }
+                }
+            }
             if (panel.modulesEditable && protection.enabled) {
-                val modules = session.visibleModuleViews
-                LatticeModuleRenderer.renderEditing(gui, screen.width, screen.height, session.editGridGuide(panel.gridReferenceInstanceId),
-                    modules, drawingPlan.forLayout(session.layoutMetrics.calculationCount, modules),
+                val modules = panel.sharedDisplayModules()
+                LatticeModuleRenderer.renderEditing(gui, screen.width, screen.height, modules,
+                    drawingPlan.forLayout(session.layoutMetrics.calculationCount, modules),
                     bindings.filterValues { it.kind == CarriedKind.SHULKER }.mapValues { (_, state) ->
                         (ShulkerBoxBlock.getColorFromItem(player.inventory.getItem(state.sourceInventoryIndex).item)?.textureDiffuseColor ?: 0x9966B3) or 0xFF000000.toInt()
                     })
             }
             nativeRegions["body"]?.let { panel.renderProtectionRegions(gui, client.font, it) }
-            LatticeModuleRenderer.renderControlsBackground(gui, controlsBounds)
-            UiLayers.render(gui, UiSurface.CONTROLS, NativeUiPath.NONE) {
-                if (!protection.enabled) controlButtons.forEach { it.render(gui, mouseX, mouseY, partialTick) }
-                controlGeometry?.let { geometry ->
-                    gui.pose().pushPose()
-                    try {
-                        gui.pose().translate(geometry.fractionX, geometry.fractionY, 0f)
-                        controlButtons.forEach { it.render(gui, geometry.renderMouseX(pointerX), geometry.renderMouseY(pointerY), partialTick) }
-                    } finally { gui.pose().popPose() }
-                }
-            }
             panel.render(gui, client.font, mouseX, mouseY, partialTick)
             UiLayers.render(gui, UiSurface.BANNER, NativeUiPath.NONE) {
                 gui.flush() // Covered widget text/decorations must not be batched after the banners.

@@ -1,10 +1,10 @@
 # Issue 16：保护区域与手动兜底验证
 
-原实现：2026-10-11，固定基线 `e2a4e168b7eff5690b65003d6466c085fd7e72ca`。UI 修订交付：2026-10-14，固定基线 `836531853578806b16498d99d694d985d216aea3`。
+原实现：2026-10-11，固定基线 `e2a4e168b7eff5690b65003d6466c085fd7e72ca`。UI 修订交付：2026-10-14，固定基线 `836531853578806b16498d99d694d985d216aea3`。最新分层修订：2026-10-15，基线 `48c5386ad1e45db08dd5de09d00a5610b33f968f`。
 任务：[Core Issue 16](../../.scratch/latticeui-core/issues/16-protected-regions-manual-fallback.md)。
 规格：[本体规格](../../.scratch/latticeui-core/spec.md)，用户本次确认见任务 Comments。
 
-状态：2026-10-14 UI 修订及随后控制模块反馈补丁均完成代码与限定自动化交付，`ready-for-human`；未执行 Minecraft 实机验收、不写完成字段。最新候选含正确的控制模块中间 tile、四款变体及紧凑编辑拖动；一次完整联合回归退出 0，JUnit 274 通过／4 权限 skip，GameTest 161/161。首轮 UI 的广度／两轮定向及控制补丁的限定核验历史分别保留，所有阻塞解决；尤其 G-01 尚未定位，不因通过宣称已修复或稳定全绿。本地 Markdown 无在线 issue／PR 地址，不虚构关联。
+状态：2026-10-15 最新候选按用户修订将网格移到 L05，撤回控制模块 L40 补画，完整底图／外沿／按钮统一在 L10/2600 单次绘制；四款变体及紧凑编辑拖动保留。代码与限定自动化交付完成，`ready-for-human`，未执行 Minecraft 实机验收、不写完成字段。一次完整联合回归退出 0，JUnit 278 实际通过／4 权限 skip，GameTest 161/161。各轮历史及裁定保留，尤其 G-01 尚未定位，不因通过宣称已修复或稳定全绿。最新证据与产物见文末 2026-10-15 节；本地 Markdown 无在线 issue／PR 地址，不虚构关联。
 
 ## 交付与证据边界（2026-10-11 旧候选）
 
@@ -193,7 +193,7 @@ Standards 原代理确认 ST-01、ST-02 均解决，ST-03 维持 FOLLOW_UP；Spe
 - 最后**一次完整联合命令**：`test --rerun build runGameTestServer --rerun --no-build-cache --offline --no-daemon --console=plain`，`/tmp/opencode/latticeui-controls-main-final-full.log`，退出 **0**，`BUILD SUCCESSFUL in 37s`。
   - JUnit 20 份 XML、278 项：**274 实际通过／4 Windows 符号链接权限 skip／零失败错误**。XML 保存在 `/tmp/opencode/latticeui-controls-main-final-full-xml/`；test 实际执行。编译及 jar 在此前定向步骤已更新，最终为 UP-TO-DATE，不称重新编译。
   - required GameTest **161/161**，全部维度保存并正常关服；未过滤／放宽原守恒测试。G-01 此次未复现，不表示已定位或修复。
-- **最新产物**：`build/libs/latticeui-1.0.0.jar`，**1,160,834 字节**，SHA-256 **`0a59bb2090104e786463b923664cc67ccffd0e9cc343c0c8d9e7f9e2f2090b24`**；310 个 class 与编译输出逐字节一致，无多余／缺失类。中英键各 192 个、集合一致；协议仍为 **11**。汇总在 `/tmp/opencode/latticeui-controls-final-summary.json`。
+- **2026-10-14 控制补丁产物（历史）**：`build/libs/latticeui-1.0.0.jar`，**1,160,834 字节**，SHA-256 **`0a59bb2090104e786463b923664cc67ccffd0e9cc343c0c8d9e7f9e2f2090b24`**；310 个 class 与编译输出逐字节一致，无多余／缺失类。中英键各 192 个、集合一致；协议仍为 **11**。汇总在 `/tmp/opencode/latticeui-controls-final-summary.json`。已被下文 2026-10-15 候选替代，不用旧哈希验新包。
 
 ### 控制补丁待用户 Minecraft 验收
 
@@ -232,3 +232,50 @@ Standards 原代理确认 ST-01、ST-02 均解决，ST-03 维持 FOLLOW_UP；Spe
 8. 自动识别未覆盖的自绘界面，补充范围或停用；不以本票验收推断其所有库存策略或自绘控件已自动兼容。
 
 以上是待执行清单，不是玩家操作记录；本票人工验收前维持未结案。
+
+## 2026-10-15：网格底层与控制模块统一绘制（当前候选）
+
+用户提供实机截图后，明确要求“将网格的层数调到底层，撤回对控制模块的分层绘制修改”。新补丁基线 `48c5386ad1e45db08dd5de09d00a5610b33f968f`，并未授权撤回四款变体、紧凑拖动或库存安全。旧网格 L20、控制入口 L40 以及 10-14 特殊背景补画不再是当前契约；设计／ADR／规格已同步修订。
+
+### 实施与限定证据
+
+- 原前台实施代理 `ses_ecc12bbd5ffe60vgBk0HzchOZ2` 完成有限补丁和修复。两宿主实际先提交 L05/1000 网格，再画模块；不是只改常量却仍晚补网格。
+- 控制模块的完整底图、边沿及拖动几何由同一普通 tile／edge／corner 生成器产出，全部进入 `plan.controls`，排除于普通 2000 内容和 L20 preview。槽位／标题之后仅一次提交到 L10/2600，与原生 E／⚙ 按钮同深度；不保留低层副本。
+- 旧 L40 纯色底板、中心 tile 补画、尺寸缓存及其调用已删除。编辑指示改为空心边框，避免实心绿色填色从 L20 盖住按钮。管理仍为 L40，tooltip／唯一 cursor 的末尾路径不变。
+- 公共层折叠入口通过只读显示投影使用所选变体尺寸，原模块及保存位置不变；停用时的 20 像素 ⚙ 保留原生按钮。指针按实际 Z 而非枚举 ordinal 判断；保护工具 L20 覆盖控制模块时先处理保护目标，不让下层按钮产生 tooltip。
+- `/tmp/opencode/latticeui-grid-underlay-output-red/green.log/.xml`、`...fallback-red/green.log/.xml` 留存真实 renderer／GuiGraphics／vertex 输出的行为 RED→GREEN。七个文件最终限定回归为 112/112；修复 GSP-01 后为 114/114，均实际执行、无失败／错误／跳过。固定编译任务也通过。
+- 绘制测试核对真实 atlas 像素、实际提交深度／顺序、四款中心与拖动纹理单次提交，以及普通模块网格交点。测试替换 GPU 上传／scissor 边界，不执行 shader／深度缓冲或 woven Screen；原生物品／数量阶段采用明确的受控输出标记，不把它写成实际物品 GPU 验收。
+
+### 本次限定契约回归核验
+
+主代理根据用户新确认的层级契约，安排一次限定核验和一次批量修复后的原代理定向确认；不新增广度代理、不重置首轮及控制补丁的历史预算／裁定。
+
+#### Standards
+
+原代理 `ses_ecbc86055ffejRWA0ilTptRLVi` 初次核验无新增 GST finding；定向确认修复后也未发现相关回归。历史 STUI-03 继续 FOLLOW_UP。
+
+#### Spec
+
+| ID | 发现 | 主代理裁定／结果 |
+| --- | --- | --- |
+| GSP-01 | 兜底控制背景最初仍在 2000，而活动随身槽／物品／数量在更高深度；整个控制占位却按 2600 命中，按钮空隙会露出不可点击的库存。 | `BLOCKER → resolved`；完整控制底图／外沿／按钮统一 L10/2600，正常与拖动状态都仅提交一次。原 Spec 代理 `ses_ecbc8604bffeoAW3CV5Xdzu67b` 定向确认，Standards 也确认无相关回归。 |
+
+`latticeui-grid-underlay-review1-overlap-red.log/.xml` 在真实布局中产生 fallback＋活动 bank 重叠，记录前景为 2400 的数量阶段标记、命中却为控制入口；GREEN 记录真实 atlas 在 2600 覆盖该位置，文件字节、模块位置与访问不变。没有通过挪动／关闭其他模块、提高到 L40 或重复补画回避问题。修复回归日志为 `latticeui-grid-underlay-review1-<TestClass>-green.log/.xml`，七文件 114/114。
+
+两轴结论分别为 Standards 0 项、Spec 1 个阻塞已解决，无新增 finding；不把有限输出证据扩写成实机证明。
+
+### 最终完整回归与产物
+
+- 最后**一次完整联合命令**：`test --rerun build runGameTestServer --rerun --no-build-cache --offline --no-daemon --console=plain`，`/tmp/opencode/latticeui-grid-underlay-main-final-full.log`，退出 **0**，`BUILD SUCCESSFUL in 36s`。
+- JUnit 20 份 XML、282 项：**278 实际通过／4 Windows 符号链接权限 skip／零失败错误**；XML 独立保存在 `/tmp/opencode/latticeui-grid-underlay-main-final-full-xml/`。test 实际执行；此前定向已完成编译／jar 更新，最终编译及 jar 为 UP-TO-DATE，测试 Java NO-SOURCE，不宣称重新编译。
+- required GameTest **161/161**，全部维度保存并正常关服。未过滤／放宽守恒用例；历史 G-01 此次未复现，不表示已定位或修复。
+- **当前 jar**：`build/libs/latticeui-1.0.0.jar`，**1,161,994 字节**，SHA-256 **`f65fc77db766f7f4fa800ba7c9aac214666b6dfa12d3fae90515c33d3c1d0ea0`**。310 个 class 与 Kotlin／Java 编译输出逐字节一致，无多余／缺失类；协议仍为 **11**，未改 Mixin 注册或布局文件格式。汇总 `/tmp/opencode/latticeui-grid-underlay-final-summary.json`。
+
+### 待用户 Minecraft 验收
+
+1. 双端使用当前 jar，按用户截图的背包布局检查网格位于普通模块、槽位／物品、标题和四款控制模块下方；管理面板、tooltip 与唯一 cursor 仍正确覆盖下层。透明材质的透视效果不等于网格被画到模块上面。
+2. 确认控制底图／外沿／按钮不再跨 L10／L40，编辑时 E 按钮不被绿色实心块盖住；四款切换、紧凑短按／拖动与取消仍正常。
+3. 公共层使控制保存位置受保护区遮挡，检查兜底入口与活动随身模块重叠时，入口整个占位的显示和点击一致，没有露出不能点击的物品；保存位置不变。停用最小 ⚙、恢复启用及原 GUI 操作仍按既有语义。
+4. 保护工具框覆盖控制按钮时，确认选择／拖动的是上层保护目标；通过管理返回或 Esc 可退出保护编辑。测试窗口缩放、奇数视口、悬停提示及拖动后释放不穿透。
+
+本节仍为待验清单，不是代理客户端操作记录。Issue 16 保持 `ready-for-human`、无完成字段，Issue 25 仍未实施或解除完成依赖。

@@ -71,6 +71,17 @@ internal class ManagementPanel(
         return controls?.displayBounds ?: UiRect(0.0, 0.0, size.width.toDouble(), size.height.toDouble())
     }
 
+    /** GUI-only display projection; never changes a required control's saved placement. */
+    fun sharedDisplayModules(): List<ModuleView> {
+        if (protection?.enabled == false) return emptyList() // The surviving 20px gear is a native button, not a module variant.
+        val visible = session.visibleModuleViews
+        if (visible.any { it.type == ModuleType.INVENTORY_CONTROLS }) return visible
+        val controls = session.moduleViews.firstOrNull { it.type == ModuleType.INVENTORY_CONTROLS } ?: return visible
+        val bounds = sharedControlsBounds()
+        return visible + controls.copy(displayBounds = bounds, committedBounds = bounds, isVisible = true,
+            isOffscreen = false, isTemporarilyCollapsed = false, isDragging = false, isDragPreviewValid = true, dragPreviewOffset = null)
+    }
+
     fun toggleEditMode(cursorEmpty: Boolean, nativeGestureActive: Boolean, waiting: Boolean = false): Boolean {
         if (!ui.toggleMode(cursorEmpty, nativeGestureActive, waiting)) {
             showNotice(Component.translatable("screen.latticeui.inventory.edit_requires_empty_cursor"))

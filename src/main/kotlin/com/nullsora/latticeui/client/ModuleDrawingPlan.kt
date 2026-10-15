@@ -34,6 +34,8 @@ internal class ModuleDrawingPlan private constructor(
     val arrows: List<TextureQuad>,
     val preview: List<TextureQuad>,
     val edges: List<DecorativeEdge>,
+    /** Full ordinary-generator control geometry, committed or dragging, submitted once at L10/2600. */
+    val controls: List<TextureQuad>,
 ) {
     /** Background, opaque slot covers, then translucent arrows in vertex order: one atlas submission. */
     val committedQuads: List<TextureQuad> = background + slots + arrows
@@ -45,6 +47,7 @@ internal class ModuleDrawingPlan private constructor(
             val arrows = mutableListOf<TextureQuad>()
             val preview = mutableListOf<TextureQuad>()
             val edges = mutableListOf<DecorativeEdge>()
+            val controls = mutableListOf<TextureQuad>()
             // At a T junction a retained side and the neighbour's top slice overlap outside
             // both footprints. The supplied opaque pixels differ there: a persisted ID fixes
             // which edge finishes the joint, independent of layout/session iteration order.
@@ -63,7 +66,11 @@ internal class ModuleDrawingPlan private constructor(
                 val slotsStart = slots.size
                 val previewStart = preview.size
                 val bounds = module.displayBounds!!
-                val base = if (module.isDragging) preview else background
+                val base = when {
+                    module.type == ModuleType.INVENTORY_CONTROLS -> controls
+                    module.isDragging -> preview
+                    else -> background
+                }
                 val cells = cells(module).map { it.translated(bounds.left, bounds.top) }
                 base += centerTiles(bounds, cells)
                 val neighbours = if (module.isDragging) emptyList() else committed.filter { it.first !== module }
@@ -125,11 +132,10 @@ internal class ModuleDrawingPlan private constructor(
                     for (i in previewStart until preview.size) preview[i] = preview[i].copy(tintInstanceId = module.instanceId)
                 }
             }
-            return ModuleDrawingPlan(background, slots, arrows, preview, edges)
+            return ModuleDrawingPlan(background, slots, arrows, preview, edges, controls)
         }
 
-        /** The nine-slice center covers the footprint; decorative sides/corners stay outside.
-         * Controls reuse these same tiles in their higher surface, without rebuilding a layout. */
+        /** The nine-slice center covers the footprint; decorative sides/corners stay outside. */
         fun centerTiles(bounds: UiRect, cells: List<UiRect> = emptyList()): List<TextureQuad> = buildList {
             for (y in 0 until bounds.height.toInt() step 9) for (x in 0 until bounds.width.toInt() step 9) {
                 val rect = UiRect(bounds.left + x, bounds.top + y,

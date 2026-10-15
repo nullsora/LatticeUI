@@ -268,6 +268,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     override fun renderBg(gui: GuiGraphics, partialTick: Float, mouseX: Int, mouseY: Int) {
         // The original 176x166 crafting texture does not describe this modular layout.
         val modules = session.visibleModuleViews
+        if (panel.modulesEditable) LatticeModuleRenderer.renderGridGuide(gui, width, height, session.editGridGuide(panel.gridReferenceInstanceId))
         LatticeModuleRenderer.renderContent(gui, width, height, drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, modules),
             carriedBindings.filterValues { it.kind == CarriedKind.SHULKER }.mapValues { shulkerColor(it.value) })
         UiLayers.render(gui, UiSurface.MODULE, NativeUiPath.NONE) {
@@ -336,13 +337,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         pose.pushPose()
         try {
             pose.translate(-leftPos.toFloat(), -topPos.toFloat(), 0f)
-            if (panel.modulesEditable) {
-                val modules = session.visibleModuleViews
-                LatticeModuleRenderer.renderEditing(gui, width, height, session.editGridGuide(panel.gridReferenceInstanceId),
-                    modules, drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, modules),
-                    carriedBindings.filterValues { it.kind == CarriedKind.SHULKER }.mapValues { shulkerColor(it.value) })
-            }
-            LatticeModuleRenderer.renderControlsBackground(gui, controlsBounds)
+            LatticeModuleRenderer.renderControls(gui, width, height,
+                drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, session.visibleModuleViews))
             UiLayers.render(gui, UiSurface.CONTROLS, NativeUiPath.NONE) {
                 controlGeometry?.let { geometry ->
                     pose.pushPose()
@@ -355,6 +351,12 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                         pose.popPose()
                     }
                 }
+            }
+            if (panel.modulesEditable) {
+                val modules = session.visibleModuleViews
+                LatticeModuleRenderer.renderEditing(gui, width, height, modules,
+                    drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, modules),
+                    carriedBindings.filterValues { it.kind == CarriedKind.SHULKER }.mapValues { shulkerColor(it.value) })
             }
             panel.render(gui, font, mouseX, mouseY, renderPartialTick)
             UiLayers.render(gui, UiSurface.BANNER, NativeUiPath.NONE) {

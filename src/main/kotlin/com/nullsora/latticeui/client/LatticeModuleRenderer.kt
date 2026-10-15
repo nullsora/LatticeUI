@@ -15,26 +15,6 @@ import net.minecraft.client.renderer.RenderType
 import net.minecraft.resources.ResourceLocation
 
 internal object LatticeModuleRenderer {
-    private var controlsTileSize: Pair<Double, Double>? = null
-    private var controlsTiles: List<TextureQuad> = emptyList()
-
-    fun renderControlsBackground(gui: GuiGraphics, bounds: UiRect?) {
-        if (bounds == null) return
-        val size = bounds.width to bounds.height
-        if (controlsTileSize != size) {
-            controlsTiles = ModuleDrawingPlan.centerTiles(UiRect(0.0, 0.0, bounds.width, bounds.height))
-            controlsTileSize = size
-        }
-        UiLayers.render(gui, UiSurface.CONTROLS, NativeUiPath.NONE) {
-            gui.pose().pushPose()
-            try {
-                gui.pose().translate(bounds.left.toFloat(), bounds.top.toFloat(), 0f)
-                gui.fill(0, 0, bounds.width.toInt(), bounds.height.toInt(), CONTROLS_BACKGROUND)
-                gui.flush() // Submit the opaque occluder before the real atlas center.
-                drawQuads(gui, controlsTiles, emptyMap())
-            } finally { gui.pose().popPose() }
-        }
-    }
     fun renderContent(
         guiGraphics: GuiGraphics,
         viewportWidth: Int,
@@ -49,13 +29,30 @@ internal object LatticeModuleRenderer {
         }
     }
 
+    fun renderGridGuide(guiGraphics: GuiGraphics, viewportWidth: Int, viewportHeight: Int, guide: EditGridGuide?) {
+        if (guide == null) return
+        withViewportScissor(guiGraphics, viewportWidth, viewportHeight) {
+            UiLayers.render(guiGraphics, UiSurface.GRID, NativeUiPath.NONE) {
+                renderGrid(guiGraphics, viewportWidth, viewportHeight, guide)
+            }
+        }
+    }
+
+    /** Ordinary plan geometry, not a repaint: controls are excluded from renderContent and
+     * the L20 preview. Hosts call this once after slots/titles, before native control buttons. */
+    fun renderControls(guiGraphics: GuiGraphics, viewportWidth: Int, viewportHeight: Int, plan: ModuleDrawingPlan) {
+        if (plan.controls.isEmpty()) return
+        withViewportScissor(guiGraphics, viewportWidth, viewportHeight) {
+            UiLayers.render(guiGraphics, UiSurface.CONTROLS, NativeUiPath.NONE) {
+                drawQuads(guiGraphics, plan.controls, emptyMap())
+            }
+        }
+    }
+
     fun renderEditing(guiGraphics: GuiGraphics, viewportWidth: Int, viewportHeight: Int,
-        editGridGuide: EditGridGuide?, modules: List<ModuleView>, plan: ModuleDrawingPlan,
+        modules: List<ModuleView>, plan: ModuleDrawingPlan,
         shulkerColors: Map<String, Int> = emptyMap()) {
         withViewportScissor(guiGraphics, viewportWidth, viewportHeight) {
-            if (editGridGuide != null) UiLayers.render(guiGraphics, UiSurface.GRID, NativeUiPath.NONE) {
-                renderGrid(guiGraphics, viewportWidth, viewportHeight, editGridGuide)
-            }
             UiLayers.render(guiGraphics, UiSurface.MODULE_PREVIEW, NativeUiPath.NONE) {
                 drawQuads(guiGraphics, plan.preview, shulkerColors)
             }
@@ -65,8 +62,7 @@ internal object LatticeModuleRenderer {
                     val bounds = module.displayBounds ?: return@forEach
                     if (module.type == ModuleType.INVENTORY_CONTROLS) {
                         val highlight = ControlModuleGeometry(bounds).editHighlight
-                        renderTranslatedFill(guiGraphics, bounds.left, bounds.top, highlight.left.toInt(), highlight.top.toInt(),
-                            highlight.right.toInt(), highlight.bottom.toInt(), CONTROL_ACTIVE)
+                        renderTranslatedOutline(guiGraphics, highlight.translated(bounds.left, bounds.top), CONTROL_ACTIVE)
                     }
                     renderTranslatedOutline(guiGraphics, bounds, moduleOutlineColor(module))
                 }
@@ -204,7 +200,6 @@ internal object LatticeModuleRenderer {
             .setDepthTestState(RenderStateShard.LEQUAL_DEPTH_TEST)
             .createCompositeState(false))
     private val CONTROL_ACTIVE = 0xFF539269.toInt()
-    private val CONTROLS_BACKGROUND = 0xFF141B2A.toInt()
     private val MODULE_OUTLINE = 0xFF8AA4C8.toInt()
     private val DRAG_VALID_OUTLINE = 0xFF75D88A.toInt()
     private val DRAG_INVALID_OUTLINE = 0xFFFF6B6B.toInt()

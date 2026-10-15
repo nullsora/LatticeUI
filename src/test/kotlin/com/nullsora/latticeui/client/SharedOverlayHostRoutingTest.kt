@@ -196,12 +196,14 @@ class SharedOverlayHostRoutingTest {
         )
         assertEquals(UiSurface.MANAGEMENT, UiLayers.pointerOwner(20.0, 20.0, hits), "management background covers controls and edit labels")
         assertEquals(UiSurface.BANNER, UiLayers.pointerOwner(20.0, 65.0, hits))
-        assertEquals(UiSurface.CONTROLS, UiLayers.pointerOwner(5.0, 5.0, hits), "entry background, not just its button")
+        assertEquals(UiSurface.PROTECTION, UiLayers.pointerOwner(5.0, 5.0, hits), "active L20 protection is above L10 controls")
         assertEquals(UiSurface.PROTECTION, UiLayers.pointerOwner(75.0, 75.0, hits))
         assertNull(UiLayers.pointerOwner(90.0, 90.0, hits))
-        assertEquals(UiSurface.CONTROLS, UiLayers.pointerOwner(20.0, 20.0, hits.map {
+        assertEquals(UiSurface.PROTECTION, UiLayers.pointerOwner(20.0, 20.0, hits.map {
             if (it.surface == UiSurface.MANAGEMENT) it.copy(visible = false) else it
-        }), "a collapsed management page no longer owns input")
+        }), "a collapsed management page exposes the active protection surface")
+        assertEquals(UiSurface.CONTROLS, UiLayers.pointerOwner(5.0, 5.0, hits.filter { it.surface != UiSurface.PROTECTION }),
+            "without an overlying protection tool, the entire entry background owns input")
     }
 
     @Test
