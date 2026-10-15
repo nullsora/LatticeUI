@@ -342,10 +342,13 @@ class HostInPlaceEditingTest {
     }
 
     @Test fun `in place and popup surfaces cover L10 controls and outside dismissal owns its matching release without clicking a gear`() {
-        val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(175, 90); it.setMode(LayoutMode.EDIT) }
+        val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also {
+            it.resize(175, 58); it.setMode(LayoutMode.EDIT)
+            assertTrue(it.setVariant(it.moduleViews.single().instanceId, "compact_horizontal"))
+        }
         val panel = ManagementPanel(layout, {}, {})
         val control = layout.visibleModuleViews.single()
-        select(panel, layout, control.instanceId, 175, 90)
+        select(panel, layout, control.instanceId, 175, 58)
         val geometry = ControlModuleGeometry(requireNotNull(control.displayBounds))
         val gear = geometry.visibleButton(1)
         fun owner(x: Double, y: Double) = UiLayers.pointerOwner(x, y,

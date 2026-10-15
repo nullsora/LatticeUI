@@ -5,9 +5,6 @@ import com.nullsora.latticeui.layout.UiRect
 /** GUI-space doubles throughout: odd viewports and half-pixel targets use the same geometry. */
 internal object InPlacePlacement {
     data class Placement(val bounds: UiRect, val candidate: Int, val readable: Boolean)
-    const val WIDTH = 208.0
-    const val MIN_WIDTH = 160.0
-    const val MIN_HEIGHT = 74.0 // Header + status/footer + at least one complete labelled row.
     private const val GAP = 3.0
 
     fun candidates(target: UiRect, width: Double, height: Double, viewportWidth: Int, viewportHeight: Int): List<UiRect> {
@@ -23,8 +20,9 @@ internal object InPlacePlacement {
             vertical.flatMap { y -> endsX.map { x -> UiRect(x, y, width, height) } }
     }
 
-    fun place(target: UiRect, desiredHeight: Double, viewportWidth: Int, viewportHeight: Int, management: UiRect?): Placement {
-        val width = WIDTH.coerceAtMost(viewportWidth.toDouble()).coerceAtLeast(0.0)
+    fun place(target: UiRect, desiredWidth: Double, desiredHeight: Double, minimumWidth: Double, minimumHeight: Double,
+        viewportWidth: Int, viewportHeight: Int, management: UiRect?): Placement {
+        val width = desiredWidth.coerceAtMost(viewportWidth.toDouble()).coerceAtLeast(0.0)
         val height = desiredHeight.coerceAtMost(viewportHeight.toDouble()).coerceAtLeast(0.0)
         val candidates = candidates(target, width, height, viewportWidth, viewportHeight)
         val external = candidates.indexOfFirst {
@@ -34,6 +32,6 @@ internal object InPlacePlacement {
         val rect = if (external >= 0) candidates[external] else UiRect(
             (target.right - width).coerceIn(0.0, (viewportWidth - width).coerceAtLeast(0.0)),
             target.top.coerceIn(0.0, (viewportHeight - height).coerceAtLeast(0.0)), width, height)
-        return Placement(rect, if (external >= 0) external else 8, width >= MIN_WIDTH && height >= MIN_HEIGHT)
+        return Placement(rect, if (external >= 0) external else 8, width >= minimumWidth && height >= minimumHeight)
     }
 }

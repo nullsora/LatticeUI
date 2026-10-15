@@ -87,6 +87,77 @@ class InPlaceEditingTest {
         fun enter() { assertTrue(panel.keyPressed(GLFW_KEY_ENTER, 0, 0)) }
     }
 
+    @Test fun `module properties use two compact single rows with a shared right aligned control column`() {
+        val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CONTROLS)).also {
+            it.resize(801, 601); it.setMode(LayoutMode.EDIT)
+        }
+        val panel = ManagementPanel(layout, {}, {})
+        panel.syncGeometry(801, 601)
+        val target = requireNotNull(layout.visibleModuleViews.single().displayBounds)
+        panel.mouseClicked(target.left + 2, target.top + 2, 0); panel.mouseReleased(target.left + 2, target.top + 2, 0)
+        panel.rebuild(801, 601) { it }
+        val bounds = requireNotNull(panel.inPlacePointerBounds)
+        assertEquals(160.0, bounds.width)
+        assertEquals(67.0, bounds.height)
+        val fields = panel.inPlaceWidgets.filterIsInstance<Button>().filter { it.visible }.sortedBy { it.y }
+        assertEquals(2, fields.size)
+        assertEquals(22, fields[1].y - fields[0].y)
+        assertEquals(fields[0].x, fields[1].x)
+        fields.forEach {
+            assertEquals(bounds.right.toInt() - 5, it.x + it.width)
+            assertTrue(it.x - bounds.left >= 70, "labels retain their own left column instead of an extra line")
+            assertEquals(20, it.height)
+        }
+        assertNull(panel.inPlaceStatus)
+    }
+
+    @Test fun `protection properties keep labels input and four small steps in four compact non overlapping rows`() {
+        val editor = ProtectionEditor(managementVisible = false)
+        val bounds = requireNotNull(editor.panel.inPlacePointerBounds)
+        assertEquals(178.0, bounds.width)
+        assertEquals(111.0, bounds.height)
+        val fields = editor.panel.inPlaceNumberFields.sortedBy { it.y }
+        assertEquals(4, fields.size)
+        fields.forEachIndexed { index, field ->
+            assertTrue(field.visible)
+            assertEquals(fields.first().x, field.x)
+            assertEquals(60, field.width)
+            assertEquals(bounds.top.toInt() + 18 + index * 22, field.y)
+            assertTrue(field.x - bounds.left >= 40, "the label column must not overlap native input text")
+            val steps = editor.panel.inPlaceWidgets.filterIsInstance<Button>().filter { it.y == field.y }.sortedBy { it.x }
+            assertEquals(4, steps.size)
+            assertTrue(steps.all { it.visible && it.width == 16 && it.height == field.height })
+            assertTrue(field.x + field.width + 2 <= steps.first().x)
+            steps.zipWithNext().forEach { (a, b) -> assertEquals(a.x + a.width + 2, b.x) }
+            assertEquals(bounds.right.toInt() - 5, steps.last().x + steps.last().width)
+        }
+        assertNull(editor.panel.inPlaceStatus)
+    }
+
+    @Test fun `save status adds only one short row while repositioning preserves the native draft without an implicit retry`() {
+        val editor = ProtectionEditor(managementVisible = false)
+        val initial = requireNotNull(editor.panel.inPlacePointerBounds)
+        assertEquals(111.0, initial.height)
+        val bytes = Files.readAllBytes(editor.file)
+        val box = editor.type("width", "187.25")
+        FileChannel.open(editor.file.resolveSibling("${editor.file.fileName}.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel ->
+            channel.lock().use { editor.enter() }
+        }
+        assertEquals(initial.width, editor.panel.inPlacePointerBounds!!.width)
+        assertEquals(123.0, editor.panel.inPlacePointerBounds!!.height)
+        assertEquals(Component.translatable("screen.latticeui.inplace.save_failed"), editor.panel.inPlaceStatus)
+        assertEquals("187.25", box.value)
+        assertFalse(box.isFocused)
+        assertEquals(EditFeedback.ERROR, box.feedback)
+        repeat(3) { editor.rebuild() }
+        assertEquals(editor.relative.width, editor.settings.regions.single().relativeBounds!!.width)
+        assertArrayEquals(bytes, Files.readAllBytes(editor.file))
+        editor.focus("width"); editor.enter()
+        assertEquals(187.25, editor.settings.regions.single().relativeBounds!!.width)
+        assertEquals(111.0, editor.panel.inPlacePointerBounds!!.height)
+        assertNull(editor.panel.inPlaceStatus)
+    }
+
     @Test fun `a visible step confirms a draft and applies its delta across synchronous host geometry and widget rebuilds`() {
         val editor = ProtectionEditor(managementVisible = false, synchronousRebuild = true)
         val field = editor.type("width", "187.25")
@@ -198,13 +269,22 @@ class InPlaceEditingTest {
     }
 
     @Test fun `a readable short viewport has a full native row and scrolling reaches every protection field`() {
-        val editor = ProtectionEditor(175, 74, UiRect(75.5, 20.5, 18.0, 18.0), UiRect(0.0, 0.0, 18.0, 18.0), false)
+        val editor = ProtectionEditor(170, 57, UiRect(75.5, 20.5, 18.0, 18.0), UiRect(0.0, 0.0, 18.0, 18.0), false)
+        val bytes = Files.readAllBytes(editor.file)
         val seen = mutableSetOf<Component>()
         repeat(8) {
             val bounds = requireNotNull(editor.panel.inPlacePointerBounds)
             val visible = editor.panel.inPlaceNumberFields.filter { it.visible }
             assertTrue(visible.isNotEmpty(), "readable panel must not consist entirely of hidden fields")
-            visible.forEach { assertTrue(it.y >= bounds.top && it.y + it.height <= bounds.bottom) }
+            visible.forEach { field ->
+                assertTrue(field.y >= bounds.top && field.y + field.height <= bounds.bottom)
+                assertEquals(52, field.width, "minimum readable width must retain a usable native edit box")
+                val steps = editor.panel.inPlaceWidgets.filterIsInstance<Button>().filter { it.visible && it.y == field.y }.sortedBy { it.x }
+                assertEquals(4, steps.size)
+                assertTrue(field.x + field.width < steps.first().x)
+                assertTrue(steps.all { it.x >= bounds.left && it.x + it.width <= bounds.right && it.y + it.height <= bounds.bottom })
+                steps.zipWithNext().forEach { (a, b) -> assertTrue(a.x + a.width < b.x) }
+            }
             assertTrue(editor.panel.keyPressed(GLFW_KEY_TAB, 0, 0))
             val focused = visible.single { it.isFocused }
             focused.moveCursorToEnd(false); focused.setHighlightPos(0)
@@ -214,6 +294,14 @@ class InPlaceEditingTest {
             assertTrue(editor.panel.mouseScrolled(bounds.left + 2, bounds.top + 2, -1.0))
         }
         assertEquals(setOf("x", "y", "width", "height").map { Component.translatable("screen.latticeui.inplace.$it") }.toSet(), seen)
+        val bounds = requireNotNull(editor.panel.inPlacePointerBounds)
+        repeat(8) { editor.panel.mouseScrolled(bounds.left + 2, bounds.top + 2, 1.0) }
+        val coordinate = editor.type("x", "-999999.125")
+        assertEquals("-999999.125", coordinate.value, "long legal coordinates use native horizontal text scrolling, not truncation")
+        assertTrue(editor.panel.handleEscape())
+        assertEquals("0", coordinate.value)
+        assertEquals(editor.relative, editor.settings.regions.single().relativeBounds)
+        assertArrayEquals(bytes, Files.readAllBytes(editor.file))
     }
 
     @Test fun `standalone native numeric Enter applies discrete specification with stable lower tie and exact boundaries`() {
@@ -252,14 +340,14 @@ class InPlaceEditingTest {
     @Test fun `real protection targets choose all eight external endpoints stably without editing any saved geometry`() {
         data class Case(val viewportWidth: Int, val target: UiRect, val expected: UiRect)
         val cases = listOf(
-            Case(801, UiRect(100.5, 100.5, 18.0, 18.0), UiRect(121.5, 100.5, 208.0, 184.0)),
-            Case(801, UiRect(100.5, 500.5, 18.0, 18.0), UiRect(121.5, 334.5, 208.0, 184.0)),
-            Case(801, UiRect(600.5, 100.5, 18.0, 18.0), UiRect(389.5, 100.5, 208.0, 184.0)),
-            Case(801, UiRect(600.5, 500.5, 18.0, 18.0), UiRect(389.5, 334.5, 208.0, 184.0)),
-            Case(401, UiRect(100.5, 50.5, 200.0, 20.0), UiRect(100.5, 73.5, 208.0, 184.0)),
-            Case(401, UiRect(-30.5, 50.5, 300.0, 20.0), UiRect(61.5, 73.5, 208.0, 184.0)),
-            Case(401, UiRect(100.5, 500.5, 200.0, 20.0), UiRect(100.5, 313.5, 208.0, 184.0)),
-            Case(401, UiRect(-30.5, 500.5, 300.0, 20.0), UiRect(61.5, 313.5, 208.0, 184.0)),
+            Case(801, UiRect(100.5, 100.5, 18.0, 18.0), UiRect(121.5, 100.5, 178.0, 111.0)),
+            Case(801, UiRect(100.5, 500.5, 18.0, 18.0), UiRect(121.5, 407.5, 178.0, 111.0)),
+            Case(801, UiRect(600.5, 100.5, 18.0, 18.0), UiRect(419.5, 100.5, 178.0, 111.0)),
+            Case(801, UiRect(600.5, 500.5, 18.0, 18.0), UiRect(419.5, 407.5, 178.0, 111.0)),
+            Case(401, UiRect(100.5, 50.5, 200.0, 20.0), UiRect(100.5, 73.5, 178.0, 111.0)),
+            Case(401, UiRect(-30.5, 50.5, 300.0, 20.0), UiRect(91.5, 73.5, 178.0, 111.0)),
+            Case(401, UiRect(100.5, 500.5, 200.0, 20.0), UiRect(100.5, 386.5, 178.0, 111.0)),
+            Case(401, UiRect(-30.5, 500.5, 300.0, 20.0), UiRect(91.5, 386.5, 178.0, 111.0)),
         )
         cases.forEachIndexed { index, case ->
             val editor = ProtectionEditor(case.viewportWidth, 601, case.target,
@@ -282,23 +370,24 @@ class InPlaceEditingTest {
         val target = UiRect(350.5, 100.5, 18.0, 18.0)
         val editor = ProtectionEditor(body = target, relative = UiRect(0.0, 0.0, 18.0, 18.0))
         val management = requireNotNull(editor.panel.pointerBounds)
-        assertEquals(UiRect(139.5, 100.5, 208.0, 184.0), editor.panel.inPlacePointerBounds)
+        assertEquals(UiRect(169.5, 100.5, 178.0, 111.0), editor.panel.inPlacePointerBounds)
         assertFalse(requireNotNull(editor.panel.inPlacePointerBounds).intersects(management))
         editor.panel.toggleOpen(); editor.rebuild()
-        assertEquals(UiRect(371.5, 100.5, 208.0, 184.0), editor.panel.inPlacePointerBounds)
+        assertEquals(UiRect(371.5, 100.5, 178.0, 111.0), editor.panel.inPlacePointerBounds)
         editor.panel.toggleOpen(); editor.rebuild()
-        assertEquals(UiRect(139.5, 100.5, 208.0, 184.0), editor.panel.inPlacePointerBounds)
+        assertEquals(UiRect(169.5, 100.5, 178.0, 111.0), editor.panel.inPlacePointerBounds)
 
-        val small = UiRect(202.5, 80.5, 18.0, 18.0)
+        // Neither 178px side nor 111px above/below fits this tiny target in the 250x201 viewport.
+        val small = UiRect(170.5, 80.5, 18.0, 18.0)
         val fallback = ProtectionEditor(250, 201, small, UiRect(0.0, 0.0, 18.0, 18.0), false, root.resolve("fallback"))
-        assertEquals(UiRect(12.5, 17.0, 208.0, 184.0), fallback.panel.inPlacePointerBounds)
+        assertEquals(UiRect(10.5, 80.5, 178.0, 111.0), fallback.panel.inPlacePointerBounds)
         assertTrue(fallback.panel.inPlaceNumberFields.all { it.visible })
         assertEquals(small, fallback.settings.effectiveRegions.single())
         assertEquals("18", fallback.field("width").value)
     }
 
     @Test fun `sub minimum viewport displays scale feedback instead of an apparently readable all hidden editor`() {
-        for ((index, viewport) in listOf(175 to 73, 159 to 145).withIndex()) {
+        for ((index, viewport) in listOf(175 to 56, 169 to 145).withIndex()) {
             val editor = ProtectionEditor(viewport.first, viewport.second, UiRect(70.5, 20.5, 18.0, 18.0),
                 UiRect(0.0, 0.0, 18.0, 18.0), false, root.resolve("scale-$index"))
             assertEquals(Component.translatable("screen.latticeui.inplace.scale"), editor.panel.inPlaceStatus)
@@ -424,13 +513,14 @@ class InPlaceEditingTest {
         val store = LayoutStore(root.resolve("small-dropdown"))
         val scope = LayoutScope.multiplayer("small-dropdown.example")
         val layout = store.open(scope, LayoutKind.SHARED_OVERLAY, listOf(ModuleType.INVENTORY_CONTROLS)).also {
-            it.resize(175, 90); it.setMode(LayoutMode.EDIT)
+            it.resize(175, 58); it.setMode(LayoutMode.EDIT)
+            assertTrue(it.setVariant(it.moduleViews.single().instanceId, "compact_horizontal"))
         }
         val panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = { store.saveEdit(layout) })
-        panel.syncGeometry(175, 90)
+        panel.syncGeometry(175, 58)
         val target = requireNotNull(layout.visibleModuleViews.single().displayBounds)
         panel.mouseClicked(target.left + 2, target.top + 2, 0); panel.mouseReleased(target.left + 2, target.top + 2, 0)
-        panel.rebuild(175, 90) { it }
+        panel.rebuild(175, 58) { it }
         fun owners() = panel.inPlaceWidgets.filterIsInstance<Button>().filter { it.visible && it.message.string.endsWith(" ▾") }
         fun items() = panel.inPlaceWidgets.filterIsInstance<Button>().filter { it.visible && !it.message.string.endsWith(" ▾") }
         click(panel, owners().single())

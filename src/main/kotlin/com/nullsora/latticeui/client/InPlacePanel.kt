@@ -25,11 +25,15 @@ internal class InPlacePanel(
     private data class StepControl(val box: NumericEditBox, val delta: Double)
     private val steps = mutableMapOf<Button, StepControl>()
     private val tips = mutableMapOf<AbstractWidget, Component>()
+    /** Labels and native controls share this exact row geometry; labels never get a second line. */
+    private data class RowLayout(val key: String, val labelLeft: Int, val labelWidth: Int, val top: Int, val visible: Boolean)
+    private val rowLayouts = mutableListOf<RowLayout>()
     private var width = 0
     private var height = 0
     private var scroll = 0
     private var maxScroll = 0
     private var readable = true
+    private var footerHeight = 0
     private var placement: InPlacePlacement.Placement? = null
     private var managementBounds: UiRect? = null
     private var failure: EditResult? = null
@@ -48,6 +52,7 @@ internal class InPlacePanel(
     }
     private val popup get() = choices.firstOrNull { it.dropdown.open }?.dropdown
     private fun text(key: String) = Component.translatable("screen.latticeui.inplace.$key")
+    private val saveFailed get() = failure == EditResult.SAVE_FAILED || ui.editFailure
 
     fun sync(viewportWidth: Int = width, viewportHeight: Int = height, management: UiRect? = managementBounds) {
         width = viewportWidth; height = viewportHeight; managementBounds = management
@@ -63,8 +68,12 @@ internal class InPlacePanel(
         if (!ui.inPlaceVisible) { hide(); placement = null; return }
         numbers.forEach { it.box.refreshBaseline() }
         val target = ui.targetBounds ?: run { hide(); placement = null; return }
-        val desired = 25.0 + (numbers.size + choices.size) * 35 + 19
-        val next = InPlacePlacement.place(target, desired, width, height, management)
+        val naturalHeight = HEADER_HEIGHT + (numbers.size + choices.size) * ROW_HEIGHT + PADDING
+        footerHeight = if (saveFailed || height < naturalHeight) STATUS_HEIGHT else 0
+        val next = InPlacePlacement.place(target,
+            if (numbers.isEmpty()) CHOICE_WIDTH else NUMBER_WIDTH, (naturalHeight + footerHeight).toDouble(),
+            if (numbers.isEmpty()) MIN_CHOICE_WIDTH else MIN_NUMBER_WIDTH,
+            (HEADER_HEIGHT + ROW_HEIGHT + PADDING + footerHeight).toDouble(), width, height, management)
         if (placement?.bounds != next.bounds) { cancelFieldPointer(); blur(false); choices.forEach { it.dropdown.close() } }
         placement = next
         readable = next.readable
@@ -135,23 +144,30 @@ internal class InPlacePanel(
         val panel = placement?.bounds ?: return
         val owners = choices.mapNotNull { it.dropdown.widgets.firstOrNull() }
         controls.filter { it !is NumericEditBox && it !in owners }.forEach { it.visible = false; it.setFocused(false); it.setTooltip(null) }
-        controls.clear(); tips.clear(); steps.clear()
+        controls.clear(); tips.clear(); steps.clear(); rowLayouts.clear()
         if (!readable) { numbers.forEach { it.box.visible = false; it.box.setFocused(false) }; choices.forEach { it.dropdown.hide() }; return }
-        val left = panel.left.toInt() + 5
-        val right = panel.right.toInt() - 5
-        val contentTop = panel.top.toInt() + 22
-        val bottom = panel.bottom.toInt() - 17
-        maxScroll = ((numbers.size + choices.size) * 35 - (bottom - contentTop)).coerceAtLeast(0)
+        val left = panel.left.toInt() + PADDING
+        val right = panel.right.toInt() - PADDING
+        val contentTop = panel.top.toInt() + HEADER_HEIGHT
+        val bottom = panel.bottom.toInt() - PADDING - footerHeight
+        maxScroll = ((numbers.size + choices.size) * ROW_HEIGHT - (bottom - contentTop)).coerceAtLeast(0)
         scroll = scroll.coerceIn(0, maxScroll)
+        fun rowGeometry(key: String, index: Int, labelWidth: Int): RowLayout {
+            val top = contentTop + index * ROW_HEIGHT - scroll
+            val visible = top >= contentTop && top + CONTROL_HEIGHT <= bottom &&
+                managementBounds?.intersects(UiRect(left.toDouble(), top.toDouble(), (right - left).toDouble(), CONTROL_HEIGHT.toDouble())) != true
+            return RowLayout(key, left, labelWidth, top, visible).also(rowLayouts::add)
+        }
         numbers.forEachIndexed { index, row ->
-            val top = contentTop + index * 35 - scroll + 11
+            val geometry = rowGeometry(row.key, index, NUMBER_LABEL_WIDTH)
+            val top = geometry.top
             val deltas = row.box.spec.largeStep?.let { listOf(-it, -row.box.spec.step, row.box.spec.step, it) }
                 ?: listOf(-row.box.spec.step, row.box.spec.step)
-            val buttonWidth = 20
-            val fieldRight = right - deltas.size * (buttonWidth + 2)
-            row.box.x = left; row.box.y = top; row.box.width = (fieldRight - left).coerceAtLeast(20)
-            val visible = top - 11 >= contentTop && top + 20 <= bottom &&
-                managementBounds?.intersects(UiRect(left.toDouble(), (top - 11).toDouble(), (right - left).toDouble(), 31.0)) != true
+            val buttonWidth = STEP_WIDTH
+            val fieldLeft = left + geometry.labelWidth + LABEL_GAP
+            val fieldRight = right - deltas.size * (buttonWidth + STEP_GAP)
+            row.box.x = fieldLeft; row.box.y = top; row.box.width = fieldRight - fieldLeft
+            val visible = geometry.visible
             row.box.visible = visible
             if (!visible && fieldPointer?.box === row.box) cancelFieldPointer()
             if (!visible) row.box.setFocused(false)
@@ -159,7 +175,7 @@ internal class InPlacePanel(
             deltas.forEachIndexed { column, delta ->
                 val canStep = row.box.spec.canStep(currentValue(row.key), delta)
                 val button = row.box.stepButton(delta, Component.literal(if (delta < 0) { if (column == 0 && deltas.size == 4) "--" else "−" }
-                    else if (column == 3) "++" else "+"), fieldRight + 2 + column * (buttonWidth + 2), top, buttonWidth) {
+                    else if (column == 3) "++" else "+"), fieldRight + STEP_GAP + column * (buttonWidth + STEP_GAP), top, buttonWidth) {
                     blur(false); sync(); changed()
                 }
                 button.visible = visible; button.active = canStep
@@ -170,10 +186,9 @@ internal class InPlacePanel(
             }
         }
         choices.forEachIndexed { index, row ->
-            val top = contentTop + (numbers.size + index) * 35 - scroll + 11
-            val visible = top - 11 >= contentTop && top + 20 <= bottom &&
-                managementBounds?.intersects(UiRect(left.toDouble(), (top - 11).toDouble(), (right - left).toDouble(), 31.0)) != true
-            controls += row.dropdown.bind(left, top, right - left, height, visible)
+            val geometry = rowGeometry(row.key, numbers.size + index, CHOICE_LABEL_WIDTH)
+            val controlLeft = left + geometry.labelWidth + LABEL_GAP
+            controls += row.dropdown.bind(controlLeft, geometry.top, right - controlLeft, width, height, geometry.visible)
         }
     }
 
@@ -191,7 +206,7 @@ internal class InPlacePanel(
         controls.forEach { it.visible = false; it.setFocused(false); it.setTooltip(null) }
         choices.forEach { it.dropdown.hide() }
     }
-    fun clear() { hide(); numbers.clear(); choices.clear(); controls.clear(); tips.clear(); steps.clear(); identity = null; placement = null; scroll = 0; failure = null }
+    fun clear() { hide(); numbers.clear(); choices.clear(); controls.clear(); tips.clear(); steps.clear(); rowLayouts.clear(); identity = null; placement = null; scroll = 0; failure = null }
 
     fun click(x: Double, y: Double, button: Int): Boolean {
         if (popup?.click(x, y, button) == true) return true
@@ -292,7 +307,7 @@ internal class InPlacePanel(
         closePopup()
         if (bounds?.contains(x, y) != true) return hadPopup
         blur(false)
-        scroll = (scroll + if (delta > 0) -35 else if (delta < 0) 35 else 0).coerceIn(0, maxScroll)
+        scroll = (scroll + if (delta > 0) -ROW_HEIGHT else if (delta < 0) ROW_HEIGHT else 0).coerceIn(0, maxScroll)
         layoutWidgets()
         return true
     }
@@ -317,10 +332,13 @@ internal class InPlacePanel(
             gui.renderOutline(panel.left.toInt(), panel.top.toInt(), panel.width.toInt(), panel.height.toInt(), 0xFFB4C7E8.toInt())
             ClientText.draw(gui, font, text(if (ui.protectionEditable) "protection" else "module"), panel.left.toInt() + 5, panel.top.toInt() + 5, panel.width.toInt() - 10, -1)
             if (!readable) {
-                ClientText.wrapped(gui, font, status, panel.left.toInt() + 5, panel.top.toInt() + 22, (panel.width.toInt() - 10).coerceAtLeast(1), 0xFFFFAE44.toInt())
+                ClientText.wrapped(gui, font, status, panel.left.toInt() + PADDING, panel.top.toInt() + HEADER_HEIGHT, (panel.width.toInt() - 2 * PADDING).coerceAtLeast(1), 0xFFFFAE44.toInt())
             } else {
-                (numbers.map { it.key to it.box.y } + choices.map { it.key to (it.dropdown.widgets.firstOrNull()?.y ?: -100) }).forEach { (key, y) ->
-                    if (y - 11 >= panel.top + 22 && y + 20 <= panel.bottom - 17) gui.drawString(font, text(key), panel.left.toInt() + 5, y - 10, -1)
+                rowLayouts.filter { it.visible }.forEach { row ->
+                    // Axes use their conventional short labels; the native field's narration and
+                    // step tooltip retain the full relative-to-container description.
+                    val label = if (row.key == "x" || row.key == "y") Component.literal(row.key.uppercase()) else text(row.key)
+                    ClientText.draw(gui, font, label, row.labelLeft, row.top + (CONTROL_HEIGHT - 8) / 2, row.labelWidth, -1)
                 }
                 controls.forEach { widget ->
                     widget.render(gui, if (managementBounds?.contains(mouseX.toDouble(), mouseY.toDouble()) == true || popup != null) -1 else mouseX, mouseY, partialTick)
@@ -328,8 +346,10 @@ internal class InPlacePanel(
                         if (widget.visible) gui.renderOutline(widget.x, widget.y, widget.width, widget.height, it)
                     }
                 }
-                if (status != null) ClientText.draw(gui, font, requireNotNull(status), panel.left.toInt() + 5, panel.bottom.toInt() - 12, panel.width.toInt() - 10, 0xFFFF6666.toInt())
-                else if (maxScroll > 0) ClientText.draw(gui, font, Component.translatable("screen.latticeui.manage.scroll_hint"), panel.left.toInt() + 5, panel.bottom.toInt() - 12, panel.width.toInt() - 10, -1)
+                if (status != null) ClientText.draw(gui, font, requireNotNull(status), panel.left.toInt() + PADDING,
+                    panel.bottom.toInt() - PADDING - footerHeight + 2, panel.width.toInt() - 2 * PADDING, 0xFFFF6666.toInt())
+                else if (maxScroll > 0) ClientText.draw(gui, font, Component.translatable("screen.latticeui.manage.scroll_hint"), panel.left.toInt() + PADDING,
+                    panel.bottom.toInt() - PADDING - footerHeight + 2, panel.width.toInt() - 2 * PADDING, -1)
             }
         }
     }
@@ -337,5 +357,22 @@ internal class InPlacePanel(
     fun renderPopup(gui: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
         val active = popup ?: return
         UiLayers.render(gui, UiSurface.POPUP, NativeUiPath.NONE) { active.renderPopup(gui, mouseX, mouseY, partialTick) }
+    }
+
+    private companion object {
+        const val PADDING = 5
+        const val HEADER_HEIGHT = 18
+        const val ROW_HEIGHT = 22
+        const val CONTROL_HEIGHT = 20
+        const val STATUS_HEIGHT = 12
+        const val LABEL_GAP = 4
+        const val STEP_GAP = 2
+        const val STEP_WIDTH = 16
+        const val CHOICE_LABEL_WIDTH = 64 // Fits English Arrangement/Anchor and Chinese labels without wrapping.
+        const val NUMBER_LABEL_WIDTH = 32 // Short X/Y axes, Width/Height; never steals the numeric group's space.
+        const val CHOICE_WIDTH = 160.0
+        const val NUMBER_WIDTH = 178.0
+        const val MIN_CHOICE_WIDTH = 150.0
+        const val MIN_NUMBER_WIDTH = 170.0 // At least 52px native input plus all four step buttons.
     }
 }

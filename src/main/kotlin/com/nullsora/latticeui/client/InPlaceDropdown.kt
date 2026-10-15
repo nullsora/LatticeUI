@@ -21,6 +21,7 @@ internal class InPlaceDropdown(
     private var scroll = 0
     private var rows = 1
     private var viewportHeight = 0
+    private var viewportWidth = 0
     private var owner: Button? = null
     private val items = mutableListOf<Button>()
     var popupBounds: UiRect? = null
@@ -28,9 +29,10 @@ internal class InPlaceDropdown(
     val open get() = popupBounds != null && valid() && owner?.visible == true
     val widgets get() = listOfNotNull(owner) + items
 
-    fun bind(x: Int, y: Int, width: Int, viewportHeight: Int, ownerVisible: Boolean): Button {
-        if (this.viewportHeight != viewportHeight) close()
+    fun bind(x: Int, y: Int, width: Int, viewportWidth: Int, viewportHeight: Int, ownerVisible: Boolean): Button {
+        if (this.viewportHeight != viewportHeight || this.viewportWidth != viewportWidth) close()
         this.viewportHeight = viewportHeight
+        this.viewportWidth = viewportWidth
         val label = options.firstOrNull { it.first == current() }?.second ?: Component.literal("?")
         owner?.takeIf { it.x == x && it.y == y && it.width == width && it.visible == ownerVisible }?.let {
             it.message = label.copy().append(" ▾")
@@ -55,7 +57,11 @@ internal class InPlaceDropdown(
         rows = (maxOf(below, above) / 20).coerceIn(1, options.size)
         val height = rows * 20
         val top = if (below >= height) field.y + field.height else (field.y - height).coerceAtLeast(0)
-        popupBounds = UiRect(field.x.toDouble(), top.toDouble(), field.width.toDouble(), height.toDouble())
+        // A compact closed field need not squeeze the finite option list. Keep its right edge
+        // aligned to the owner where possible, while constraining the whole list to the viewport.
+        val listWidth = maxOf(field.width, 150).coerceAtMost(viewportWidth)
+        val left = (field.x + field.width - listWidth).coerceIn(0, (viewportWidth - listWidth).coerceAtLeast(0))
+        popupBounds = UiRect(left.toDouble(), top.toDouble(), listWidth.toDouble(), height.toDouble())
         scroll = (highlighted - rows + 1).coerceAtLeast(0)
         rebuildItems()
     }

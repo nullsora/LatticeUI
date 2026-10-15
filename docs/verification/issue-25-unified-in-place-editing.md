@@ -2,13 +2,15 @@
 
 日期：2026-10-15。状态：**候选实现及自动化交付，ready-for-human，待用户 Minecraft 验收；尚未结案**。
 
+当前 jar 与验证结果见文末“紧凑版最终验证与产物”；前述首轮结果按历史保留。
+
 基线：`15296e143168d919e8e3c5516f9140a354b13aba`（干净 `main`）。用户授权前台子代理开发。[任务](../../.scratch/latticeui-core/issues/25-unified-in-place-editing.md)、[规范设计](../ui-editing-design.md)、[ADR 0007](../adr/0007-owned-ui-navigation-and-layer-bands.md)为依据，不复制另一份规格。
 
 ## 实施与测试边界
 
 - 分批实现：模块原地冲突拒绝／失败回退；共享就地面板、数字／步进／下拉与导航；两宿主原生输入、集中层级和安全保存适配。
 - 使用 spec 已经确认的**布局编辑会话**高层 seam，观察真实操作后的布局、区域、文件、命中及隔离；原生控件测试使用可见真实字段／按钮及字符／键盘动作，不以私有方法或不可见 `onPress` 代验。
-- Gradle 仅经 Windows `winpwsh`，统一 `/tmp/opencode/latticeui-issue25-gradle.lock` 串行运行，日志保存 `/tmp/opencode/`。实施中运行定向测试／编译，候选完成后执行一次完整回归。
+- Gradle 执行遵循 `AGENTS.md`，本票串行验证、日志保存 `/tmp/opencode/`；具体工具、锁和命令见各轮实际记录。实施中运行定向测试／编译，候选完成后执行一次完整回归。
 - 候选完成后一次独立广度复审；逐条裁定 `BLOCKER`／`FOLLOW_UP`／`REJECTED`，最多两轮同审查代理定向核验，保留全部历史。
 - Minecraft 两宿主的 GPU／woven Screen／焦点／cursor／真实物品操作由用户验收；自动化不代替实机。Issue 16 的 G-01 尚未定位，仍为 FOLLOW_UP，本票不宣称修复。
 
@@ -72,7 +74,7 @@ Standards 代理 `ses_ec1ba9fc7fferpsn0MLtJpsdcr`，Spec 代理 `ses_ec1ba9fc2ff
 - 最终 XML 及 jar 汇总保存 `/tmp/opencode/latticeui-issue25-final-results/summary.json`；原失败 XML 仍独立保留。`test` 实际重跑；生产 Kotlin／Java／jar 和测试 Kotlin 为 UP-TO-DATE（最新测试已在前述定向运行编译），`testJunit`／测试 Java 为 NO-SOURCE、`jarJar` 为 SKIPPED，不与 JUnit 权限 skip 混淆。
 - required GameTest 沿前述相同生产候选的 **161/161** 结果，完整联合日志保留退出 1；未在测试 fixture 修正后重跑 GameTest 或伪称联合命令退出 0。两次间生产／资源／jar 不变，jar SHA-256 一致。
 
-## 交付产物
+## 首轮交付产物（91eacbf，已被文末紧凑版替代）
 
 - jar：`build/libs/latticeui-1.0.0.jar`（Windows：`D:\Codes\Projects\MinecraftMod\LatticeUI\latticeui-1.21.1\build\libs\latticeui-1.0.0.jar`）。
 - 大小：1,229,967 bytes。
@@ -93,3 +95,31 @@ Standards 代理 `ses_ec1ba9fc7fferpsn0MLtJpsdcr`，Spec 代理 `ses_ec1ba9fc2ff
 | 几何／保存／库存 | 冲突变体拒绝且不挪目标／兄弟，锚点尽量保位置；成功重开保留结果。重置→新开随身来源→关闭／重开不丢新展示。管理编号遮挡、tooltip 最高目标、唯一 cursor 最后，编辑操作不穿透原 GUI；完整随身／原生库存动作仍由用户确认。 |
 
 任务仅转 `ready-for-human`，没有 `Completion: completed`；收到用户验收前不结案，也不自动开始 17／18。
+
+## 用户追加：紧凑单行属性面板（进行中）
+
+- 用户截图指出候选面板占用过大、标签／控件分两行，要求缩小面板并改为每项单行、标签左对齐／控件组右对齐；原控件字体／操作和八加一位置等契约保留。此要求已追加到权威设计第 5.1 节。
+- 有限补丁基线为干净 `main` 的 `91eacbf`；继续复用原前台 UI 实施代理，不重新审查已完成历史。原审查预算已经结束；本次用户新增视觉反馈单独进行一次限定补丁核验，复用原两轴审查代理，最多一次必要修复后的定向确认，不新增广度代理。
+- 尚未生成新候选／测试结果；上节 jar 与自动化属于上一候选，不当作紧凑面板验证。
+
+### 实施候选
+
+- 原 UI 代理 `ses_ec1f5c399ffega595XbK1PKYTi` 前台完成补丁，仅改三份共用 UI 实现与两份几何受影响测试；没有宿主、存储、库存协议改动。
+- 双下拉模块从 208×114 缩为 **160×67**，仅锚点模块 160×45；保护四项从 208×184 缩为 **178×111**。每项 22 高、原生控件 20 高，左标签／右控件组共用同一行几何。保护输入默认 60 宽，四个步进各 16 宽、间隔 2；窄至 170 宽仍留 52 宽输入。字体未缩放，状态／滚动需要时才增加 12 高区域。
+- 下拉关闭态随紧凑右列排布，展开列表仍提供至少 150 宽（视口不足则约束屏内），不为缩面板丧失可读选项。
+- `latticeui-issue25-compact-red.log` 24 项中三项新的紧凑布局要求真实失败；`compact-green-1.log`／`compact-green-2.log` 五类最终 **73 通过／零失败 skip**。保留八外部候选和第九位置全矩阵，单行更紧凑后的 owner 滚出测试改用实际 58 高小视口，没有删除取消／持久化断言。日志均位于 `/tmp/opencode/`。
+- 本次限定核验基线 `91eacbf`，候选未提交，准确差异使用 `git diff --cached 91eacbf --`，不重审上一候选完整实现。
+
+### 限定核验与工具更新
+
+- 原 Standards／Spec 审查代理均确认紧凑布局补丁无新阻塞，原 ST25／SP25／T25 与 G-01 的历史裁定保留；没有新增广度代理。静态核验不等于用户截图中的 GPU／真实控件效果已经代验。
+- 用户新增 `pwsh` 工具后要求先更新 `AGENTS.md`。已核对本地插件声明并实测：省略 `workdir` 使用当前会话目录，`workdir: "docs"` 使用其子目录；参数为 `command`／`workdir`／`timeout`。根说明已改为使用该工具与可选工作目录；无需命令内重复切目录。`AGENTS.md` 沿既有 `.git/info/exclude` 保持本地文件，不强制纳入版本控制。
+- 紧凑补丁前述定向测试仍为旧 `winpwsh`＋flock 的真实历史。之后完整验证改由主代理独占调用新 `pwsh` 工具，以 Windows 命名 mutex `Local\LatticeUI-Issue25-Gradle` 防并发；没有其他运行中的 Gradle 或子代理。
+
+### 紧凑版最终验证与产物
+
+- 使用新 `pwsh` 工具、默认项目工作目录，执行一次完整 `test --rerun build runGameTestServer --rerun --no-build-cache --offline --no-daemon --console=plain`；完整日志 `/tmp/opencode/latticeui-issue25-compact-final-full.log`，实际退出 **0**，`BUILD SUCCESSFUL in 39s`。
+- JUnit 22 份 XML、325 项，**321 通过／0 失败错误／4 个既有 Windows symlink 权限 skip**（布局持久化 2、传输 1、保护侧车 1）。required GameTest **161/161**，9.963 秒，全部维度保存并正常关服；G-01 本次未复现，不改其未定位结论。
+- `test`／GameTest 实际重跑；生产／测试编译与 jar 为 UP-TO-DATE，所用文件已在此前紧凑定向验证编译；`jarJar` SKIPPED、`testJunit`／测试 Java NO-SOURCE 不算 JUnit 行为 skip。原失败日志／上一候选 XML 均保留，最新 XML 与汇总另存 `/tmp/opencode/latticeui-issue25-compact-results/summary.json`。
+- 新 jar：`build/libs/latticeui-1.0.0.jar`，**1,233,784 bytes**，SHA-256 `ec451ce898c4c202947e36ff0c05a71acf97845e40963fef28ff2fcf2e7e00a4`。
+- 待用户在两宿主确认：单行标签／控件左右对齐、面板缩小与长选项可读性、保护输入／步进同一行、小窗口滚动和失焦／下拉交互。未脚本操作 Minecraft；本次截图反馈仍不等于整票验收通过，任务保持 `ready-for-human`、无完成字段。
