@@ -420,4 +420,4 @@ Issue 16 随本票完成导航／层级治理、保护页精简、1 GUI 像素�
 
 四款控制变体及 `LayoutUiSession.beginControlPress` 的紧凑点击／拖动行为保留。指针按有效表面的实际 Z 判定，保护工具 L20 覆盖控制按钮时优先处理保护目标，避免降层后绘制与输入相反。控制模块不产生库存槽，完整尺寸与操作契约见本体规格。
 
-两票仍沿布局编辑会话／真实文件验证，库存回归保留原真实 Slot 与 FIFO 边界。本次代码、两轴复审及自动化证据见[验证记录](verification/issue-16-protected-regions-manual-fallback.md)；真实 CLIENT weaving／GPU／操作仍待用户，不声称既有 G-01 失败已解决。
+两票仍沿布局编辑会话／真实文件验证，库存回归保留原真实 Slot 与 FIFO 边界。本次代码、两轴复审及自动化证据见[验证记录](verification/issue-16-protected-regions-manual-fallback.md)。用户于 2026-10-15 对 Issue 16 明确确认“无问题，可标记完成”，本票据此结案；不把自动化扩写为代理实际 CLIENT weaving／GPU／操作记录，不声称既有 G-01 失败已解决。Issue 25 尚未实施。
