@@ -318,6 +318,42 @@ class LayoutSession(
         return evaluatePlacement { findAvailablePlacement(preview, preview.toLayoutParticipant(), isNew = true) } != null
     }
 
+    /**
+     * Synchronous edit boundary for resize, variant, anchor and drag-release operations. The host
+     * chooses an atomic persistence callback: true means saved (or verified already saved), false
+     * or an exception means the destination was not replaced. Raw edit APIs remain disk-free.
+     */
+    internal fun commitEdit(persist: () -> Boolean, edit: () -> Boolean): Boolean {
+        if (mode != LayoutMode.EDIT) return false
+        val checkpoint = checkpoint()
+        val values = moduleInstances.map(::ModuleEditState)
+        try {
+            if (edit() && persist()) return true
+        } catch (_: Exception) {
+            // Persistence adapters may throw; no failed edit may remain live.
+        }
+        values.forEach { it.restore() }
+        restore(checkpoint)
+        return false
+    }
+
+    /** Copy values, not instances: an active inventory host may still hold the original object. */
+    private class ModuleEditState(private val instance: ModuleInstance) {
+        private val offset = instance.gridOffset
+        private val size = instance.size
+        private val variant = instance.variantId
+        private val anchor = instance.anchor
+        private val hidden = instance.hidden
+
+        fun restore() {
+            instance.gridOffset = offset
+            instance.size = size
+            instance.variantId = variant
+            instance.anchor = anchor
+            instance.hidden = hidden
+        }
+    }
+
     fun resizeModule(instanceId: String, width: Int, height: Int): Boolean {
         if (mode != LayoutMode.EDIT) {
             return false
@@ -340,7 +376,7 @@ class LayoutSession(
         return true
     }
 
-    /** Switches a named arrangement; visible modules find a stable spot if their new footprint conflicts. */
+    /** Switches a named arrangement in place; a conflicting footprint leaves the layout unchanged. */
     fun setVariant(instanceId: String, variantId: String): Boolean {
         if (mode != LayoutMode.EDIT) return false
         val hadDragPreview = clearInput()
@@ -350,15 +386,11 @@ class LayoutSession(
         if (instance.variantId == variantId) return failedMutation(hadDragPreview)
         val size = variant.size
         val proposed = instance.toLayoutParticipant().copy(size = size)
-        val placement = when {
-            instance.hidden -> instance.gridOffset
-            evaluatePlacement { isStablePlacement(instance, proposed) } -> instance.gridOffset
-            else -> evaluatePlacement { findAvailablePlacement(instance, proposed) }
-                ?: return failedMutation(hadDragPreview)
+        if (!instance.hidden && !evaluatePlacement { isStablePlacement(instance, proposed) }) {
+            return failedMutation(hadDragPreview)
         }
         instance.size = size
         instance.variantId = variantId
-        instance.gridOffset = placement
         layoutRevision++
         lastEditedInstanceId = instanceId
         recalculateLayout()

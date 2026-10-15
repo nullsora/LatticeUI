@@ -58,7 +58,7 @@ class ControlModuleVariantsTest {
             val layout = store.open(scope, kind, listOf(ModuleType.INVENTORY_CONTROLS))
                 .also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
             val id = layout.visibleModuleViews.single().instanceId
-            val panel = ManagementPanel(layout, { store.saveIfChanged(layout) }, {})
+            val panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = { store.saveEdit(layout) })
             val buttons = mutableListOf<Button>()
             fun rebuild() {
                 buttons.clear()
@@ -73,9 +73,10 @@ class ControlModuleVariantsTest {
             panel.toggleOpen()
             rebuild()
             click(buttons.single { it.message == Component.translatable("screen.latticeui.manage.settings") })
-            assertEquals(ManagementPage.MODULE_SETTINGS, panel.page)
+            assertEquals(ManagementPage.MAIN, panel.page)
+            assertFalse(panel.isOpen)
             for (variant in listOf("standard_horizontal", "compact_horizontal", "compact_vertical", "standard_vertical")) {
-                click(buttons.single { it.message == Component.translatable("screen.latticeui.manage.controls_variant.$variant") })
+                chooseInPlace(panel, Component.translatable("screen.latticeui.manage.controls_variant.$variant"))
                 assertEquals(id, panel.gridReferenceInstanceId)
                 assertEquals(expected.getValue(variant), layout.visibleModuleViews.single().size)
                 val reopened = store.open(scope, kind, listOf(ModuleType.INVENTORY_CONTROLS)).also { it.resize(801, 601) }

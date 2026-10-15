@@ -38,6 +38,30 @@ class SharedOverlayHostRoutingTest {
     private class RenderPost : Event()
 
     @Test
+    fun `UI character and key event adapters retain real character modifier and native override descriptors`() {
+        // Necessary platform/delegation signature evidence only, not Pre-event execution in a
+        // woven Screen. Panel input/persistence behavior is exercised separately with real widgets.
+        fun readClass(name: String) = ClassNode().also { node ->
+            requireNotNull(javaClass.classLoader.getResourceAsStream("$name.class")).use { ClassReader(it).accept(node, 0) }
+        }
+        val client = "com/nullsora/latticeui/client/"
+        val events = readClass(client + "LatticeUIClientEvents")
+        val keyCalls = events.methods.single { it.name == "sharedKey" }.instructions.filterIsInstance<MethodInsnNode>()
+        assertTrue(keyCalls.any { it.name == "getModifiers" && it.desc == "()I" })
+        assertTrue(keyCalls.any { it.owner == client + "SharedOverlayHost" && it.name == "keyPressed" && it.desc == "(III)Z" })
+        val charCalls = events.methods.single { it.name == "sharedCharacter" }.instructions.filterIsInstance<MethodInsnNode>()
+        assertTrue(charCalls.any { it.name == "getCodePoint" && it.desc == "()C" })
+        assertTrue(charCalls.any { it.name == "getModifiers" && it.desc == "()I" })
+        assertTrue(charCalls.any { it.owner == client + "SharedOverlayHost" && it.name == "charTyped" && it.desc == "(CI)Z" })
+        assertFalse(charCalls.any { it.name == "auxiliaryInputBlocked" })
+        for (name in listOf("SharedOverlayHost", "LatticeInventoryScreen")) {
+            val methods = readClass(client + name).methods
+            assertTrue(methods.any { it.name == "keyPressed" && it.desc == "(III)Z" })
+            assertTrue(methods.any { it.name == "charTyped" && it.desc == "(CI)Z" })
+        }
+    }
+
+    @Test
     fun `recipe key adapters retain original book entry and pinned native bank parent signatures`() {
         // Fixed platform descriptors/receivers only, not woven Screen key execution.
         fun readClass(name: String) = ClassNode().also { node ->

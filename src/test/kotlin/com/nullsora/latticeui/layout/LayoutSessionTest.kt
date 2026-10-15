@@ -426,7 +426,7 @@ class LayoutSessionTest {
     }
 
     @Test
-    fun `overlay anchor snapping refuses native overlap while variant and recovery find legal positions`() {
+    fun `overlay anchor and variant conflicts reject in place while explicit recovery may relocate`() {
         val overlay = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(901, 595) }
         val active = requireNotNull(overlay.activateCarriedContainer(requireNotNull(overlay.planCarriedContainerOpen(false))))
         assertEquals(UiRect(450.5, 297.5, 162.0, 54.0), active.displayBounds)
@@ -438,9 +438,20 @@ class LayoutSessionTest {
 
         val growthBlocker = UiRect(450.0, 351.5, 180.0, 180.0)
         overlay.setProtectedRegions(listOf(UiRect(0.0, 0.0, 1.0, 1.0), growthBlocker))
+        val before = overlay.moduleViews
+        val revision = overlay.layoutRevision
+        assertFalse(overlay.setVariant(active.instanceId, "titled"))
+        assertEquals(before, overlay.moduleViews)
+        assertEquals(revision, overlay.layoutRevision)
+
+        overlay.setProtectedRegions(emptyList())
         assertTrue(overlay.setVariant(active.instanceId, "titled"))
         val titled = overlay.moduleViews.single { it.instanceId == active.instanceId }
-        assertFalse(titled.displayBounds!!.intersects(growthBlocker))
+        assertEquals(active.gridOffset, titled.gridOffset)
+        assertEquals(active.anchor, titled.anchor)
+        assertEquals(UiRect(450.5, 297.5, 162.0, 63.0), titled.displayBounds)
+        assertEquals(before.filter { it.instanceId != active.instanceId },
+            overlay.moduleViews.filter { it.instanceId != active.instanceId })
         assertEquals(ModuleSize(162, 63), titled.size)
 
         overlay.setProtectedBounds(UiRect(0.0, 0.0, 901.0, 595.0))
@@ -450,7 +461,7 @@ class LayoutSessionTest {
         overlay.setProtectedBounds(titled.displayBounds)
         assertTrue(overlay.recoverModule(active.instanceId))
         val recovered = overlay.moduleViews.single { it.instanceId == active.instanceId }
-        assertFalse(recovered.displayBounds!!.intersects(titled.displayBounds))
+        assertFalse(recovered.displayBounds!!.intersects(requireNotNull(titled.displayBounds)))
         assertEquals("titled", recovered.variantId)
     }
 

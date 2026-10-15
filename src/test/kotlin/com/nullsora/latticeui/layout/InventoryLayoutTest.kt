@@ -49,7 +49,7 @@ class InventoryLayoutTest {
     }
 
     @Test
-    fun `crafting variant relocates on conflict and rejects an impossible visible switch`() {
+    fun `crafting variant rejects sibling conflict in place and succeeds after an explicit move`() {
         val session = LayoutSession().also { it.resize(800, 600) }
         val crafting = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
         assertFalse(session.setVariant(crafting.instanceId, "vertical"))
@@ -58,10 +58,20 @@ class InventoryLayoutTest {
         assertFalse(session.setVariant(crafting.instanceId, "missing"))
         val otherBounds = session.moduleViews.filter { it.instanceId != crafting.instanceId }
             .associate { it.instanceId to it.displayBounds }
+        val before = session.moduleViews
+        val revision = session.layoutRevision
+        assertFalse(session.setVariant(crafting.instanceId, "vertical"))
+        assertEquals(before, session.moduleViews)
+        assertEquals(revision, session.layoutRevision)
+        val bounds = crafting.displayBounds!!
+        assertTrue(session.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
+        assertTrue(session.mouseReleased(bounds.left + 1, bounds.top - 35, 0))
+        val moved = session.moduleViews.single { it.instanceId == crafting.instanceId }
         assertTrue(session.setVariant(crafting.instanceId, "vertical"))
         val vertical = session.moduleViews.single { it.instanceId == crafting.instanceId }
         assertEquals(ModuleSize(36, 72), vertical.size)
-        assertNotEquals(crafting.gridOffset, vertical.gridOffset)
+        assertEquals(moved.gridOffset, vertical.gridOffset)
+        assertEquals(moved.anchor, vertical.anchor)
         assertTrue(vertical.isVisible)
         assertTrue(otherBounds.values.filterNotNull().none { it.intersects(vertical.displayBounds!!) })
         assertEquals(otherBounds, session.moduleViews.filter { it.instanceId != crafting.instanceId }
@@ -75,9 +85,9 @@ class InventoryLayoutTest {
 
         val compact = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CRAFTING))
             .also { it.resize(72, 36); it.setMode(LayoutMode.EDIT) }
-        val before = compact.moduleViews.single()
-        assertFalse(compact.setVariant(before.instanceId, "vertical"))
-        assertEquals(before, compact.moduleViews.single())
+        val compactBefore = compact.moduleViews.single()
+        assertFalse(compact.setVariant(compactBefore.instanceId, "vertical"))
+        assertEquals(compactBefore, compact.moduleViews.single())
     }
 
     private val inventoryTypes = listOf(ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR)
@@ -153,6 +163,9 @@ class InventoryLayoutTest {
         }
         val session = LayoutSession().also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
         val equipmentId = session.moduleViews.single { it.type == equipmentType }.instanceId
+        val bounds = session.moduleViews.single { it.instanceId == equipmentId }.displayBounds!!
+        assertTrue(session.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
+        assertTrue(session.mouseReleased(bounds.left - 71, bounds.top + 1, 0))
         val mainLeft = session.moduleViews.single { it.type == ModuleType.INVENTORY_MAIN }.displayBounds!!.left
         for ((id, size) in expected) {
             if (id != "vertical") assertTrue(session.setVariant(equipmentId, id))
@@ -227,6 +240,9 @@ class InventoryLayoutTest {
         session.setMode(LayoutMode.EDIT)
         assertEquals("vertical", equipment.variantId)
         assertFalse(session.setVariant(equipment.instanceId, "missing"))
+        val bounds = equipment.displayBounds!!
+        assertTrue(session.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
+        assertTrue(session.mouseReleased(bounds.left - 71, bounds.top + 1, 0))
         val beforeRevision = session.layoutRevision
         assertFalse(session.resizeModule(equipment.instanceId, 80, 26)) // Legacy footprint cannot bypass explicit variant selection.
         assertTrue(session.setVariant(equipment.instanceId, "horizontal"))
@@ -253,7 +269,7 @@ class InventoryLayoutTest {
     }
 
     @Test
-    fun `equipment variant relocates rather than collapsing or displacing another visible module`() {
+    fun `equipment variant conflict preserves every module and legal switch keeps the explicitly moved position`() {
         val session = LayoutSession().also { it.resize(800, 600) }
         session.setMode(LayoutMode.EDIT)
         val equipment = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
@@ -263,10 +279,20 @@ class InventoryLayoutTest {
         val shifted = session.moduleViews.single { it.instanceId == equipment.instanceId }
         val others = session.moduleViews.filter { it.instanceId != equipment.instanceId }
             .associate { it.instanceId to it.displayBounds }
+        val before = session.moduleViews
+        val revision = session.layoutRevision
+        assertFalse(session.setVariant(equipment.instanceId, "horizontal"))
+        assertEquals(before, session.moduleViews)
+        assertEquals(revision, session.layoutRevision)
+        val bounds = shifted.displayBounds!!
+        assertTrue(session.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
+        assertTrue(session.mouseReleased(bounds.left - 71, bounds.top + 1, 0))
+        val moved = session.moduleViews.single { it.instanceId == equipment.instanceId }
         assertTrue(session.setVariant(equipment.instanceId, "horizontal"))
         val changed = session.moduleViews.single { it.instanceId == equipment.instanceId }
         assertTrue(changed.isVisible)
-        assertNotEquals(shifted.gridOffset, changed.gridOffset)
+        assertEquals(moved.gridOffset, changed.gridOffset)
+        assertEquals(moved.anchor, changed.anchor)
         assertEquals(others, session.moduleViews.filter { it.instanceId != equipment.instanceId }
             .associate { it.instanceId to it.displayBounds })
         assertTrue(others.values.filterNotNull().none { it.intersects(changed.displayBounds!!) })

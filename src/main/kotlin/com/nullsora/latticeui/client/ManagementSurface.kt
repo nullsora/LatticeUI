@@ -20,6 +20,7 @@ internal class ManagementSurface {
     private var scroll = 0
     private var addWidget: ((Button) -> Button)? = null
     private val widgets = mutableListOf<Button>()
+    private val navigationWidgets = mutableSetOf<Button>()
 
     val left: Int get() = viewport.left.toInt()
     val right: Int get() = viewport.right.toInt()
@@ -29,6 +30,7 @@ internal class ManagementSurface {
     fun clearWidgets() {
         widgets.forEach { it.visible = false; it.setFocused(false); it.setTooltip(null) }
         widgets.clear()
+        navigationWidgets.clear()
         addWidget = null
     }
 
@@ -54,6 +56,8 @@ internal class ManagementSurface {
         return target.mouseClicked(x, y, button)
     }
 
+    fun confirmsDraftAt(x: Double, y: Double): Boolean = navigationWidgets.none { it.visible && it.active && it.isMouseOver(x, y) }
+
     fun scrollBy(delta: Double): Boolean {
         val step = if (delta > 0) -23 else 23
         val next = (scroll + step).coerceIn(0, maxScroll)
@@ -68,6 +72,7 @@ internal class ManagementSurface {
         width: Int,
         message: Component,
         tooltip: Tooltip? = null,
+        confirmDraft: Boolean = true,
         onPress: () -> Unit,
     ): Button {
         val top = y(relativeTop)
@@ -81,6 +86,7 @@ internal class ManagementSurface {
             left >= viewport.left && top >= viewport.top &&
             left + widget.width <= viewport.right && top + PANEL_CONTROL_HEIGHT <= viewport.bottom
         widgets += widget
+        if (!confirmDraft) navigationWidgets += widget
         return widget
     }
 

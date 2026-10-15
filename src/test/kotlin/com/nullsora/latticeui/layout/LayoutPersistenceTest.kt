@@ -1,8 +1,10 @@
 package com.nullsora.latticeui.layout
 
 import com.google.gson.JsonParser
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import java.util.UUID
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -20,6 +22,246 @@ class LayoutPersistenceTest {
     private val inventoryTypes = listOf(ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR)
     private fun LayoutStore.openInventory(scope: LayoutScope, kind: LayoutKind,
         types: List<ModuleType> = inventoryTypes): LayoutSession = open(scope, kind, types)
+
+    @Test
+    fun `failed reset presentation clear stays pending until a successful retry`() {
+        val store = LayoutStore(directory)
+        val world = scope("reset-clear-retry")
+        val player = UUID.fromString("00000000-0000-0000-0000-000000000025")
+        val session = store.open(world, LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CONTROLS), player)
+        val old = listOf(CarriedContainerSourcePresentation(12, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+            CarriedContainerPosition(LayoutAnchor.BOTTOM_RIGHT, GridOffset(-30, -20)), "untitled")))
+        assertTrue(store.saveCarriedContainerPresentationsEdit(session, old))
+        assertTrue(store.saveEdit(session))
+        val file = store.presentationPath(world, player)
+        val original = Files.readAllBytes(file)
+        session.resetToDefaultLayout()
+        FileChannel.open(file.resolveSibling("${file.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->
+            channel.lock().use {
+                store.saveIfChanged(session)
+                assertEquals(LayoutWarning.SAVE_FAILED, store.warning(session))
+                assertEquals(old, store.carriedContainerPresentations(session))
+                assertTrue(original.contentEquals(Files.readAllBytes(file)))
+            }
+        }
+        assertTrue(store.saveIfChanged(session), "the failed clear must not consume the reset generation")
+        assertTrue(store.carriedContainerPresentations(session).isEmpty())
+        val reload = LayoutStore(directory)
+        assertTrue(reload.carriedContainerPresentations(reload.open(world, LayoutKind.BACKPACK, playerId = player)).isEmpty())
+    }
+
+    @Test
+    fun `throwing persistence restores each edited live value and rejected resize never reaches persistence`() {
+        val store = LayoutStore(directory)
+        val world = scope("throwing-edit-save")
+        val session = store.open(world, LayoutKind.SHARED_OVERLAY).also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
+        assertTrue(store.saveEdit(session))
+        val file = store.path(world, LayoutKind.SHARED_OVERLAY)
+        val original = Files.readAllBytes(file)
+        val before = session.moduleViews
+        val module = before.single()
+        val revision = session.layoutRevision
+        val bounds = module.displayBounds!!
+        val edits = listOf<() -> Boolean>(
+            { session.setVariant(module.instanceId, "standard_horizontal") },
+            { session.setAnchor(module.instanceId, LayoutAnchor.BOTTOM_RIGHT) },
+            { session.mouseReleased(bounds.left + 10, bounds.top + 1, 0) },
+        )
+        for ((index, edit) in edits.withIndex()) {
+            if (index == 2) {
+                assertTrue(session.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
+                assertTrue(session.mouseDragged(bounds.left + 10, bounds.top + 1, 0))
+            }
+            assertFalse(session.commitEdit(persist = {
+                assertNotEquals(before, session.moduleViews, "persistence sees the geometry-validated candidate")
+                throw java.io.IOException("Unavailable host persistence")
+            }, edit = edit))
+            assertEquals(before, session.moduleViews)
+            assertEquals(revision, session.layoutRevision)
+            assertFalse(session.hasInputConsumption)
+            assertTrue(original.contentEquals(Files.readAllBytes(file)))
+        }
+        // Current production types are fixed or variant-sized: no legal raw resize exists.
+        assertFalse(session.commitEdit(persist = { throw AssertionError("invalid geometry must not save") }) {
+            session.resizeModule(module.instanceId, 45, 63)
+        })
+        assertFalse(session.commitEdit(persist = { throw AssertionError("rejected edit must not save") }) {
+            assertTrue(session.setVariant(module.instanceId, "standard_horizontal"))
+            session.resizeModule(module.instanceId, 45, 63)
+        })
+        assertEquals(before, session.moduleViews)
+        assertEquals(revision, session.layoutRevision)
+        assertTrue(original.contentEquals(Files.readAllBytes(file)))
+        assertTrue(session.commitEdit(persist = { store.saveEdit(session) }) {
+            session.setAnchor(module.instanceId, LayoutAnchor.BOTTOM_RIGHT)
+        })
+        assertEquals(LayoutAnchor.BOTTOM_RIGHT, session.moduleViews.single().anchor)
+    }
+
+    @Test
+    fun `active carried edits roll back failed variant anchor and drop saves and persist only presentation on retry`() {
+        val store = LayoutStore(directory)
+        val world = scope("carried-edit-save")
+        val player = UUID.fromString("00000000-0000-0000-0000-000000000025")
+        val session = store.open(world, LayoutKind.BACKPACK, listOf(ModuleType.CARRIED_SHULKER), player)
+            .also { it.resize(801, 601) }
+        val module = requireNotNull(session.activateCarriedContainer(requireNotNull(session.planCarriedContainerOpen(true))))
+        assertTrue(store.saveEdit(session))
+        val layoutFile = store.path(world, LayoutKind.BACKPACK)
+        val layoutBytes = Files.readAllBytes(layoutFile)
+        fun records() = listOf(CarriedContainerSourcePresentation(27,
+            requireNotNull(session.captureCarriedContainerPresentation(module.instanceId))))
+        assertTrue(store.saveCarriedContainerPresentations(session, records()))
+        assertTrue(store.saveCarriedContainerPresentationsEdit(session, records()), "already-saved presentation is a successful edit save")
+        val file = store.presentationPath(world, player)
+        val original = Files.readAllBytes(file)
+        val before = session.moduleViews
+        val revision = session.layoutRevision
+        val lock = file.resolveSibling("${file.fileName}.lock")
+        Files.delete(lock)
+        Files.createDirectory(lock)
+        session.setMode(LayoutMode.EDIT)
+
+        val bounds = module.displayBounds!!
+        val edits = listOf<() -> Boolean>(
+            { session.setVariant(module.instanceId, "untitled") },
+            { session.setAnchor(module.instanceId, LayoutAnchor.TOP_LEFT) },
+            { session.mouseReleased(bounds.left + 10, bounds.top + 1, 0) },
+        )
+        for ((index, edit) in edits.withIndex()) {
+            if (index == 2) {
+                assertTrue(session.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
+                assertTrue(session.mouseDragged(bounds.left + 10, bounds.top + 1, 0))
+            }
+            assertFalse(session.commitEdit(persist = { store.saveCarriedContainerPresentationsEdit(session, records()) }, edit = edit))
+            assertEquals(before, session.moduleViews)
+            assertEquals(revision, session.layoutRevision)
+            assertFalse(session.hasInputConsumption)
+            assertTrue(original.contentEquals(Files.readAllBytes(file)))
+            assertTrue(layoutBytes.contentEquals(Files.readAllBytes(layoutFile)))
+        }
+
+        Files.delete(lock)
+        assertTrue(session.commitEdit(persist = { store.saveCarriedContainerPresentationsEdit(session, records()) }) {
+            session.setVariant(module.instanceId, "untitled")
+        })
+        assertEquals(revision + 1, session.layoutRevision)
+        assertTrue(layoutBytes.contentEquals(Files.readAllBytes(layoutFile)))
+        val reload = LayoutStore(directory)
+        val reopened = reload.open(world, LayoutKind.BACKPACK, listOf(ModuleType.CARRIED_SHULKER), player)
+        assertEquals(records(), reload.carriedContainerPresentations(reopened))
+        assertEquals("untitled", reload.carriedContainerPresentations(reopened).single().presentation.variantId)
+        assertTrue(reopened.moduleViews.isEmpty(), "a saved presentation never recreates inventory activity")
+    }
+
+    @Test
+    fun `edit save reports a verified unchanged file as success but detects external edits`() {
+        val store = LayoutStore(directory)
+        val world = scope("verified-edit-save")
+        val session = store.open(world, LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
+        val file = store.path(world, LayoutKind.SHARED_OVERLAY)
+        assertTrue(store.saveEdit(session), "even defaults must be on disk before claiming saved")
+        val original = Files.readAllBytes(file)
+        val modified = Files.getLastModifiedTime(file)
+        assertFalse(store.saveIfChanged(session), "legacy close-save retains its changed-only result")
+        assertTrue(store.saveEdit(session))
+        assertTrue(original.contentEquals(Files.readAllBytes(file)))
+        assertEquals(modified, Files.getLastModifiedTime(file))
+
+        Files.writeString(file, Files.readString(file) + "\n ")
+        val external = Files.readAllBytes(file)
+        assertFalse(store.saveEdit(session), "baseline equality is not permission to skip the disk comparison")
+        assertEquals(LayoutWarning.EXTERNAL_CHANGE, store.warning(session))
+        assertTrue(external.contentEquals(Files.readAllBytes(file)))
+        assertFalse(store.saveEdit(LayoutSession()))
+    }
+
+    @Test
+    fun `edit save rejects unchanged read only files and retries after a transient write restriction`() {
+        val store = LayoutStore(directory)
+        val world = scope("read-only-edit-save")
+        val session = store.open(world, LayoutKind.SHARED_OVERLAY).also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
+        assertTrue(store.saveEdit(session))
+        val file = store.path(world, LayoutKind.SHARED_OVERLAY)
+        val original = Files.readAllBytes(file)
+        val before = session.moduleViews
+        val revision = session.layoutRevision
+        assumeTrue(Files.getFileStore(file).supportsFileAttributeView("dos"), "DOS read-only fixture unavailable")
+        Files.setAttribute(file, "dos:readonly", true)
+        try {
+            assertFalse(store.saveEdit(session), "unchanged does not make a read-only destination writable")
+            assertFalse(session.commitEdit(persist = { store.saveEdit(session) }) {
+                session.setAnchor(before.single().instanceId, LayoutAnchor.BOTTOM_RIGHT)
+            })
+            assertEquals(before, session.moduleViews)
+            assertEquals(revision, session.layoutRevision)
+            assertTrue(original.contentEquals(Files.readAllBytes(file)))
+        } finally { Files.setAttribute(file, "dos:readonly", false) }
+        assertTrue(store.saveEdit(session))
+        assertNull(store.warning(session))
+        assertTrue(original.contentEquals(Files.readAllBytes(file)))
+    }
+
+    @Test
+    fun `shared carried edits are GUI lifetime presentation and cannot create restore files`() {
+        val store = LayoutStore(directory)
+        val world = scope("shared-carried-edit")
+        val player = UUID.fromString("00000000-0000-0000-0000-000000000025")
+        val session = store.open(world, LayoutKind.SHARED_OVERLAY, playerId = player).also { it.resize(900, 594) }
+        assertTrue(store.saveEdit(session))
+        val file = store.path(world, LayoutKind.SHARED_OVERLAY)
+        val original = Files.readAllBytes(file)
+        session.setProtectedRegions(listOf(UiRect(300.0, 100.0, 50.0, 50.0)))
+        val module = requireNotNull(session.activateCarriedContainer(requireNotNull(session.planCarriedContainerOpen(true))))
+        session.setMode(LayoutMode.EDIT)
+        assertTrue(session.commitEdit(persist = { true }) { session.setVariant(module.instanceId, "untitled") })
+        val records = listOf(CarriedContainerSourcePresentation(27,
+            requireNotNull(session.captureCarriedContainerPresentation(module.instanceId))))
+        assertFalse(store.saveCarriedContainerPresentationsEdit(session, records))
+        assertEquals("untitled", records.single().presentation.variantId)
+        assertTrue(original.contentEquals(Files.readAllBytes(file)))
+        assertFalse(Files.exists(store.presentationPath(world, player)))
+        val exported = store.exportLayout(session) as LayoutTransferResult.Exported
+        val root = JsonParser.parseString(Files.readString(exported.path)).asJsonObject
+        assertEquals(setOf("version", "kind", "nextInstanceNumber", "modules"), root.keySet())
+        assertEquals(listOf("inventory_controls"), root.getAsJsonArray("modules").map { it.asJsonObject.get("type").asString })
+    }
+
+    @Test
+    fun `failed synchronous variant save restores live footprint and revision and the same edit can be retried`() {
+        val store = LayoutStore(directory)
+        val world = scope("edit-retry")
+        val session = store.open(world, LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
+        val id = session.moduleViews.single().instanceId
+        assertTrue(session.setVariant(id, "compact_horizontal"))
+        assertTrue(store.saveIfChanged(session))
+        val file = store.path(world, LayoutKind.SHARED_OVERLAY)
+        val original = Files.readAllBytes(file)
+        val before = session.moduleViews
+        val revision = session.layoutRevision
+        val lock = file.resolveSibling("${file.fileName}.lock")
+        Files.delete(lock)
+        Files.createDirectory(lock)
+
+        assertFalse(session.commitEdit(persist = { store.saveEdit(session) }) {
+            session.setVariant(id, "standard_horizontal")
+        })
+        assertEquals(before, session.moduleViews)
+        assertEquals(revision, session.layoutRevision)
+        assertTrue(original.contentEquals(Files.readAllBytes(file)))
+        assertEquals(LayoutWarning.SAVE_FAILED, store.warning(session))
+
+        Files.delete(lock)
+        assertTrue(session.commitEdit(persist = { store.saveEdit(session) }) {
+            session.setVariant(id, "standard_horizontal")
+        })
+        assertEquals(revision + 1, session.layoutRevision)
+        assertNull(store.warning(session))
+        val reopened = LayoutStore(directory).open(world, LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
+        assertEquals(session.moduleViews, reopened.moduleViews)
+        assertEquals(ModuleSize(63, 36), reopened.moduleViews.single().size)
+        assertEquals(GridOffset(1, 1), reopened.moduleViews.single().gridOffset)
+    }
 
     @Test
     fun `overlay control geometry changes preserve saved offsets when no legal recovery fits`() {
@@ -407,6 +649,7 @@ class LayoutPersistenceTest {
         val competing = competingStore.open(world, LayoutKind.BACKPACK, playerId = player)
         val changed = listOf(record.copy(sourceInventoryIndex = 12))
         assertTrue(competingStore.saveCarriedContainerPresentations(competing, changed))
+        assertFalse(store.saveCarriedContainerPresentationsEdit(session, listOf(record)), "unchanged live records still require disk verification")
         assertFalse(store.clearCarriedContainerPresentations(session))
         assertEquals(LayoutWarning.EXTERNAL_CHANGE, store.warning(session))
         val reload = LayoutStore(directory)
@@ -432,6 +675,7 @@ class LayoutPersistenceTest {
             assertEquals(LayoutWarning.READ_ONLY, reload.warning(opened))
             assertFalse(reload.clearCarriedContainerPresentations(opened))
             assertFalse(reload.saveCarriedContainerPresentations(opened, record))
+            assertFalse(reload.saveCarriedContainerPresentationsEdit(opened, record))
             assertEquals(original, Files.readString(file))
         } finally { Files.setAttribute(file, "dos:readonly", false) }
     }
@@ -470,6 +714,9 @@ class LayoutPersistenceTest {
         val scope = scope("crafting-variant")
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
         val crafting = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
+        val bounds = crafting.displayBounds!!
+        assertTrue(session.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
+        assertTrue(session.mouseReleased(bounds.left + 1, bounds.top - 35, 0))
         assertTrue(session.setVariant(crafting.instanceId, "vertical"))
         val changed = session.moduleViews.single { it.instanceId == crafting.instanceId }
         assertTrue(store.saveIfChanged(session))
@@ -757,6 +1004,7 @@ class LayoutPersistenceTest {
         session.setMode(LayoutMode.EDIT)
         assertTrue(session.hideModule(session.moduleViews.first().instanceId))
         assertFalse(store.saveIfChanged(session))
+        assertFalse(store.saveEdit(session))
         assertEquals(newer, Files.readString(file))
     }
 

@@ -107,9 +107,16 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
         presentations[session]?.baseline?.toList() ?: emptyList()
 
     /** Only committed display preferences; this API cannot create a module or grant access. */
-    fun saveCarriedContainerPresentations(session: LayoutSession, records: List<CarriedContainerSourcePresentation>): Boolean {
+    fun saveCarriedContainerPresentations(session: LayoutSession, records: List<CarriedContainerSourcePresentation>): Boolean =
+        savePresentations(session, records, acceptUnchanged = false)
+
+    private fun savePresentations(
+        session: LayoutSession,
+        records: List<CarriedContainerSourcePresentation>,
+        acceptUnchanged: Boolean,
+    ): Boolean {
         val loaded = presentations[session] ?: return false
-        if (!loaded.writable || records == loaded.baseline) return false
+        if (!loaded.writable || (!acceptUnchanged && records == loaded.baseline)) return false
         var temporary: Path? = null
         var committed = false
         try {
@@ -130,12 +137,19 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
                         return false
                     }
                     require(current == null || Files.isWritable(loaded.file)) { "Read-only presentation file" }
+                    if (acceptUnchanged && validated == loaded.baseline && current != null) {
+                        loaded.warning = null
+                        loaded.resetRevision = session.restoreResetRevision
+                        return true
+                    }
                     temporary = Files.createTempFile(directory, ".latticeui-presentation-", ".tmp")
                     Files.write(temporary, bytes)
                     replace(temporary!!, loaded.file)
                     loaded.source = bytes
                     loaded.baseline = validated
                     loaded.warning = null
+                    // A post-reset save replaces the old intent too; close must not clear it later.
+                    loaded.resetRevision = session.restoreResetRevision
                     committed = true
                 }
             }
@@ -154,6 +168,10 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
     }
 
     fun clearCarriedContainerPresentations(session: LayoutSession): Boolean = saveCarriedContainerPresentations(session, emptyList())
+
+    /** Explicit edit result, including a verified already-saved presentation. Backpack only. */
+    fun saveCarriedContainerPresentationsEdit(session: LayoutSession, records: List<CarriedContainerSourcePresentation>): Boolean =
+        savePresentations(session, records, acceptUnchanged = true)
 
     /** Base layouts remain shared. Only restoration display preferences are player-isolated. */
     fun presentationPath(scope: LayoutScope, playerId: UUID): Path {
@@ -419,21 +437,32 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
     /** Call after session.close() on screen removal; returns false for unchanged or protected layouts. */
     fun saveIfChanged(session: LayoutSession): Boolean {
         val loaded = presentations[session]
-        val cleared = if (loaded != null && loaded.resetRevision != session.restoreResetRevision) {
-            loaded.resetRevision = session.restoreResetRevision
-            clearCarriedContainerPresentations(session)
-        } else false
+        val cleared = loaded != null && loaded.resetRevision != session.restoreResetRevision && saveResetPresentations(session)
         return save(session, force = false) || cleared
     }
 
-    private fun save(session: LayoutSession, force: Boolean): Boolean {
+    /** Explicit reset boundary only; ordinary module edits never touch the presentation file.
+     * No IO without a pending reset, and a failed clear remains pending for a later retry. */
+    fun saveResetPresentations(session: LayoutSession): Boolean {
+        val loaded = presentations[session] ?: return true
+        if (loaded.resetRevision == session.restoreResetRevision) return true
+        return saveCarriedContainerPresentationsEdit(session, emptyList())
+    }
+
+    /**
+     * For [LayoutSession.commitEdit]: true means saved or already saved, verified under the file
+     * lock. Unlike close-save, this never clears or writes carried-container presentations.
+     */
+    fun saveEdit(session: LayoutSession): Boolean = save(session, force = true, acceptUnchanged = true)
+
+    private fun save(session: LayoutSession, force: Boolean, acceptUnchanged: Boolean = false): Boolean {
         val openedLayout = opened[session] ?: return false
         val modules = session.savedModules()
         val shulkerPositionHistory = session.shulkerPositions
         val enderPosition = session.enderPosition
-        if (!openedLayout.writable ||
-            (!force && modules == openedLayout.baseline && session.nextSavedInstanceNumber == openedLayout.baselineNextNumber &&
-                shulkerPositionHistory == openedLayout.baselineShulkerPositionHistory && enderPosition == openedLayout.baselineEnderPosition)) return false
+        val unchanged = modules == openedLayout.baseline && session.nextSavedInstanceNumber == openedLayout.baselineNextNumber &&
+            shulkerPositionHistory == openedLayout.baselineShulkerPositionHistory && enderPosition == openedLayout.baselineEnderPosition
+        if (!openedLayout.writable || (!force && unchanged)) return false
         val file = openedLayout.file
         var temporary: Path? = null
         var committed = false
@@ -455,6 +484,11 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
                         openedLayout.writable = false
                         openedLayout.warning = LayoutWarning.EXTERNAL_CHANGE
                         return false
+                    }
+                    require(current == null || Files.isWritable(file)) { "Read-only layout file" }
+                    if (acceptUnchanged && unchanged && current != null && !openedLayout.archivePrimary) {
+                        openedLayout.warning = null
+                        return true
                     }
                     temporary = Files.createTempFile(directory, ".latticeui-", ".tmp")
                     Files.write(temporary, bytes)

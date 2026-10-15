@@ -64,7 +64,6 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     private var displayRevision = -1L
     private var bindingRevision = 0L
     private var displayBindingRevision = -1L
-    private var lastAttemptedRevision = session.layoutRevision
     private var disposed = false
     private val interactions = ClientCarriedInteraction(menu, player, ::live, ::cancelGesture) { status ->
         showNotice(if (status == 8) "screen.latticeui.shared.special_click_policy" else "screen.latticeui.carried_container.unavailable")
@@ -103,6 +102,16 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     private val controlButtons = mutableListOf<Button>()
     private val panelButtons = mutableListOf<Button>()
     private val bridge get() = screen as CarriedScreenAccess
+    private val editPersistence = LayoutEditPersistence(session, LayoutKind.SHARED_OVERLAY, { store }, { id ->
+        bindings[id]?.takeIf { live() && protection.enabled && validSource(it) &&
+            it.token in CarriedContainerClientState.readyTokens }?.sourceInventoryIndex
+    })
+    private fun validSource(state: CarriedContainerPackets.State): Boolean {
+        if (state.sourceInventoryIndex !in 0..35) return false
+        val source = player.inventory.getItem(state.sourceInventoryIndex)
+        return CarriedKind.of(source) == state.kind && source.count > 0 &&
+            (state.kind != CarriedKind.SHULKER || source.count == 1 && !CarriedContainerAccess.hasUnmaterializedLoot(source))
+    }
     private val panel = ManagementPanel(session, ::rebuildWidgets, ::clearNativeFocus,
         closeScreen = screen::onClose, resetLayout = ::resetLayout,
         exportFileName = { store?.exportPath(session)?.fileName?.toString() },
@@ -126,6 +135,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         protectionEditAllowed = { !inputBlocked() && !interactions.busy && menu.carried.isEmpty && !nativeGestureActive() },
         protectionChanged = ::protectionChanged,
         protectionTextHeight = { text, width -> if (width > 0) client.font.split(text, width).size * 9 else 0 },
+        saveLayoutEdit = editPersistence::saveTarget,
     )
     private val routing = SharedOverlayHostRouting(::routingContext, ::relinquishHost)
 
@@ -266,10 +276,8 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     }
 
     private fun persistCommitted(): Boolean {
-        if (session.hasInputConsumption || session.layoutRevision == lastAttemptedRevision) return false
-        lastAttemptedRevision = session.layoutRevision
         val previousWarning = warningKey()
-        store?.saveIfChanged(session)
+        editPersistence.savePending()
         return previousWarning != warningKey()
     }
 
@@ -302,11 +310,11 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         if (rebuild) rebuildWidgets()
     }
 
-    fun keyPressed(keyCode: Int, scanCode: Int): Boolean = routing.preInput(
+    fun keyPressed(keyCode: Int, scanCode: Int, modifiers: Int): Boolean = routing.preInput(
         allowBlocked = nativeCloseKey(keyCode, scanCode),
-    ) { keyPressedAttached(keyCode, scanCode) }
+    ) { keyPressedAttached(keyCode, scanCode, modifiers) }
 
-    private fun keyPressedAttached(keyCode: Int, scanCode: Int): Boolean {
+    private fun keyPressedAttached(keyCode: Int, scanCode: Int, modifiers: Int): Boolean {
         val key = InputConstants.getKey(keyCode, scanCode)
         val closeKey = nativeCloseKey(keyCode, scanCode)
         // An authoritative wait must keep its original safe Screen-close escape, before UI
@@ -315,7 +323,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             screen.onClose(); return true
         }
         if (!synchronizeGeometry()) return false
-        if (keyCode == GLFW.GLFW_KEY_ESCAPE && panel.handleEscape()) return true
+        if (panel.keyPressed(keyCode, scanCode, modifiers)) return true
         // Native recipe book Esc and focused search E retain their exact precedence, also
         // when the overlay is enabled. Native onClose still owns the inventory lifecycle.
         if (closeKey) return false
@@ -363,23 +371,33 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         return true
     }
 
+    fun charTyped(codePoint: Char, modifiers: Int): Boolean = routing.preInput {
+        if (!synchronizeGeometry()) false
+        else if (panel.charTyped(codePoint, modifiers)) true
+        else { updatePointer(); inputBlocked() || session.mode == LayoutMode.EDIT || panel.hasPointerCapture || overlayAt(pointerX, pointerY) }
+    }
+
     fun mousePressed(x: Double, y: Double, button: Int): Boolean = routing.preInput { mousePressedAttached(x, y, button) }
 
     private fun mousePressedAttached(x: Double, y: Double, button: Int): Boolean {
         if (!synchronizeGeometry()) return false
         routing.newPointerPress(button) // A new press replaces a retired, already-ended gesture.
         // Settings can still withdraw a pending access. All other stock keeps its exact barrier.
-        if (inputBlocked() && !panel.blocksPointer(x, y) && controlsBounds?.contains(x, y) != true) return true
-        if (panel.hasPointerCapture || capturedButton != null) return true
+        if (inputBlocked()) {
+            panel.cancelInput()
+            if (panel.pointerBounds?.contains(x, y) != true && controlsBounds?.contains(x, y) != true) return true
+        }
+        if (panel.hasPointerCapture || panel.awaitingRelease(button) || capturedButton != null) return true
         // Banners paint above panel/widgets, so they must own the press before either target.
         val owner = pointerSurface(x, y)
-        if (owner == UiSurface.BANNER) {
-            capturedButton = button
+        if (panel.popupPointerBounds != null || owner == UiSurface.POPUP || owner == UiSurface.IN_PLACE ||
+            owner == UiSurface.MANAGEMENT || owner == UiSurface.PROTECTION) {
+            panel.mouseClicked(x, y, button)
             clearNativeFocus()
             return true
         }
-        if (owner == UiSurface.MANAGEMENT || owner == UiSurface.PROTECTION) {
-            panel.mouseClicked(x, y, button)
+        if (owner == UiSurface.BANNER) {
+            capturedButton = button
             clearNativeFocus()
             return true
         }
@@ -488,6 +506,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
 
     private fun mouseScrolledAttached(x: Double, y: Double, amount: Double): Boolean {
         if (!synchronizeGeometry()) return false
+        if (panel.popupPointerBounds != null && panel.mouseScrolled(x, y, amount)) return true
         if (bannerAt(x, y)) return true
         if (panel.mouseScrolled(x, y, amount)) return true
         if (inputBlocked()) return true
@@ -692,7 +711,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     private fun pointerSurface(x: Double, y: Double): UiSurface? = UiLayers.pointerOwner(x, y, buildList {
         controlsBounds?.let { add(UiSurfaceHit(UiSurface.CONTROLS, it)) }
         panel.ui.protectionOverlays.forEach { add(UiSurfaceHit(UiSurface.PROTECTION, it.bounds)) }
-        panel.pointerBounds?.let { add(UiSurfaceHit(UiSurface.MANAGEMENT, it)) }
+        addAll(panel.surfaceHits)
         if (protection.enabled && warningKey() != null) add(UiSurfaceHit(UiSurface.BANNER, warningBounds()))
         if (protection.enabled && Util.getMillis() < noticeUntil) add(UiSurfaceHit(UiSurface.BANNER, noticeBounds()))
     })
@@ -818,7 +837,11 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
                     })
             }
             nativeRegions["body"]?.let { panel.renderProtectionRegions(gui, client.font, it) }
-            panel.render(gui, client.font, mouseX, mouseY, partialTick)
+            val owner = pointerSurface(pointerX, pointerY)
+            panel.renderInPlace(gui, client.font, if (owner == UiSurface.IN_PLACE) mouseX else Int.MIN_VALUE,
+                if (owner == UiSurface.IN_PLACE) mouseY else Int.MIN_VALUE, partialTick)
+            panel.render(gui, client.font, if (owner == UiSurface.MANAGEMENT) mouseX else Int.MIN_VALUE,
+                if (owner == UiSurface.MANAGEMENT) mouseY else Int.MIN_VALUE, partialTick)
             UiLayers.render(gui, UiSurface.BANNER, NativeUiPath.NONE) {
                 gui.flush() // Covered widget text/decorations must not be batched after the banners.
                 fun banner(rect: UiRect, text: Component) {
@@ -830,6 +853,8 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
                     warningKey()?.let { banner(warningBounds(), Component.translatable(it)) }
                 }
             }
+            panel.renderPopup(gui, if (owner == UiSurface.POPUP) mouseX else Int.MIN_VALUE,
+                if (owner == UiSurface.POPUP) mouseY else Int.MIN_VALUE, partialTick)
         } finally { gui.pose().popPose() }
         gui.flush()
     }
@@ -849,6 +874,10 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
 
     fun finishUiFrame(gui: GuiGraphics, mouseX: Int, mouseY: Int) {
         if (!live()) { tooltips.clear(); return }
+        if (pointerSurface(pointerX, pointerY) == UiSurface.IN_PLACE) panel.inPlaceTooltip(pointerX, pointerY)?.let { hint ->
+            tooltips.enqueue(listOf(hint), { !disposed && pointerSurface(pointerX, pointerY) == UiSurface.IN_PLACE &&
+                panel.inPlaceTooltip(pointerX, pointerY) == hint }, Runnable { gui.renderTooltip(client.font, hint, mouseX, mouseY) })
+        }
         tooltips.render(gui)
         if (renderFrame.claimCursor()) bridge.`latticeui$renderUiCursor`(gui, mouseX, mouseY)
     }

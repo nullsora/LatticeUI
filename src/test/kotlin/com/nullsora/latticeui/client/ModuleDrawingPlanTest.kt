@@ -262,8 +262,9 @@ class ModuleDrawingPlanTest {
     fun `crafting variants retain a translucent slotless gap and rotate only its arrow`() {
         val session = LayoutSession().also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
         val crafting = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
+        placeVariantTestModule(session, crafting.instanceId, 625.5, 111.5)
         for ((variant, x, y, down) in listOf(Quad("horizontal", 36.0, 9.0, false), Quad("vertical", 9.0, 36.0, true))) {
-            if (variant == "vertical") assertTrue(session.setVariant(crafting.instanceId, variant))
+            if (variant == "vertical") setVariantWithoutMovingSiblings(session, crafting.instanceId, variant)
             val bounds = session.moduleViews.single { it.instanceId == crafting.instanceId }.displayBounds!!
             val plan = ModuleDrawingPlan.create(session.visibleModuleViews)
             val arrow = plan.arrows.single()
@@ -575,6 +576,9 @@ class ModuleDrawingPlanTest {
     @Test
     fun `static frames reuse the same plan until a committed or preview layout changes`() {
         val session = LayoutSession().also { it.resize(801, 601) }
+        session.setMode(LayoutMode.EDIT)
+        placeVariantTestModule(session, session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }.instanceId, 625.5, 111.5)
+        session.setMode(LayoutMode.USE)
         val cache = ModuleDrawingPlanCache()
         fun frame() = cache.forLayout(session.layoutMetrics.calculationCount, session.visibleModuleViews)
         val initial = frame()
@@ -602,7 +606,7 @@ class ModuleDrawingPlanTest {
         assertTrue(session.restoreModule(offhand.instanceId))
         assertNotSame(hidden, frame())
         val crafting = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
-        assertTrue(session.setVariant(crafting.instanceId, "vertical"))
+        setVariantWithoutMovingSiblings(session, crafting.instanceId, "vertical")
         assertTrue(frame().arrows.single().rotated)
         val beforeResize = frame()
         session.resize(803, 603)

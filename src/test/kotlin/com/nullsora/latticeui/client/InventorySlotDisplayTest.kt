@@ -197,11 +197,15 @@ class InventorySlotDisplayTest {
         val session = LayoutSession().also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
         val equipmentId = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.instanceId
         val craftingId = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }.instanceId
+        // Default horizontal armor / vertical crafting footprints overlap the main inventory.
+        // Keep the full sibling scene and the 3x2 variant matrix, but explicitly make room first.
+        placeVariantTestModule(session, equipmentId, 112.5, 111.5)
+        placeVariantTestModule(session, craftingId, 625.5, 111.5)
         for (armor in listOf("vertical", "horizontal", "square")) {
-            if (armor != "vertical") assertTrue(session.setVariant(equipmentId, armor))
+            if (armor != "vertical") setVariantWithoutMovingSiblings(session, equipmentId, armor)
             for (craft in listOf("horizontal", "vertical")) {
                 if (session.moduleViews.single { it.instanceId == craftingId }.variantId != craft) {
-                    assertTrue(session.setVariant(craftingId, craft))
+                    setVariantWithoutMovingSiblings(session, craftingId, craft)
                 }
                 val plan = ModuleDrawingPlan.create(session.visibleModuleViews)
                 val display = InventorySlotDisplay(session.visibleModuleViews)
@@ -253,12 +257,13 @@ class InventorySlotDisplayTest {
     fun `crafting variants position five native slots around a slotless arrow gap`() {
         val session = LayoutSession().also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
         val crafting = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
+        placeVariantTestModule(session, crafting.instanceId, 625.5, 111.5)
         val expected = mapOf(
             "horizontal" to Triple(ModuleSize(72, 36), 54 to 9, 45 to 18),
             "vertical" to Triple(ModuleSize(36, 72), 9 to 54, 18 to 45),
         )
         for ((id, geometry) in expected) {
-            if (id == "vertical") assertTrue(session.setVariant(crafting.instanceId, id))
+            if (id == "vertical") setVariantWithoutMovingSiblings(session, crafting.instanceId, id)
             val view = session.moduleViews.single { it.instanceId == crafting.instanceId }
             assertEquals(geometry.first, view.size)
             val display = InventorySlotDisplay(session.visibleModuleViews)
@@ -386,13 +391,14 @@ class InventorySlotDisplayTest {
 
         session.setMode(LayoutMode.EDIT)
         val armor = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
-        assertTrue(session.setVariant(armor.instanceId, "horizontal"))
+        placeVariantTestModule(session, armor.instanceId, 112.5, 111.5)
+        setVariantWithoutMovingSiblings(session, armor.instanceId, "horizontal")
         val horizontal = InventorySlotDisplay(session.visibleModuleViews)
         val horizontalBounds = session.moduleViews.single { it.instanceId == armor.instanceId }.displayBounds!!
         assertEquals(UiRect(horizontalBounds.left + 1, horizontalBounds.top + 1, 16.0, 16.0), horizontal.rect(5))
         assertEquals(UiRect(horizontalBounds.left + 55, horizontalBounds.top + 1, 16.0, 16.0), horizontal.rect(8))
         assertFalse(horizontal.hits(8, horizontalBounds.left, horizontalBounds.top + 54))
-        assertTrue(session.setVariant(armor.instanceId, "square"))
+        setVariantWithoutMovingSiblings(session, armor.instanceId, "square")
         val square = InventorySlotDisplay(session.visibleModuleViews)
         val squareBounds = session.moduleViews.single { it.instanceId == armor.instanceId }.displayBounds!!
         assertEquals(UiRect(squareBounds.left + 19, squareBounds.top + 1, 16.0, 16.0), square.rect(6))
@@ -441,4 +447,36 @@ class InventorySlotDisplayTest {
         assertFalse(display.hits(36, 337.5, 346.5))
         assertFalse(display.hits(9, 320.5, 274.5))
     }
+}
+
+/** Real edit-session fixture placement, retaining every registered sibling and half-pixel phase.
+ * The default CENTER anchors keep the same top-left for all these named arrangements. */
+internal fun placeVariantTestModule(session: LayoutSession, id: String, left: Double, top: Double) {
+    val target = session.visibleModuleViews.single { it.instanceId == id }
+    val siblings = session.moduleViews.filter { it.instanceId != id }
+    val from = requireNotNull(target.displayBounds)
+    assertEquals(LayoutMode.EDIT, session.mode)
+    assertEquals(com.nullsora.latticeui.layout.LayoutAnchor.CENTER, target.anchor)
+    val allVariantSpace = UiRect(left, top, target.type.variants.maxOf { it.size.width }.toDouble(),
+        target.type.variants.maxOf { it.size.height }.toDouble())
+    assertTrue(siblings.none { it.displayBounds?.intersects(allVariantSpace) == true },
+        "all variants of ${target.type} need the explicit clear fixture space $allVariantSpace")
+    assertTrue(session.mouseClicked(from.left + 3, from.top + 3, 0))
+    assertTrue(session.mouseDragged(left + 3, top + 3, 0))
+    assertTrue(session.mouseReleased(left + 3, top + 3, 0))
+    val placed = session.visibleModuleViews.single { it.instanceId == id }
+    assertEquals(UiRect(left, top, from.width, from.height), placed.displayBounds)
+    assertFalse(placed.isTemporarilyCollapsed)
+    assertEquals(siblings, session.moduleViews.filter { it.instanceId != id }, "fixture drag must not relocate a sibling")
+}
+
+internal fun setVariantWithoutMovingSiblings(session: LayoutSession, id: String, variant: String) {
+    val siblings = session.moduleViews.filter { it.instanceId != id }
+    val before = requireNotNull(session.visibleModuleViews.single { it.instanceId == id }.displayBounds)
+    assertTrue(session.setVariant(id, variant), "$variant must fit in the explicitly cleared fixture space")
+    val selected = session.visibleModuleViews.single { it.instanceId == id }
+    assertEquals(variant, selected.variantId)
+    assertEquals(before.left to before.top, requireNotNull(selected.displayBounds).let { it.left to it.top },
+        "variant selection must remain in place")
+    assertEquals(siblings, session.moduleViews.filter { it.instanceId != id }, "variant selection must not relocate a sibling")
 }

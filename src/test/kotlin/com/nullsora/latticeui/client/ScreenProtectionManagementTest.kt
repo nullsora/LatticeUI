@@ -41,7 +41,7 @@ class ScreenProtectionManagementTest {
         val buttons = mutableListOf<Button>()
         val panel = ManagementPanel(layout, {}, {}, protection = settings, protectionKey = key,
             protectionEditAllowed = { safe }, protectionTextHeight = { _, _ -> 18 },
-            protectionChanged = ::protectionSaved)
+            protectionChanged = ::protectionSaved, inputFont = ::nativeTestFont)
         private fun protectionSaved() {
             layout.setProtectedRegions(settings.effectiveRegions)
             if (resizeAfterCommit) {
@@ -76,6 +76,15 @@ class ScreenProtectionManagementTest {
         fun select(index: Int) {
             rebuild()
             press(buttons.single { it.message.string.startsWith("#$index ") }.message)
+        }
+        fun step(key: String, delta: String) {
+            rebuild()
+            val field = panel.inPlaceNumberFields.single { it.message == Component.translatable("screen.latticeui.inplace.$key") }
+            val button = panel.inPlaceWidgets.filterIsInstance<Button>().single { it.y == field.y && it.message == Component.literal(delta) }
+            assertTrue(button.visible && button.active)
+            assertTrue(withNativeWidgetAudio { panel.mouseClicked(button.x + 1.0, button.y + 1.0, 0) })
+            assertTrue(panel.mouseReleased(button.x + 1.0, button.y + 1.0, 0))
+            rebuild()
         }
     }
 
@@ -178,23 +187,20 @@ class ScreenProtectionManagementTest {
     }
 
     @Test
-    fun `compact protection actions are reachable and commit each width height add delete and default action immediately`() {
+    fun `compact protection management keeps actions and removes the transitional width height editor`() {
         val editor = Editor(settings(), 175, 145)
         val entry = editor.reveal(text("open"))
         assertNull(entry.tooltip, "entry has no risk warning")
         editor.protect(); editor.select(1)
         assertFalse(editor.buttons.any { it.message in listOf(text("save"), text("cancel"), text("edit"), text("risk_short"), Component.literal("Screen + Menu"), Component.translatable("screen.latticeui.reset")) })
         assertEquals(1, editor.buttons.count { it.message == Component.translatable("screen.latticeui.manage.back") })
-        assertNotNull(editor.reveal(Component.literal("+"), 0).tooltip)
-        editor.press(Component.literal("+"), 0)
-        assertEquals(177.0, editor.settings.regions.single().relativeBounds!!.width)
-        editor.press(Component.literal("++"), 1)
-        assertEquals(175.0, editor.settings.regions.single().relativeBounds!!.height)
+        assertFalse(editor.buttons.any { it.message == Component.literal("+") || it.message == Component.literal("++") })
         editor.press("add")
         assertEquals(2, editor.settings.regions.size)
         assertEquals(UiRect(0.0, 0.0, 18.0, 18.0), editor.settings.regions.last().relativeBounds)
         editor.press("delete")
         assertEquals(1, editor.settings.regions.size)
+        assertTrue(editor.settings.update("body", UiRect(0.0, 0.0, 177.0, 166.0)))
         editor.press("defaults")
         assertEquals(listOf(body), editor.settings.effectiveRegions)
         assertTrue(editor.settings.regions.none { it.modified })
@@ -367,10 +373,10 @@ class ScreenProtectionManagementTest {
         editor.select(1)
         assertTrue(editor.panel.mouseClicked(350.0, 250.0, 0))
         assertEquals("body", editor.panel.ui.regionTarget)
-        assertTrue(editor.panel.mouseDragged(351.0, 250.0, 0))
+        assertTrue(editor.panel.mouseDragged(354.0, 250.0, 0))
         assertEquals("body", editor.panel.ui.protectionOverlays.last().id)
-        assertTrue(editor.panel.mouseReleased(351.0, 250.0, 0))
-        assertEquals(UiRect(1.0, 0.0, 176.0, 166.0), settings.regions.single { it.id == "body" }.relativeBounds)
+        assertTrue(editor.panel.mouseReleased(354.0, 250.0, 0))
+        assertEquals(UiRect(4.0, 0.0, 176.0, 166.0), settings.regions.single { it.id == "body" }.relativeBounds)
         assertEquals(UiRect(10.0, 10.0, 100.0, 100.0), settings.regions.single { it.id == manual }.relativeBounds)
 
         val book = UiRect(150.0, 217.0, 147.0, 166.0)
@@ -399,7 +405,7 @@ class ScreenProtectionManagementTest {
         val bytes = Files.readAllBytes(file)
         FileChannel.open(file.resolveSibling("${file.fileName}.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel ->
             channel.lock().use {
-                editor.press(Component.literal("+"), 0)
+                editor.step("width", "+")
                 assertEquals(ScreenProtectionWarning.SAVE_FAILED, settings.warning)
                 assertEquals(before, settings.effectiveRegions)
                 assertArrayEquals(bytes, Files.readAllBytes(file))
@@ -411,12 +417,12 @@ class ScreenProtectionManagementTest {
                 assertEquals(modules, editor.layout.moduleViews)
             }
         }
-        editor.press(Component.literal("+"), 0)
+        editor.step("width", "+")
         assertEquals(177.0, settings.regions.single().relativeBounds!!.width)
         assertNull(settings.warning)
         val external = Files.readAllBytes(file) + byteArrayOf(10)
         Files.write(file, external)
-        editor.press(Component.literal("+"), 0)
+        editor.step("width", "+")
         assertEquals(ScreenProtectionWarning.EXTERNAL_CHANGE, settings.warning)
         assertEquals(177.0, settings.regions.single().relativeBounds!!.width)
         assertArrayEquals(external, Files.readAllBytes(file))

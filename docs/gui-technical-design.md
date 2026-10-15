@@ -402,7 +402,7 @@ NeoForge 的空 Connection 登出通知不清理任何 owner，也不抛异常�
 
 实现、定向测试、复审和人工验收边界见 [Issue 16 验证记录](verification/issue-16-protected-regions-manual-fallback.md)。本节不表示已执行真实 Minecraft 客户端验收，也不提前结案 Issue 17 的完整收起恢复。
 
-## 20. 管理导航、层级与统一就地编辑（Issue 16 已实现，25 待实施）
+## 20. 管理导航、层级与统一就地编辑（Issue 16 已结案，25 候选待验）
 
 2026-10-13 用户提供保护页实机截图，指出冗余信息按钮、收起丢状态及区域编号盖住管理面板，并要求统一模块／保护编辑。经设计访谈确认：[完整设计](ui-editing-design.md)、[ADR 0007](adr/0007-owned-ui-navigation-and-layer-bands.md)。
 
@@ -414,10 +414,22 @@ Issue 16 随本票完成导航／层级治理、保护页精简、1 GUI 像素�
 
 2026-10-14，Issue 16 使用共用 `LayoutUiSession` 管理导航驻留、可见性、工具／目标和指针捕获；`ManagementPanel` 统一两宿主的子页返回／收起与保护操作。保护设置仍由 `ScreenProtectionSession` 安全保存，拖动仅预览、松开保存成功才刷新约束；几何／目标失效取消捕获并拦截匹配释放，不授予库存访问。
 
-`UiLayers` 定义绝对层带、稳定表面顺序及固定原生偏移；两宿主延后有效 tooltip，再在 `ScreenEvent.Render.Post` 末尾使用唯一原生 cursor／snapback 通道。原 GUI 来源槽背景仍属 L00，不抬到 L10 遮住原物品。配方书 page／ghost 提示只在原生实际提交内容时入队；配方书关闭键保留原 Screen 入口。L30／L50 仅预留，不提前实现 Issue 25。
+`UiLayers` 定义绝对层带、稳定表面顺序及固定原生偏移；两宿主延后有效 tooltip，再在 `ScreenEvent.Render.Post` 末尾使用唯一原生 cursor／snapback 通道。原 GUI 来源槽背景仍属 L00，不抬到 L10 遮住原物品。配方书 page／ghost 提示只在原生实际提交内容时入队；配方书关闭键保留原 Screen 入口。Issue 16 当时仅预留 L30／L50，Issue 25 的实际接入见第 21 节。
 
 2026-10-14 曾以 L40 基底／中心 tile 补画修复控制模块局部贴图；2026-10-15 用户要求撤回这一分层。当前 `renderGridGuide` 先画 L05 网格；普通 plan 用同一生成器产出控制模块完整纹理，由 `renderControls` 与原生按钮统一在 L10/2600 一次提交，不同时出现在 2000 内容或 L20 拖动预览。编辑指示改为空心边框，不再有独立底色／中心 tile 缓存或 L40 补画。公共层折叠入口以只读显示投影加入普通 plan，保持所选尺寸及保存位置；停用后的 20 像素 ⚙ 仍是原生按钮。
 
 四款控制变体及 `LayoutUiSession.beginControlPress` 的紧凑点击／拖动行为保留。指针按有效表面的实际 Z 判定，保护工具 L20 覆盖控制按钮时优先处理保护目标，避免降层后绘制与输入相反。控制模块不产生库存槽，完整尺寸与操作契约见本体规格。
 
-两票仍沿布局编辑会话／真实文件验证，库存回归保留原真实 Slot 与 FIFO 边界。本次代码、两轴复审及自动化证据见[验证记录](verification/issue-16-protected-regions-manual-fallback.md)。用户于 2026-10-15 对 Issue 16 明确确认“无问题，可标记完成”，本票据此结案；不把自动化扩写为代理实际 CLIENT weaving／GPU／操作记录，不声称既有 G-01 失败已解决。Issue 25 尚未实施。
+两票仍沿布局编辑会话／真实文件验证，库存回归保留原真实 Slot 与 FIFO 边界。Issue 16 代码、两轴复审及自动化证据见[验证记录](verification/issue-16-protected-regions-manual-fallback.md)。用户于 2026-10-15 对 Issue 16 明确确认“无问题，可标记完成”，本票据此结案；不把自动化扩写为代理实际 CLIENT weaving／GPU／操作记录，不声称既有 G-01 失败已解决。
+
+## 21. Issue 25：共用就地属性编辑（候选实现，Minecraft 待验）
+
+`LayoutUiSession` 统一工具、目标身份、短按／拖动和展开态，`ManagementPanel` 路由两宿主的管理、就地与弹层表面。`ModuleSettingsContent` 及其页面已删除；列表设置在模块编辑有效时选中并收起，保留列表滚动。`InPlacePanel` 只构建适用字段，使用 `InPlacePlacement` 的八外部候选／内部右上回退，限高滚动、不足可读尺寸提示缩放，不写入布局。
+
+`NumericEditBox` 继承原生文本输入，区分中间文本、非法输入红框、成功归整橙框及失败状态；`InPlaceDropdown` 以原生按钮承载有限列表，方向键只定位，明确提交才修改。隐藏、滚出、目标／几何失效清理焦点、弹层与捕获，匹配释放仍被隔离。失焦确认可同步重建，后续步进只按同一有效字段的明确增量执行，不回放旧坐标或激活旧控件。
+
+`LayoutSession.commitEdit` 为布局修改提供同步保存／失败回退边界，保留有效目标；变体冲突原地拒绝，不自动找位。`LayoutEditPersistence` 为普通模块选择布局文件、背包活动模块选择独立来源展示文件，成功后才更新缓存；公共活动模块仍为 GUI-lifetime 展示，不新增恢复文件。保护操作继续独立 `ScreenProtectionSession` 保存。明确 reset 先安全清理展示文件，失败不消费 reset 代次，防止关闭时误删之后新保存的来源记录。
+
+两宿主按 L30 就地→L40 管理／横幅→L50 有效弹层绘制并以同一有效表面命中，tooltip／cursor 延续唯一末尾通道。真实字段键盘先于库存关闭键，权威等待的原安全关闭仍优先，无焦点时原 GUI 的配方书／搜索行为保留。无服务端、真实 Slot 或库存协议变更。
+
+实际复审、失败历史、完整回归、jar 及用户清单见[Issue 25 验证记录](verification/issue-25-unified-in-place-editing.md)。候选交付不等于 woven Screen／GPU／网络验收，不提前结案或清除 G-01。

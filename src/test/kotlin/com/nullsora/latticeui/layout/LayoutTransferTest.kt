@@ -63,6 +63,9 @@ class LayoutTransferTest {
         val store = store()
         val source = open(store, "craft-source", ModuleType.entries).also { it.setMode(LayoutMode.EDIT) }
         val crafting = source.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
+        val bounds = crafting.displayBounds!!
+        assertTrue(source.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
+        assertTrue(source.mouseReleased(bounds.left + 1, bounds.top - 35, 0))
         assertTrue(source.setVariant(crafting.instanceId, "vertical"))
         val exported = (store.exportLayout(source) as LayoutTransferResult.Exported).path
         val root = JsonParser.parseString(Files.readString(exported)).asJsonObject
@@ -138,6 +141,9 @@ class LayoutTransferTest {
         val source = open(store, "variant-source", ModuleType.entries)
         source.setMode(LayoutMode.EDIT)
         val armor = source.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
+        val bounds = armor.displayBounds!!
+        assertTrue(source.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
+        assertTrue(source.mouseReleased(bounds.left - 71, bounds.top + 1, 0))
         assertTrue(source.setVariant(armor.instanceId, "horizontal"))
         val exported = (store.exportLayout(source) as LayoutTransferResult.Exported).path
         val original = Files.readString(exported)

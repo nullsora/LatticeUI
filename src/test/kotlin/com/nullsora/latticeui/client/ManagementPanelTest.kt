@@ -88,7 +88,8 @@ class ManagementPanelTest {
             panel.toggleOpen(); rebuild()
             click(panel, buttons.single { it.message == Component.translatable("screen.latticeui.manage.settings") }); rebuild()
             val originalId = requireNotNull(panel.gridReferenceInstanceId)
-            val oldVertical = buttons.single { it.message == Component.translatable(ModuleType.INVENTORY_CRAFTING.variants[1].titleTranslationKey) }
+            click(panel, panel.inPlaceWidgets.filterIsInstance<Button>().first { it.message.string.endsWith(" ▾") })
+            val oldVertical = panel.inPlaceWidgets.filterIsInstance<Button>().single { it.message == Component.translatable(ModuleType.INVENTORY_CRAFTING.variants[1].titleTranslationKey) }
             assertTrue(oldVertical.visible && oldVertical.active)
             oldVertical.setFocused(true)
             assertTrue(panel.capturePointerIfInside(oldVertical.x + 1.0, oldVertical.y + 1.0, 0))
@@ -124,9 +125,9 @@ class ManagementPanelTest {
         val scope = LayoutScope.singleplayer(root.resolve("world"))
         val layout = store.open(scope, LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CRAFTING))
             .also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
-        val panel = ManagementPanel(layout, { store.saveIfChanged(layout) }, {})
+        val panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = { store.saveEdit(layout) })
         val buttons = mutableListOf<Button>()
-        fun rebuild() { buttons.clear(); panel.rebuild(400, 180) { it.also(buttons::add) } }
+        fun rebuild() { buttons.clear(); panel.rebuild(800, 600) { it.also(buttons::add) } }
         fun reveal(message: Component): Button {
             repeat(100) {
                 rebuild()
@@ -139,19 +140,44 @@ class ManagementPanelTest {
         panel.toggleOpen(); rebuild()
         click(panel, reveal(Component.translatable("screen.latticeui.manage.settings")))
         val id = requireNotNull(panel.gridReferenceInstanceId)
-        click(panel, reveal(Component.translatable(ModuleType.INVENTORY_CRAFTING.variants[1].titleTranslationKey)))
+        chooseInPlace(panel, Component.translatable(ModuleType.INVENTORY_CRAFTING.variants[1].titleTranslationKey))
         assertEquals("vertical", layout.moduleViews.single().variantId)
-        repeat(2) { panel.mouseScrolled(300.0, 90.0, -1.0); rebuild() }
-        val before = buttons.filter { it.visible }.map { it.message to it.y }
-        panel.toggleOpen(); panel.toggleOpen(); rebuild()
-        assertEquals(ManagementPage.MODULE_SETTINGS, panel.page)
+        assertFalse(panel.isOpen)
+        panel.toggleOpen(); rebuild()
+        assertEquals(ManagementPage.MAIN, panel.page)
         assertEquals(id, panel.gridReferenceInstanceId)
-        assertEquals(before, buttons.filter { it.visible }.map { it.message to it.y })
-        click(panel, reveal(Component.translatable(ModuleType.INVENTORY_CRAFTING.variants[0].titleTranslationKey)))
+        click(panel, reveal(Component.translatable("screen.latticeui.manage.settings")))
+        chooseInPlace(panel, Component.translatable(ModuleType.INVENTORY_CRAFTING.variants[0].titleTranslationKey))
         assertEquals(id, panel.gridReferenceInstanceId)
         val reopened = store.open(scope, LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CRAFTING))
         assertEquals(id, reopened.moduleViews.single().instanceId)
         assertEquals("horizontal", reopened.moduleViews.single().variantId)
+    }
+
+    @Test
+    fun `visible settings entry collapses into in place editing without losing the scrolled management list`() {
+        val layout = LayoutSession().also { it.resize(400, 180); it.setMode(LayoutMode.EDIT) }
+        val panel = ManagementPanel(layout, {}, {})
+        val buttons = mutableListOf<Button>()
+        fun rebuild() { buttons.clear(); panel.rebuild(400, 180) { it.also(buttons::add) } }
+        panel.toggleOpen(); rebuild()
+        val key = Component.translatable("screen.latticeui.manage.settings")
+        var target: Button? = null
+        repeat(20) {
+            if (target != null) return@repeat
+            panel.mouseScrolled(300.0, 90.0, -1.0); rebuild()
+            target = buttons.lastOrNull { it.message == key && it.visible && it.active }
+        }
+        val selected = requireNotNull(target)
+        val before = buttons.filter { it.visible }.map { it.message to it.y }
+        click(panel, selected)
+        assertFalse(panel.isOpen)
+        val targetId = requireNotNull(panel.gridReferenceInstanceId)
+        panel.toggleOpen(); rebuild() // The same gear action restores the retained management list.
+        assertTrue(panel.isOpen)
+        assertEquals(ManagementPage.MAIN, panel.page)
+        assertEquals(targetId, panel.gridReferenceInstanceId)
+        assertEquals(before, buttons.filter { it.visible }.map { it.message to it.y })
     }
 
     @Test
@@ -206,7 +232,7 @@ class ManagementPanelTest {
         }
         fun press(key: String) = click(panel, reveal(Component.translatable(key)))
         panel.toggleOpen(); rebuild()
-        val pages = listOf("screen.latticeui.manage.add.open", "screen.latticeui.manage.settings", "screen.latticeui.transfer.open")
+        val pages = listOf("screen.latticeui.manage.add.open", "screen.latticeui.transfer.open")
         for (entry in pages) {
             press(entry)
             if (entry == "screen.latticeui.transfer.open") {
@@ -234,7 +260,6 @@ class ManagementPanelTest {
         }
         click(panel, reveal(Component.translatable("screen.latticeui.manage.settings"), 1))
         val id = requireNotNull(panel.gridReferenceInstanceId)
-        panel.toggleOpen()
         assertTrue(layout.removeModule(id))
         panel.toggleOpen(); rebuild()
         assertEquals(null, panel.gridReferenceInstanceId)
@@ -342,9 +367,9 @@ class ManagementPanelTest {
             assertEquals(3, settings.size)
             click(panel, settings[index + 1])
             rebuild()
-            press("screen.latticeui.carried_container.untitled")
+            chooseInPlace(panel, Component.translatable("screen.latticeui.carried_container.untitled"))
             assertEquals("untitled", session.moduleViews.single { it.instanceId == container.instanceId }.variantId)
-            press("screen.latticeui.manage.back")
+            panel.toggleOpen()
             rebuild()
         }
         assertEquals(main, session.moduleViews.single { it.instanceId == main.instanceId })
@@ -419,10 +444,9 @@ class ManagementPanelTest {
         assertEquals(1, buttons.count { it.message == Component.translatable("screen.latticeui.manage.remove") })
         press("screen.latticeui.manage.settings")
         rebuild()
-        assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.carried_container.untitled") })
-        press("screen.latticeui.carried_container.untitled")
+        chooseInPlace(panel, Component.translatable("screen.latticeui.carried_container.untitled"))
         assertEquals("untitled", session.moduleViews.single { it.instanceId == container.instanceId }.variantId)
-        press("screen.latticeui.manage.back")
+        panel.toggleOpen()
         rebuild()
         press("screen.latticeui.manage.remove")
         assertEquals(listOf(container.instanceId to false), actions)
@@ -442,7 +466,7 @@ class ManagementPanelTest {
     }
     @Test
     fun `crafting settings offer horizontal and vertical and switch without size controls`() {
-        val session = LayoutSession().also { it.resize(800, 600) }
+        val session = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CRAFTING)).also { it.resize(800, 600) }
         val panel = ManagementPanel(session, {}, {})
         val buttons = mutableListOf<Button>()
         panel.toggleOpen()
@@ -451,13 +475,7 @@ class ManagementPanelTest {
             panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
         }
         rebuild()
-        // Crafting is on the third list page.
-        repeat(2) {
-            click(panel, buttons.single { it.message == Component.translatable("screen.latticeui.manage.next") })
-            rebuild()
-        }
-        click(panel, buttons.single { it.message == Component.translatable("screen.latticeui.manage.settings") })
-        rebuild()
+        assertFalse(buttons.single { it.message == Component.translatable("screen.latticeui.manage.settings") }.active)
         assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.manage.back") }, "USE never opens an independent read-only settings page")
         assertTrue(panel.toggleEditMode(true, false)); rebuild()
         // A new edit session starts at first level, retaining the current list page.
@@ -466,21 +484,20 @@ class ManagementPanelTest {
         val crafting = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
         val variants = crafting.type.variants
         assertEquals(listOf("horizontal", "vertical"), variants.map { it.stableId })
-        fun variant(index: Int) = buttons.single { it.message == Component.translatable(variants[index].titleTranslationKey) }
-        assertFalse(buttons.any { it.message == Component.literal("+") || it.message == Component.literal("-") })
-        assertFalse(variant(0).active)
-        assertTrue(variant(1).active)
-        click(panel, variant(1))
+        assertTrue(panel.inPlaceNumberFields.isEmpty())
+        chooseInPlace(panel, Component.translatable(variants[1].titleTranslationKey))
         rebuild()
         assertEquals("vertical", session.moduleViews.single { it.instanceId == crafting.instanceId }.variantId)
-        assertFalse(variant(1).active)
-        assertTrue(variant(0).active)
+        chooseInPlace(panel, Component.translatable(variants[0].titleTranslationKey))
+        assertEquals("horizontal", session.moduleViews.single().variantId)
     }
 
     @Test
     fun `crafting variant button rejects a footprint that cannot fit without changing the selection`() {
         val session = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CRAFTING))
-            .also { it.resize(72, 36); it.setMode(LayoutMode.EDIT) }
+            .also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
+        val footprint = requireNotNull(session.visibleModuleViews.single().displayBounds)
+        session.setProtectedRegions(listOf(UiRect(footprint.left, footprint.bottom + 1, footprint.width, 1.0)))
         val panel = ManagementPanel(session, {}, {})
         val buttons = mutableListOf<Button>()
         panel.toggleOpen()
@@ -492,12 +509,10 @@ class ManagementPanelTest {
         click(panel, buttons.single { it.message == Component.translatable("screen.latticeui.manage.settings") })
         rebuild()
         val before = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
-        val vertical = buttons.single { it.message == Component.translatable(before.type.variants[1].titleTranslationKey) }
-        assertTrue(vertical.active)
-        click(panel, vertical)
+        chooseInPlace(panel, Component.translatable(before.type.variants[1].titleTranslationKey))
         rebuild()
         assertEquals(before, session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING })
-        assertTrue(buttons.single { it.message == vertical.message }.active)
+        assertTrue(panel.inPlaceWidgets.filterIsInstance<Button>().first().message.string.contains(before.type.variants[0].titleTranslationKey))
     }
     @Test
     fun `add page lists every optional type once and restores the management page`() {
@@ -580,7 +595,7 @@ class ManagementPanelTest {
 
     @Test
     fun `equipment settings expose three explicit choices without size buttons`() {
-        val session = LayoutSession().also { it.resize(800, 600) }
+        val session = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_EQUIPMENT)).also { it.resize(800, 600) }
         val panel = ManagementPanel(session, {}, {})
         val buttons = mutableListOf<Button>()
         panel.toggleOpen()
@@ -588,37 +603,31 @@ class ManagementPanelTest {
             buttons.clear()
             panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
         }
-        fun variant(key: String) = buttons.single { it.message == Component.translatable(key) }
-        // Equipment is on the second management page with the default six modules.
         rebuild()
-        click(panel, buttons.single { it.message == Component.translatable("screen.latticeui.manage.next") })
-        rebuild()
-        click(panel, buttons.first { it.message == Component.translatable("screen.latticeui.manage.settings") })
-        rebuild()
+        assertFalse(buttons.single { it.message == Component.translatable("screen.latticeui.manage.settings") }.active)
         assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.manage.back") })
         assertTrue(panel.toggleEditMode(true, false)); rebuild()
         click(panel, buttons.first { it.message == Component.translatable("screen.latticeui.manage.settings") }); rebuild()
         val equipment = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
         val variants = equipment.type.variants
         assertEquals(3, variants.size)
-        assertFalse(buttons.any { it.message == Component.literal("+") || it.message == Component.literal("-") })
-        assertFalse(variant(variants[0].titleTranslationKey).active) // Already selected.
-        assertTrue(variant(variants[1].titleTranslationKey).active)
-        click(panel, variant(variants[1].titleTranslationKey))
+        assertTrue(panel.inPlaceNumberFields.isEmpty())
+        chooseInPlace(panel, Component.translatable(variants[1].titleTranslationKey))
         rebuild()
         assertEquals(variants[1].stableId, session.moduleViews.single { it.instanceId == equipment.instanceId }.variantId)
-        assertFalse(variant(variants[1].titleTranslationKey).active)
-        click(panel, variant(variants[2].titleTranslationKey))
+        chooseInPlace(panel, Component.translatable(variants[2].titleTranslationKey))
         rebuild()
         assertEquals(variants[2].stableId, session.moduleViews.single { it.instanceId == equipment.instanceId }.variantId)
-        click(panel, buttons.single { it.message == Component.translatable("screen.latticeui.manage.back") })
+        panel.toggleOpen()
         rebuild()
-        assertTrue(buttons.single { it.message == Component.translatable("screen.latticeui.manage.next") }.active)
+        assertEquals(ManagementPage.MAIN, panel.page)
     }
 
     @Test
     fun `equipment variant that cannot fit leaves the old selection intact`() {
-        val session = LayoutSession().also { it.resize(70, 70); it.setMode(LayoutMode.EDIT) }
+        val session = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_EQUIPMENT)).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
+        val footprint = requireNotNull(session.visibleModuleViews.single().displayBounds)
+        session.setProtectedRegions(listOf(UiRect(footprint.right + 1, footprint.top, 1.0, footprint.height)))
         val equipment = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
         val panel = ManagementPanel(session, {}, {})
         val buttons = mutableListOf<Button>()
@@ -628,18 +637,32 @@ class ManagementPanelTest {
             panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
         }
         rebuild()
-        click(panel, buttons.single { it.message == Component.translatable("screen.latticeui.manage.next") })
-        rebuild()
         click(panel, buttons.first { it.message == Component.translatable("screen.latticeui.manage.settings") })
         rebuild()
-        val horizontal = buttons.single { it.message == Component.translatable(equipment.type.variants[1].titleTranslationKey) }
-        assertTrue(horizontal.active)
-        click(panel, horizontal)
+        chooseInPlace(panel, Component.translatable(equipment.type.variants[1].titleTranslationKey))
         rebuild()
         assertEquals(equipment.variantId,
             session.moduleViews.single { it.instanceId == equipment.instanceId }.variantId)
-        assertTrue(buttons.single { it.message == Component.translatable(equipment.type.variants[1].titleTranslationKey) }.active)
+        assertTrue(panel.inPlaceWidgets.filterIsInstance<Button>().first().message.string.contains(equipment.type.variants[0].titleTranslationKey))
     }
+}
+
+/** Opens and selects the actual finite native-button popup through its visible pointer path. */
+internal fun chooseInPlace(panel: ManagementPanel, option: Component, field: Int = 0) {
+    fun click(widget: Button) {
+        assertTrue(widget.visible && widget.active, "choice must be visible: ${widget.message}")
+        assertTrue(withNativeWidgetAudio { panel.mouseClicked(widget.x + 1.0, widget.y + 1.0, 0) })
+        assertTrue(panel.mouseReleased(widget.x + 1.0, widget.y + 1.0, 0))
+    }
+    click(panel.inPlaceWidgets.filterIsInstance<Button>().filter { it.message.string.endsWith(" ▾") }[field])
+    click(panel.inPlaceWidgets.filterIsInstance<Button>().single { it.message.string.removeSuffix(" ◂") == option.string })
+}
+
+internal fun nativeTestFont(): net.minecraft.client.gui.Font {
+    val fontSet = net.minecraft.client.gui.font.FontSet(
+        net.minecraft.client.renderer.texture.TextureManager(net.minecraft.server.packs.resources.ResourceManager.Empty.INSTANCE),
+        net.minecraft.resources.ResourceLocation.withDefaultNamespace("default"))
+    return net.minecraft.client.gui.Font({ fontSet }, false)
 }
 
 /** Replace only the audio system boundary. Dispatch uses the actual Button.mouseClicked implementation. */

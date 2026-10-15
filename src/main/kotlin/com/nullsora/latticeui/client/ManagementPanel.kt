@@ -10,6 +10,7 @@ import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.layout.ScreenProtectionKey
 import com.nullsora.latticeui.layout.ScreenProtectionSession
 import net.minecraft.Util
+import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.Button
@@ -36,19 +37,21 @@ internal class ManagementPanel(
     private val protectionEditAllowed: () -> Boolean = { true },
     private val protectionChanged: () -> Unit = {},
     private val protectionTextHeight: (Component, Int) -> Int = { _, _ -> 96 },
+    private val saveLayoutEdit: (String) -> Boolean = { true },
+    private val inputFont: () -> Font? = { Minecraft.getInstance()?.font },
 ) {
     private val surface = ManagementSurface()
-    val ui = LayoutUiSession(session, protection, protectionEditAllowed, protectionChanged)
+    val ui = LayoutUiSession(session, protection, protectionEditAllowed, protectionChanged, saveLayoutEdit)
+    private val inPlace = InPlacePanel(ui, inputFont, requestRebuild)
     val tool get() = ui.tool
     val modulesEditable get() = ui.modulesEditable
     val protectionEditable get() = ui.protectionEditable
     val page get() = ui.page
     private val list = ManagementListContent(session, surface, ::showNotice, ::openSettings, ::openAdd, ::openTransfer, requestRebuild, endCarriedContainer,
-        if (protection == null) null else ::openProtection, protection, ::setProtectionEnabled, protectionTextHeight)
+        if (protection == null) null else ::openProtection, protection, ::setProtectionEnabled, protectionTextHeight, { modulesEditable })
     private val add = ManagementAddContent(session, surface, ::showNotice, requestRebuild)
     private val transfer = ManagementTransferContent(session, surface, ::showNotice,
         exportFileName, listTransferFiles, exportLayout, importLayout, openExportDirectory, requestRebuild)
-    private var settings: ModuleSettingsContent? = null
     private val showingProtection get() = ui.page == ManagementPage.PROTECTION
     private val protectionContent = protection?.let { ScreenProtectionContent(ui, surface, requestRebuild, protectionTextHeight) }
     private var content: ManagementContent? = null
@@ -59,7 +62,18 @@ internal class ManagementPanel(
 
     val isOpen: Boolean get() = ui.visible
     val pointerBounds: UiRect? get() = bounds?.takeIf { isOpen }
+    val inPlacePointerBounds: UiRect? get() = inPlace.bounds
+    val popupPointerBounds: UiRect? get() = inPlace.popupBounds
+    val surfaceHits: List<UiSurfaceHit> get() = listOfNotNull(
+        pointerBounds?.let { UiSurfaceHit(UiSurface.MANAGEMENT, it) },
+        inPlacePointerBounds?.let { UiSurfaceHit(UiSurface.IN_PLACE, it) },
+        popupPointerBounds?.let { UiSurfaceHit(UiSurface.POPUP, it) })
+    /** Real visible native widgets; owned/routed here, not registered again with the host Screen. */
+    val inPlaceWidgets get() = inPlace.widgets
+    val inPlaceNumberFields get() = inPlace.numberFields
+    val inPlaceStatus get() = inPlace.status
     val hasPointerCapture: Boolean get() = ui.capturedButton != null
+    fun awaitingRelease(button: Int): Boolean = ui.awaitingRelease(button)
     val isProtectionOpen: Boolean get() = showingProtection
     val gridReferenceInstanceId: String? get() = ui.moduleTarget
 
@@ -87,7 +101,7 @@ internal class ManagementPanel(
             showNotice(Component.translatable("screen.latticeui.inventory.edit_requires_empty_cursor"))
             return false
         }
-        settings = null
+        inPlace.clear()
         protectionContent?.cancelDraft()
         transfer.reset()
         surface.resetScroll()
@@ -109,7 +123,7 @@ internal class ManagementPanel(
     fun resetAfterLayoutReset() {
         resetConfirmationUntil = 0L
         list.resetPage()
-        settings = null
+        inPlace.clear()
         ui.navigate(ManagementPage.MAIN)
         protectionContent?.cancelDraft()
         surface.resetScroll()
@@ -128,6 +142,7 @@ internal class ManagementPanel(
 
     fun cancelInput() {
         ui.cancelInput()
+        inPlace.hide()
         val hadTransferConfirmation = transfer.hasConfirmation
         transfer.cancelConfirmation()
         if (resetConfirmationUntil != 0L || hadTransferConfirmation) notice = null
@@ -137,18 +152,20 @@ internal class ManagementPanel(
     fun validation() {
         val previousPage = page
         if (ui.validate()) {
-            settings = null
+            inPlace.sync()
             if (page != ManagementPage.TRANSFER) transfer.reset()
             if (page != previousPage) surface.resetScroll()
             cancelInput()
             retireWidgets()
             clearNativeInput()
         }
+        inPlace.sync(management = pointerBounds)
     }
 
     fun syncGeometry(screenWidth: Int, screenHeight: Int) {
         ui.syncGeometry(screenWidth, screenHeight)
         validation()
+        inPlace.sync(screenWidth, screenHeight, pointerBounds)
     }
 
     fun syncGeometry(body: UiRect, automatic: Map<String, UiRect>, screenWidth: Int, screenHeight: Int) {
@@ -159,9 +176,16 @@ internal class ManagementPanel(
     /** Esc retreats one UI layer; false preserves native escape/search/close semantics. */
     fun handleEscape(): Boolean {
         validation()
+        if (inPlace.keyPressed(org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE, 0, 0)) return true
         if (hasPointerCapture || resetConfirmationUntil != 0L || transfer.hasConfirmation) {
             cancelInput()
             clearNativeInput()
+            requestRebuild()
+            return true
+        }
+        if (ui.inPlaceExpanded) {
+            ui.collapseInPlace()
+            inPlace.sync()
             requestRebuild()
             return true
         }
@@ -177,7 +201,7 @@ internal class ManagementPanel(
 
     fun close(clearHostFocus: Boolean = true) {
         ui.close()
-        settings = null
+        inPlace.clear()
         transfer.reset()
         list.resetPage()
         cancelInput()
@@ -192,7 +216,7 @@ internal class ManagementPanel(
         validation()
         if (saved) {
             cancelInput()
-            settings = null
+            inPlace.clear()
             surface.resetScroll()
             clearNativeInput()
         }
@@ -201,7 +225,7 @@ internal class ManagementPanel(
         return saved
     }
 
-    fun blocksPointer(mouseX: Double, mouseY: Double): Boolean = isOpen && bounds?.contains(mouseX, mouseY) == true
+    fun blocksPointer(mouseX: Double, mouseY: Double): Boolean = surfaceHits.any { it.bounds.contains(mouseX, mouseY) }
 
     fun blocksInventoryInput(mouseX: Double, mouseY: Double): Boolean = session.mode == LayoutMode.EDIT || blocksPointer(mouseX, mouseY)
 
@@ -222,22 +246,39 @@ internal class ManagementPanel(
     fun mouseClicked(mouseX: Double, mouseY: Double, button: Int): Boolean {
         validation()
         if (hasPointerCapture || ui.awaitingRelease(button)) return true
-        if (capturePointerIfInside(mouseX, mouseY, button)) {
+        if (popupPointerBounds != null) {
+            ui.capture(button)
+            inPlace.click(mouseX, mouseY, button)
+            return true
+        }
+        if (pointerBounds?.contains(mouseX, mouseY) == true) {
+            ui.capture(button)
             val footer = footerButtons.asReversed().firstOrNull { it.visible && it.active && it.isMouseOver(mouseX, mouseY) }
+            // Navigation decides whether drafts survive (collapse) or are cancelled (return).
+            // Neither is an ordinary field blur, including the first reset-confirmation press.
+            inPlace.blur(footer == null && surface.confirmsDraftAt(mouseX, mouseY))
             if (footer != null) footer.mouseClicked(mouseX, mouseY, button)
             else surface.click(mouseX, mouseY, button)
             return true
         }
+        if (inPlacePointerBounds?.contains(mouseX, mouseY) == true) {
+            ui.capture(button)
+            inPlace.click(mouseX, mouseY, button)
+            return true
+        }
+        inPlace.blur(ui.targetBounds?.contains(mouseX, mouseY) != true)
         return ui.mouseClicked(mouseX, mouseY, button).also { if (it) requestRebuild() }
     }
 
     fun mouseDragged(mouseX: Double, mouseY: Double, button: Int): Boolean {
         validation()
-        return ui.mouseDragged(mouseX, mouseY, button)
+        if (inPlace.mouseDragged(mouseX, mouseY, button)) return true
+        return ui.mouseDragged(mouseX, mouseY, button).also { inPlace.sync() }
     }
 
     fun mouseReleased(mouseX: Double, mouseY: Double, button: Int): Boolean {
         validation()
+        inPlace.mouseReleased(mouseX, mouseY, button)
         return ui.mouseReleased(mouseX, mouseY, button).also {
             validation()
             if (it) requestRebuild()
@@ -246,12 +287,35 @@ internal class ManagementPanel(
 
     fun mouseScrolled(mouseX: Double, mouseY: Double, scrollY: Double): Boolean {
         validation()
+        if (popupPointerBounds?.contains(mouseX, mouseY) == true)
+            return inPlace.scroll(mouseX, mouseY, scrollY)
+        if (popupPointerBounds != null && pointerBounds?.contains(mouseX, mouseY) == true) inPlace.closePopup()
+        else if (popupPointerBounds != null || inPlacePointerBounds?.contains(mouseX, mouseY) == true && pointerBounds?.contains(mouseX, mouseY) != true)
+            return inPlace.scroll(mouseX, mouseY, scrollY)
         if (!blocksPointer(mouseX, mouseY)) return false
         if (surface.contains(mouseX, mouseY) && scrollY != 0.0 && surface.scrollBy(scrollY)) {
             requestRebuild()
         }
         return true
     }
+
+    /** Must precede inventory close-key handling. false leaves native recipe/search semantics intact. */
+    fun keyPressed(keyCode: Int, scanCode: Int, modifiers: Int): Boolean {
+        validation()
+        if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE) return handleEscape()
+        return inPlace.keyPressed(keyCode, scanCode, modifiers).also { if (it) validation() }
+    }
+
+    fun charTyped(char: Char, modifiers: Int): Boolean { validation(); return inPlace.charTyped(char, modifiers) }
+
+    /** L30 before management, L50 after management, L60 before the sole host cursor tail. */
+    fun renderInPlace(gui: GuiGraphics, font: Font, mouseX: Int, mouseY: Int, partialTick: Float) {
+        validation(); inPlace.render(gui, font, mouseX, mouseY, partialTick)
+    }
+    fun renderPopup(gui: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
+        validation(); inPlace.renderPopup(gui, mouseX, mouseY, partialTick)
+    }
+    fun inPlaceTooltip(mouseX: Double, mouseY: Double): Component? { validation(); return inPlace.tooltip(mouseX, mouseY) }
 
     /** Called during rendering so an idle confirmation expires visibly, without waiting for input. */
     fun updateConfirmation() {
@@ -268,21 +332,17 @@ internal class ManagementPanel(
         // Keep the original press even if its button disappears during navigation/mutation.
         // Only a matching release, explicit cancellation, or Screen.init resize clears it.
         retireWidgets()
-        if (!isOpen) return
+        if (!isOpen) { inPlace.sync(screenWidth, screenHeight, null); return }
 
         val panel = panelBounds(screenWidth, screenHeight, warningInset, controls)
         bounds = panel
         surface.prepare(contentBoundsFor(panel))
-        if (settings != null && settings?.exists() != true) {
-            settings = null
-            ui.navigate(ManagementPage.MAIN)
-            surface.resetScroll()
-        }
+        inPlace.sync(screenWidth, screenHeight, panel)
         val selected = when {
             ui.page == ManagementPage.TRANSFER -> transfer
             ui.page == ManagementPage.ADD -> add
             showingProtection -> requireNotNull(protectionContent)
-            else -> settings ?: list
+            else -> list
         }
         selected.prepare()
         surface.bind(selected.height, addWidget)
@@ -358,10 +418,10 @@ internal class ManagementPanel(
         resetConfirmationUntil = 0L
         // Do not cancel capture here: the press that opened settings still owns its release.
         clearNativeInput()
-        settings = ModuleSettingsContent(session, surface, instanceId, ::showNotice, requestRebuild)
-        ui.navigate(ManagementPage.MODULE_SETTINGS, instanceId)
+        if (!ui.openModule(instanceId)) return
+        retireWidgets()
+        inPlace.sync()
         notice = null
-        surface.resetScroll()
         requestRebuild()
     }
 
@@ -374,7 +434,7 @@ internal class ManagementPanel(
             return
         }
         resetConfirmationUntil = 0L
-        settings = null
+        inPlace.clear()
         notice = null
         clearNativeInput()
         surface.resetScroll()
@@ -389,7 +449,7 @@ internal class ManagementPanel(
     private fun openAdd() {
         resetConfirmationUntil = 0L
         clearNativeInput()
-        settings = null
+        inPlace.clear()
         ui.navigate(ManagementPage.ADD)
         notice = null
         surface.resetScroll()
@@ -399,7 +459,7 @@ internal class ManagementPanel(
     private fun openTransfer() {
         resetConfirmationUntil = 0L
         clearNativeInput()
-        settings = null
+        inPlace.clear()
         ui.navigate(ManagementPage.TRANSFER)
         notice = null
         transfer.reset()
@@ -410,7 +470,7 @@ internal class ManagementPanel(
     private fun backToList() {
         resetConfirmationUntil = 0L
         clearNativeInput()
-        settings = null
+        inPlace.clear()
         ui.back()
         transfer.reset()
         protectionContent?.cancelDraft()

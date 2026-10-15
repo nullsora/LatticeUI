@@ -9,7 +9,7 @@ import com.nullsora.latticeui.layout.ScreenProtectionLimits
 import com.nullsora.latticeui.layout.UiRect
 import kotlin.math.round
 
-internal enum class ManagementPage { MAIN, ADD, TRANSFER, MODULE_SETTINGS, PROTECTION }
+internal enum class ManagementPage { MAIN, ADD, TRANSFER, PROTECTION }
 internal enum class UiEditTool { USE, MODULE, PROTECTION }
 internal data class ProtectionOverlay(val id: String, val number: Int, val bounds: UiRect, val selected: Boolean, val preview: Boolean, val valid: Boolean)
 
@@ -19,6 +19,7 @@ internal class LayoutUiSession(
     val protection: ScreenProtectionSession? = null,
     private val editAllowed: () -> Boolean = { true },
     private val protectionChanged: () -> Unit = {},
+    private val saveLayoutEdit: (String) -> Boolean = { true },
 ) {
     var page = ManagementPage.MAIN
         private set
@@ -28,6 +29,25 @@ internal class LayoutUiSession(
         private set
     private var moduleTargetIdentity: Any? = null
     private var moduleTargetRevision = -1L
+    var inPlaceExpanded = false
+        private set
+    private data class TargetPress(val x: Double, val y: Double, val same: Boolean, val expanded: Boolean, var dragged: Boolean = false) {
+        fun crosses(x: Double, y: Double) = (x - this.x) * (x - this.x) + (y - this.y) * (y - this.y) > 9.0
+    }
+    private var targetPress: TargetPress? = null
+    val inPlaceVisible get() = inPlaceExpanded && targetPress?.dragged != true &&
+        (modulesEditable && selectedModule != null || protectionEditable && selectedRegion != null && !selectedRegionOffscreen)
+    val selectedModule get() = layout.visibleModuleViews.firstOrNull {
+        it.instanceId == moduleTarget && it.isVisible && !it.isTemporarilyCollapsed && it.displayBounds != null
+    }
+    val targetBounds get() = if (protectionEditable) selectedRegion?.bounds else selectedModule?.committedBounds
+    val editTargetIdentity: Any? get() = if (protectionEditable) regionTarget?.let { "region:$it" } else moduleTargetIdentity
+    fun ownsEditTarget(identity: Any): Boolean = if (protectionEditable) identity == editTargetIdentity else identity === moduleTargetIdentity
+    var editFailure: Boolean = false
+        private set
+    var inputRevision = 0L
+        private set
+    private var observedLayoutRevision = layout.layoutRevision
     var regionTarget: String? = null
         private set
     var capturedButton: Int? = null
@@ -91,6 +111,32 @@ internal class LayoutUiSession(
         moduleTargetRevision = layout.layoutRevision
     }
 
+    fun openModule(id: String): Boolean {
+        validate()
+        if (!modulesEditable || layout.visibleModuleViews.none { it.instanceId == id && it.isVisible && !it.isTemporarilyCollapsed }) return false
+        selectModule(id)
+        regionTarget = null
+        inPlaceExpanded = true
+        visible = false
+        return true
+    }
+
+    fun collapseInPlace() { inPlaceExpanded = false }
+
+    fun editModule(edit: (String) -> Boolean): Boolean {
+        validate()
+        val id = selectedModule?.instanceId ?: return false
+        if (!modulesEditable || !inPlaceVisible) return false
+        var accepted = false
+        return layout.commitEdit({ saveLayoutEdit(id) }, { edit(id).also { accepted = it } }).also { editFailure = !it && accepted }
+    }
+
+    fun editRegion(rect: UiRect): Boolean {
+        validate()
+        val id = selectedRegion?.id ?: return false
+        return saveRegion(id, rect).also { editFailure = !it }
+    }
+
     fun openProtection(): Boolean {
         val settings = protection ?: return false
         if (!settings.enabled || !settings.writable || !editAllowed()) return false
@@ -99,6 +145,7 @@ internal class LayoutUiSession(
         layout.setMode(LayoutMode.EDIT)
         page = ManagementPage.PROTECTION
         selectModule(null)
+        inPlaceExpanded = false
         visible = true
         return true
     }
@@ -114,6 +161,7 @@ internal class LayoutUiSession(
         page = ManagementPage.MAIN
         selectModule(null)
         regionTarget = null
+        inPlaceExpanded = false
     }
 
     fun toggleMode(cursorEmpty: Boolean, nativeGestureActive: Boolean, waiting: Boolean = false): Boolean {
@@ -128,12 +176,15 @@ internal class LayoutUiSession(
         page = ManagementPage.MAIN
         selectModule(null)
         regionTarget = null
+        inPlaceExpanded = false
         return true
     }
 
     fun selectRegion(id: String): Boolean {
         if (!protectionEditable || protection?.regions?.none { it.id == id && it.active && !it.deleted } != false) return false
         regionTarget = id
+        selectModule(null)
+        inPlaceExpanded = true
         return true
     }
 
@@ -149,13 +200,15 @@ internal class LayoutUiSession(
 
     private fun saveRegion(id: String, rect: UiRect): Boolean {
         if (!protectionEditable || !ScreenProtectionLimits.validRect(rect)) return false
-        return protection!!.update(id, rect).also { if (it) protectionChanged() }
+        return protection!!.update(id, rect).also { editFailure = !it; if (it) protectionChanged() }
     }
 
     fun addRegion(): Boolean {
         if (!protectionEditable) return false
         val id = protection!!.add(UiRect(0.0, 0.0, 18.0, 18.0)) ?: return false
         regionTarget = id
+        selectModule(null)
+        inPlaceExpanded = true
         protectionChanged()
         return true
     }
@@ -163,12 +216,12 @@ internal class LayoutUiSession(
     fun deleteRegion(): Boolean {
         if (!protectionEditable) return false
         val id = selectedRegion?.id ?: return false
-        return protection!!.remove(id).also { if (it) { regionTarget = null; protectionChanged() } }
+        return protection!!.remove(id).also { if (it) { regionTarget = null; inPlaceExpanded = false; protectionChanged() } }
     }
 
     fun restoreProtectionDefaults(): Boolean {
         if (!protectionEditable) return false
-        return protection!!.restoreDefaults().also { if (it) { regionTarget = null; protectionChanged() } }
+        return protection!!.restoreDefaults().also { if (it) { regionTarget = null; inPlaceExpanded = false; protectionChanged() } }
     }
 
     fun recoverRegion(): Boolean {
@@ -192,6 +245,10 @@ internal class LayoutUiSession(
 
     /** Recheck at native geometry/input boundaries, also after persistence can turn read-only. */
     fun validate(): Boolean {
+        if (observedLayoutRevision != layout.layoutRevision) {
+            cancelInput()
+            observedLayoutRevision = layout.layoutRevision
+        }
         if (protectionGeometryRevision != protection?.geometryRevision) {
             cancelInput()
             protectionGeometryRevision = protection?.geometryRevision
@@ -213,14 +270,21 @@ internal class LayoutUiSession(
                 if (liveModuleIdentity(id) !== moduleTargetIdentity) {
                     cancelInput()
                     selectModule(null)
-                    if (page == ManagementPage.MODULE_SETTINGS) page = ManagementPage.MAIN
+                    inPlaceExpanded = false
                     invalidated = true
                 } else moduleTargetRevision = layout.layoutRevision
             }
         }
+        if (moduleTarget != null && (!modulesEditable || selectedModule == null)) {
+            cancelInput()
+            selectModule(null)
+            inPlaceExpanded = false
+            invalidated = true
+        }
         if (regionTarget != null && selectedRegion == null) {
             cancelInput()
             regionTarget = null
+            inPlaceExpanded = false
             invalidated = true
         }
         return invalidated
@@ -233,6 +297,7 @@ internal class LayoutUiSession(
         page = ManagementPage.MAIN
         selectModule(null)
         regionTarget = null
+        inPlaceExpanded = false
     }
 
     fun syncGeometry(width: Int, height: Int) {
@@ -276,6 +341,7 @@ internal class LayoutUiSession(
             captureOwner = CaptureOwner.PROTECTION
             val target = protectionOverlays.asReversed().firstOrNull { it.bounds.contains(x, y) }
             if (target != null) {
+                targetPress = if (button == 0) TargetPress(x, y, regionTarget == target.id, inPlaceExpanded) else null
                 regionTarget = target.id
                 if (button == 0) {
                     val rect = requireNotNull(selectedRegion?.relativeBounds)
@@ -289,7 +355,9 @@ internal class LayoutUiSession(
             capture(button) // Editing blank space still owns the matching release after exit.
             return true
         }
-        selectModule(layout.visibleModuleViews.asReversed().firstOrNull { it.displayBounds?.contains(x, y) == true }?.instanceId)
+        val id = layout.visibleModuleViews.asReversed().firstOrNull { it.displayBounds?.contains(x, y) == true }?.instanceId
+        targetPress = if (button == 0 && id != null) TargetPress(x, y, moduleTarget == id, inPlaceExpanded) else null
+        selectModule(id)
         capture(button)
         captureOwner = CaptureOwner.MODULE
         return true
@@ -304,6 +372,12 @@ internal class LayoutUiSession(
         controlPress?.let {
             if (!it.draggedTo(x, y)) return true
             controlPress = null
+            targetPress?.dragged = true
+        }
+        val press = targetPress
+        if (press != null && !press.dragged) {
+            if (!press.crosses(x, y)) return true
+            press.dragged = true
         }
         when (captureOwner) {
             CaptureOwner.MODULE -> layout.mouseDragged(x, y, button)
@@ -319,7 +393,12 @@ internal class LayoutUiSession(
         if (cancelledReleases.remove(button)) return true
         if (capturedButton == null) return false
         if (capturedButton != button) return true
-        val click = controlPress?.takeUnless { it.draggedTo(x, y) }?.click
+        val control = controlPress
+        val click = control?.takeUnless { it.draggedTo(x, y) }?.click
+        val press = targetPress
+        if (press != null && press.crosses(x, y)) press.dragged = true
+        if (control?.draggedTo(x, y) == true) press?.dragged = true
+        targetPress = null
         controlPress = null
         val owner = captureOwner
         // Saving can synchronously rebuild native geometry. This release already arrived;
@@ -331,8 +410,25 @@ internal class LayoutUiSession(
             click()
             return true
         }
+        if (press != null && !press.dragged) {
+            layout.cancelInput()
+            protectionDrag = null
+            inPlaceExpanded = !press.same || !press.expanded
+            return true
+        }
+        if (press != null) inPlaceExpanded = press.expanded
         when (owner) {
-            CaptureOwner.MODULE -> layout.mouseReleased(x, y, button)
+            CaptureOwner.MODULE -> {
+                val id = moduleTarget
+                if (id != null) {
+                    val before = layout.layoutRevision
+                    val saved = layout.commitEdit({ if (layout.layoutRevision == before) true else saveLayoutEdit(id) }) {
+                        layout.mouseReleased(x, y, button)
+                    }
+                    editFailure = !saved
+                    layout.cancelInput() // Rollback restores the pre-release capture as well.
+                } else layout.cancelInput()
+            }
             CaptureOwner.PROTECTION -> {
                 updatePreview(x, y)
                 val drag = protectionDrag
@@ -350,11 +446,13 @@ internal class LayoutUiSession(
     }
 
     fun cancelInput() {
+        inputRevision++
         capturedButton?.let(cancelledReleases::add)
         capturedButton = null
         captureOwner = null
         protectionDrag = null
         controlPress = null
+        targetPress = null
         layout.cancelInput()
     }
 

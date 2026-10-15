@@ -190,5 +190,19 @@
   "screen.latticeui.protection.warning.invalid_data": "Invalid protection file: using read-only defaults; original preserved.",
   "screen.latticeui.protection.warning.external_change": "Settings changed externally. Edit was not saved; reopen the screen.",
   "screen.latticeui.protection.warning.save_failed": "Settings were not saved. Previous protection retained; retry after fixing storage.",
-  "screen.latticeui.protection.warning.invalid_edit": "Invalid region: not saved. Use positive width/height up to 4096 GUI pixels."
+  "screen.latticeui.protection.warning.invalid_edit": "Invalid region: not saved. Use positive width/height up to 4096 GUI pixels.",
+  "screen.latticeui.inplace.module": "Module properties",
+  "screen.latticeui.inplace.protection": "Region properties",
+  "screen.latticeui.inplace.x": "X (relative to container)",
+  "screen.latticeui.inplace.y": "Y (relative to container)",
+  "screen.latticeui.inplace.width": "Width",
+  "screen.latticeui.inplace.height": "Height",
+  "screen.latticeui.inplace.variant": "Arrangement",
+  "screen.latticeui.inplace.anchor": "Anchor",
+  "screen.latticeui.inplace.unit": "GUI pixels",
+  "screen.latticeui.inplace.boundary": "GUI pixels — limit reached",
+  "screen.latticeui.inplace.step": "%s: %s %s",
+  "screen.latticeui.inplace.scale": "Reduce GUI scale to edit properties.",
+  "screen.latticeui.inplace.geometry_rejected": "Does not fit here. Layout unchanged.",
+  "screen.latticeui.inplace.save_failed": "Not saved. Previous values retained."
 }

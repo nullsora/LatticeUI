@@ -24,6 +24,7 @@ internal class ManagementListContent(
     private val protection: ScreenProtectionSession? = null,
     private val setProtectionEnabled: (Boolean) -> Unit = {},
     private val textHeight: (Component, Int) -> Int = { _, _ -> PANEL_NOTICE_HEIGHT },
+    private val canEditModules: () -> Boolean = { session.mode == LayoutMode.EDIT },
 ) : ManagementContent {
     private var page = 0
     private var entries: List<ModuleView> = emptyList()
@@ -73,12 +74,12 @@ internal class ManagementListContent(
             }.active = protection.writable
             return
         }
-        surface.button(surface.left, 0, surface.width, Component.translatable("screen.latticeui.manage.add.open")) {
+        surface.button(surface.left, 0, surface.width, Component.translatable("screen.latticeui.manage.add.open"), confirmDraft = false) {
             openAdd()
         }.active = session.moduleTypes.isNotEmpty()
         openProtection?.let { open ->
             surface.button(surface.left, PANEL_CONTROL_HEIGHT + PANEL_GAP, surface.width,
-                Component.translatable("screen.latticeui.protection.open")) { open() }
+                Component.translatable("screen.latticeui.protection.open"), confirmDraft = false) { open() }
         }
         protection?.let { settings ->
             surface.button(surface.left, 2 * (PANEL_CONTROL_HEIGHT + PANEL_GAP), surface.width,
@@ -103,7 +104,7 @@ internal class ManagementListContent(
             requestRebuild()
         }.active = page + 1 < pageCount
         surface.button(surface.left, layout.pageTop + PANEL_CONTROL_HEIGHT + PANEL_GAP, surface.width,
-            Component.translatable("screen.latticeui.transfer.open")) {
+            Component.translatable("screen.latticeui.transfer.open"), confirmDraft = false) {
             openTransfer()
         }
     }
@@ -119,9 +120,9 @@ internal class ManagementListContent(
                     requestRebuild()
                 }
             } else {
-                surface.button(surface.left, actionTop, half, Component.translatable("screen.latticeui.manage.settings")) {
+                surface.button(surface.left, actionTop, half, Component.translatable("screen.latticeui.manage.settings"), confirmDraft = false) {
                     openSettings(module.instanceId)
-                }
+                }.active = canEditModules() && module.isVisible && !module.isTemporarilyCollapsed
                 surface.button(surface.right - half, actionTop, half, Component.translatable("screen.latticeui.manage.remove")) {
                     // The host must revoke the server session before removing the layout instance.
                     endCarriedContainer(module.instanceId, false)
@@ -152,8 +153,16 @@ internal class ManagementListContent(
 
         val settingsLeft = if (layout.compact) surface.left else secondLeft + actionWidth + PANEL_GAP
         val settingsTop = if (layout.compact) actionTop + PANEL_CONTROL_HEIGHT + PANEL_GAP else actionTop
-        surface.button(settingsLeft, settingsTop, actionWidth, Component.translatable("screen.latticeui.manage.settings")) {
+        surface.button(settingsLeft, settingsTop, actionWidth, Component.translatable("screen.latticeui.manage.settings"), confirmDraft = false) {
             openSettings(module.instanceId)
+        }.also {
+            it.active = canEditModules() && module.isVisible && !module.isTemporarilyCollapsed
+            if (!it.active) it.setTooltip(Tooltip.create(Component.translatable(when {
+                !canEditModules() -> "screen.latticeui.manage.edit_required"
+                !module.isVisible -> "screen.latticeui.manage.state.hidden"
+                module.isOffscreen -> "screen.latticeui.manage.state.collapsed_out_of_bounds"
+                else -> "screen.latticeui.manage.state.collapsed_conflict"
+            })))
         }
         val removeLeft = if (layout.compact) surface.right - actionWidth else settingsLeft + actionWidth + PANEL_GAP
         surface.button(removeLeft, settingsTop, actionWidth, Component.translatable("screen.latticeui.manage.remove")) {

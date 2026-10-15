@@ -92,7 +92,7 @@ public final class LatticeUIClientEvents {
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void sharedKey(ScreenEvent.KeyPressed.Pre event) {
         var overlay = SharedOverlayHost.find(event.getScreen());
-        if (overlay != null && overlay.keyPressed(event.getKeyCode(), event.getScanCode())) event.setCanceled(true);
+        if (overlay != null && overlay.keyPressed(event.getKeyCode(), event.getScanCode(), event.getModifiers())) event.setCanceled(true);
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
@@ -128,7 +128,7 @@ public final class LatticeUIClientEvents {
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void sharedCharacter(ScreenEvent.CharacterTyped.Pre event) {
         var overlay = SharedOverlayHost.find(event.getScreen());
-        if (overlay != null && overlay.auxiliaryInputBlocked()) event.setCanceled(true);
+        if (overlay != null && overlay.charTyped(event.getCodePoint(), event.getModifiers())) event.setCanceled(true);
     }
 
     @SubscribeEvent

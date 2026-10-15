@@ -48,7 +48,6 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private lateinit var session: LayoutSession
     private var store: LayoutStore? = null
     private var missingScope = false
-    private var lastAttemptedRevision = 0L
     private var removedOnce = false
     private var closeRequested = false
     private var lifecycleRevoked = false
@@ -115,6 +114,10 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private val controlButtonBounds = mutableListOf<UiRect>()
     private var controlsBounds: UiRect? = null
     private var controlGeometry: ControlModuleGeometry? = null
+    private val editPersistence by lazy { LayoutEditPersistence(session, LayoutKind.BACKPACK, { store }, { id ->
+        carriedBindings[id]?.takeIf { mayAcceptCarriedContainerState() && validLocalSource(it) &&
+            it.token in CarriedContainerClientState.readyTokens }?.sourceInventoryIndex
+    }, savedPresentations, { lastAttemptedPresentations = it }) }
     private val panel by lazy { ManagementPanel(
         session, ::rebuildInventoryWidgets, ::clearNativeWidgetInput,
         closeScreen = ::onClose, resetLayout = ::resetInventoryLayout,
@@ -134,6 +137,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         endCarriedContainer = { id, remember -> endCarriedContainer(id, remember) },
         protectionEditAllowed = { !carriedInputBlocked && !interactions.busy && menu.carried.isEmpty &&
             inventoryDragButton == null && !nativeBridge.`latticeui$sharedGestureActive`() },
+        saveLayoutEdit = editPersistence::saveTarget,
     ) }
 
     private fun openExportDirectory(path: Path): Boolean = try {
@@ -340,12 +344,13 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             LatticeModuleRenderer.renderControls(gui, width, height,
                 drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, session.visibleModuleViews))
             UiLayers.render(gui, UiSurface.CONTROLS, NativeUiPath.NONE) {
+                val ownsPointer = pointerSurface(pointerX, pointerY) == UiSurface.CONTROLS
                 controlGeometry?.let { geometry ->
                     pose.pushPose()
                     try {
                         pose.translate(geometry.fractionX, geometry.fractionY, 0f)
-                        val widgetMouseX = geometry.renderMouseX(pointerX)
-                        val widgetMouseY = geometry.renderMouseY(pointerY)
+                        val widgetMouseX = if (ownsPointer) geometry.renderMouseX(pointerX) else Int.MIN_VALUE
+                        val widgetMouseY = if (ownsPointer) geometry.renderMouseY(pointerY) else Int.MIN_VALUE
                         controlButtons.forEach { it.render(gui, widgetMouseX, widgetMouseY, renderPartialTick) }
                     } finally {
                         pose.popPose()
@@ -358,7 +363,11 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                     drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, modules),
                     carriedBindings.filterValues { it.kind == CarriedKind.SHULKER }.mapValues { shulkerColor(it.value) })
             }
-            panel.render(gui, font, mouseX, mouseY, renderPartialTick)
+            val owner = pointerSurface(pointerX, pointerY)
+            panel.renderInPlace(gui, font, if (owner == UiSurface.IN_PLACE) mouseX else Int.MIN_VALUE,
+                if (owner == UiSurface.IN_PLACE) mouseY else Int.MIN_VALUE, renderPartialTick)
+            panel.render(gui, font, if (owner == UiSurface.MANAGEMENT) mouseX else Int.MIN_VALUE,
+                if (owner == UiSurface.MANAGEMENT) mouseY else Int.MIN_VALUE, renderPartialTick)
             UiLayers.render(gui, UiSurface.BANNER, NativeUiPath.NONE) {
                 if (performance.isRecording) {
                     gui.fill(4, height - 17, 22, height - 3, 0xD0802424.toInt())
@@ -383,6 +392,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                     ClientText.draw(gui, font, Component.translatable(key), 6, top + 4, (width - 12).coerceAtLeast(0), -1)
                 }
             }
+            panel.renderPopup(gui, if (owner == UiSurface.POPUP) mouseX else Int.MIN_VALUE,
+                if (owner == UiSurface.POPUP) mouseY else Int.MIN_VALUE, renderPartialTick)
         } finally {
             pose.popPose()
         }
@@ -430,6 +441,10 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     fun cursorFraction(x: Boolean, integerMouse: Int): Float = ((if (x) pointerX else pointerY) - integerMouse).toFloat()
     fun finishUiFrame(gui: GuiGraphics, mouseX: Int, mouseY: Int) {
         if (!deferNativeCursor()) { tooltips.clear(); return }
+        if (pointerSurface(pointerX, pointerY) == UiSurface.IN_PLACE) panel.inPlaceTooltip(pointerX, pointerY)?.let { hint ->
+            tooltips.enqueue(listOf(hint), { pointerSurface(pointerX, pointerY) == UiSurface.IN_PLACE &&
+                panel.inPlaceTooltip(pointerX, pointerY) == hint }, Runnable { gui.renderTooltip(font, hint, mouseX, mouseY) })
+        }
         tooltips.render(gui)
         if (renderFrame.claimCursor()) nativeBridge.`latticeui$renderUiCursor`(gui, mouseX, mouseY)
     }
@@ -509,7 +524,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         panel.blocksPointer(x, y) || controlsBounds?.contains(x, y) == true
     private fun pointerSurface(x: Double, y: Double): UiSurface? = UiLayers.pointerOwner(x, y, buildList {
         controlsBounds?.let { add(UiSurfaceHit(UiSurface.CONTROLS, it)) }
-        panel.pointerBounds?.let { add(UiSurfaceHit(UiSurface.MANAGEMENT, it)) }
+        addAll(panel.surfaceHits)
         if (performance.isRecording) add(UiSurfaceHit(UiSurface.BANNER, UiRect(4.0, (height - 17).toDouble(), 18.0, 14.0)))
         if (Util.getMillis() < editWarningUntil) add(UiSurfaceHit(UiSurface.BANNER, editWarningBounds()))
         if (Util.getMillis() < carriedContainerNoticeUntil) add(UiSurfaceHit(UiSurface.BANNER,
@@ -520,20 +535,21 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
 
     override fun mouseClicked(mouseX: Double, mouseY: Double, button: Int): Boolean {
         panel.syncGeometry(width, height)
-        if (carriedInputBlocked) return true
-        if (panel.hasPointerCapture || overlayCapturedButton != null) return true
+        if (carriedInputBlocked) { panel.cancelInput(); return true }
+        if (panel.hasPointerCapture || panel.awaitingRelease(button) || overlayCapturedButton != null) return true
         val owner = pointerSurface(mouseX, mouseY)
+        // An open finite list owns even its outside dismissal; never activate a covered gear.
+        if (panel.popupPointerBounds != null || owner == UiSurface.POPUP || owner == UiSurface.IN_PLACE || owner == UiSurface.MANAGEMENT) {
+            panel.mouseClicked(mouseX, mouseY, button)
+            clearNativeWidgetInput()
+            return true
+        }
         if (owner == UiSurface.BANNER) {
             overlayCapturedButton = button
             hoveredSlot = null
             return true
         }
-        if (owner == UiSurface.MANAGEMENT) {
-            panel.mouseClicked(mouseX, mouseY, button)
-            clearNativeWidgetInput()
-            return true
-        }
-        // Controls precede editing blank/object routing, so editing never steals the gear.
+        // Native control actions retain their standard semantics only when L10 is the owner.
         if (controlButtonBounds.any { it.contains(mouseX, mouseY) }) {
             val geometry = controlGeometry
             val clickControl = {
@@ -658,6 +674,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     override fun mouseScrolled(mouseX: Double, mouseY: Double, scrollX: Double, scrollY: Double): Boolean {
         panel.syncGeometry(width, height)
         if (carriedInputBlocked) return true
+        if (panel.popupPointerBounds != null && panel.mouseScrolled(mouseX, mouseY, scrollY)) return true
         if (isWarningAt(mouseX, mouseY)) return true
         if (session.mode == LayoutMode.EDIT && !panel.blocksPointer(mouseX, mouseY)) return true
         if (panel.mouseScrolled(mouseX, mouseY, scrollY)) return true
@@ -671,7 +688,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             return true
         }
         panel.syncGeometry(width, height)
-        if (keyCode == GLFW.GLFW_KEY_ESCAPE && panel.handleEscape()) return true
+        if (panel.keyPressed(keyCode, scanCode, modifiers)) return true
         if (closeKey) return super.keyPressed(keyCode, scanCode, modifiers)
         if (keyCode == GLFW.GLFW_KEY_F8) {
             if (!performanceToggleHeld) {
@@ -907,8 +924,11 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         interactions.submit(index, mouseButton, type)
     }
 
-    override fun charTyped(codePoint: Char, modifiers: Int): Boolean =
-        if (carriedInputBlocked || session.mode == LayoutMode.EDIT) true else super.charTyped(codePoint, modifiers)
+    override fun charTyped(codePoint: Char, modifiers: Int): Boolean {
+        panel.syncGeometry(width, height)
+        if (panel.charTyped(codePoint, modifiers)) return true
+        return if (carriedInputBlocked || session.mode == LayoutMode.EDIT) true else super.charTyped(codePoint, modifiers)
+    }
 
     override fun keyReleased(keyCode: Int, scanCode: Int, modifiers: Int): Boolean {
         if (keyCode == GLFW.GLFW_KEY_F8) {
@@ -982,12 +1002,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     }
 
     private fun persistLayout() {
-        if (session.layoutRevision == lastAttemptedRevision) return
-        lastAttemptedRevision = session.layoutRevision
         val previous = warningKey()
-        captureCommittedPresentations()
-        persistPresentations()
-        store?.saveIfChanged(session)
+        editPersistence.savePending()
         if (previous != warningKey()) rebuildInventoryWidgets()
     }
 
@@ -1008,8 +1024,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private fun persistPresentations() {
         val records = presentationRecords()
         if (records == lastAttemptedPresentations) return
-        lastAttemptedPresentations = records
-        store?.saveCarriedContainerPresentations(session, records)
+        if (store?.saveCarriedContainerPresentationsEdit(session, records) == true) lastAttemptedPresentations = records
     }
 
     private fun clearSavedPresentations() {
@@ -1048,19 +1063,20 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             panel.showNotice(Component.translatable("screen.latticeui.reset.finish_drag"))
             return false
         }
+        if (!editPersistence.clearPresentationsForReset()) {
+            panel.showNotice(Component.translatable(warningKey() ?: "screen.latticeui.layout.save_failed"))
+            return false
+        }
         CarriedContainerClientState.discardRestoreIntents()
         endAllCarriedContainers(false)
-        clearSavedPresentations()
         session.resetToDefaultLayout()
         refreshDisplay()
         return true
     }
 
     private fun rebuildInventoryWidgets() {
-        // Management changes and completed drags persist committed display immediately. A preview
-        // captures the unchanged committed snapshot; the comparison prevents render/resize writes.
-        captureCommittedPresentations()
-        persistPresentations()
+        // Property/drag edits have already saved through their single transactional destination.
+        // Widget reconstruction must never capture/persist a candidate or retry a failed edit.
         // Rebuild only LatticeUI widgets; the real menu and slots remain untouched.
         refreshDisplay()
         controlButtons.forEach(::removeWidget)

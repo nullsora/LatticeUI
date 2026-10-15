@@ -5,7 +5,6 @@ import com.nullsora.latticeui.layout.ScreenProtectionRegion
 import com.nullsora.latticeui.layout.UiRect
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
-import net.minecraft.client.gui.components.Tooltip
 import net.minecraft.network.chat.Component
 
 /** Compact management actions; every explicit operation goes through safe immediate persistence. */
@@ -24,10 +23,8 @@ internal class ScreenProtectionContent(
     private var selectedTop = 0
     private var selectedHeight = 0
     private var sizeTop = 0
-    private val compact get() = surface.width < 180
-    private val sizeRowHeight get() = if (compact) 35 else 23
     override val header get() = text("open")
-    override val noticeTop get() = sizeTop + (if (ui.selectedRegion == null) 0 else 2 * sizeRowHeight) +
+    override val noticeTop get() = sizeTop +
         if (ui.selectedRegionOffscreen) 23 else 0
     override val height get() = noticeTop + PANEL_NOTICE_HEIGHT
     private fun text(name: String) = Component.translatable("screen.latticeui.protection.$name")
@@ -47,33 +44,20 @@ internal class ScreenProtectionContent(
 
     override fun build() {
         val half = ((surface.width - PANEL_GAP) / 2).coerceAtLeast(1)
-        surface.button(surface.left, actionTop, half, text("add")) { attempt { ui.addRegion() } }.active = ui.protectionEditable
-        surface.button(surface.right - half, actionTop, half, text("delete")) { attempt { ui.deleteRegion() } }.active = ui.protectionEditable && ui.selectedRegion != null
-        surface.button(surface.left, actionTop + 23, surface.width, text("defaults")) { attempt { ui.restoreProtectionDefaults() } }
+        surface.button(surface.left, actionTop, half, text("add"), confirmDraft = false) { attempt { ui.addRegion() } }.active = ui.protectionEditable
+        surface.button(surface.right - half, actionTop, half, text("delete"), confirmDraft = false) { attempt { ui.deleteRegion() } }.active = ui.protectionEditable && ui.selectedRegion != null
+        surface.button(surface.left, actionTop + 23, surface.width, text("defaults"), confirmDraft = false) { attempt { ui.restoreProtectionDefaults() } }
             .active = ui.protectionEditable && settings.regions.any { it.modified }
         settings.regions.forEachIndexed { index, region ->
             val name = Component.literal("#${index + 1} ").append(regionName(region)).append(" / ").append(regionStatus(region))
             if (region.id == ui.regionTarget) name.append(" ✓")
-            surface.button(surface.left, listTop + index * 23, surface.width, name) {
+            surface.button(surface.left, listTop + index * 23, surface.width, name, confirmDraft = false) {
                 ui.selectRegion(region.id); rebuild()
             }.active = ui.protectionEditable && region.active && !region.deleted
         }
         if (ui.selectedRegion != null) {
-            listOf("width", "height").forEachIndexed { row, field ->
-                val buttonWidth = minOf(20, ((surface.width - 3 * PANEL_GAP) / 4).coerceAtLeast(1))
-                val buttonsLeft = if (compact) surface.left else surface.right - 4 * buttonWidth - 3 * PANEL_GAP
-                listOf(-9, -1, 1, 9).forEachIndexed { column, delta ->
-                    val dw = if (row == 0) delta else 0
-                    val dh = if (row == 1) delta else 0
-                    surface.button(buttonsLeft + column * (buttonWidth + PANEL_GAP), sizeTop + row * sizeRowHeight + if (compact) 12 else 0,
-                        buttonWidth, Component.literal(when (delta) { -9 -> "--"; -1 -> "-"; 1 -> "+"; else -> "++" }),
-                        Tooltip.create(Component.translatable("screen.latticeui.protection.step", text("field.$field"), if (delta > 0) "+$delta" else "$delta"))) {
-                        attempt { ui.resizeRegion(dw, dh) }
-                    }.active = ui.canResizeRegion(dw, dh)
-                }
-            }
             if (ui.selectedRegionOffscreen) {
-                surface.button(surface.left, sizeTop + 2 * sizeRowHeight, surface.width, text("recover")) {
+                surface.button(surface.left, sizeTop, surface.width, text("recover")) {
                     attempt { ui.recoverRegion() }
                 }.active = ui.protectionEditable
             }
@@ -109,13 +93,6 @@ internal class ScreenProtectionContent(
         paragraph(text("scope_short"), riskHeight + PANEL_GAP, 0xFFB9C8DD.toInt())
         settings.warning?.let { paragraph(text("warning.${it.name.lowercase()}"), riskHeight + scopeHeight + 2 * PANEL_GAP, 0xFFFF7777.toInt()) }
         selectedLabel()?.let { paragraph(it, selectedTop, 0xFFFFD477.toInt()) }
-        ui.selectedRegion?.relativeBounds?.let { rect ->
-            val labelWidth = if (compact) surface.width else (surface.width - 4 * 20 - 4 * PANEL_GAP).coerceAtLeast(0)
-            listOf(rect.width, rect.height).forEachIndexed { row, value ->
-                ClientText.draw(gui, font, Component.translatable("screen.latticeui.protection.${if (row == 0) "width" else "height"}", value),
-                    surface.left, surface.y(sizeTop + row * sizeRowHeight) + if (compact) 1 else 6, labelWidth, -1)
-            }
-        }
     }
 
     fun renderRegions(gui: GuiGraphics, font: Font, body: UiRect) {
