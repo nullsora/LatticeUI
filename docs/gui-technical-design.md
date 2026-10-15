@@ -402,7 +402,7 @@ NeoForge 的空 Connection 登出通知不清理任何 owner，也不抛异常�
 
 实现、定向测试、复审和人工验收边界见 [Issue 16 验证记录](verification/issue-16-protected-regions-manual-fallback.md)。本节不表示已执行真实 Minecraft 客户端验收，也不提前结案 Issue 17 的完整收起恢复。
 
-## 20. 管理导航、层级与统一就地编辑（Issue 16 已结案，25 候选待验）
+## 20. 管理导航、层级与统一就地编辑（Issue 16／25 已结案）
 
 2026-10-13 用户提供保护页实机截图，指出冗余信息按钮、收起丢状态及区域编号盖住管理面板，并要求统一模块／保护编辑。经设计访谈确认：[完整设计](ui-editing-design.md)、[ADR 0007](adr/0007-owned-ui-navigation-and-layer-bands.md)。
 
@@ -422,7 +422,7 @@ Issue 16 随本票完成导航／层级治理、保护页精简、1 GUI 像素�
 
 两票仍沿布局编辑会话／真实文件验证，库存回归保留原真实 Slot 与 FIFO 边界。Issue 16 代码、两轴复审及自动化证据见[验证记录](verification/issue-16-protected-regions-manual-fallback.md)。用户于 2026-10-15 对 Issue 16 明确确认“无问题，可标记完成”，本票据此结案；不把自动化扩写为代理实际 CLIENT weaving／GPU／操作记录，不声称既有 G-01 失败已解决。
 
-## 21. Issue 25：共用就地属性编辑（候选实现，Minecraft 待验）
+## 21. Issue 25：共用就地属性编辑（2026-10-15 用户验收完成）
 
 `LayoutUiSession` 统一工具、目标身份、短按／拖动和展开态，`ManagementPanel` 路由两宿主的管理、就地与弹层表面。`ModuleSettingsContent` 及其页面已删除；列表设置在模块编辑有效时选中并收起，保留列表滚动。`InPlacePanel` 只构建适用字段，使用 `InPlacePlacement` 的八外部候选／内部右上回退，限高滚动、不足可读尺寸提示缩放，不写入布局。
 
@@ -432,4 +432,4 @@ Issue 16 随本票完成导航／层级治理、保护页精简、1 GUI 像素�
 
 两宿主按 L30 就地→L40 管理／横幅→L50 有效弹层绘制并以同一有效表面命中，tooltip／cursor 延续唯一末尾通道。真实字段键盘先于库存关闭键，权威等待的原安全关闭仍优先，无焦点时原 GUI 的配方书／搜索行为保留。无服务端、真实 Slot 或库存协议变更。
 
-实际复审、失败历史、完整回归、jar 及用户清单见[Issue 25 验证记录](verification/issue-25-unified-in-place-editing.md)。候选交付不等于 woven Screen／GPU／网络验收，不提前结案或清除 G-01。
+实际复审、失败历史、完整回归、紧凑单行面板产物及用户确认见[Issue 25 验证记录](verification/issue-25-unified-in-place-editing.md)。用户已明确“无问题，可标记完成”，据此结案；不把自动化扩写为代理实际 woven Screen／GPU／网络操作记录，不清除 G-01。
