@@ -285,7 +285,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
     /** Explicit reset commits base and source-display clearing as one edit boundary. */
     fun resetLayout(session: LayoutSession): Boolean {
         val layout = opened[session] ?: return false
-        if (session.mode != LayoutMode.EDIT || !layout.writable) return false
+        if (!layout.writable) return false
         val checkpoint = session.checkpoint()
         try {
             session.resetToDefaultLayout()

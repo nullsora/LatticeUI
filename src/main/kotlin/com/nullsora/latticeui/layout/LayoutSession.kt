@@ -635,6 +635,7 @@ class LayoutSession(
     internal fun checkpoint(): TransferCheckpoint = TransferCheckpoint(
         moduleInstances.toList(), savedOrder.toList(), dormantModules.toMap(),
         nextInstanceNumber, layoutRevision, lastEditedInstanceId, shulkerPositionHistory.toList(), enderPosition,
+        restoreResetRevision,
     )
 
     internal class TransferCheckpoint internal constructor(
@@ -646,6 +647,7 @@ class LayoutSession(
         internal val lastEdited: String?,
         internal val shulkerPositionHistory: List<CarriedContainerPosition>,
         internal val enderPosition: CarriedContainerPosition?,
+        internal val restoreResetRevision: Long,
     )
 
     internal fun restore(checkpoint: TransferCheckpoint) {
@@ -658,6 +660,7 @@ class LayoutSession(
         dormantModules.putAll(checkpoint.dormant)
         nextInstanceNumber = checkpoint.nextNumber
         layoutRevision = checkpoint.revision
+        restoreResetRevision = checkpoint.restoreResetRevision
         lastEditedInstanceId = checkpoint.lastEdited
         loadShulkerPositions(checkpoint.shulkerPositionHistory)
         loadEnderPosition(checkpoint.enderPosition)

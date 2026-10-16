@@ -43,7 +43,26 @@
 
 ## 复审发现与主代理裁定
 
-用户已确认以开工 `d2a65fb3bd6cc67b33e00dc03f30170f730410e2` 为固定基线。候选先提交，随后采用真实非空 `git diff <基线>...HEAD`，包含所有新增文件；一次 Standards／Spec 并行双轴广度复审。发现及裁定待追加，不提前宣称无阻塞。
+用户已确认以开工 `d2a65fb3bd6cc67b33e00dc03f30170f730410e2` 为固定基线。实现候选 `7449587b055af953ac7264597dd6aae31859e0df`；真实非空命令 `git diff d2a65fb3bd6cc67b33e00dc03f30170f730410e2...7449587b055af953ac7264597dd6aae31859e0df`，21 文件，包含全部新增文件。提交列表为 `7449587 feat: restore shared overlay sources across GUI lifecycles`。
+
+一次前台并行双轴广度复审：Standards `ses_ebbb7a8d2ffe8NtpbtzrjPZh4g`；Spec `ses_ebbb7a8c7ffeTquA3QYttGZQyO`。两者只读静态核对，未运行 Gradle／客户端。主代理逐项核对生产路径后裁定：
+
+| ID／轴 | 原发现与依据 | 主代理裁定 | 状态 |
+| --- | --- | --- | --- |
+| ST19-01／Standards，P2 | 新重置事务失败后 checkpoint 不恢复 `restoreResetRevision`，随后 `savePending`／关闭会误清展示文件；违反技术设计“失败不消费 reset 代次”。 | `BLOCKER`，有效；修复整个失败→重建／关闭序列，不只立即返回值。 | 第 1 轮待修 |
+| ST19-02／Standards，P2 | `LayoutStore.resetLayout` 新增 EDIT 限定，而公共管理面板使用态仍提供二次确认重置；实际调用恒 false，违反既有使用态重置契约。 | `BLOCKER`，有效；保留宿主 cursor／手势／等待安全检查，不要求仅为重置自动进入编辑。 | 第 1 轮待修 |
+| ST19-03／Standards，P2 | 新纯取消 pending 表强持有旧 Screen／Menu／Player／world／Connection，断线未清理；旧回执拒绝后可永久保留旧世界。 | `BLOCKER`，有效；生命周期结束释放环境对象，只保留按 scope／玩家限定的最小取消标记。 | 第 1 轮待修 |
+| SP19-01／Spec，P2 | 与 ST19-01 同源：布局文件被锁时 reset 返回失败，管理面板重建触发 passive save 后仍清空来源展示；违反 spec 失败保留 live／文件。 | `BLOCKER`，有效，保留本轴独立编号，以同一最小回退修复。 | 第 1 轮待修 |
+
+Standards 共 3 项／最高 P2，Spec 共 1 项／最高 P2，无独立范围扩张发现。主代理批量交回原客户端实施代理修复，再由原两轴限定定向核验；不清空历史、不新增广度审查。
+
+### 第 1 轮集中修复（待原两轴核验）
+
+- 复用客户端实施代理 `ses_ebc2079a0ffeAUxLZupB6rThz3`，checkpoint 同时保存／恢复 reset 代次；验证失败 reset/import 后仍持有布局锁的面板重建、passive save、关闭／重开，不仅检查立即返回。
+- 使用态重置不再受 EDIT 限定；宿主保留保护、cursor 为空、手势结束及等待门禁。真实 `LayoutEditPersistence` 回调的面板二次确认测试验证成功且 mode 不变。
+- 纯取消请求在确切连接登出、生命周期 reset 或环境失效时剥离旧 identity，仅保留最小 scope／玩家取消标记；新环境重新绑定，旧／null 回执不能误清新请求，不使用 GC 时序断言。
+- `/tmp/opencode/issue19-fix1-client-red1→green1.log` Host 12 项、`red2→green2.log` Host 13 项、`red3→green3.log` ClientState 18 项、`red4→green4.log` ClientState 19 项，均为 Gradle 退出 1→0。`green2`／`green4` 命令显式包含双编译；`panel5.log` ManagementPanelWarning 3/3、退出 0。
+- `issue19-fix1-client-targeted6.log` 双编译（UP-TO-DATE）＋六类 JUnit 实际执行，退出 0，**145 项：142 通过／3 个既有权限 skip／0 失败错误**，XML `/tmp/opencode/issue19-fix1-client-targeted6-results/`。`git diff --check` 通过。尚未执行最终全量；修复通过不替代独立核验。
 
 ## 最终完整验证与玩家验收
 

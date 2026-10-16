@@ -18,6 +18,62 @@ import org.junit.jupiter.api.Test
 
 class CarriedContainerClientStateTest {
     @Test
+    fun `lifecycle and invalid environment detach cancellation until a fresh same connection player resumes it`() {
+        for (reason in listOf("lifecycle", "invalid-environment")) {
+            val scope = com.nullsora.latticeui.layout.LayoutScope.multiplayer("lifecycle-cancel.example")
+            val old = CarriedOwnerIdentity(Any(), Any(), Any(), java.util.UUID.randomUUID(), Any(), Any(), 1)
+            var current = old
+            var sendingAllowed = true
+            var sequence = 1000L
+            val sent = mutableListOf<Long>()
+            val cancellation = SharedRestoreCancellation({ ++sequence }, { sendingAllowed && it.sameEnvironment(current) }, { _, request -> sent += request.requestId; true })
+            cancellation.cancel(scope, old)
+            if (reason == "lifecycle") cancellation.resetEnvironment()
+            else {
+                sendingAllowed = false
+                cancellation.releaseInactive()
+                sendingAllowed = true
+            }
+            cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(1001, true), old.connection)
+            assertTrue(cancellation.awaiting(scope, old.playerId), "a retired binding cannot become valid again without resume")
+            current = CarriedOwnerIdentity(Any(), Any(), Any(), old.playerId, old.world, old.connection, 2)
+            cancellation.resume(scope, current)
+            assertEquals(listOf(1001L, 1002L), sent)
+            cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(1001, true), current.connection)
+            assertTrue(cancellation.awaiting(scope, current.playerId))
+            cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(1002, true), current.connection)
+            assertFalse(cancellation.awaiting(scope, current.playerId))
+        }
+    }
+
+    @Test
+    fun `disconnected public cancellation cannot accept its old receipt and resumes fresh without null or old logout detaching the new request`() {
+        val scope = com.nullsora.latticeui.layout.LayoutScope.multiplayer("detach-cancel.example")
+        val old = CarriedOwnerIdentity(Any(), Any(), Any(), java.util.UUID.randomUUID(), Any(), Any(), 1)
+        var current = old
+        val sent = mutableListOf<Pair<Any?, Long>>()
+        var sequence = 900L
+        val cancellation = SharedRestoreCancellation({ ++sequence }, { it.sameEnvironment(current) }, { identity, request -> sent += identity.connection to request.requestId; true })
+        cancellation.cancel(scope, old)
+        cancellation.connectionClosed(old.connection)
+        // Even before the environment supplier changes, logout retires this binding.
+        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(901, true), old.connection)
+        assertTrue(cancellation.awaiting(scope, old.playerId))
+        cancellation.resume(scope, old)
+        assertEquals(listOf(old.connection to 901L, old.connection to 902L), sent)
+        cancellation.connectionClosed(old.connection)
+        current = CarriedOwnerIdentity(Any(), Any(), Any(), old.playerId, Any(), Any(), 2)
+        cancellation.resume(scope, current)
+        assertEquals(current.connection to 903L, sent.last())
+        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(902, true), old.connection)
+        assertTrue(cancellation.awaiting(scope, current.playerId))
+        cancellation.connectionClosed(null)
+        cancellation.connectionClosed(old.connection)
+        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(903, true), current.connection)
+        assertFalse(cancellation.awaiting(scope, current.playerId))
+    }
+
+    @Test
     fun `public cancellation follows a replacement connection but neither an old owner nor host resize can resend it`() {
         val scope = com.nullsora.latticeui.layout.LayoutScope.multiplayer("reconnect-cancel.example")
         val old = CarriedOwnerIdentity(Any(), Any(), Any(), java.util.UUID.randomUUID(), Any(), Any(), 1)

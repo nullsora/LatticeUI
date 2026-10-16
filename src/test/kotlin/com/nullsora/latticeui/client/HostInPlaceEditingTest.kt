@@ -20,6 +20,137 @@ class HostInPlaceEditingTest {
     private val scope = LayoutScope.multiplayer("host-edit.example")
     private val player = UUID.fromString("00000000-0000-0000-0000-000000000025")
 
+    private fun press(panel: ManagementPanel, button: Button) {
+        assertTrue(button.visible && button.active)
+        assertTrue(withNativeWidgetAudio { panel.mouseClicked(button.x + 1.0, button.y + 1.0, 0) })
+        assertTrue(panel.mouseReleased(button.x + 1.0, button.y + 1.0, 0))
+    }
+
+    @Test fun `public USE management confirms a persisted reset without changing mode and respects host cursor drag and waiting gates`() {
+        val store = LayoutStore(root.resolve("use-reset"))
+        val layout = store.open(scope, LayoutKind.SHARED_OVERLAY, playerId = player).also { it.resize(900, 600) }
+        val box = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true)!!)!!
+        val idle = layout.activateCarriedContainer(layout.planCarriedContainerOpen(false)!!)!!
+        val ender = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
+        assertTrue(layout.endCarriedContainer(idle.instanceId))
+        assertTrue(layout.endCarriedContainer(ender.instanceId))
+        val presentation = layout.captureCarriedContainerPresentation(box.instanceId)!!
+        val records = listOf(CarriedContainerSourcePresentation(20, presentation))
+        assertTrue(store.saveCarriedContainerPresentationsEdit(layout, records))
+        layout.setMode(LayoutMode.EDIT)
+        assertTrue(layout.setVariant(layout.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }.instanceId, "standard_horizontal"))
+        layout.setMode(LayoutMode.USE)
+        assertTrue(store.saveEdit(layout))
+        val cache = linkedMapOf(20 to presentation)
+        val persistence = LayoutEditPersistence(layout, LayoutKind.SHARED_OVERLAY, { store }, { null }, cache)
+        // The headless layout seam supplies host inventory signals, not native gestures.
+        var cursorEmpty = false
+        var dragging = false
+        var waiting = false
+        var result: Boolean? = null
+        val buttons = mutableListOf<Button>()
+        lateinit var panel: ManagementPanel
+        fun rebuild() { buttons.clear(); panel.rebuild(900, 600) { it.also(buttons::add) } }
+        panel = ManagementPanel(layout, ::rebuild, {}, resetLayout = {
+            (if (!cursorEmpty || dragging || waiting) false else persistence.resetLayout()).also { result = it }
+        }, nowMillis = { 1000L })
+        panel.toggleOpen()
+        rebuild()
+        fun confirmReset() {
+            press(panel, buttons.single { it.message == Component.translatable("screen.latticeui.reset") })
+            press(panel, buttons.single { it.message == Component.translatable("screen.latticeui.reset.confirm") })
+        }
+        val before = layout.moduleViews
+        val baseFile = store.path(scope, LayoutKind.SHARED_OVERLAY)
+        val displayFile = store.presentationPath(scope, player, LayoutKind.SHARED_OVERLAY)
+        val baseBytes = Files.readAllBytes(baseFile)
+        val displayBytes = Files.readAllBytes(displayFile)
+        repeat(3) { gate ->
+            cursorEmpty = gate != 0
+            dragging = gate == 1
+            waiting = gate == 2
+            confirmReset()
+            assertEquals(false, result)
+            assertEquals(before, layout.moduleViews)
+            assertEquals(LayoutMode.USE, layout.mode)
+            assertArrayEquals(baseBytes, Files.readAllBytes(baseFile))
+            assertArrayEquals(displayBytes, Files.readAllBytes(displayFile))
+        }
+        waiting = false
+        confirmReset()
+        assertEquals(true, result)
+        assertEquals(LayoutMode.USE, layout.mode)
+        assertTrue(layout.moduleViews.none { it.type.isCarried })
+        assertTrue(layout.shulkerPositions.isEmpty())
+        assertNull(layout.enderPosition)
+        assertTrue(cache.isEmpty())
+        val reload = store.open(scope, LayoutKind.SHARED_OVERLAY, playerId = player)
+        assertTrue(store.carriedContainerPresentations(reload).isEmpty())
+        assertEquals("standard_vertical", reload.moduleViews.single().variantId)
+    }
+
+    @Test fun `failed public reset and import preserve source displays through rebuild passive saves and close under the same base lock`() {
+        for (operation in listOf("reset", "import")) {
+            val directory = root.resolve("failed-rebuild-$operation")
+            val store = LayoutStore(directory)
+            val layout = store.open(scope, LayoutKind.SHARED_OVERLAY, playerId = player).also { it.resize(900, 600) }
+            val box = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true)!!)!!
+            val idle = layout.activateCarriedContainer(layout.planCarriedContainerOpen(false)!!)!!
+            assertTrue(layout.endCarriedContainer(idle.instanceId))
+            val presentation = layout.captureCarriedContainerPresentation(box.instanceId)!!
+            val records = listOf(CarriedContainerSourcePresentation(20, presentation))
+            assertTrue(store.saveCarriedContainerPresentationsEdit(layout, records))
+            val transfer = store.exportLayout(layout) as LayoutTransferResult.Exported
+            layout.setMode(LayoutMode.EDIT)
+            assertTrue(layout.setVariant(layout.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }.instanceId, "standard_horizontal"))
+            assertTrue(store.saveEdit(layout))
+            val persistence = LayoutEditPersistence(layout, LayoutKind.SHARED_OVERLAY, { store }, { null }, linkedMapOf(20 to presentation))
+            val buttons = mutableListOf<Button>()
+            lateinit var panel: ManagementPanel
+            fun rebuild() {
+                persistence.savePending()
+                buttons.clear()
+                panel.rebuild(900, 600) { it.also(buttons::add) }
+            }
+            var resetResult: Boolean? = null
+            panel = ManagementPanel(layout, ::rebuild, {}, resetLayout = { persistence.resetLayout().also { resetResult = it } }, nowMillis = { 1000L })
+            panel.toggleOpen()
+            rebuild()
+            val before = layout.moduleViews
+            val positions = layout.shulkerPositions
+            val baseFile = store.path(scope, LayoutKind.SHARED_OVERLAY)
+            val displayFile = store.presentationPath(scope, player, LayoutKind.SHARED_OVERLAY)
+            val baseBytes = Files.readAllBytes(baseFile)
+            val displayBytes = Files.readAllBytes(displayFile)
+            FileChannel.open(baseFile.resolveSibling("${baseFile.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->
+                channel.lock().use {
+                    if (operation == "reset") {
+                        press(panel, buttons.single { it.message == Component.translatable("screen.latticeui.reset") })
+                        press(panel, buttons.single { it.message == Component.translatable("screen.latticeui.reset.confirm") })
+                        assertEquals(false, resetResult)
+                    } else {
+                        assertEquals(LayoutTransferResult.Failed(LayoutTransferFailure.SAVE_FAILED), store.importLayout(layout, transfer.path.fileName.toString()))
+                    }
+                    repeat(3) { rebuild(); persistence.savePending() }
+                    assertEquals(before, layout.moduleViews)
+                    assertEquals(positions, layout.shulkerPositions)
+                    assertArrayEquals(baseBytes, Files.readAllBytes(baseFile))
+                    assertArrayEquals(displayBytes, Files.readAllBytes(displayFile))
+                    panel.close()
+                    layout.close()
+                    store.saveIfChanged(layout)
+                    val reload = LayoutStore(directory)
+                    val reopened = reload.open(scope, LayoutKind.SHARED_OVERLAY, playerId = player).also { it.resize(900, 600) }
+                    assertEquals(records, reload.carriedContainerPresentations(reopened))
+                    assertEquals(positions, reopened.shulkerPositions)
+                    assertEquals("standard_horizontal", reopened.moduleViews.single().variantId)
+                    assertArrayEquals(baseBytes, Files.readAllBytes(baseFile))
+                    assertArrayEquals(displayBytes, Files.readAllBytes(displayFile))
+                }
+            }
+        }
+    }
+
     @Test fun `public reset sends cancellation only after both destinations commit and a failed base save preserves live source displays`() {
         val store = LayoutStore(root.resolve("cancel-reset"))
         val layout = store.open(scope, LayoutKind.SHARED_OVERLAY, playerId = player).also { it.resize(900, 600) }

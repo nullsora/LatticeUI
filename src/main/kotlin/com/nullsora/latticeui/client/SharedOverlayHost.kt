@@ -310,7 +310,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     private fun warningKey(): String? = if (scope == null) "screen.latticeui.layout.no_scope" else store?.warning(session)?.translationKey
 
     private fun resetLayout(): Boolean {
-        if (!protection.enabled || inputBlocked() || interactions.busy) return false
+        if (!protection.enabled || !menu.carried.isEmpty || inputBlocked() || interactions.busy) return false
         if (nativeGestureActive()) {
             panel.showNotice(Component.translatable("screen.latticeui.reset.finish_drag")); return false
         }

@@ -196,6 +196,7 @@ object CarriedContainerClientState {
     }
 
     @JvmStatic fun checkLifecycle() {
+        sharedRestoreCancellation.releaseInactive()
         owner?.let { if (!it.live()) endOwner(it, lifecycle = !it.environmentValid()) }
         val scope = restoreScope ?: return
         val client = Minecraft.getInstance()
@@ -219,6 +220,7 @@ object CarriedContainerClientState {
         // NeoForge also emits LoggingOut before any connection/player exists. It carries
         // no owner identity, so it must not match null/retired barriers or a live new host.
         if (connection == null) return
+        sharedRestoreCancellation.connectionClosed(connection)
         // An old connection's delayed logout cannot clear a newly attached host/barrier.
         owner?.takeIf { it.connection === connection }?.let { endOwner(it, lifecycle = true) }
         closing.entries.removeIf { it.value.owner?.connection === connection }
@@ -396,6 +398,7 @@ object CarriedContainerClientState {
         if (original.live() && snapshot.containerId == original.menu.containerId) original.view.interactions.accept(snapshot)
     }
     @JvmStatic fun reset() {
+        sharedRestoreCancellation.resetEnvironment()
         owner?.let { endOwner(it, lifecycle = true) }
         active.clear(); grantOwners.clear(); closing.clear(); pending = null; abandoned.clear()
         restoreQueue.clear(); restoreScope = null; restoreDiscardNotice = false

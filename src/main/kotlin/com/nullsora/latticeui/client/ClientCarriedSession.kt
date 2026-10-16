@@ -32,7 +32,7 @@ internal class SharedRestoreCancellation(
     private val send: (CarriedOwnerIdentity, CarriedContainerPackets.CancelSharedRestore) -> Boolean,
 ) {
     private data class Scope(val layout: LayoutScope?, val playerId: UUID)
-    private data class Request(val identity: CarriedOwnerIdentity, val id: Long, val retries: Int, var sent: Boolean = false, var rejected: Boolean = false)
+    private data class Request(var identity: CarriedOwnerIdentity?, val id: Long, val retries: Int, var sent: Boolean = false, var rejected: Boolean = false)
     private val pending = mutableMapOf<Scope, Request>()
     fun cancel(layout: LayoutScope?, identity: CarriedOwnerIdentity) {
         if (!maySend(identity)) return
@@ -44,23 +44,37 @@ internal class SharedRestoreCancellation(
         if (maySend(identity)) request.sent = send(identity, CarriedContainerPackets.CancelSharedRestore(request.id))
     }
     fun awaiting(layout: LayoutScope?, playerId: UUID) = Scope(layout, playerId) in pending
+    /** Preserve only the scope/player cancellation marker, not a retired client's objects. */
+    fun connectionClosed(connection: Any?) {
+        if (connection == null) return
+        pending.values.forEach { if (it.identity?.connection === connection) it.identity = null }
+    }
+    fun resetEnvironment() { pending.values.forEach { it.identity = null } }
+    fun releaseInactive() {
+        pending.values.forEach { request ->
+            request.identity?.let { if (!maySend(it)) request.identity = null }
+        }
+    }
     /** Called on a new host, never on its tick/rebuild. At most one rejection retry per
      * owner environment; a changed player/connection can send its own fresh cancellation. */
     fun resume(layout: LayoutScope?, identity: CarriedOwnerIdentity) {
         val scope = Scope(layout, identity.playerId)
         val request = pending[scope] ?: return
         if (!maySend(identity)) return
-        if (!request.identity.sameEnvironment(identity) ||
-            !request.identity.sameHost(identity) && (!request.sent || request.rejected)) issue(scope, identity, 0)
+        val previous = request.identity
+        if (previous == null || !previous.sameEnvironment(identity) ||
+            !previous.sameHost(identity) && (!request.sent || request.rejected)) issue(scope, identity, 0)
     }
     fun accept(receipt: CarriedContainerPackets.SharedRestoreCancelled, connection: Any?) {
-        val entry = pending.entries.firstOrNull { it.value.id == receipt.requestId && it.value.identity.connection === connection } ?: return
+        if (connection == null) return
+        val entry = pending.entries.firstOrNull { it.value.id == receipt.requestId && it.value.identity?.connection === connection } ?: return
         val request = entry.value
-        if (!request.sent || !maySend(request.identity)) return
+        val identity = request.identity ?: return
+        if (!request.sent || !maySend(identity)) return
         if (receipt.accepted) pending.remove(entry.key, request)
         else {
             request.rejected = true
-            if (request.retries == 0) issue(entry.key, request.identity, 1)
+            if (request.retries == 0) issue(entry.key, identity, 1)
         }
     }
 }
