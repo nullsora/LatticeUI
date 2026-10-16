@@ -434,7 +434,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             clearNativeFocus()
             return true
         }
-        if (overlayAt(x, y) || moduleAt(x, y) && !display.visibleSlotIndices.any { display.hits(it, x, y) }) {
+        if (overlayAt(x, y) || moduleOwnsPointer(x, y) && !display.visibleSlotIndices.any { display.hits(it, x, y) }) {
             capturedButton = button
             clearNativeFocus()
             return true
@@ -463,7 +463,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             showNotice("screen.latticeui.ender.redrag")
             return true
         }
-        return moduleAt(x, y) && !display.visibleSlotIndices.any { display.hits(it, x, y) }
+        return moduleOwnsPointer(x, y) && !display.visibleSlotIndices.any { display.hits(it, x, y) }
     }
 
     fun mouseReleased(x: Double, y: Double, button: Int): Boolean = routing.preInput(allowBlocked = true) { mouseReleasedAttached(x, y, button) }
@@ -498,7 +498,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         }
         // A native drag must finish on its slotless inside target, not be stranded by the panel.
         if (nativePressedButton == button || bridge.`latticeui$sharedGestureActive`()) return false
-        if (overlayAt(x, y) || moduleAt(x, y) && !display.visibleSlotIndices.any { display.hits(it, x, y) }) return true
+        if (overlayAt(x, y) || moduleOwnsPointer(x, y) && !display.visibleSlotIndices.any { display.hits(it, x, y) }) return true
         return false
     }
 
@@ -510,7 +510,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         if (bannerAt(x, y)) return true
         if (panel.mouseScrolled(x, y, amount)) return true
         if (inputBlocked()) return true
-        return session.mode == LayoutMode.EDIT || overlayAt(x, y) || moduleAt(x, y)
+        return session.mode == LayoutMode.EDIT || overlayAt(x, y) || moduleOwnsPointer(x, y)
     }
 
     internal fun mayAccept(state: CarriedContainerPackets.State): Boolean = routing.grant { live() &&
@@ -662,7 +662,20 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         return x >= rect.left - 1 && x < rect.right + 1 && y >= rect.top - 1 && y < rect.bottom + 1
     }
 
-    fun moduleAt(x: Double, y: Double): Boolean = !disposed && (protection.enabled && session.hasVisibleModuleAt(x, y) || overlayAt(x, y))
+    /** Outside-drop adaptation includes every painted piece even where native UI owns input. */
+    fun moduleAt(x: Double, y: Double): Boolean = !disposed && (overlayAt(x, y) ||
+        protection.enabled && drawingPlan.forLayout(session.layoutMetrics.calculationCount, panel.sharedDisplayModules()).containsSurface(x, y))
+
+    private fun moduleOwnsPointer(x: Double, y: Double): Boolean = !disposed && (overlayAt(x, y) ||
+        protection.enabled &&
+            drawingPlan.forLayout(session.layoutMetrics.calculationCount, panel.sharedDisplayModules())
+                .ownsPointer(x, y, nativeRegions.values) { nativePointerTarget(x, y) })
+
+    /** Native slots/children supplement the known regions, never the player's edited protection. */
+    private fun nativePointerTarget(x: Double, y: Double): Boolean =
+        menu.slots.any { it.isActive && slotHit(it, x, y) } || screen.children().any {
+            it !in controlButtons && it !in panelButtons && it.isMouseOver(x, y)
+        }
     fun bankSlotAt(x: Double, y: Double): Boolean = protection.enabled && !inputBlocked() && session.mode == LayoutMode.USE &&
         renderFrame.stockInputAllowed && !overlayAt(x, y) && display.visibleSlotIndices.any { display.hits(it, x, y) }
     fun bankAtPointer(): Boolean { updatePointer(); return bankSlotAt(pointerX, pointerY) }
@@ -682,7 +695,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         }
         return sharedOverlayNativeWidgetClick(bankTarget) { original.asBoolean }
     }
-    fun blocksNativeTooltip(): Boolean = !disposed && (session.mode == LayoutMode.EDIT || inputBlocked() || moduleAt(pointerX, pointerY))
+    fun blocksNativeTooltip(): Boolean = !disposed && (session.mode == LayoutMode.EDIT || inputBlocked() || moduleOwnsPointer(pointerX, pointerY))
     fun suppressSlotTooltip(): Boolean = !disposed && (session.mode == LayoutMode.EDIT || inputBlocked() || overlayAt(pointerX, pointerY) ||
         protection.enabled && !renderingDeferredSlots && (nativeBodyHidden() || session.hasVisibleModuleAt(pointerX, pointerY)))
     private fun recipeScreen() = screen is AbstractFurnaceScreen<*> || screen is CraftingScreen
@@ -907,10 +920,10 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         // Native render hover includes scissoring and disabled-widget hints; isMouseOver also
         // requires active=true and would incorrectly discard those native queued tooltips.
         val ours = widgets.any { it.visible && it.isHovered && it.tooltip?.toCharSequence(client) === lines }
-        if (!ours && (session.mode == LayoutMode.EDIT || inputBlocked() || moduleAt(pointerX, pointerY))) return
+        if (!ours && (session.mode == LayoutMode.EDIT || inputBlocked() || moduleOwnsPointer(pointerX, pointerY))) return
         tooltips.enqueue({ !disposed && pointerSurface(pointerX, pointerY) == owner && owner != UiSurface.BANNER &&
             if (ours) widgets.any { it.visible && it.isHovered && it.tooltip?.toCharSequence(client) === lines }
-            else session.mode == LayoutMode.USE && !inputBlocked() && !moduleAt(pointerX, pointerY) }, render)
+            else session.mode == LayoutMode.USE && !inputBlocked() && !moduleOwnsPointer(pointerX, pointerY) }, render)
     }
 
     private fun title(state: CarriedContainerPackets.State): Component? = if (state.kind == CarriedKind.ENDER)

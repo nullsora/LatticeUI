@@ -15,6 +15,24 @@ import org.junit.jupiter.api.Test
 
 class ModuleDrawingPlanTest {
     @Test
+    fun `control blank background and painted decoration use the same surface query as ordinary modules`() {
+        val session = LayoutSession().also { it.resize(801, 601) }
+        val controls = session.visibleModuleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }.displayBounds!!
+        val plan = ModuleDrawingPlan.create(session.visibleModuleViews)
+        val display = InventorySlotDisplay(session.visibleModuleViews)
+        val blankX = controls.left + controls.width / 2
+        val blankY = controls.top + controls.height / 2
+        assertTrue(plan.containsSurface(blankX, blankY, includeDecoration = false))
+        assertTrue(display.visibleSlotIndices.none { display.hits(it, blankX, blankY) })
+        val edgeX = controls.left - 4.5
+        val edgeY = controls.top + controls.height / 2
+        assertTrue(plan.controls.any { it.rect.contains(edgeX, edgeY) })
+        assertTrue(plan.containsSurface(edgeX, edgeY))
+        assertFalse(plan.containsSurface(edgeX, edgeY, includeDecoration = false))
+        assertTrue(display.visibleSlotIndices.none { display.hits(it, edgeX, edgeY) })
+    }
+
+    @Test
     fun titledShulkerGridDoesNotShowForeignDiagonalCornerPixelsInTitles() {
         val rowMajor = titleCornerScene((0..8).toList(), titled = true)
         val reverseOpening = titleCornerScene((8 downTo 0).toList(), titled = true)
@@ -477,6 +495,7 @@ class ModuleDrawingPlanTest {
             dragging.edges.filter { it.moduleId == main.instanceId })
         assertEquals(1, dragging.preview.count { it.u == 27 && it.rect == preview.displayBounds })
         assertEquals(emptyList<DecorativeEdge>(), dragging.edges.filter { it.moduleId == preview.instanceId })
+        assertFalse(dragging.containsSurface(309.5, 209.5), "an inventory drag preview is not a committed inside surface")
         val released = ModuleDrawingPlan.create(listOf(main, preview.copy(isDragging = false)))
         assertNotEquals(committed.edges.filter { it.moduleId == main.instanceId },
             released.edges.filter { it.moduleId == main.instanceId })

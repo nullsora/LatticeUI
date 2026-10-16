@@ -38,6 +38,39 @@ class SharedOverlayHostRoutingTest {
     private class RenderPost : Event()
 
     @Test
+    fun `native press and release outside decisions retain the exact inside surface adapter contract`() {
+        // Fixed 1.21.1 call-site evidence, supplementing real layout/display/painted-surface
+        // queries. This does not execute a woven Screen or its native gesture algorithm.
+        fun readClass(name: String) = ClassNode().also { node ->
+            requireNotNull(javaClass.classLoader.getResourceAsStream("$name.class")).use { ClassReader(it).accept(node, 0) }
+        }
+        val container = "net/minecraft/client/gui/screens/inventory/AbstractContainerScreen"
+        val native = readClass(container)
+        assertTrue(native.methods.any { it.name == "hasClickedOutside" && it.desc == "(DDIII)Z" })
+        for (method in listOf("mouseClicked", "mouseReleased")) {
+            assertEquals(1, native.methods.single { it.name == method && it.desc == "(DDI)Z" }
+                .instructions.filterIsInstance<MethodInsnNode>().count {
+                    it.owner == container && it.name == "hasClickedOutside" && it.desc == "(DDIII)Z"
+                }, "$method must use the adapted outside decision")
+        }
+        val mixin = readClass("com/nullsora/latticeui/mixin/CarriedScreenIntegrationMixin")
+        val (handler, settings) = mixin.methods.flatMap { method -> method.visibleAnnotations.orEmpty()
+            .filter { it.desc == "Lorg/spongepowered/asm/mixin/injection/Inject;" }
+            .map { method to it.values.chunked(2).associate { entry -> entry[0] as String to entry[1] } }
+        }.single { (_, settings) -> settings["method"] == listOf("hasClickedOutside") }
+        assertEquals("(DDIIILorg/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable;)V", handler.desc)
+        assertEquals(true, settings["cancellable"])
+        assertEquals(1, settings["require"])
+        assertEquals(1, settings["allow"])
+        val at = ((settings["at"] as List<*>).single() as AnnotationNode).values.chunked(2)
+            .associate { it[0] as String to it[1] }
+        assertEquals("HEAD", at["value"])
+        assertEquals(1, handler.instructions.filterIsInstance<MethodInsnNode>().count {
+            it.owner == "com/nullsora/latticeui/client/SharedOverlayHost" && it.name == "moduleAt" && it.desc == "(DD)Z"
+        })
+    }
+
+    @Test
     fun `UI character and key event adapters retain real character modifier and native override descriptors`() {
         // Necessary platform/delegation signature evidence only, not Pre-event execution in a
         // woven Screen. Panel input/persistence behavior is exercised separately with real widgets.

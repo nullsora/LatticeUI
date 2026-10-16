@@ -36,9 +36,21 @@ internal class ModuleDrawingPlan private constructor(
     val edges: List<DecorativeEdge>,
     /** Full ordinary-generator control geometry, committed or dragging, submitted once at L10/2600. */
     val controls: List<TextureQuad>,
+    private val footprints: List<UiRect>,
 ) {
     /** Background, opaque slot covers, then translucent arrows in vertex order: one atlas submission. */
     val committedQuads: List<TextureQuad> = background + slots + arrows
+
+    /** Inside-GUI surface only, not layout occupancy, pointer ownership or a real Slot hit.
+     * Do not approximate clipped sides/corners with an outset. */
+    fun containsSurface(x: Double, y: Double, includeDecoration: Boolean = true): Boolean =
+        footprints.any { it.contains(x, y) } || includeDecoration &&
+            (committedQuads.any { it.rect.contains(x, y) } || controls.any { it.rect.contains(x, y) })
+
+    /** Pointer ownership is narrower than the painted inside surface when native UI is present. */
+    fun ownsPointer(x: Double, y: Double, nativeRegions: Collection<UiRect>, nativeTarget: () -> Boolean): Boolean =
+        containsSurface(x, y, includeDecoration = false) || containsSurface(x, y) &&
+            nativeRegions.none { it.contains(x, y) } && !nativeTarget()
 
     companion object {
         fun create(modules: List<ModuleView>): ModuleDrawingPlan {
@@ -132,7 +144,8 @@ internal class ModuleDrawingPlan private constructor(
                     for (i in previewStart until preview.size) preview[i] = preview[i].copy(tintInstanceId = module.instanceId)
                 }
             }
-            return ModuleDrawingPlan(background, slots, arrows, preview, edges, controls)
+            return ModuleDrawingPlan(background, slots, arrows, preview, edges, controls,
+                visible.filterNot { it.isDragging }.map { it.displayBounds!! })
         }
 
         /** The nine-slice center covers the footprint; decorative sides/corners stay outside. */

@@ -433,3 +433,11 @@ Issue 16 随本票完成导航／层级治理、保护页精简、1 GUI 像素�
 两宿主按 L30 就地→L40 管理／横幅→L50 有效弹层绘制并以同一有效表面命中，tooltip／cursor 延续唯一末尾通道。真实字段键盘先于库存关闭键，权威等待的原安全关闭仍优先，无焦点时原 GUI 的配方书／搜索行为保留。无服务端、真实 Slot 或库存协议变更。
 
 实际复审、失败历史、完整回归、紧凑单行面板产物及用户确认见[Issue 25 验证记录](verification/issue-25-unified-in-place-editing.md)。用户已明确“无问题，可标记完成”，据此结案；不把自动化扩写为代理实际 woven Screen／GPU／网络操作记录，不清除 G-01。
+
+## 22. Issue 18：公共层完整物品交互
+
+复用现有原生 Screen 手势、`ClientCarriedInteraction`／FIFO、生产 Intent 处理器及真实菜单；原槽 `clicked` 虚派发、原机器 Shift 路线、唯一 cursor 和来源移动前撤权不另建实现。新增 `OverlayCompleteInteractionGameTests` 补熔炉跨机器／玩家／两盒／末影箱的左右拖拽、双向两轮收集、输出交换／丢弃回调、拖拽途中失效／关闭，以及箱子和熔炉的双玩家交错操作／关联回执隔离。
+
+`ModuleDrawingPlan.containsSurface` 将模块占位与实际绘制的装饰片段用于 inside-GUI 判定，复用共边／裁角后的结果，不用简单扩大矩形。`SharedOverlayHost.moduleAt` 只负责防误走原生 outside-drop；指针与 tooltip 通过 `moduleOwnsPointer`／`ModuleDrawingPlan.ownsPointer` 独立决定归属，装饰向原生主体／可见配方书及标签独立区域、原槽或原子控件让行。这些原生几何不随玩家删改保护区域消失，区域间空隙仍可用；让行后装饰余量仍是 inside，避免无实际原控件的边缘误丢弃。该表面不扩大布局占用、编辑目标或真实 Slot 命中。收起／结束后更新计划，不以旧装饰位置拦截输入；停用时仍仅保留最小设置入口。
+
+无服务端库存算法、协议或布局格式变更；不承接 17 的列表避让／性能采样或 19 的公共来源自动恢复。实际测试、复审与用户客户端验收边界见[Issue 18 验证记录](verification/issue-18-overlay-complete-item-interactions.md)，本节不代表实机验收或结案。
