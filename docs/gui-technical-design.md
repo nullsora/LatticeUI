@@ -442,7 +442,7 @@ Issue 16 随本票完成导航／层级治理、保护页精简、1 GUI 像素�
 
 无服务端库存算法、协议或布局格式变更；不承接 17 的列表避让／性能采样或 19 的公共来源自动恢复。实际测试、复审与验收边界见[Issue 18 验证记录](verification/issue-18-overlay-complete-item-interactions.md)。用户于 2026-10-16 明确确认“无问题，可标记完成”，主代理据此结案；不把总体确认扩写为代理实际客户端操作或每项独立实机日志，G-01 未定位 FOLLOW_UP 保留。
 
-## 23. Issue 19：独立公共来源恢复（实施候选，待复审及人工验收）
+## 23. Issue 19：独立公共来源恢复（代码候选已复审，待人工验收）
 
 `PlayerRestoreIntents` 以 `BACKPACK`／`SHARED_OVERLAY` 区分来源意图与顺序，每个范围至多 36 个直接来源且末影箱单实例。Ready 才建立意图，普通关闭撤销旧访问并保留合格意图；`SavedRestore` 按当前真实 Menu 推导范围，新宿主核验后签发新 token／epoch，再以一次 `BatchReady` 确认可展开子集。旧单项／按 token 批次恢复仍仅背包使用。`SavedState` 携带真实 containerId，协议为 **13**，双端必须同时更新。
 

@@ -1,6 +1,6 @@
 # Issue 19：跨界面切换与编辑生命周期
 
-日期：2026-10-16。状态：实现候选已齐备，待独立复审、最终完整回归及人工验收，未结案。
+日期：2026-10-16。状态：代码、自动化与预算内复审已收敛，**ready-for-human，待玩家综合验收，未结案**。验收实现 `ecc5d9351b6096d465b8d8751c0ae859a8ca3f4a`，协议 **13**。
 
 ## 范围与边界
 
@@ -49,14 +49,14 @@
 
 | ID／轴 | 原发现与依据 | 主代理裁定 | 状态 |
 | --- | --- | --- | --- |
-| ST19-01／Standards，P2 | 新重置事务失败后 checkpoint 不恢复 `restoreResetRevision`，随后 `savePending`／关闭会误清展示文件；违反技术设计“失败不消费 reset 代次”。 | `BLOCKER`，有效；修复整个失败→重建／关闭序列，不只立即返回值。 | 第 1 轮待修 |
-| ST19-02／Standards，P2 | `LayoutStore.resetLayout` 新增 EDIT 限定，而公共管理面板使用态仍提供二次确认重置；实际调用恒 false，违反既有使用态重置契约。 | `BLOCKER`，有效；保留宿主 cursor／手势／等待安全检查，不要求仅为重置自动进入编辑。 | 第 1 轮待修 |
-| ST19-03／Standards，P2 | 新纯取消 pending 表强持有旧 Screen／Menu／Player／world／Connection，断线未清理；旧回执拒绝后可永久保留旧世界。 | `BLOCKER`，有效；生命周期结束释放环境对象，只保留按 scope／玩家限定的最小取消标记。 | 第 1 轮待修 |
-| SP19-01／Spec，P2 | 与 ST19-01 同源：布局文件被锁时 reset 返回失败，管理面板重建触发 passive save 后仍清空来源展示；违反 spec 失败保留 live／文件。 | `BLOCKER`，有效，保留本轴独立编号，以同一最小回退修复。 | 第 1 轮待修 |
+| ST19-01／Standards，P2 | 新重置事务失败后 checkpoint 不恢复 `restoreResetRevision`，随后 `savePending`／关闭会误清展示文件；违反技术设计“失败不消费 reset 代次”。 | `BLOCKER`，有效；修复整个失败→重建／关闭序列，不只立即返回值。 | 第 1 轮 `ecc5d93` 修复，原 Standards 确认 resolved |
+| ST19-02／Standards，P2 | `LayoutStore.resetLayout` 新增 EDIT 限定，而公共管理面板使用态仍提供二次确认重置；实际调用恒 false，违反既有使用态重置契约。 | `BLOCKER`，有效；保留宿主 cursor／手势／等待安全检查，不要求仅为重置自动进入编辑。 | 第 1 轮 `ecc5d93` 修复，原 Standards 确认 resolved |
+| ST19-03／Standards，P2 | 新纯取消 pending 表强持有旧 Screen／Menu／Player／world／Connection，断线未清理；旧回执拒绝后可永久保留旧世界。 | `BLOCKER`，有效；生命周期结束释放环境对象，只保留按 scope／玩家限定的最小取消标记。 | 第 1 轮 `ecc5d93` 修复，原 Standards 确认 resolved |
+| SP19-01／Spec，P2 | 与 ST19-01 同源：布局文件被锁时 reset 返回失败，管理面板重建触发 passive save 后仍清空来源展示；违反 spec 失败保留 live／文件。 | `BLOCKER`，有效，保留本轴独立编号，以同一最小回退修复。 | 第 1 轮 `ecc5d93` 修复，原 Spec 确认 resolved |
 
 Standards 共 3 项／最高 P2，Spec 共 1 项／最高 P2，无独立范围扩张发现。主代理批量交回原客户端实施代理修复，再由原两轴限定定向核验；不清空历史、不新增广度审查。
 
-### 第 1 轮集中修复（待原两轴核验）
+### 第 1 轮集中修复与原两轴核验
 
 - 复用客户端实施代理 `ses_ebc2079a0ffeAUxLZupB6rThz3`，checkpoint 同时保存／恢复 reset 代次；验证失败 reset/import 后仍持有布局锁的面板重建、passive save、关闭／重开，不仅检查立即返回。
 - 使用态重置不再受 EDIT 限定；宿主保留保护、cursor 为空、手势结束及等待门禁。真实 `LayoutEditPersistence` 回调的面板二次确认测试验证成功且 mode 不变。
@@ -64,6 +64,49 @@ Standards 共 3 项／最高 P2，Spec 共 1 项／最高 P2，无独立范围�
 - `/tmp/opencode/issue19-fix1-client-red1→green1.log` Host 12 项、`red2→green2.log` Host 13 项、`red3→green3.log` ClientState 18 项、`red4→green4.log` ClientState 19 项，均为 Gradle 退出 1→0。`green2`／`green4` 命令显式包含双编译；`panel5.log` ManagementPanelWarning 3/3、退出 0。
 - `issue19-fix1-client-targeted6.log` 双编译（UP-TO-DATE）＋六类 JUnit 实际执行，退出 0，**145 项：142 通过／3 个既有权限 skip／0 失败错误**，XML `/tmp/opencode/issue19-fix1-client-targeted6-results/`。`git diff --check` 通过。尚未执行最终全量；修复通过不替代独立核验。
 
+两位原审查代理限定 `git diff 7449587b055af953ac7264597dd6aae31859e0df...ecc5d93` 核验，没有重新扫描整票或运行游戏。主代理接受以下定向结论：
+
+### Standards
+
+历史 ST19-01／02／03 全部 resolved。checkpoint 回退覆盖失败后的完整保存／关闭序列；使用态面板重置恢复且宿主门禁仍在；旧取消 identity 沿确切连接、环境失效及 reset 生产路径释放，仅留下最小取消标记。无修复引入的新阻塞。历史 3 项／最高 P2，当前未解决 0／严重度 NONE。
+
+### Spec
+
+历史 SP19-01 resolved，新增完整面板序列覆盖失败后 live、位置池与两份文件不变。使用态重置和取消环境释放未引入本票规格回归。历史 1 项／最高 P2，当前未解决 0／严重度 NONE。
+
+预算实际使用：一次并行双轴广度、一次同代理定向核验；没有清空发现或增加审查代理。两轴报告独立保留，不因同源修复合并编号。
+
 ## 最终完整验证与玩家验收
 
-尚未执行本轮完整回归或玩家验收。不得据历史 Issue 18 的结果填写本票通过。
+### 主代理最终完整验证
+
+在 `ecc5d9351b6096d465b8d8751c0ae859a8ca3f4a` 上仅执行一次真正启动的完整命令：
+
+```powershell
+./gradlew.bat test --rerun build runGameTestServer --rerun --no-build-cache --offline --no-daemon --console=plain
+```
+
+- 前台 Windows `pwsh`，`Local\LatticeUI-Gradle` mutex。日志 `/tmp/opencode/latticeui-issue19-final-full.log`；Gradle 退出 **0**，`BUILD SUCCESSFUL in 42s`。生产编译／jar为 UP-TO-DATE，对应同一最终实现；普通 `test` 和 `runGameTestServer` 均实际执行，不冒称重编译全部源。
+- 首次工具尝试使用 WSL UNC 日志路径时在 Out-File 路径解析阶段失败，Gradle 未启动，没有测试结果，不能记为失败构建或完整回归。改用 `D:/Temp/latticeui-issue19-final-full.log` 后再复制证据至上述路径；mutex 名用 `[char]92` 构造以避免工具的反斜杠转义。
+- **JUnit 22 份 XML、345 项：341 通过、0 失败／错误、4 个既有 Windows symlink 权限 skip**。skip 为 LayoutPersistence 路径／祖先两项、LayoutTransfer 一项、ScreenProtection 侧车／锁一项；不将 skip 计为通过。
+- **176/176 required GameTest**，12.82 秒；全部维度保存、正常关服。历史 G-01／本轮死亡 cursor 现象此次未复现，仍未定位／未宣称修复，不曾过滤 required 或放宽守恒断言。
+- 最终 **`build/libs/latticeui-1.0.0.jar`**：**1,326,130 字节**，SHA-256 **`bfaa665340e77a71df04cbf1f0a484a3fa6c82967e63689c199d9ef01129c0fc`**。344 个编译 class 与 jar 逐字节一致，无差异／缺失／多余 class；Mixin JSON 可解析，中英语言键集合一致。协议 **13**，双端一起更新。存档 version 2、展示文件按 kind 隔离，不迁移旧开发格式，旧恢复偏好可能需显式重开。
+- 原始最终 XML、GameTest 日志及汇总在 **`/tmp/opencode/latticeui-issue19-final-results/summary.json`**；收集脚本 `/tmp/opencode/latticeui-issue19-collect-results.py` 仅整理已有产物，未启动客户端或改源码。所有中间失败证据保留。
+
+主代理判断：本票代码／自动化／预算内复审可交付，无未解决本票代码阻塞；转 `ready-for-human`。以下真实客户端及独立服务器双客户端综合场景**尚未执行**，不填写完成字段、不解除本票完成依赖，不结案 17 或宣告 P4 完成。
+
+### 玩家验收步骤与待验矩阵
+
+准备：客户端与独立服务器同时换协议 13 同一 jar；生存模式，主物品栏／快捷栏直接携带两个内容不同的潜影盒 A/B 和一个末影箱来源。选择足够摆放的 GUI 缩放，记录初始来源槽、容器内容及 cursor 物品数。验收由用户自主完成，代理不操作电脑／Minecraft、不生成虚构实机结果。
+
+| 场景 | 用户操作与预期 | 当前证据边界 |
+| --- | --- | --- |
+| 背包／公共独立与正常切换 | 背包打开 A，公共箱子打开 B／末影箱并改位置／锚点／标题。箱子→熔炉→箱子时自动恢复公共集合和展示；回背包只恢复背包集合／展示。再在两布局访问 A 合法改内容，应读到最新内容且不互相改位置／复活已取消集合。 | 自动化覆盖双范围／新 token／合法写回，真实连续 Screen 切换待验。 |
+| 来源失效与显式取消 | 正常关闭后移动或用数据相同新物品替换原来源，移回也不自动恢复；单个显式结束／移除后切换不恢复该来源，不影响兄弟。保留原 Shift／数字键／丢弃和数量变化撤权语义。 | 服务端真实菜单覆盖，真实手势／网络待验。 |
+| 退出／重连／重生 | 公共展开 A/B／末影箱，正常退出重进、断线重连、实际保留库存的死亡重生后打开新公共 GUI：原槽等价来源恢复、新授权、最新真实库存。非保留库存／非等价来源不误恢复；背包自身记录独立。 | 原生保存／连接／Clone GameTest 覆盖，真实新进程／实际客户端重生待验。 |
+| 保护／收起／停用 | 熔炉配方书开关、缩放／窗口缩小再恢复；冲突来源结束访问、位置不漂移、空间恢复不复活。界面停用后立刻关闭／重连，重新启用仍不重开旧来源，管理入口可达。 | 几何／精确关闭／纯取消自动化覆盖，实际几何事件／绘制待验；17列表避让／性能仍排除。 |
+| 编辑／焦点／导入重置 | cursor 非空或拖拽中进入编辑被拒绝；编辑态原槽／公共槽不操作。结束编辑／关闭／切换后旧 hover、焦点、下拉及捕获不复用。USE 下二次确认可重置；成功导入／重置取消公共恢复，失败保存保持 live／文件／意图。 | 布局与真实文件回退测试覆盖，实际焦点／匹配释放／原控件待验。 |
+| 持有物关闭与延迟 | 从原 GUI／公共容器拿起物品后关闭，原菜单处置唯一 cursor，无重复丢弃／遗留；人为延迟下快速开关 GUI、开请求／恢复未完即关闭／停用，迟到回执不在新界面激活旧模块。 | 原菜单守恒、旧 token／epoch、客户端协调器测试覆盖；真实延迟网络待验，G-01 保留。 |
+| 两玩家隔离及完整交互回归 | 独立服务器两个真实客户端交错切换／重连，各自末影箱／来源／同步互不串用；保留 Issue 18 原 Shift 路线、跨区拖拽、双击、机器结果回调及唯一 cursor 矩阵，不以普通点击成功代替。 | 独立服务端 GameTest／既有166项回归保留，真实双客户端及完整手势矩阵待验。 |
+
+未通过的场景必须记录具体操作、来源槽、库存与 cursor 前后结果后再裁定；用户总体确认前不勾选任务人工清单。此候选不是 P4 全面完成声明。

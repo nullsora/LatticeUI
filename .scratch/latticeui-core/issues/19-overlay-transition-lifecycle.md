@@ -3,7 +3,7 @@
 **What to build:** 玩家连续切换方块 GUI、编辑公共布局、关闭并重新打开时，来源恢复、鼠标持有物、保护区域和临时收起状态相互一致。
 
 Blocked by: 17 — 冲突模块临时收起与恢复；18 — 原 GUI 与公共层的完整物品交互。
-Status: ready-for-agent
+Status: ready-for-human
 Phase: P4
 
 依据：[本体规格](../spec.md)、[GUI 技术设计](../../../docs/gui-technical-design.md)。覆盖用户故事 5、11、30～33、36、37、44、45、47；验证 I6～I8、O2～O4、L3。
@@ -27,3 +27,11 @@ Phase: P4
 - 用户确认聚焦 19：基于现有收起机制实施，不扩展 17 的管理列表避让或性能采样，不标记 17 完成。18 已结案；17 的正式依赖和缺失的完整 P4 验收证据保留，不据本票候选宣告 P4 全部完成。
 - 测试沿用用户确认的两个高层边界：布局编辑会话、真实服务端物品交互会话；逐片 RED→GREEN，Windows Gradle 串行执行。真实客户端及双客户端独立服务器综合验收仍由用户自主完成。
 - 实施、复审发现与最终证据统一记录在[本票验证记录](../../../docs/verification/issue-19-overlay-transition-lifecycle.md)。尚未通过的人工矩阵不勾选、不填写完成字段。
+
+### 2026-10-16：代码候选交付，等待玩家综合验收
+
+- 实现提交 `7449587`，第 1 轮修复 `ecc5d93`；前台子代理实施，一次 Standards／Spec 广度复审和一次原代理定向核验，历史 3／1 项阻塞全部解决，无本票未解决代码阻塞。
+- Windows 完整命令 `test --rerun build runGameTestServer --rerun --no-build-cache --offline --no-daemon --console=plain` 退出 0；JUnit 345 项（341 通过、4 个既有 symlink 权限 skip、零失败错误），required GameTest 176/176，正常保存／关服。产物、哈希、失败历史及原始 XML 路径见验证记录。
+- 协议 **13**，客户端与服务端须一起换新 jar；开发阶段恢复记录／展示文件允许破坏式更新，不迁移旧格式。旧版本恢复偏好可能需显式重新打开来源。
+- 主代理接受代码／自动化／预算内复审结果，转 `ready-for-human`；未执行真实客户端或独立服务器双客户端综合操作，因此不填 `Completion: completed`，不解除本票完成依赖。17 仍未结案，P4 尚未宣布完成。
+- 历史 G-01 及本轮死亡 cursor 查询失败仍为未定位 FOLLOW_UP；本轮最后通过不表示根因已确定或修复。下一步由用户按验证记录的人工矩阵验收。
