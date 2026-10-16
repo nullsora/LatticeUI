@@ -1,6 +1,6 @@
 # Issue 18：原 GUI 与公共层完整物品交互验证
 
-日期：2026-10-16。状态：**代码、预算内复审与自动化完成，`ready-for-human`，待用户实机验收；尚未结案**。最终产物见文末，首次失败和中间待核验文字按时间顺序保留。
+日期：2026-10-16。状态：**用户确认“无问题，可标记完成”，Issue 18 已结案**。验收实现为 `c61a444e0b33a3d8dd522d6f29345035da47ad5a`，任务完成字段为准，`ready-for-human` 保留 triage 历史。最终产物见下方“最终产物”；首次失败、候选待验和中间核验文字按时间顺序保留，不作为当前未完成状态。
 
 基线：`1c1a8830f83eada4981fbeccfe43f4b4ff8a77ce`，干净 `main`，相对 `origin/main` ahead 9。[任务](../../.scratch/latticeui-core/issues/18-overlay-complete-item-interactions.md)、[本体规格](../../.scratch/latticeui-core/spec.md)、[ADR 0002](../adr/0002-separate-slot-display-mapping.md)／[ADR 0006](../adr/0006-independent-carried-slots-and-managed-authority.md)为依据。
 
@@ -88,7 +88,9 @@ Standards 代理 `ses_ebd2e274effeIRjcpX6kQwxfpc`，Spec 代理 `ses_ebd2e274cff
 - SHA-256：`10860e5f44c9e42d243725f1a3d3bd7c7e0bbb38f0e214988ccc4aafda1d228c`。
 - 协议及布局格式未变；双端使用相同候选验证。不推送、不发布在线 issue／PR、不复制到用户 mods 目录、不脚本操作 Minecraft。
 
-## 用户实机验收清单（尚未执行）
+## 用户实机验收清单（交付时记录）
+
+用户后续已总体确认通过，见文末；未提供逐项真实客户端或双客户端日志，代理也未代操作。
 
 生存模式、两个内容不同的潜影盒及一个末影箱直接放主物品栏／快捷栏，先选有足够逻辑空间的 GUI 缩放。以下箱子、熔炉均执行；独立服务器用两个真实客户端复核玩家隔离。
 
@@ -103,3 +105,10 @@ Standards 代理 `ses_ebd2e274effeIRjcpX6kQwxfpc`，Spec 代理 `ses_ebd2e274cff
 | 双客户端 | 两玩家同时打开同类机器并各开随身容器，交错整理、关闭和重新显式打开；物品、cursor、末影库存及回执只属于各自玩家。自动化两个 ServerPlayer 不代替此项。 |
 
 跨不同 GUI 的公共来源自动恢复、17 的列表避让／采样不在本票；本清单不表示已经代操作或用户逐项确认。
+
+## 2026-10-16 用户验收确认，结案
+
+- 用户对候选明确回复“无问题，可标记完成”，并请求生成交接。主代理接受本票整体验收；任务记录 `Completion: completed`／`Completed: 2026-10-16`，保留最后 triage `ready-for-human`。
+- 验收实现：`c61a444e0b33a3d8dd522d6f29345035da47ad5a`。本轮只更新结案／规格／验证记录，无生产或测试代码变化，没有重新构建；jar、哈希及最终完整结果沿上节原证据。
+- 用户总体确认是结案依据；不冒称代理执行了 woven Screen／GPU／实际网络或独立服务器双客户端操作，不补造各人工矩阵项独立日志。
+- 保留 ST18-01／SP18-01／T18-01 的历史裁定及首次失败、四个权限 skip 和 G-01 未定位 FOLLOW_UP。不由本票结案宣布 P4 全部完成；本轮未实施或结案 17／19。
