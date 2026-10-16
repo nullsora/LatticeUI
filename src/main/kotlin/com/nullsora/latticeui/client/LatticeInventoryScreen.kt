@@ -93,7 +93,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         }
         override fun resolvedRestore(accepted: List<CarriedContainerPackets.State>) = finishSavedRestore(accepted)
         override fun invalidated(grant: CarriedContainerPackets.State) { acceptCarriedContainerState(grant) }
-        override fun lifecycleEnded() = revokeForLifecycle()
+        override fun lifecycleEnded(lifecycleLoss: Boolean) = revokeForLifecycle()
     }
     private var bindingRevision = 0L
     private var displayBindingRevision = -1L

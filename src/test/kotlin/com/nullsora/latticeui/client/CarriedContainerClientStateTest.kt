@@ -18,6 +18,94 @@ import org.junit.jupiter.api.Test
 
 class CarriedContainerClientStateTest {
     @Test
+    fun `public cancellation follows a replacement connection but neither an old owner nor host resize can resend it`() {
+        val scope = com.nullsora.latticeui.layout.LayoutScope.multiplayer("reconnect-cancel.example")
+        val old = CarriedOwnerIdentity(Any(), Any(), Any(), java.util.UUID.randomUUID(), Any(), Any(), 1)
+        var current = old
+        val sent = mutableListOf<Pair<Any?, Long>>()
+        var sequence = 700L
+        val cancellation = SharedRestoreCancellation({ ++sequence }, { it.sameEnvironment(current) }, { identity, request -> sent += identity.connection to request.requestId; true })
+        cancellation.cancel(scope, old)
+        current = CarriedOwnerIdentity(Any(), Any(), Any(), old.playerId, Any(), Any(), 2)
+        cancellation.resume(scope, current)
+        assertEquals(listOf(old.connection to 701L, current.connection to 702L), sent)
+        cancellation.cancel(scope, old)
+        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(701, true), old.connection)
+        assertEquals(2, sent.size)
+        assertTrue(cancellation.awaiting(scope, current.playerId))
+        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(702, false), current.connection)
+        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(703, false), current.connection)
+        repeat(5) { cancellation.resume(scope, current) }
+        assertEquals(3, sent.size)
+        current = CarriedOwnerIdentity(Any(), Any(), current.player, current.playerId, current.world, current.connection, 3)
+        cancellation.resume(scope, current)
+        assertEquals(current.connection to 704L, sent.last())
+        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(703, true), current.connection)
+        assertTrue(cancellation.awaiting(scope, current.playerId))
+        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(704, true), current.connection)
+        assertFalse(cancellation.awaiting(scope, current.playerId))
+    }
+
+    @Test
+    fun `a rejected public cancellation retries fresh once and an old receipt cannot clear a later cancellation`() {
+        val scope = com.nullsora.latticeui.layout.LayoutScope.multiplayer("retry-cancel.example")
+        val connection = Any()
+        val identity = CarriedOwnerIdentity(Any(), Any(), Any(), java.util.UUID.randomUUID(), Any(), connection, 1)
+        val sent = mutableListOf<CarriedContainerPackets.CancelSharedRestore>()
+        var sequence = 600L
+        val cancellation = SharedRestoreCancellation({ ++sequence }, { it.sameEnvironment(identity) }, { _, request -> sent += request; true })
+        cancellation.cancel(scope, identity)
+        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(601, false), connection)
+        assertEquals(listOf(601L, 602L), sent.map { it.requestId })
+        repeat(4) { cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(601, false), connection) }
+        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(602, false), connection)
+        assertEquals(2, sent.size, "rejection is not an unlimited resend loop")
+        assertTrue(cancellation.awaiting(scope, identity.playerId))
+        cancellation.cancel(scope, identity)
+        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(602, true), connection)
+        assertTrue(cancellation.awaiting(scope, identity.playerId))
+        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(603, true), connection)
+        assertFalse(cancellation.awaiting(scope, identity.playerId))
+    }
+
+    @Test
+    fun `public cancellation sends immediately through a stock wait and only its exact accepted receipt permits a new open`() {
+        val scope = com.nullsora.latticeui.layout.LayoutScope.multiplayer("cancel.example")
+        val connection = Any()
+        val identity = CarriedOwnerIdentity(Any(), Any(), Any(), java.util.UUID.randomUUID(), Any(), connection, 1)
+        val sent = mutableListOf<CarriedContainerPackets.CancelSharedRestore>()
+        var sequence = 500L
+        val cancellation = SharedRestoreCancellation({ ++sequence }, { it.sameEnvironment(identity) }, { _, request -> sent += request; true })
+        val stock = CarriedInteractionSession<String>({ 0 }, {}, {})
+        stock.bind(40)
+        cancellation.cancel(scope, identity)
+        assertEquals(listOf(CarriedContainerPackets.CancelSharedRestore(501)), sent)
+        assertTrue(cancellation.awaiting(scope, identity.playerId))
+        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(500, true), connection)
+        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(501, true), Any())
+        assertTrue(cancellation.awaiting(scope, identity.playerId))
+        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(501, true), connection)
+        assertFalse(cancellation.awaiting(scope, identity.playerId))
+        assertTrue(stock.waitingStock, "a preference acknowledgement is not an inventory receipt")
+    }
+
+    @Test
+    fun `saved catalog and retired batch cannot answer an explicit open or release its layout input barrier`() {
+        CarriedContainerClientState.reset()
+        try {
+            assertTrue(CarriedContainerClientState.openRequested(4000))
+            CarriedContainerClientState.acceptSaved(CarriedContainerPackets.SavedState(4000, emptyList(), containerId = 7))
+            assertTrue(CarriedContainerClientState.awaitingOpen)
+            assertFalse(CarriedContainerClientState.maySendVanillaClick)
+            CarriedContainerClientState.acceptBatch(CarriedContainerPackets.BatchState(4000, emptyList()))
+            assertTrue(CarriedContainerClientState.awaitingOpen)
+            assertFalse(CarriedContainerClientState.maySendVanillaClick)
+            CarriedContainerClientState.openResolved(4000)
+            assertTrue(CarriedContainerClientState.maySendVanillaClick)
+        } finally { CarriedContainerClientState.reset() }
+    }
+
+    @Test
     fun `production delayed real logout qualifies its connection by reference and cannot release an unrelated barrier`() {
         CarriedContainerClientState.reset()
         try {

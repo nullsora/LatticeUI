@@ -5,6 +5,7 @@ import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.CarriedContainerConfig
 import com.nullsora.latticeui.server.CarriedContainerPackets
 import io.netty.channel.embedded.EmbeddedChannel
+import io.netty.buffer.Unpooled
 import net.minecraft.core.BlockPos
 import net.minecraft.core.NonNullList
 import net.minecraft.core.component.DataComponents
@@ -12,6 +13,7 @@ import net.minecraft.gametest.framework.GameTest
 import net.minecraft.gametest.framework.GameTestAssertException
 import net.minecraft.gametest.framework.GameTestHelper
 import net.minecraft.network.Connection
+import net.minecraft.network.RegistryFriendlyByteBuf
 import net.minecraft.network.chat.Component
 import net.minecraft.network.protocol.PacketFlow
 import net.minecraft.nbt.CompoundTag
@@ -43,8 +45,10 @@ import net.minecraft.world.level.block.entity.FurnaceBlockEntity
 import net.minecraft.world.level.storage.loot.BuiltInLootTables
 import net.neoforged.neoforge.common.NeoForge
 import net.neoforged.neoforge.event.entity.player.PlayerEvent
+import net.neoforged.neoforge.event.tick.PlayerTickEvent
 import net.neoforged.neoforge.gametest.GameTestHolder
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate
+import net.neoforged.neoforge.network.connection.ConnectionType
 import java.util.UUID
 import java.util.function.Consumer
 
@@ -94,6 +98,287 @@ object SharedOverlayContainerGameTests {
         override fun sendSlotChange(menu: AbstractContainerMenu, slot: Int, item: ItemStack) = Unit
         override fun sendCarriedChange(menu: AbstractContainerMenu, item: ItemStack) = Unit
         override fun sendDataChange(menu: AbstractContainerMenu, id: Int, value: Int) = Unit
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty", batch = "shared_overlay")
+    fun hostIndependentSharedCancellationPersistsWithoutTouchingActiveBackpackOrCursor(helper: GameTestHelper) {
+        for (loaded in listOf(false, true)) withPlayer(helper) { player ->
+            player.inventory.setItem(9, box(0 to ItemStack(Items.APPLE, 5)))
+            player.inventory.setItem(10, ItemStack(Items.ENDER_CHEST, 3))
+            player.enderChestInventory.setItem(0, ItemStack(Items.DIAMOND, 6))
+            open(player, 9, 1); open(player, 10, 2)
+            player.doCloseContainer()
+            player.containerMenu = ChestMenu.threeRows(7, player.inventory)
+            open(player, 10, 3); open(player, 9, 4)
+            player.closeContainer()
+            if (loaded) player.load(player.saveWithoutId(CompoundTag()))
+            val desktop = GameTestCarriedAccess.savedRestoreOnServer(player, 5)
+            check(GameTestCarriedAccess.batchReadyOnServer(player, 5, desktop.results.map { it.token }), "desktop restores while shared history remains independently retained or loaded")
+            click(player, desktop.results.map { it.token }, 46, 1)
+            val menu = player.inventoryMenu
+            val native = menu.slots.toList()
+            val source = player.inventory.getItem(9)
+            val capture = Capture(); menu.setSynchronizer(capture); capture.snapshots.clear()
+            val ack = CarriedContainerPackets.cancelSharedRestoreOnServer(player, CarriedContainerPackets.CancelSharedRestore(6))
+            check(ack.requestId == 6L && ack.accepted, "host-independent cancellation confirms that shared retained intent and loaded catalog were removed")
+            check(player.containerMenu === menu && native.indices.all { menu.slots[it] === native[it] } && capture.snapshots.isEmpty() &&
+                CarriedContainerAccess.accesses(player).map { it.token } == desktop.results.map { it.token } &&
+                item(menu, 46).count == 2 && item(menu, 73).count == 6 && menu.carried.count == 3 && player.inventory.getItem(9) === source &&
+                source.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 2 && player.inventory.getItem(10).count == 3,
+                "shared cancellation never synchronizes, revokes or replaces the active backpack, its real slots, inventory, epoch or sole three-apple cursor")
+            click(player, desktop.results.map { it.token }, 12)
+            player.doCloseContainer()
+            val archive = player.saveWithoutId(CompoundTag())
+            player.load(archive)
+            player.containerMenu = FurnaceMenu(8, player.inventory)
+            check(GameTestCarriedAccess.savedRestoreOnServer(player, 7).results.isEmpty(), "native save/load cannot revive shared intent cancelled without its old menu or Close RPC")
+            player.closeContainer()
+            val kept = GameTestCarriedAccess.savedRestoreOnServer(player, 8)
+            check(kept.results.map { it.sourceInventoryIndex } == listOf(9, 10) &&
+                GameTestCarriedAccess.batchReadyOnServer(player, 8, kept.results.map { it.token }) &&
+                item(player.inventoryMenu, 46).count == 2 && item(player.inventoryMenu, 73).count == 6 &&
+                player.inventory.getItem(12).count == 3 && player.inventoryMenu.carried.isEmpty,
+                "later desktop writes and archive handoff retain only the untouched backpack scope and literal five-apple total")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty", batch = "shared_overlay")
+    fun sharedCancellationRevokesReadyAndPendingBatchWithoutEndingNativeEpochOrChangingStock(helper: GameTestHelper) {
+        for (pendingBatch in listOf(false, true)) withPlayer(helper) { player ->
+            player.inventory.setItem(9, box(0 to ItemStack(Items.APPLE, 5)))
+            player.inventory.setItem(10, box(0 to ItemStack(Items.DIAMOND, 7)))
+            player.inventory.setItem(11, ItemStack(Items.ENDER_CHEST, 3))
+            player.inventory.setItem(12, box(0 to ItemStack(Items.EMERALD, 9)))
+            player.enderChestInventory.setItem(0, ItemStack(Items.COAL, 6))
+            (9..11).forEach { open(player, it, it.toLong() - 8) }
+            player.doCloseContainer()
+            val chest = ChestMenu.threeRows(7, player.inventory); player.containerMenu = chest
+            val shared = (9..11).map { open(player, it, it.toLong() - 5) }
+            click(player, shared.map { it.token }, 63, 1); click(player, shared.map { it.token }, 0)
+            player.closeContainer()
+            val machine = SimpleContainer(3).apply { setItem(0, ItemStack(Items.CARROT, 7)) }
+            val furnace = FurnaceMenu(8, player.inventory, machine, SimpleContainerData(4)); player.containerMenu = furnace
+            furnace.clicked(0, 1, ClickType.PICKUP, player)
+            check(furnace.carried.count == 4 && machine.getItem(0).count == 3, "real native pickup prepares the only four-carrot cursor before any pending authority")
+            val reserved = GameTestCarriedAccess.savedRestoreOnServer(player, 7)
+            if (!pendingBatch) check(GameTestCarriedAccess.batchReadyOnServer(player, 7, reserved.results.map { it.token }), "current shared banks are genuinely Ready")
+            val manual = if (!pendingBatch) GameTestCarriedAccess.openOnServer(player, 12, 8) else null
+            val native = furnace.slots.toList()
+            val source = player.inventory.getItem(9)
+            val capture = Capture(); furnace.setSynchronizer(capture); capture.snapshots.clear()
+            val ack = CarriedContainerPackets.cancelSharedRestoreOnServer(player, CarriedContainerPackets.CancelSharedRestore(9))
+            check(ack.accepted && CarriedContainerAccess.accesses(player).isEmpty() && CarriedContainerAccess.externalSlots(furnace).isEmpty(),
+                "independent cancellation revokes all shared Ready/manual-pending/batch-pending authority without waiting for any old inventory receipt")
+            check(player.containerMenu === furnace && native.indices.all { furnace.slots[it] === native[it] } &&
+                com.nullsora.latticeui.server.carriedStockSnapshot(player).epoch == reserved.epoch &&
+                capture.snapshots.size == 1 && capture.snapshots.single().size == 39 && furnace.carried.count == 4 && machine.getItem(0).count == 3 &&
+                player.inventory.getItem(9) === source && source.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 2 &&
+                player.inventory.getItem(10).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 7 &&
+                chest.getSlot(0).item.count == 3 && player.enderChestInventory.getItem(0).count == 6,
+                "revocation publishes one current native correction but does not end epoch, replace slots, mutate real inventory or dispose of the sole cursor")
+            check(!GameTestCarriedAccess.batchReadyOnServer(player, 7, reserved.results.map { it.token }) &&
+                (manual == null || !GameTestCarriedAccess.readyOnServer(player, manual.token)),
+                "old batch and manual Ready cannot reactivate any cancelled source")
+            click(player, emptyList(), 0)
+            check(machine.getItem(0).count == 7 && furnace.carried.isEmpty, "the retained managed epoch still permits real native input after cancellation")
+            player.closeContainer()
+            val desktop = GameTestCarriedAccess.savedRestoreOnServer(player, 10)
+            check(desktop.results.map { it.sourceInventoryIndex } == listOf(9, 10, 11) &&
+                GameTestCarriedAccess.batchReadyOnServer(player, 10, desktop.results.map { it.token }) && item(player.inventoryMenu, 46).count == 2,
+                "shared cancellation preserves desktop intent and its latest legally synchronized two-apple source")
+            click(player, desktop.results.map { it.token }, 46, 1); click(player, desktop.results.map { it.token }, 13)
+            player.doCloseContainer()
+            player.containerMenu = ChestMenu.threeRows(9, player.inventory)
+            check(GameTestCarriedAccess.savedRestoreOnServer(player, 11).results.isEmpty() &&
+                player.inventory.getItem(13).count == 1 && source.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 1,
+                "a later legal backpack write cannot recreate the revoked shared intent")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty", batch = "shared_overlay")
+    fun sharedSourcesRestoreAcrossChestFurnaceAndBackWithFreshAuthority(helper: GameTestHelper) {
+        withPlayer(helper) { player ->
+            player.inventory.setItem(9, box(0 to ItemStack(Items.APPLE, 5)))
+            player.inventory.setItem(10, ItemStack(Items.ENDER_CHEST, 3))
+            player.enderChestInventory.setItem(0, ItemStack(Items.DIAMOND, 6))
+            val chest = ChestMenu.threeRows(7, player.inventory)
+            player.containerMenu = chest
+            val original = chest.slots.toList()
+            val opened = listOf(open(player, 10, 1), open(player, 9, 2))
+            val late = CarriedContainerPackets.Close(opened[1].token, false, 7, opened[1].epoch)
+            player.closeContainer()
+            check(CarriedContainerAccess.externalSlots(chest).isEmpty(), "closing chest revokes its real banks")
+            val furnace = FurnaceMenu(8, player.inventory)
+            player.containerMenu = furnace
+            val capture = Capture(); furnace.setSynchronizer(capture); capture.snapshots.clear()
+            val restored = GameTestCarriedAccess.savedRestoreOnServer(player, 3)
+            val buf = RegistryFriendlyByteBuf(Unpooled.buffer(), player.registryAccess(), ConnectionType.NEOFORGE)
+            try {
+                CarriedContainerPackets.SavedState.CODEC.encode(buf, restored)
+                check(CarriedContainerPackets.SavedState.CODEC.decode(buf) == restored && restored.containerId == 8 && buf.readableBytes() == 0,
+                    "saved reply wire carries the exact nonzero public host id alongside fresh epoch")
+            } finally { buf.release() }
+            check(restored.results.map { it.sourceInventoryIndex } == listOf(10, 9) &&
+                restored.results.all { it.token > 0 && it.token !in opened.map { old -> old.token } } &&
+                CarriedContainerAccess.externalSlots(furnace).isEmpty() && capture.snapshots.isEmpty(),
+                "furnace restores only shared intent in original order with fresh pending tokens")
+            GameTestCarriedAccess.closeOnServer(player, late)
+            check(GameTestCarriedAccess.batchReadyOnServer(player, 3, restored.results.map { it.token }) &&
+                capture.snapshots.size == 1 && capture.snapshots.single().size == 39 &&
+                item(furnace, 39).count == 6 && item(furnace, 66).count == 5 && furnace.carried.isEmpty(),
+                "late chest Close cannot cancel new furnace grant; one native-only snapshot reveals current banks")
+            player.closeContainer()
+            player.containerMenu = ChestMenu.threeRows(9, player.inventory)
+            val again = GameTestCarriedAccess.savedRestoreOnServer(player, 4)
+            check(again.results.map { it.sourceInventoryIndex } == listOf(10, 9) &&
+                GameTestCarriedAccess.batchReadyOnServer(player, 4, again.results.map { it.token }) &&
+                original.indices.all { chest.slots[it] === original[it] } &&
+                !GameTestCarriedAccess.readyOnServer(player, opened.first().token),
+                "returning chest keeps order and native slot identities but never old menu authority")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty", batch = "shared_overlay")
+    fun onlineFullSourceDataChangeCancelsBothLayoutsWithoutRevivalFromOtherLayout(helper: GameTestHelper) {
+        withPlayer(helper) { player ->
+            val source = box(0 to ItemStack(Items.APPLE, 5)).apply {
+                set(DataComponents.CUSTOM_DATA, CustomData.of(CompoundTag().apply { putInt("marker", 17) }))
+            }
+            player.inventory.setItem(9, source)
+            open(player, 9, 1)
+            player.doCloseContainer()
+            player.containerMenu = ChestMenu.threeRows(7, player.inventory)
+            val shared = open(player, 9, 2)
+            source.set(DataComponents.CUSTOM_DATA, CustomData.of(CompoundTag().apply { putInt("marker", 18) }))
+            NeoForge.EVENT_BUS.post(PlayerTickEvent.Post(player))
+            check(CarriedContainerAccess.accesses(player).single().token == shared.token,
+                "non-inventory metadata does not change the active menu's original reference/count/content authority")
+            source.set(DataComponents.CUSTOM_DATA, CustomData.of(CompoundTag().apply { putInt("marker", 17) }))
+            player.closeContainer()
+            check(GameTestCarriedAccess.savedRestoreOnServer(player, 3).results.isEmpty(),
+                "restoring exact old data cannot revive already cancelled backpack intent")
+            player.containerMenu = FurnaceMenu(8, player.inventory)
+            check(GameTestCarriedAccess.savedRestoreOnServer(player, 4).results.isEmpty(),
+                "restoring exact old data cannot revive shared intent either")
+            val fresh = open(player, 9, 5)
+            click(player, listOf(fresh.token), 39, 1)
+            click(player, listOf(fresh.token), 4)
+            player.closeContainer()
+            check(GameTestCarriedAccess.savedRestoreOnServer(player, 6).results.isEmpty() &&
+                player.inventory.getItem(10).count == 3 && source.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 2 &&
+                player.inventoryMenu.carried.isEmpty,
+                "explicit shared reopen and legal write cannot recreate cancelled backpack intent or duplicate cursor")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty", batch = "shared_overlay")
+    fun layoutsKeepIndependentOrderAndBidirectionalWritesNeverRecreateCancelledIntent(helper: GameTestHelper) {
+        withPlayer(helper) { player ->
+            player.inventory.setItem(9, box(0 to ItemStack(Items.APPLE, 6)))
+            player.inventory.setItem(10, box(0 to ItemStack(Items.CARROT, 7)))
+            player.inventory.setItem(11, box(0 to ItemStack(Items.DIAMOND, 9)))
+            open(player, 9, 1); open(player, 10, 2)
+            player.doCloseContainer()
+            player.containerMenu = ChestMenu.threeRows(7, player.inventory)
+            val shared = listOf(open(player, 10, 3), open(player, 11, 4), open(player, 9, 5))
+            click(player, shared.map { it.token }, 117, 1)
+            click(player, shared.map { it.token }, 30)
+            player.closeContainer()
+            val desktop = GameTestCarriedAccess.savedRestoreOnServer(player, 6)
+            check(desktop.results.map { it.sourceInventoryIndex } == listOf(9, 10) &&
+                GameTestCarriedAccess.batchReadyOnServer(player, 6, desktop.results.map { it.token }) &&
+                item(player.inventoryMenu, 46).count == 3 && item(player.inventoryMenu, 73).count == 7,
+                "shared A write refreshes only existing desktop A/B intent, preserving its original order and excluding shared-only C")
+            click(player, desktop.results.map { it.token }, 73, 1)
+            click(player, desktop.results.map { it.token }, 13)
+            val cancelledDesktopA = CarriedContainerPackets.Close(desktop.results[0].token, false, 0, desktop.epoch)
+            GameTestCarriedAccess.closeOnServer(player, cancelledDesktopA)
+            player.doCloseContainer()
+            player.containerMenu = FurnaceMenu(8, player.inventory)
+            val again = GameTestCarriedAccess.savedRestoreOnServer(player, 7)
+            check(again.results.map { it.sourceInventoryIndex } == listOf(10, 11, 9) && again.containerId == 8 &&
+                GameTestCarriedAccess.batchReadyOnServer(player, 7, again.results.map { it.token }) &&
+                item(player.containerMenu, 39).count == 3 && item(player.containerMenu, 66).count == 9 && item(player.containerMenu, 93).count == 3,
+                "desktop B write refreshes only existing shared B/C/A data without replacing shared order")
+            GameTestCarriedAccess.closeOnServer(player, CarriedContainerPackets.Close(again.results[0].token, false, 8, again.epoch))
+            click(player, again.results.drop(1).map { it.token }, 93, 1)
+            click(player, again.results.drop(1).map { it.token }, 8)
+            player.closeContainer()
+            GameTestCarriedAccess.closeOnServer(player, cancelledDesktopA.copy(containerId = 8))
+            val onlyB = GameTestCarriedAccess.savedRestoreOnServer(player, 8)
+            check(onlyB.results.map { it.sourceInventoryIndex } == listOf(10) &&
+                GameTestCarriedAccess.batchReadyOnServer(player, 8, onlyB.results.map { it.token }),
+                "shared A legal write cannot recreate cancelled desktop A; malformed old Close cannot touch desktop B")
+            click(player, onlyB.results.map { it.token }, 46, 1)
+            click(player, onlyB.results.map { it.token }, 15)
+            player.doCloseContainer()
+            player.containerMenu = ChestMenu.threeRows(9, player.inventory)
+            val remaining = GameTestCarriedAccess.savedRestoreOnServer(player, 9)
+            check(remaining.results.map { it.sourceInventoryIndex } == listOf(11, 9) &&
+                GameTestCarriedAccess.batchReadyOnServer(player, 9, remaining.results.map { it.token }) &&
+                item(player.containerMenu, 63).count == 9 && item(player.containerMenu, 90).count == 1 &&
+                player.inventory.getItem(12).count == 3 && player.inventory.getItem(13).count == 4 &&
+                player.inventory.getItem(14).count == 2 && player.inventory.getItem(15).count == 2 && player.containerMenu.carried.isEmpty,
+                "desktop B write cannot revive cancelled shared B; literal apple/carrot/diamond splits and sole cursor are conserved")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty", batch = "shared_overlay")
+    fun sharedCancellationAndOnlineSourceGuardsSurviveReenableAndEquivalentRoundTrips(helper: GameTestHelper) {
+        val enabled = CarriedContainerConfig.SHULKER_ACCESS_ENABLED
+        val original = enabled.get()
+        try {
+            enabled.set(true)
+            for (path in 0..7) withPlayer(helper) { player ->
+                val source = box(0 to ItemStack(Items.APPLE, 5))
+                val ender = ItemStack(Items.ENDER_CHEST, 3)
+                player.inventory.setItem(9, source); player.inventory.setItem(10, ender)
+                player.enderChestInventory.setItem(0, ItemStack(Items.DIAMOND, 6))
+                open(player, 9, 1); open(player, 10, 2)
+                player.doCloseContainer()
+                player.containerMenu = ChestMenu.threeRows(7, player.inventory)
+                val shared = listOf(open(player, 9, 3), open(player, 10, 4))
+                player.closeContainer()
+                val stale = CarriedContainerPackets.Close(shared[0].token, false, 7, shared[0].epoch)
+                when (path) {
+                    0 -> {
+                        GameTestCarriedAccess.closeOnServer(player, stale.copy(epoch = shared[0].epoch + 1))
+                        GameTestCarriedAccess.closeOnServer(player, stale.copy(containerId = 8))
+                        GameTestCarriedAccess.closeOnServer(player, stale)
+                    }
+                    1 -> { player.inventory.setItem(9, source.copy()); player.inventory.setItem(9, source) }
+                    2 -> { player.inventory.setItem(9, ItemStack.EMPTY); player.inventory.setItem(12, source); player.inventory.setItem(12, ItemStack.EMPTY); player.inventory.setItem(9, source) }
+                    3 -> { source.set(DataComponents.CONTAINER, box(0 to ItemStack(Items.APPLE, 8)).get(DataComponents.CONTAINER)!!); NeoForge.EVENT_BUS.post(PlayerTickEvent.Post(player)); source.set(DataComponents.CONTAINER, box(0 to ItemStack(Items.APPLE, 5)).get(DataComponents.CONTAINER)!!) }
+                    4 -> { enabled.set(false); NeoForge.EVENT_BUS.post(PlayerTickEvent.Post(player)); enabled.set(true) }
+                    5 -> { ender.grow(1); ender.shrink(1) }
+                    6 -> GameTestCarriedAccess.closeOnServer(player, stale.copy(epoch = shared[0].epoch + 1))
+                    else -> GameTestCarriedAccess.closeOnServer(player, stale.copy(containerId = 8))
+                }
+                val desktop = GameTestCarriedAccess.savedRestoreOnServer(player, 5)
+                val expectedDesktop = when (path) { 0, 6, 7 -> listOf(9, 10); 5 -> listOf(9); else -> listOf(10) }
+                check(desktop.results.map { it.sourceInventoryIndex } == expectedDesktop &&
+                    GameTestCarriedAccess.batchReadyOnServer(player, 5, desktop.results.map { it.token }),
+                    "only exact original-grant late cancellation is shared-only; source reference/content/count/config guards cancel affected intent in BOTH layouts, path=$path")
+                player.doCloseContainer()
+                val furnace = FurnaceMenu(8, player.inventory); player.containerMenu = furnace
+                val capture = Capture(); furnace.setSynchronizer(capture); capture.snapshots.clear()
+                val restored = GameTestCarriedAccess.savedRestoreOnServer(player, 6)
+                val expectedShared = when (path) { 5 -> listOf(9); 6, 7 -> listOf(9, 10); else -> listOf(10) }
+                check(restored.results.map { it.sourceInventoryIndex } == expectedShared &&
+                    GameTestCarriedAccess.batchReadyOnServer(player, 6, restored.results.map { it.token }) && capture.snapshots.size == 1 &&
+                    item(furnace, 39).count == if (path >= 5) 5 else 6,
+                    "reenable, move-back, equal replacement and restored data never revive cancelled shared intent, path=$path")
+                check(source.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 5 && ender.count == 3 &&
+                    player.enderChestInventory.getItem(0).count == 6 && furnace.carried.isEmpty,
+                    "all cancellation paths preserve literal original inventory and the single cursor")
+            }
+        } finally { enabled.set(original) }
+        helper.succeed()
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty", batch = "shared_overlay")

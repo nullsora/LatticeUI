@@ -3,6 +3,8 @@ package com.nullsora.latticeui.client
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedInteractionPackets
+import com.nullsora.latticeui.layout.LayoutKind
+import com.nullsora.latticeui.layout.LayoutScope
 import net.minecraft.Util
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen
@@ -23,8 +25,50 @@ internal class CarriedOwnerIdentity(
         screen === other.screen && menu === other.menu && generation == other.generation
 }
 
+/** Shared preference cancellation only; deliberately independent of inventory epochs/FIFO. */
+internal class SharedRestoreCancellation(
+    private val nextRequest: () -> Long,
+    private val maySend: (CarriedOwnerIdentity) -> Boolean,
+    private val send: (CarriedOwnerIdentity, CarriedContainerPackets.CancelSharedRestore) -> Boolean,
+) {
+    private data class Scope(val layout: LayoutScope?, val playerId: UUID)
+    private data class Request(val identity: CarriedOwnerIdentity, val id: Long, val retries: Int, var sent: Boolean = false, var rejected: Boolean = false)
+    private val pending = mutableMapOf<Scope, Request>()
+    fun cancel(layout: LayoutScope?, identity: CarriedOwnerIdentity) {
+        if (!maySend(identity)) return
+        issue(Scope(layout, identity.playerId), identity, 0)
+    }
+    private fun issue(scope: Scope, identity: CarriedOwnerIdentity, retries: Int) {
+        val request = Request(identity, nextRequest(), retries)
+        pending[scope] = request
+        if (maySend(identity)) request.sent = send(identity, CarriedContainerPackets.CancelSharedRestore(request.id))
+    }
+    fun awaiting(layout: LayoutScope?, playerId: UUID) = Scope(layout, playerId) in pending
+    /** Called on a new host, never on its tick/rebuild. At most one rejection retry per
+     * owner environment; a changed player/connection can send its own fresh cancellation. */
+    fun resume(layout: LayoutScope?, identity: CarriedOwnerIdentity) {
+        val scope = Scope(layout, identity.playerId)
+        val request = pending[scope] ?: return
+        if (!maySend(identity)) return
+        if (!request.identity.sameEnvironment(identity) ||
+            !request.identity.sameHost(identity) && (!request.sent || request.rejected)) issue(scope, identity, 0)
+    }
+    fun accept(receipt: CarriedContainerPackets.SharedRestoreCancelled, connection: Any?) {
+        val entry = pending.entries.firstOrNull { it.value.id == receipt.requestId && it.value.identity.connection === connection } ?: return
+        val request = entry.value
+        if (!request.sent || !maySend(request.identity)) return
+        if (receipt.accepted) pending.remove(entry.key, request)
+        else {
+            request.rejected = true
+            if (request.retries == 0) issue(entry.key, request.identity, 1)
+        }
+    }
+}
+
 /** The two layouts prepare/commit their own presentation; only ClientState owns authority. */
 internal interface CarriedHostView {
+    val layoutKind: LayoutKind get() = LayoutKind.BACKPACK
+    val layoutScope: LayoutScope? get() = null
     val screen: AbstractContainerScreen<*>
     val menu: AbstractContainerMenu get() = screen.menu
     val interactions: ClientCarriedInteraction
@@ -34,7 +78,7 @@ internal interface CarriedHostView {
     fun denied(grant: CarriedContainerPackets.State) { reject(grant.requestId) }
     fun resolvedRestore(accepted: List<CarriedContainerPackets.State>) {}
     fun invalidated(grant: CarriedContainerPackets.State)
-    fun lifecycleEnded()
+    fun lifecycleEnded(lifecycleLoss: Boolean)
 }
 
 /** One-use, rollback-capable layout transaction. Preparation never expands a module. */

@@ -32,8 +32,7 @@ internal class LayoutEditPersistence(
         val target = session.visibleModuleViews.firstOrNull { it.instanceId == id && !it.isTemporarilyCollapsed } ?: return false
         val saved = if (!target.type.isCarried) store()?.saveEdit(session) == true else {
             val source = carriedSource(id)?.takeIf { it in 0..35 } ?: return false
-            if (kind == LayoutKind.SHARED_OVERLAY) true // GUI-lifetime display, no restore file.
-            else {
+            run {
                 val cache = savedPresentations ?: return false
                 val presentation = session.captureCarriedContainerPresentation(id) ?: return false
                 // Replacing an existing source preserves its position and every sibling record.
@@ -59,11 +58,21 @@ internal class LayoutEditPersistence(
     /** Clear disk before the host ends activities or resets live layout. Cache equality cannot
      * skip this explicit action: a previous failed clear may have left old records on disk. */
     fun clearPresentationsForReset(): Boolean {
-        if (kind == LayoutKind.SHARED_OVERLAY) return true
         val cache = savedPresentations ?: return false
         if (store()?.saveCarriedContainerPresentationsEdit(session, emptyList()) != true) return false
         cache.clear()
         presentationsSaved(emptyList())
+        failedPassiveState = null
+        return true
+    }
+
+    fun resetLayout(): Boolean {
+        if (store()?.resetLayout(session) != true) return false
+        savedPresentations?.clear()
+        presentationsSaved(emptyList())
+        savedRevision = session.layoutRevision
+        savedBase = baseState()
+        savedResetRevision = session.restoreResetRevision
         failedPassiveState = null
         return true
     }

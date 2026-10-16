@@ -20,6 +20,46 @@ class HostInPlaceEditingTest {
     private val scope = LayoutScope.multiplayer("host-edit.example")
     private val player = UUID.fromString("00000000-0000-0000-0000-000000000025")
 
+    @Test fun `public reset sends cancellation only after both destinations commit and a failed base save preserves live source displays`() {
+        val store = LayoutStore(root.resolve("cancel-reset"))
+        val layout = store.open(scope, LayoutKind.SHARED_OVERLAY, playerId = player).also { it.resize(900, 600) }
+        val box = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true)!!)!!
+        val display = layout.captureCarriedContainerPresentation(box.instanceId)!!
+        val records = listOf(CarriedContainerSourcePresentation(20, display))
+        assertTrue(store.saveCarriedContainerPresentationsEdit(layout, records))
+        layout.setMode(LayoutMode.EDIT)
+        assertTrue(layout.setVariant(layout.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }.instanceId, "standard_horizontal"))
+        assertTrue(store.saveEdit(layout))
+        val cache = linkedMapOf(20 to display)
+        val persistence = LayoutEditPersistence(layout, LayoutKind.SHARED_OVERLAY, { store }, { null }, cache)
+        val identity = CarriedOwnerIdentity(Any(), Any(), Any(), player, Any(), Any(), 1)
+        val sent = mutableListOf<com.nullsora.latticeui.server.CarriedContainerPackets.CancelSharedRestore>()
+        var sequence = 800L
+        val cancellation = SharedRestoreCancellation({ ++sequence }, { true }, { _, request -> sent += request; true })
+        fun reset(): Boolean = persistence.resetLayout().also { if (it) cancellation.cancel(scope, identity) }
+        val before = layout.moduleViews
+        val baseFile = store.path(scope, LayoutKind.SHARED_OVERLAY)
+        val displayFile = store.presentationPath(scope, player, LayoutKind.SHARED_OVERLAY)
+        val baseBytes = Files.readAllBytes(baseFile)
+        val displayBytes = Files.readAllBytes(displayFile)
+        FileChannel.open(baseFile.resolveSibling("${baseFile.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->
+            channel.lock().use { assertFalse(reset()) }
+        }
+        assertEquals(before, layout.moduleViews)
+        assertEquals(display, cache[20])
+        assertEquals(records, store.carriedContainerPresentations(layout))
+        assertArrayEquals(baseBytes, Files.readAllBytes(baseFile))
+        assertArrayEquals(displayBytes, Files.readAllBytes(displayFile))
+        assertTrue(sent.isEmpty())
+        assertTrue(reset())
+        assertEquals(listOf(801L), sent.map { it.requestId })
+        assertTrue(cache.isEmpty())
+        assertTrue(store.carriedContainerPresentations(layout).isEmpty())
+        val reopened = store.open(scope, LayoutKind.SHARED_OVERLAY, playerId = player)
+        assertTrue(reopened.moduleViews.none { it.type.isCarried })
+        assertEquals("standard_vertical", reopened.moduleViews.single().variantId)
+    }
+
     private fun select(panel: ManagementPanel, layout: LayoutSession, id: String, width: Int = 801, height: Int = 601) {
         panel.syncGeometry(width, height)
         val rect = requireNotNull(layout.visibleModuleViews.single { it.instanceId == id }.displayBounds)
@@ -182,51 +222,54 @@ class HostInPlaceEditingTest {
     }
 
     @Test fun `reset then passive save and new source presentations survive normal close in source order`() {
-        val store = LayoutStore(root.resolve("reset-new-presentations"))
-        val types = listOf(ModuleType.INVENTORY_CONTROLS, ModuleType.CARRIED_SHULKER)
-        val layout = store.open(scope, LayoutKind.BACKPACK, types, player).also { it.resize(801, 601) }
-        val oldBox = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(true))))
-        val oldPresentation = requireNotNull(layout.captureCarriedContainerPresentation(oldBox.instanceId))
-        val cache = linkedMapOf(12 to oldPresentation)
-        fun records() = cache.map { CarriedContainerSourcePresentation(it.key, it.value) }
-        var lastSaved = records()
-        assertTrue(store.saveCarriedContainerPresentationsEdit(layout, lastSaved))
-        assertTrue(store.saveEdit(layout))
-        val persistence = LayoutEditPersistence(layout, LayoutKind.BACKPACK, { store }, { null }, cache, { lastSaved = it })
+        for (kind in LayoutKind.entries) {
+            val directory = root.resolve("reset-new-presentations-$kind")
+            val store = LayoutStore(directory)
+            val types = listOf(ModuleType.INVENTORY_CONTROLS, ModuleType.CARRIED_SHULKER)
+            val layout = store.open(scope, kind, types, player).also { it.resize(801, 601) }
+            val oldBox = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(true))))
+            val oldPresentation = requireNotNull(layout.captureCarriedContainerPresentation(oldBox.instanceId))
+            val cache = linkedMapOf(12 to oldPresentation)
+            fun records() = cache.map { CarriedContainerSourcePresentation(it.key, it.value) }
+            var lastSaved = records()
+            assertTrue(store.saveCarriedContainerPresentationsEdit(layout, lastSaved))
+            assertTrue(store.saveEdit(layout))
+            val persistence = LayoutEditPersistence(layout, kind, { store }, { null }, cache, { lastSaved = it })
 
-        // The host clears its restore file/cache, resets the layout, then reaches passive save.
-        assertTrue(persistence.clearPresentationsForReset())
-        assertTrue(cache.isEmpty())
-        assertTrue(lastSaved.isEmpty())
-        layout.resetToDefaultLayout()
-        assertTrue(persistence.savePending())
-        val first = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(false))))
-        val second = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(true))))
-        cache[23] = requireNotNull(layout.captureCarriedContainerPresentation(first.instanceId))
-        cache[4] = requireNotNull(layout.captureCarriedContainerPresentation(second.instanceId))
-        val expected = records()
-        assertTrue(store.saveCarriedContainerPresentationsEdit(layout, expected))
-        lastSaved = expected
-        assertEquals(listOf(23, 4), expected.map { it.sourceInventoryIndex })
-        assertEquals(listOf("untitled", "titled"), expected.map { it.presentation.variantId })
+            // The host clears its restore file/cache, resets the layout, then reaches passive save.
+            assertTrue(persistence.clearPresentationsForReset())
+            assertTrue(cache.isEmpty())
+            assertTrue(lastSaved.isEmpty())
+            layout.resetToDefaultLayout()
+            assertTrue(persistence.savePending())
+            val first = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(false))))
+            val second = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(true))))
+            cache[23] = requireNotNull(layout.captureCarriedContainerPresentation(first.instanceId))
+            cache[4] = requireNotNull(layout.captureCarriedContainerPresentation(second.instanceId))
+            val expected = records()
+            assertTrue(store.saveCarriedContainerPresentationsEdit(layout, expected))
+            lastSaved = expected
+            assertEquals(listOf(23, 4), expected.map { it.sourceInventoryIndex })
+            assertEquals(listOf("untitled", "titled"), expected.map { it.presentation.variantId })
 
-        // Normal host close saves the base first; an unchanged cache does not trigger another write.
-        layout.close()
-        store.saveIfChanged(layout)
-        if (records() != lastSaved && store.saveCarriedContainerPresentationsEdit(layout, records())) lastSaved = records()
-        val reload = LayoutStore(root.resolve("reset-new-presentations"))
-        val reopened = reload.open(scope, LayoutKind.BACKPACK, types, player)
-        assertEquals(expected, reload.carriedContainerPresentations(reopened))
-        assertEquals(expected, lastSaved)
-        assertTrue(reopened.moduleViews.none { it.type.isCarried })
+            // Normal host close saves the base first; an unchanged cache does not trigger another write.
+            layout.close()
+            store.saveIfChanged(layout)
+            if (records() != lastSaved && store.saveCarriedContainerPresentationsEdit(layout, records())) lastSaved = records()
+            val reload = LayoutStore(directory)
+            val reopened = reload.open(scope, kind, types, player)
+            assertEquals(expected, reload.carriedContainerPresentations(reopened))
+            assertEquals(expected, lastSaved)
+            assertTrue(reopened.moduleViews.none { it.type.isCarried })
+        }
     }
 
     @Test fun `explicit reset clear preserves live and cache on failure and retries even with an already empty host cache`() {
-        for (emptyCache in listOf(false, true)) {
-            val directory = root.resolve("reset-clear-$emptyCache")
+        for (kind in LayoutKind.entries) for (emptyCache in listOf(false, true)) {
+            val directory = root.resolve("reset-clear-$kind-$emptyCache")
             val store = LayoutStore(directory)
             val types = listOf(ModuleType.INVENTORY_CONTROLS, ModuleType.CARRIED_SHULKER)
-            val layout = store.open(scope, LayoutKind.BACKPACK, types, player).also { it.resize(801, 601) }
+            val layout = store.open(scope, kind, types, player).also { it.resize(801, 601) }
             val box = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(true))))
             val presentation = requireNotNull(layout.captureCarriedContainerPresentation(box.instanceId))
             val old = listOf(CarriedContainerSourcePresentation(12, presentation))
@@ -234,14 +277,14 @@ class HostInPlaceEditingTest {
             assertTrue(store.saveEdit(layout))
             val cache = if (emptyCache) linkedMapOf() else linkedMapOf(12 to presentation)
             var lastSaved = cache.map { CarriedContainerSourcePresentation(it.key, it.value) }
-            val persistence = LayoutEditPersistence(layout, LayoutKind.BACKPACK, { store }, { null }, cache, { lastSaved = it })
+            val persistence = LayoutEditPersistence(layout, kind, { store }, { null }, cache, { lastSaved = it })
             val before = layout.moduleViews
             val revision = layout.layoutRevision
             val cacheBefore = cache.toMap()
             val lastBefore = lastSaved
-            val file = store.presentationPath(scope, player)
+            val file = store.presentationPath(scope, player, kind)
             val bytes = Files.readAllBytes(file)
-            val baseFile = store.path(scope, LayoutKind.BACKPACK)
+            val baseFile = store.path(scope, kind)
             val baseBytes = Files.readAllBytes(baseFile)
             FileChannel.open(file.resolveSibling("${file.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->
                 channel.lock().use { assertFalse(persistence.clearPresentationsForReset()) }
@@ -262,7 +305,7 @@ class HostInPlaceEditingTest {
             layout.close()
             store.saveIfChanged(layout)
             val reload = LayoutStore(directory)
-            assertTrue(reload.carriedContainerPresentations(reload.open(scope, LayoutKind.BACKPACK, types, player)).isEmpty())
+            assertTrue(reload.carriedContainerPresentations(reload.open(scope, kind, types, player)).isEmpty())
         }
     }
 
@@ -317,28 +360,52 @@ class HostInPlaceEditingTest {
         assertEquals(expected, reload.carriedContainerPresentations(reload.open(scope, LayoutKind.BACKPACK, types, player)))
     }
 
-    @Test fun `shared carried presentation stays GUI local without a restore file and refuses a withdrawn live binding`() {
+    @Test fun `shared carried edit persists only its source display and rolls back failed writes or a withdrawn live binding`() {
         val directory = root.resolve("shared")
         val store = LayoutStore(directory)
         val layout = store.open(scope, LayoutKind.SHARED_OVERLAY, listOf(ModuleType.INVENTORY_CONTROLS, ModuleType.CARRIED_SHULKER), player)
             .also { it.resize(801, 601) }
         val box = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(true))))
+        val original = requireNotNull(layout.captureCarriedContainerPresentation(box.instanceId))
+        val cache = linkedMapOf(4 to original)
+        assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(CarriedContainerSourcePresentation(4, original))))
         assertTrue(store.saveEdit(layout))
         val bytes = Files.readAllBytes(store.path(scope, LayoutKind.SHARED_OVERLAY))
         layout.setMode(LayoutMode.EDIT)
         var liveBinding = true
-        val persistence = LayoutEditPersistence(layout, LayoutKind.SHARED_OVERLAY, { store }, { if (liveBinding && it == box.instanceId) 4 else null })
+        val persistence = LayoutEditPersistence(layout, LayoutKind.SHARED_OVERLAY, { store }, { if (liveBinding && it == box.instanceId) 4 else null }, cache)
         val panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = persistence::saveTarget)
         select(panel, layout, box.instanceId)
+        val file = store.presentationPath(scope, player, LayoutKind.SHARED_OVERLAY)
+        val originalBytes = Files.readAllBytes(file)
+        FileChannel.open(file.resolveSibling("${file.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->
+            channel.lock().use { chooseInPlace(panel, Component.translatable("screen.latticeui.carried_container.untitled")) }
+        }
+        assertEquals(original, layout.captureCarriedContainerPresentation(box.instanceId))
+        assertEquals(original, cache[4])
+        assertArrayEquals(originalBytes, Files.readAllBytes(file))
         chooseInPlace(panel, Component.translatable("screen.latticeui.carried_container.untitled"))
         assertEquals("untitled", layout.moduleViews.single { it.instanceId == box.instanceId }.variantId)
         assertFalse(persistence.savePending())
         assertArrayEquals(bytes, Files.readAllBytes(store.path(scope, LayoutKind.SHARED_OVERLAY)))
-        assertFalse(Files.exists(store.presentationPath(scope, player)))
+        val reload = LayoutStore(directory)
+        val expected = listOf(CarriedContainerSourcePresentation(4, original.copy(variantId = "untitled")))
+        assertEquals(expected, reload.carriedContainerPresentations(reload.open(scope, LayoutKind.SHARED_OVERLAY, playerId = player)))
+        assertTrue(reload.carriedContainerPresentations(reload.open(scope, LayoutKind.BACKPACK, playerId = player)).isEmpty())
+        if (Files.getFileStore(file).supportsFileAttributeView("dos")) {
+            val savedBytes = Files.readAllBytes(file)
+            Files.setAttribute(file, "dos:readonly", true)
+            try {
+                chooseInPlace(panel, Component.translatable("screen.latticeui.carried_container.titled"))
+                assertEquals("untitled", layout.moduleViews.single { it.instanceId == box.instanceId }.variantId)
+                assertEquals(expected, store.carriedContainerPresentations(layout))
+                assertArrayEquals(savedBytes, Files.readAllBytes(file))
+            } finally { Files.setAttribute(file, "dos:readonly", false) }
+        }
         liveBinding = false
         chooseInPlace(panel, Component.translatable("screen.latticeui.carried_container.titled"))
         assertEquals("untitled", layout.moduleViews.single { it.instanceId == box.instanceId }.variantId)
-        assertFalse(Files.exists(store.presentationPath(scope, player)))
+        assertEquals(expected, store.carriedContainerPresentations(layout))
     }
 
     @Test fun `in place and popup surfaces cover L10 controls and outside dismissal owns its matching release without clicking a gear`() {

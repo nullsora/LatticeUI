@@ -207,7 +207,6 @@ class LayoutSession(
 
     /** Exact placement only, independent of the position pool. Activation revalidates after the reply. */
     fun planCarriedContainerRestore(presentation: CarriedContainerPresentation): CarriedContainerPlacement? {
-        if (kind != LayoutKind.BACKPACK) return null
         return planExactCarriedContainer(presentation)
     }
 

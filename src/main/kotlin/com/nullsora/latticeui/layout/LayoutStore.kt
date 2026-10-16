@@ -114,14 +114,15 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
         session: LayoutSession,
         records: List<CarriedContainerSourcePresentation>,
         acceptUnchanged: Boolean,
+        commitLayout: (() -> Boolean)? = null,
     ): Boolean {
         val loaded = presentations[session] ?: return false
         if (!loaded.writable || (!acceptUnchanged && records == loaded.baseline)) return false
         var temporary: Path? = null
         var committed = false
         try {
-            val bytes = gson.toJson(encodePresentations(records)).toByteArray(Charsets.UTF_8)
-            val validated = decodePresentations(bytes) // The writer must produce reader-valid data.
+            val bytes = gson.toJson(encodePresentations(records, loaded.kind)).toByteArray(Charsets.UTF_8)
+            val validated = decodePresentations(bytes, loaded.kind) // The writer must produce reader-valid data.
             require(safeTransferPath(loaded.file)) { "Unsafe presentation path" }
             Files.createDirectories(directory)
             require(safeTransferPath(loaded.file)) { "Unsafe presentation path" }
@@ -138,19 +139,39 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
                     }
                     require(current == null || Files.isWritable(loaded.file)) { "Read-only presentation file" }
                     if (acceptUnchanged && validated == loaded.baseline && current != null) {
+                        if (commitLayout?.invoke() == false) return false
                         loaded.warning = null
                         loaded.resetRevision = session.restoreResetRevision
+                        committed = true
                         return true
                     }
                     temporary = Files.createTempFile(directory, ".latticeui-presentation-", ".tmp")
                     Files.write(temporary, bytes)
-                    replace(temporary!!, loaded.file)
-                    loaded.source = bytes
-                    loaded.baseline = validated
-                    loaded.warning = null
-                    // A post-reset save replaces the old intent too; close must not clear it later.
-                    loaded.resetRevision = session.restoreResetRevision
-                    committed = true
+                    // Keep the original under this same lock until the accompanying import
+                    // succeeds. A rejected base save must not erase restoration preferences.
+                    val rollback = if (commitLayout != null && current != null)
+                        Files.createTempFile(directory, ".latticeui-presentation-rollback-", ".tmp") else null
+                    var presentationWritten = false
+                    var layoutSaved = false
+                    try {
+                        if (rollback != null) Files.write(rollback, current!!)
+                        replace(temporary!!, loaded.file)
+                        presentationWritten = true
+                        layoutSaved = commitLayout?.invoke() != false
+                        if (!layoutSaved) return false
+                        loaded.source = bytes
+                        loaded.baseline = validated
+                        loaded.warning = null
+                        // A post-reset save replaces the old intent too; close must not clear it later.
+                        loaded.resetRevision = session.restoreResetRevision
+                        committed = true
+                    } finally {
+                        if (presentationWritten && !layoutSaved) {
+                            if (rollback == null) Files.deleteIfExists(loaded.file)
+                            else replace(rollback, loaded.file)
+                        }
+                        rollback?.let { Files.deleteIfExists(it) }
+                    }
                 }
             }
             return true
@@ -169,16 +190,16 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
 
     fun clearCarriedContainerPresentations(session: LayoutSession): Boolean = saveCarriedContainerPresentations(session, emptyList())
 
-    /** Explicit edit result, including a verified already-saved presentation. Backpack only. */
+    /** Explicit edit result, including a verified already-saved presentation. */
     fun saveCarriedContainerPresentationsEdit(session: LayoutSession, records: List<CarriedContainerSourcePresentation>): Boolean =
         savePresentations(session, records, acceptUnchanged = true)
 
     /** Base layouts remain shared. Only restoration display preferences are player-isolated. */
-    fun presentationPath(scope: LayoutScope, playerId: UUID): Path {
+    fun presentationPath(scope: LayoutScope, playerId: UUID, kind: LayoutKind = LayoutKind.BACKPACK): Path {
         val hash = MessageDigest.getInstance("SHA-256")
             .digest("${scope.type}:${scope.identity}:$playerId".toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
-        return directory.resolve("restore-$hash.json")
+        return directory.resolve("restore-$hash-${kind.fileId}.json")
     }
 
     /** Sharing is restricted to direct children of this fixed directory. */
@@ -261,6 +282,25 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
 
     private fun exportFileName(): String = "export-${EXPORT_TIMESTAMP.format(clock.instant().atZone(clock.zone))}.json"
 
+    /** Explicit reset commits base and source-display clearing as one edit boundary. */
+    fun resetLayout(session: LayoutSession): Boolean {
+        val layout = opened[session] ?: return false
+        if (session.mode != LayoutMode.EDIT || !layout.writable) return false
+        val checkpoint = session.checkpoint()
+        try {
+            session.resetToDefaultLayout()
+            val saved = if (presentations[session] != null) savePresentations(session, emptyList(), acceptUnchanged = true) {
+                save(session, force = true)
+            } else save(session, force = true)
+            if (!saved) session.restore(checkpoint)
+            return saved
+        } catch (exception: Exception) {
+            session.restore(checkpoint)
+            logger.warn("Could not reset LatticeUI layout {}; original preserved", layout.file, exception)
+            return false
+        }
+    }
+
     fun importLayout(session: LayoutSession, fileName: String): LayoutTransferResult {
         val layout = opened[session] ?: return LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION)
         if (session.mode != LayoutMode.EDIT) return LayoutTransferResult.Failed(LayoutTransferFailure.EDIT_REQUIRED)
@@ -293,11 +333,13 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
             session.markTransferred(checkpoint.revision)
             // An explicit import must verify the destination under the store's lock even if the
             // imported layout equals our baseline: another client could have changed the file.
-            if (!save(session, force = true)) {
+            val saved = if (presentations[session] != null) savePresentations(session, emptyList(), acceptUnchanged = true) {
+                save(session, force = true)
+            } else save(session, force = true)
+            if (!saved) {
                 session.restore(checkpoint)
                 return LayoutTransferResult.Failed(LayoutTransferFailure.SAVE_FAILED)
             }
-            clearCarriedContainerPresentations(session)
             return LayoutTransferResult.Imported(selected.size, imported.modules.size - selected.size, ignored)
         } catch (exception: Exception) {
             session.restore(checkpoint)
@@ -363,15 +405,15 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
         }
         opened[session] = OpenedLayout(file, kind, effectiveTypes, session.savedModules(), session.nextSavedInstanceNumber, source,
             writable, archivePrimary, warning, session.shulkerPositions, session.enderPosition)
-        if (kind == LayoutKind.BACKPACK && playerId != null) {
-            val presentationFile = presentationPath(scope, playerId)
-            val loaded = OpenedPresentations(presentationFile)
+        if (playerId != null) {
+            val presentationFile = presentationPath(scope, playerId, kind)
+            val loaded = OpenedPresentations(presentationFile, kind)
             presentations[session] = loaded
             try {
                 require(safeTransferPath(presentationFile)) { "Unsafe presentation path" }
                 if (Files.exists(presentationFile, LinkOption.NOFOLLOW_LINKS)) {
                     loaded.source = readPresentations(presentationFile)
-                    loaded.baseline = decodePresentations(loaded.source!!)
+                    loaded.baseline = decodePresentations(loaded.source!!, kind)
                     require(Files.isWritable(presentationFile)) { "Read-only presentation file" }
                 }
             } catch (exception: Exception) {
@@ -391,9 +433,9 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
         return readBounded(file, MAX_PRESENTATION_BYTES.toLong())
     }
 
-    private fun encodePresentations(records: List<CarriedContainerSourcePresentation>): JsonObject = JsonObject().apply {
+    private fun encodePresentations(records: List<CarriedContainerSourcePresentation>, kind: LayoutKind): JsonObject = JsonObject().apply {
         addProperty("version", VERSION)
-        addProperty("kind", LayoutKind.BACKPACK.fileId)
+        addProperty("kind", kind.fileId)
         add("presentations", JsonArray().also { array -> records.forEach { record ->
             array.add(JsonObject().apply {
                 addProperty("sourceInventoryIndex", record.sourceInventoryIndex)
@@ -406,13 +448,13 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
         } })
     }
 
-    private fun decodePresentations(bytes: ByteArray): List<CarriedContainerSourcePresentation> {
+    private fun decodePresentations(bytes: ByteArray, kind: LayoutKind): List<CarriedContainerSourcePresentation> {
         require(bytes.size <= MAX_PRESENTATION_BYTES)
         val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
         require(nestingWithinLimit(text))
         val root = JsonParser.parseString(text).asJsonObject
         require(root.keySet() == setOf("version", "kind", "presentations"))
-        require(root.int("version") == VERSION && root.string("kind") == LayoutKind.BACKPACK.fileId)
+        require(root.int("version") == VERSION && root.string("kind") == kind.fileId)
         val entries = root.getAsJsonArray("presentations")
         require(entries.size() <= 36)
         val slots = mutableSetOf<Int>()
@@ -774,6 +816,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
 
     private data class OpenedPresentations(
         val file: Path,
+        val kind: LayoutKind,
         var baseline: List<CarriedContainerSourcePresentation> = emptyList(),
         var source: ByteArray? = null,
         var writable: Boolean = true,

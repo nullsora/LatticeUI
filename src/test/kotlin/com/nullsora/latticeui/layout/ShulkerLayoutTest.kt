@@ -9,16 +9,16 @@ class ShulkerLayoutTest {
     @TempDir lateinit var directory: Path
 
     @Test
-    fun `one receipt style restore of thirty six presentations keeps original order positions and title variants`() {
+    fun `one receipt style restore of thirty six presentations keeps original order positions and title variants`() = LayoutKind.entries.forEach { kind ->
         val types = listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)
-        val old = LayoutSession(availableTypes = types).also { it.resize(1800, 1200) }
+        val old = LayoutSession(kind, types).also { it.resize(1800, 1200) }
         val presentations = (0 until 36).map { index ->
             val type = if (index == 35) ModuleType.CARRIED_ENDER else ModuleType.CARRIED_SHULKER
             val view = old.activateCarriedContainer(old.planCarriedContainerOpen(index % 2 == 0, type)!!)!!
             old.captureCarriedContainerPresentation(view.instanceId)!!
         }
         old.close()
-        val fresh = LayoutSession(availableTypes = types).also { it.resize(1800, 1200) }
+        val fresh = LayoutSession(kind, types).also { it.resize(1800, 1200) }
         presentations.forEach { presentation ->
             assertNotNull(fresh.activateCarriedContainer(fresh.planCarriedContainerRestore(presentation)!!))
         }
@@ -27,9 +27,9 @@ class ShulkerLayoutTest {
     }
 
     @Test
-    fun `mixed batch restore rejects collision with an activated peer and viewport loss without disturbing other presentations`() {
+    fun `mixed batch restore rejects collision with an activated peer and viewport loss without disturbing other presentations`() = LayoutKind.entries.forEach { kind ->
         val types = listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)
-        val old = LayoutSession(availableTypes = types).also { it.resize(1800, 1200) }
+        val old = LayoutSession(kind, types).also { it.resize(1800, 1200) }
         val presentations = (0 until 36).map { index ->
             val type = if (index == 35) ModuleType.CARRIED_ENDER else ModuleType.CARRIED_SHULKER
             val view = old.activateCarriedContainer(old.planCarriedContainerOpen(index % 2 == 0, type)!!)!!
@@ -38,7 +38,7 @@ class ShulkerLayoutTest {
         old.close()
         presentations[1] = presentations[1].copy(position = presentations[0].position)
         presentations[2] = presentations[2].copy(position = CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(9999, 9999)))
-        val fresh = LayoutSession(availableTypes = types).also { it.resize(1800, 1200) }
+        val fresh = LayoutSession(kind, types).also { it.resize(1800, 1200) }
         presentations.forEachIndexed { index, presentation ->
             val before = fresh.moduleViews
             val placement = fresh.planCarriedContainerRestore(presentation)
@@ -145,8 +145,29 @@ class ShulkerLayoutTest {
         val unavailable = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_MAIN)).also { it.resize(900, 600) }
         assertNull(unavailable.planCarriedContainerRestore(presentation))
         val overlay = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(900, 600) }
-        assertNull(overlay.planCarriedContainerRestore(presentation))
+        assertNotNull(overlay.planCarriedContainerRestore(presentation))
         assertNull(fresh.planCarriedContainerRestore(presentation.copy(variantId = "unknown")))
+    }
+
+    @Test
+    fun `public layout restores exact saved displays in fresh hosts but rejects stale placement protection and editing`() {
+        val types = listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)
+        val old = LayoutSession(LayoutKind.SHARED_OVERLAY, types).also { it.resize(900, 600) }
+        val placement = old.planCarriedContainerOpen(false)!!
+        val box = old.activateCarriedContainer(placement)!!
+        val saved = old.captureCarriedContainerPresentation(box.instanceId)!!
+        old.close()
+        val fresh = LayoutSession(LayoutKind.SHARED_OVERLAY, types).also { it.resize(900, 600) }
+        assertNull(fresh.activateCarriedContainer(placement))
+        val restored = fresh.activateCarriedContainer(fresh.planCarriedContainerRestore(saved)!!)!!
+        assertEquals(saved, fresh.captureCarriedContainerPresentation(restored.instanceId))
+        fresh.endCarriedContainer(restored.instanceId, false)
+        fresh.setProtectedRegions(listOf(restored.displayBounds!!))
+        assertNull(fresh.planCarriedContainerRestore(saved))
+        fresh.setProtectedRegions(emptyList())
+        fresh.setMode(LayoutMode.EDIT)
+        assertNull(fresh.planCarriedContainerRestore(saved))
+        assertTrue(fresh.moduleViews.isEmpty())
     }
 
     @Test

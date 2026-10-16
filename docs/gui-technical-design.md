@@ -360,7 +360,7 @@ Open 预留来源、token 和 bankId，仅捕获来源证明，不展开访问�
 
 管理 epoch 与 Menu 对象、玩家退休状态分离。首次合法访问开始本轮 Managed，最后一组关闭后仍保留门禁；原生 GUI 关闭结束本轮，InventoryMenu 对象重用时发新 epoch／序号。关闭还清理原生 quick-craft 私有阶段；若正在原生操作中则延后到安全收尾。原 Slot 形状快照不随新 epoch 重新采纳被替换的原槽。
 
-协议 **11** 双端同时更新。`CarriedInteractionPackets.Intent` 对两宿主共同核验实际玩家／Menu、epoch、revision、sequence、nativeStateId 与完整 Ready token 集。`ManagedMenuPacketGuardMixin` 在真实网络 Click 虚派发前阻断旁路与客户端 remote stock 声明。旧非版本化 Click payload／codec／恒假拒绝 stub 已删除，旧 wire ID 未注册；不是兼容层。
+本节实现时为协议 **11**；Issue 19 候选协议为 **13**，见第 23 节，双端须同时更新。`CarriedInteractionPackets.Intent` 对两宿主共同核验实际玩家／Menu、epoch、revision、sequence、nativeStateId 与完整 Ready token 集。`ManagedMenuPacketGuardMixin` 在真实网络 Click 虚派发前阻断旁路与客户端 remote stock 声明。旧非版本化 Click payload／codec／恒假拒绝 stub 已删除，旧 wire ID 未注册；不是兼容层。
 
 库存观察不发送包，`CarriedInteractionPackets` 的共同 commit 配对一次本体要求的原生 full 与独立回执。原生 full 始终只含原表，`CarriedStockSnapshot` 另含 Ready banks、玩家 41 格库存、owner 与唯一 cursor。当前 epoch 的 Intent 拒绝也得到关联纠正，pending 库存仍不曝光；未资格请求不向当前宿主发送 full，其拒绝回执不伪装成关联原生状态。tick 在未建立可同步库存或未变化时不重复提交。原机器自身必要广播不被禁止。
 
@@ -428,7 +428,7 @@ Issue 16 随本票完成导航／层级治理、保护页精简、1 GUI 像素�
 
 `NumericEditBox` 继承原生文本输入，区分中间文本、非法输入红框、成功归整橙框及失败状态；`InPlaceDropdown` 以原生按钮承载有限列表，方向键只定位，明确提交才修改。隐藏、滚出、目标／几何失效清理焦点、弹层与捕获，匹配释放仍被隔离。失焦确认可同步重建，后续步进只按同一有效字段的明确增量执行，不回放旧坐标或激活旧控件。
 
-`LayoutSession.commitEdit` 为布局修改提供同步保存／失败回退边界，保留有效目标；变体冲突原地拒绝，不自动找位。`LayoutEditPersistence` 为普通模块选择布局文件、背包活动模块选择独立来源展示文件，成功后才更新缓存；公共活动模块仍为 GUI-lifetime 展示，不新增恢复文件。保护操作继续独立 `ScreenProtectionSession` 保存。明确 reset 先安全清理展示文件，失败不消费 reset 代次，防止关闭时误删之后新保存的来源记录。
+`LayoutSession.commitEdit` 为布局修改提供同步保存／失败回退边界，保留有效目标；变体冲突原地拒绝，不自动找位。`LayoutEditPersistence` 为普通模块选择布局文件、背包活动模块选择独立来源展示文件，成功后才更新缓存；本节 Issue 25 实现时公共活动模块仍为 GUI-lifetime 展示，后续独立公共恢复文件见第 23 节。保护操作继续独立 `ScreenProtectionSession` 保存。明确 reset 先安全清理展示文件，失败不消费 reset 代次，防止关闭时误删之后新保存的来源记录。
 
 两宿主按 L30 就地→L40 管理／横幅→L50 有效弹层绘制并以同一有效表面命中，tooltip／cursor 延续唯一末尾通道。真实字段键盘先于库存关闭键，权威等待的原安全关闭仍优先，无焦点时原 GUI 的配方书／搜索行为保留。无服务端、真实 Slot 或库存协议变更。
 
@@ -441,3 +441,15 @@ Issue 16 随本票完成导航／层级治理、保护页精简、1 GUI 像素�
 `ModuleDrawingPlan.containsSurface` 将模块占位与实际绘制的装饰片段用于 inside-GUI 判定，复用共边／裁角后的结果，不用简单扩大矩形。`SharedOverlayHost.moduleAt` 只负责防误走原生 outside-drop；指针与 tooltip 通过 `moduleOwnsPointer`／`ModuleDrawingPlan.ownsPointer` 独立决定归属，装饰向原生主体／可见配方书及标签独立区域、原槽或原子控件让行。这些原生几何不随玩家删改保护区域消失，区域间空隙仍可用；让行后装饰余量仍是 inside，避免无实际原控件的边缘误丢弃。该表面不扩大布局占用、编辑目标或真实 Slot 命中。收起／结束后更新计划，不以旧装饰位置拦截输入；停用时仍仅保留最小设置入口。
 
 无服务端库存算法、协议或布局格式变更；不承接 17 的列表避让／性能采样或 19 的公共来源自动恢复。实际测试、复审与验收边界见[Issue 18 验证记录](verification/issue-18-overlay-complete-item-interactions.md)。用户于 2026-10-16 明确确认“无问题，可标记完成”，主代理据此结案；不把总体确认扩写为代理实际客户端操作或每项独立实机日志，G-01 未定位 FOLLOW_UP 保留。
+
+## 23. Issue 19：独立公共来源恢复（实施候选，待复审及人工验收）
+
+`PlayerRestoreIntents` 以 `BACKPACK`／`SHARED_OVERLAY` 区分来源意图与顺序，每个范围至多 36 个直接来源且末影箱单实例。Ready 才建立意图，普通关闭撤销旧访问并保留合格意图；`SavedRestore` 按当前真实 Menu 推导范围，新宿主核验后签发新 token／epoch，再以一次 `BatchReady` 确认可展开子集。旧单项／按 token 批次恢复仍仅背包使用。`SavedState` 携带真实 containerId，协议为 **13**，双端必须同时更新。
+
+原生玩家存档中的恢复记录为 version 2，逐条保存范围、原槽、种类及完整物品数据；最多 72 条，仍受单来源 1 MiB／总记录 8 MiB 界限约束，不迁移旧格式。受控载入及实际重生库存交接沿用 ADR 0005 等价核验，在线移动、替换及数量变化撤销两范围对应意图。合法潜影写回只刷新另一范围已有且仍有效记录的内容核验，不创建或复活其记录，也不共享布局位置。
+
+`SharedOverlayHost` 在下一客户端 tick、旧关闭与在途请求屏障解除后发起一次恢复；绑定具体 host 的展示准备／提交／回退沿共同 `CarriedHostView` 激活协调器处理。`LayoutStore` 的来源展示文件按布局种类、环境及玩家隔离，不进入布局导入导出或空闲位置池。活动展示修改提交到所属文件；公共导入／重置把布局和展示清空置于同一受保护保存操作，失败保留 live 与原文件。临时收起、来源失效或显式结束移除展示及相应授权，不因空间恢复复活。
+
+停用、成功导入／重置及早期无活动模块的清理使用 `CancelSharedRestore`：只取消该玩家公共意图及公共活动／pending 授权，不依赖当前菜单或库存 FIFO，不改物品、唯一 cursor、背包意图或管理 epoch。全局单调 requestId 拒绝过期取消；客户端只接受原连接及最新匹配请求的成功回执，回执不代替库存同步。旧 pending reply 被标记取消，不因迟到激活。正常关闭与生命周期丢失分别保留已提交展示，关闭／切换清理焦点、捕获、tooltip 和编辑草稿。
+
+真实执行命令、失败历史、审查裁定与人工矩阵集中见[Issue 19 验证记录](verification/issue-19-overlay-transition-lifecycle.md)。本节为实现导航，不表示用户已经验收；用户明确聚焦 19，17 的正式依赖及 P4 未验矩阵保留，不补做管理列表避让或性能采样。

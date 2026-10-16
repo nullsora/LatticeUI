@@ -20,6 +20,85 @@ import org.junit.jupiter.api.io.TempDir
 
 class LayoutTransferTest {
     @Test
+    fun `public import cannot report success or change live layout when restoring display file is protected`() {
+        val world = LayoutScope.multiplayer("public-import.example")
+        val player = java.util.UUID.fromString("00000000-0000-0000-0000-000000000019")
+        val store = LayoutStore(directory)
+        val layout = store.open(world, LayoutKind.SHARED_OVERLAY, playerId = player).also { it.resize(900, 600) }
+        val box = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true)!!)!!
+        val records = listOf(CarriedContainerSourcePresentation(23, layout.captureCarriedContainerPresentation(box.instanceId)!!))
+        assertTrue(store.saveCarriedContainerPresentationsEdit(layout, records))
+        val exported = store.exportLayout(layout) as LayoutTransferResult.Exported
+        layout.setMode(LayoutMode.EDIT)
+        val controls = layout.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }
+        assertTrue(layout.setVariant(controls.instanceId, "standard_horizontal"))
+        assertTrue(store.saveEdit(layout))
+        val before = layout.moduleViews
+        val base = store.path(world, LayoutKind.SHARED_OVERLAY)
+        val baseBytes = Files.readAllBytes(base)
+        val file = store.presentationPath(world, player, LayoutKind.SHARED_OVERLAY)
+        val bytes = Files.readAllBytes(file)
+        java.nio.channels.FileChannel.open(file.resolveSibling("${file.fileName}.lock"), java.nio.file.StandardOpenOption.WRITE).use { channel ->
+            channel.lock().use {
+                assertEquals(LayoutTransferResult.Failed(LayoutTransferFailure.SAVE_FAILED), store.importLayout(layout, exported.path.fileName.toString()))
+            }
+        }
+        assertEquals(before, layout.moduleViews)
+        assertEquals(records, store.carriedContainerPresentations(layout))
+        org.junit.jupiter.api.Assertions.assertArrayEquals(baseBytes, Files.readAllBytes(base))
+        org.junit.jupiter.api.Assertions.assertArrayEquals(bytes, Files.readAllBytes(file))
+        java.nio.channels.FileChannel.open(base.resolveSibling("${base.fileName}.lock"), java.nio.file.StandardOpenOption.WRITE).use { channel ->
+            channel.lock().use {
+                assertEquals(LayoutTransferResult.Failed(LayoutTransferFailure.SAVE_FAILED), store.importLayout(layout, exported.path.fileName.toString()))
+            }
+        }
+        assertEquals(before, layout.moduleViews)
+        assertEquals(records, store.carriedContainerPresentations(layout))
+        org.junit.jupiter.api.Assertions.assertArrayEquals(baseBytes, Files.readAllBytes(base))
+        org.junit.jupiter.api.Assertions.assertArrayEquals(bytes, Files.readAllBytes(file))
+        assertTrue(store.importLayout(layout, exported.path.fileName.toString()) is LayoutTransferResult.Imported)
+        assertTrue(store.carriedContainerPresentations(layout).isEmpty())
+        assertTrue(layout.moduleViews.none { it.type.isCarried })
+    }
+
+    @Test
+    fun `public source displays reopen independently from backpack player and environment without entering exports`() {
+        val alice = java.util.UUID.fromString("00000000-0000-0000-0000-000000000001")
+        val bob = java.util.UUID.fromString("00000000-0000-0000-0000-000000000002")
+        val world = LayoutScope.multiplayer("public-restore.example")
+        val other = LayoutScope.multiplayer("other-restore.example")
+        val store = LayoutStore(directory)
+        val backpack = store.open(world, LayoutKind.BACKPACK, playerId = alice)
+        val shared = store.open(world, LayoutKind.SHARED_OVERLAY, playerId = alice)
+        val backpackRecords = listOf(CarriedContainerSourcePresentation(9, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+            CarriedContainerPosition(LayoutAnchor.TOP_RIGHT, GridOffset(-1, 10)), "titled")))
+        val sharedRecords = listOf(
+            CarriedContainerSourcePresentation(23, CarriedContainerPresentation(ModuleType.CARRIED_ENDER,
+                CarriedContainerPosition(LayoutAnchor.BOTTOM_LEFT, GridOffset(3, -12)), "untitled")),
+            CarriedContainerSourcePresentation(4, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+                CarriedContainerPosition(LayoutAnchor.TOP_RIGHT, GridOffset(-2, 9)), "titled")),
+            CarriedContainerSourcePresentation(18, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+                CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(4, 2)), "untitled")),
+        )
+        assertTrue(store.saveCarriedContainerPresentationsEdit(backpack, backpackRecords))
+        assertTrue(store.saveCarriedContainerPresentationsEdit(shared, sharedRecords))
+        val reload = LayoutStore(directory)
+        assertEquals(sharedRecords, reload.carriedContainerPresentations(reload.open(world, LayoutKind.SHARED_OVERLAY, playerId = alice)))
+        assertEquals(backpackRecords, reload.carriedContainerPresentations(reload.open(world, LayoutKind.BACKPACK, playerId = alice)))
+        assertTrue(reload.carriedContainerPresentations(reload.open(world, LayoutKind.SHARED_OVERLAY, playerId = bob)).isEmpty())
+        assertTrue(reload.carriedContainerPresentations(reload.open(other, LayoutKind.SHARED_OVERLAY, playerId = alice)).isEmpty())
+        val exported = store.exportLayout(shared) as LayoutTransferResult.Exported
+        val json = Files.readString(exported.path)
+        assertFalse(json.contains("sourceInventoryIndex"))
+        assertFalse(json.contains("presentations"))
+        assertFalse(json.contains("token"))
+        shared.setMode(LayoutMode.EDIT)
+        assertTrue(store.importLayout(shared, exported.path.fileName.toString()) is LayoutTransferResult.Imported)
+        assertTrue(reload.carriedContainerPresentations(reload.open(world, LayoutKind.SHARED_OVERLAY, playerId = alice)).isEmpty())
+        assertEquals(backpackRecords, reload.carriedContainerPresentations(reload.open(world, LayoutKind.BACKPACK, playerId = alice)))
+    }
+
+    @Test
     fun `source displays are player isolated while base edits are shared and imports clear only local restore preferences`() {
         val world = LayoutScope.singleplayer(directory.resolve("restore-transfer-world"))
         val alice = java.util.UUID.fromString("00000000-0000-0000-0000-000000000001")

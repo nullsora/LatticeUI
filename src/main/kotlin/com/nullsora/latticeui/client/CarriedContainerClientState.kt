@@ -5,6 +5,7 @@ import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.CarriedKind
 import com.nullsora.latticeui.server.CarriedInteractionPackets
 import com.nullsora.latticeui.layout.LayoutScope
+import com.nullsora.latticeui.layout.LayoutKind
 import com.mojang.logging.LogUtils
 import net.minecraft.client.Minecraft
 import net.minecraft.network.Connection
@@ -40,7 +41,7 @@ object CarriedContainerClientState {
     private data class Closing(val grant: CarriedContainerPackets.State?, val owner: Owner?, var sentRestore: Boolean? = null)
     private val closing = mutableMapOf<Long, Closing>()
     private enum class RequestKind { OPEN, SAVED }
-    private data class Pending(val id: Long, var kind: RequestKind, var owner: Owner?)
+    private data class Pending(val id: Long, var kind: RequestKind, var owner: Owner?, var cancelled: Boolean = false)
     private var pending: Pending? = null
     // Abandoned requests have no input barrier. Retain their connection identity for late grants.
     private val abandoned = mutableMapOf<Long, Pending>()
@@ -49,9 +50,10 @@ object CarriedContainerClientState {
     val accesses: List<CarriedContainerPackets.State> get() = active.values.toList()
     val readyTokens: List<Long> get() = active.keys.toList()
     fun readyTokens(containerId: Int): List<Long> = active.values.filter { it.containerId == containerId }.map { it.token }
-    val awaitingClose: Boolean get() = closing.values.any { it.owner === owner }
-    val awaitingOpen: Boolean get() = pending != null
-    val awaitingRestore: Boolean get() = restoreQueue.isNotEmpty() || pending?.kind == RequestKind.SAVED
+    private fun relevant(original: Owner?): Boolean = owner == null || original == null || original.connection === owner?.connection
+    val awaitingClose: Boolean get() = closing.values.any { relevant(it.owner) }
+    val awaitingOpen: Boolean get() = pending != null || abandoned.values.any { relevant(it.owner) }
+    val awaitingRestore: Boolean get() = restoreQueue.any { it.owner.view.layoutKind == owner?.view?.layoutKind } || pending?.kind == RequestKind.SAVED
     val maySendVanillaClick: Boolean get() = active.isEmpty() && !awaitingClose && !awaitingOpen && !awaitingRestore
 
     internal fun attach(view: CarriedHostView) {
@@ -70,19 +72,24 @@ object CarriedContainerClientState {
         if (owner !== original || original.ended) return
         original.ended = true
         owner = null // Unbind before any reentrant presentation callback.
-        pending?.takeIf { it.owner === original }?.let {
+        val retiredRequest = pending?.takeIf { it.owner === original }
+        retiredRequest?.let {
             abandoned[it.id] = it
             pending = null
-            original.view.reject(it.id)
         }
+        // Let the host capture committed displays and retain only actually displayed grants
+        // before revoking any remaining authority. The owner is already unbound for reentrancy.
         val grants = active.values.filter { grantOwners[it.token] === original }
+        original.view.lifecycleEnded(lifecycle)
+        retiredRequest?.let { original.view.reject(it.id) }
         grants.forEach { grant ->
             invalidated(grant.token)
-            if (!lifecycle) sendClose(grant, original)
+            // A host may have sent restore=true, or removed its local presentation only.
+            // Preserve the former; the latter still owes an exact server Close barrier.
+            if (!lifecycle && grant.token !in closing) sendClose(grant, original)
         }
         CarriedContainerAccess.endClientHost(original.menu)
         original.view.interactions.close()
-        original.view.lifecycleEnded()
     }
 
     fun openRequested(id: Long): Boolean = !awaitingRestore && requestStarted(id, RequestKind.OPEN)
@@ -90,10 +97,13 @@ object CarriedContainerClientState {
         if (pending?.id == id && owner?.view === screen.carriedView) pending?.owner = owner
     }
     internal fun openSharedRequested(id: Long, host: SharedOverlayHost): Boolean =
-        owner?.view === host.carriedView && requestStarted(id, RequestKind.OPEN)
-    internal fun beginSavedRestore(id: Long, screen: LatticeInventoryScreen): Boolean {
-        if (owner?.view !== screen.carriedView || !requestStarted(id, RequestKind.SAVED)) return false
-        restoreQueue.clear()
+        owner?.let { it.view === host.carriedView && !sharedRestoreCancellation.awaiting(it.view.layoutScope, it.playerId) } == true && requestStarted(id, RequestKind.OPEN)
+    internal fun beginSavedRestore(id: Long, screen: LatticeInventoryScreen): Boolean = beginSavedRestore(id, screen.carriedView)
+    internal fun beginSavedRestore(id: Long, view: CarriedHostView): Boolean {
+        val original = owner ?: return false
+        if (original.view !== view || view.layoutKind == LayoutKind.SHARED_OVERLAY &&
+            sharedRestoreCancellation.awaiting(view.layoutScope, original.playerId) || !requestStarted(id, RequestKind.SAVED)) return false
+        restoreQueue.removeAll { it.owner.view.layoutKind == view.layoutKind }
         return true
     }
     private fun requestStarted(id: Long, kind: RequestKind): Boolean {
@@ -108,6 +118,38 @@ object CarriedContainerClientState {
     private data class RestoreScope(val connection: Connection, val layout: LayoutScope, val playerId: UUID, val player: Player)
     private var restoreScope: RestoreScope? = null
     private var restoreDiscardNotice = false
+    private fun currentCancellationEnvironment(identity: CarriedOwnerIdentity): Boolean {
+        val client = Minecraft.getInstance()
+        val player = client.player ?: return false
+        val connection = client.connection?.connection ?: return false
+        return connection.isConnected && player.isAlive && !player.isRemoved && identity.sameEnvironment(
+            CarriedOwnerIdentity(identity.screen, player.containerMenu, player, player.uuid, client.level, connection, identity.generation))
+    }
+    private val sharedRestoreCancellation = SharedRestoreCancellation(::nextRequestId, ::currentCancellationEnvironment) { identity, request ->
+        // Recheck immediately before using the distributor: an old connection never sends
+        // a cancellation through whichever connection happens to be current now.
+        if (!currentCancellationEnvironment(identity)) false
+        else try { PacketDistributor.sendToServer(request); true }
+        catch (failure: Exception) { LogUtils.getLogger().warn("Could not send shared restore cancellation {}", request.requestId, failure); false }
+    }
+    internal fun cancelSharedRestore(layout: LayoutScope?, view: CarriedHostView): Boolean {
+        if (view.layoutKind != LayoutKind.SHARED_OVERLAY || view.layoutScope != layout) return false
+        val original = owner?.takeIf { it.view === view && it.player.containerMenu === it.menu && it.environmentValid() } ?: return false
+        val identity = original.identity
+        if (!currentCancellationEnvironment(identity)) return false
+        (listOfNotNull(pending) + abandoned.values).filter { request ->
+            request.owner?.let { it.view.layoutKind == LayoutKind.SHARED_OVERLAY && it.identity.sameEnvironment(identity) } == true
+        }.forEach { it.cancelled = true }
+        restoreQueue.removeAll { it.owner.view.layoutKind == LayoutKind.SHARED_OVERLAY && it.owner.identity.sameEnvironment(identity) }
+        sharedRestoreCancellation.cancel(layout, identity)
+        return true
+    }
+    internal fun awaitingSharedRestoreCancellation(layout: LayoutScope?, playerId: UUID): Boolean = sharedRestoreCancellation.awaiting(layout, playerId)
+    internal fun resumeSharedRestoreCancellation(layout: LayoutScope?, view: CarriedHostView) {
+        if (view.layoutKind != LayoutKind.SHARED_OVERLAY || view.layoutScope != layout) return
+        owner?.takeIf { it.view === view && it.player.containerMenu === it.menu && it.environmentValid() }
+            ?.let { sharedRestoreCancellation.resume(layout, it.identity) }
+    }
     internal fun enterLayoutScope(layout: LayoutScope?): Boolean {
         val client = Minecraft.getInstance()
         val connection = client.connection?.connection
@@ -128,7 +170,8 @@ object CarriedContainerClientState {
     internal fun retainForRestore(token: Long): Boolean {
         val grant = active[token] ?: return false
         val original = grantOwners[token] ?: return false
-        if (restoreQueue.size >= CarriedContainerAccess.SOURCE_SLOT_COUNT || !matchesRestoreScope(restoreScope?.layout) || !beginClosing(token)) return false
+        if (restoreQueue.count { it.owner.view.layoutKind == original.view.layoutKind } >= CarriedContainerAccess.SOURCE_SLOT_COUNT ||
+            !matchesRestoreScope(restoreScope?.layout) || !beginClosing(token)) return false
         restoreQueue.addLast(RestoreGrant(grant, original))
         sendClose(grant, original, restore = true)
         return true
@@ -147,8 +190,8 @@ object CarriedContainerClientState {
         PacketDistributor.sendToServer(CarriedContainerPackets.Close(grant.token, restore, grant.containerId, grant.epoch))
     }
     internal fun discardRestoreIntents() {
-        val grants = restoreQueue.toList()
-        restoreQueue.clear()
+        val grants = restoreQueue.filter { it.owner.view.layoutKind == owner?.view?.layoutKind }
+        restoreQueue.removeAll(grants.toSet())
         grants.forEach { sendClose(it.grant, it.owner) }
     }
 
@@ -228,7 +271,7 @@ object CarriedContainerClientState {
     private fun activate(grant: CarriedContainerPackets.State, request: Pending, restoring: Boolean): Boolean {
         val original = request.owner ?: return false
         val view = original.view
-        if (owner !== original || !original.live() || !view.mayAccept(request.id, restoring) || grant.epoch <= 0 ||
+        if (request.cancelled || owner !== original || !original.live() || !view.mayAccept(request.id, restoring) || grant.epoch <= 0 ||
             grant.containerId != original.menu.containerId || !mayActivateBatchGrant(grant) ||
             !CarriedContainerAccess.hasNativeShape(original.menu) ||
             view.interactions.epoch != 0L && view.interactions.epoch != grant.epoch) return false
@@ -241,7 +284,7 @@ object CarriedContainerClientState {
             view.interactions.bind(grant.epoch)
             CarriedContainerAccess.setClientBank(original.menu, grant.bankId, grant.kind, grant.token)
             if (!CarriedContainerAccess.ensureSlots(original.menu) || !prepared.commit()) return false
-            if (owner !== original || !original.live() || !prepared.visible() ||
+            if (request.cancelled || owner !== original || !original.live() || !prepared.visible() ||
                 !CarriedContainerAccess.hasNativeShape(original.menu)) return false
             opened(grant)
             grantOwners[grant.token] = original
@@ -281,6 +324,9 @@ object CarriedContainerClientState {
             if (invalidated(state)) original?.view?.invalidated(state)
             return
         }
+        val expected = pending?.takeIf { it.id == state.requestId } ?: abandoned[state.requestId]
+        if (expected?.kind != RequestKind.OPEN) return
+        if (expected.owner?.let { connection != null && it.connection !== connection || state.containerId != it.menu.containerId } == true) return
         val request = takeRequest(state.requestId)
         val accepted = request?.kind == RequestKind.OPEN && activate(state, request, restoring = false)
         if (!accepted && request?.owner === owner) request?.owner?.view?.denied(state)
@@ -289,18 +335,27 @@ object CarriedContainerClientState {
         if (accepted) PacketDistributor.sendToServer(CarriedContainerPackets.Ready(state.token, state.containerId, state.epoch))
         else rejectGrant(state, request)
     }
+    @JvmStatic @JvmOverloads fun acceptSharedRestoreCancelled(state: CarriedContainerPackets.SharedRestoreCancelled, connection: Connection? = null) {
+        if (connection == null || !currentReceiptConnection(connection)) return
+        sharedRestoreCancellation.accept(state, connection)
+        // Preference-only receipt: never bind an epoch, settle stock or release requests.
+    }
+
     @JvmStatic @JvmOverloads fun acceptSaved(state: CarriedContainerPackets.SavedState, connection: Connection? = null) {
         if (!currentReceiptConnection(connection)) return
+        val expected = pending?.takeIf { it.id == state.requestId } ?: abandoned[state.requestId]
+        if (expected?.kind != RequestKind.SAVED) return
+        if (expected.owner?.let { connection != null && it.connection !== connection || state.containerId != it.menu.containerId } == true) return
         val request = takeRequest(state.requestId)
         val original = request?.owner
         val accepted = mutableListOf<CarriedContainerPackets.State>()
-        val valid = request?.kind == RequestKind.SAVED && validSavedReply(state) && original != null &&
+        val valid = request?.kind == RequestKind.SAVED && !request.cancelled && validSavedReply(state) && original != null &&
             owner === original && original.live() && original.view.mayAccept(state.requestId, true) &&
             CarriedContainerAccess.hasNativeShape(original.menu) &&
             (original.view.interactions.epoch == 0L || state.epoch == 0L || original.view.interactions.epoch == state.epoch)
         val grants = state.results.map { result ->
             CarriedContainerPackets.State(state.requestId, result.token, result.sourceInventoryIndex, result.status,
-                result.kind, result.bankId, 0, state.epoch)
+                result.kind, result.bankId, state.containerId, state.epoch)
         }
         // The server owns omitted-token cancellation. Bind the batch's managed stage even
         // when geometry accepts no banks; do not emit a Close/full per omitted sibling.
@@ -311,7 +366,7 @@ object CarriedContainerClientState {
         grants.forEach { grant ->
             if (valid && activate(grant, request, restoring = true)) accepted += grant
         }
-        if (valid && owner === original && original.live() && original.view.mayAccept(state.requestId, true)) {
+        if (valid && !request.cancelled && owner === original && original.live() && original.view.mayAccept(state.requestId, true)) {
             original.view.resolvedRestore(accepted)
             if (state.epoch > 0) PacketDistributor.sendToServer(CarriedContainerPackets.BatchReady(state.requestId, accepted.map { it.token }, original.menu.containerId, state.epoch))
         } else {
@@ -331,9 +386,8 @@ object CarriedContainerClientState {
     }
     @JvmStatic @JvmOverloads fun acceptBatch(state: CarriedContainerPackets.BatchState, connection: Connection? = null) {
         if (!currentReceiptConnection(connection)) return
-        // Removed legacy activation path. Never authorize a bank without a current exact grant.
-        takeRequest(state.requestId)?.owner?.view?.reject(state.requestId)
-        openResolved(state.requestId)
+        // Removed legacy activation path. It can neither authorize banks nor answer an
+        // OPEN/SAVED request, even if an unrelated/late packet repeats that request number.
     }
     @JvmStatic @JvmOverloads fun acceptSnapshot(snapshot: CarriedInteractionPackets.Snapshot, connection: Connection? = null) {
         if (!currentReceiptConnection(connection)) return

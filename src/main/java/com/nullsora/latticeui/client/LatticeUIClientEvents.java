@@ -34,6 +34,7 @@ public final class LatticeUIClientEvents {
     @SubscribeEvent
     public static void tick(ClientTickEvent.Post event) {
         CarriedContainerClientState.checkLifecycle();
+        SharedOverlayHost.tick();
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = false)

@@ -203,7 +203,7 @@ class LayoutPersistenceTest {
     }
 
     @Test
-    fun `shared carried edits are GUI lifetime presentation and cannot create restore files`() {
+    fun `shared carried edits persist their display without changing base layout or creating backpack activity`() {
         val store = LayoutStore(directory)
         val world = scope("shared-carried-edit")
         val player = UUID.fromString("00000000-0000-0000-0000-000000000025")
@@ -214,13 +214,19 @@ class LayoutPersistenceTest {
         session.setProtectedRegions(listOf(UiRect(300.0, 100.0, 50.0, 50.0)))
         val module = requireNotNull(session.activateCarriedContainer(requireNotNull(session.planCarriedContainerOpen(true))))
         session.setMode(LayoutMode.EDIT)
-        assertTrue(session.commitEdit(persist = { true }) { session.setVariant(module.instanceId, "untitled") })
-        val records = listOf(CarriedContainerSourcePresentation(27,
+        fun records() = listOf(CarriedContainerSourcePresentation(27,
             requireNotNull(session.captureCarriedContainerPresentation(module.instanceId))))
-        assertFalse(store.saveCarriedContainerPresentationsEdit(session, records))
-        assertEquals("untitled", records.single().presentation.variantId)
+        assertTrue(session.commitEdit(persist = { store.saveCarriedContainerPresentationsEdit(session, records()) }) {
+            session.setVariant(module.instanceId, "untitled")
+        })
+        assertEquals("untitled", records().single().presentation.variantId)
         assertTrue(original.contentEquals(Files.readAllBytes(file)))
         assertFalse(Files.exists(store.presentationPath(world, player)))
+        val reload = LayoutStore(directory)
+        val reopened = reload.open(world, LayoutKind.SHARED_OVERLAY, playerId = player)
+        assertEquals(records(), reload.carriedContainerPresentations(reopened))
+        assertTrue(reopened.moduleViews.none { it.type.isCarried })
+        assertTrue(reload.carriedContainerPresentations(reload.open(world, LayoutKind.BACKPACK, playerId = player)).isEmpty())
         val exported = store.exportLayout(session) as LayoutTransferResult.Exported
         val root = JsonParser.parseString(Files.readString(exported.path)).asJsonObject
         assertEquals(setOf("version", "kind", "nextInstanceNumber", "modules"), root.keySet())
