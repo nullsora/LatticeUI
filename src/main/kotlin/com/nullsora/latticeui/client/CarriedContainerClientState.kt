@@ -386,11 +386,6 @@ object CarriedContainerClientState {
                 if (it.status == 0) it.token > 0 && it.bankId in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT else it.status == 4 && it.token == 0L && it.bankId == -1 } &&
             successes.map { it.token }.distinct().size == successes.size && successes.map { it.bankId }.distinct().size == successes.size
     }
-    @JvmStatic @JvmOverloads fun acceptBatch(state: CarriedContainerPackets.BatchState, connection: Connection? = null) {
-        if (!currentReceiptConnection(connection)) return
-        // Removed legacy activation path. It can neither authorize banks nor answer an
-        // OPEN/SAVED request, even if an unrelated/late packet repeats that request number.
-    }
     @JvmStatic @JvmOverloads fun acceptSnapshot(snapshot: CarriedInteractionPackets.Snapshot, connection: Connection? = null) {
         if (!currentReceiptConnection(connection)) return
         val original = owner ?: return

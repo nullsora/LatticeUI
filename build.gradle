@@ -1,8 +1,15 @@
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.RegularFileProperty
+
+import javax.xml.parsers.DocumentBuilderFactory
+import java.util.zip.ZipFile
+
 plugins {
     id 'java-library'
     id 'maven-publish'
-    id 'net.neoforged.gradle.userdev' version '7.1.39'
+    // Finish Kotlin's compiler-plugin setup before NeoGradle inspects run source-set dependencies.
     id 'org.jetbrains.kotlin.jvm' version '2.4.0'
+    id 'net.neoforged.gradle.userdev' version '7.1.39'
 }
 
 tasks.named('wrapper', Wrapper).configure {
@@ -16,6 +23,25 @@ sourceSets.main.resources {
     srcDir('src/generated/resources')
 
     exclude("src/generated/**/.cache")
+}
+
+// Development-only mod sources: the Java component and its published jar still use main only.
+sourceSets {
+    gameTest {
+        java.srcDir 'src/gameTest/java'
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += sourceSets.main.output
+    }
+}
+
+kotlin {
+    sourceSets.named('gameTest') {
+        kotlin.srcDir 'src/gameTest/kotlin'
+    }
+    target.compilations.named('gameTest') {
+        // Kotlin's supported friend-compilation API, without widening production internal APIs.
+        associateWith(target.compilations.getByName('main'))
+    }
 }
 
 repositories {
@@ -53,6 +79,9 @@ runs {
 
     gameTestServer {
         systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        modSource project.sourceSets.gameTest
+        // Both source sets share the same NeoForge runtime. Do not set primary: NeoGradle 7.1.39's
+        // primary-classpath filter captures a SourceSet and cannot be configuration-cached.
     }
 
     data {
@@ -62,6 +91,10 @@ runs {
 
 configurations {
     runtimeClasspath.extendsFrom localRuntime
+    gameTestImplementation.extendsFrom implementation
+    gameTestCompileOnly.extendsFrom compileOnly
+    gameTestRuntimeOnly.extendsFrom runtimeOnly
+    gameTestRuntimeClasspath.extendsFrom localRuntime
 }
 
 dependencies {
@@ -71,8 +104,73 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
+def junitResultsDirectory = layout.buildDirectory.dir('test-results/test')
+
 tasks.named('test', Test).configure {
     useJUnitPlatform()
+    failOnNoDiscoveredTests = true
+    testLogging.events 'failed', 'skipped'
+    reports.junitXml.outputLocation.set(junitResultsDirectory)
+}
+
+def verifyJUnitResults = tasks.register('verifyJUnitResults', VerifyJUnitResults) {
+    group = 'verification'
+    description = 'Checks JUnit discovery and reports passed, failed and skipped separately.'
+    dependsOn tasks.named('test')
+    testClassDirectories.from(sourceSets.test.output.classesDirs)
+    // Report.outputLocation has no producer task in this Gradle version; depend on test explicitly.
+    resultFiles.from(junitResultsDirectory.map {
+        it.asFileTree.matching { include 'TEST-*.xml' }
+    })
+    summaryFile.set(layout.buildDirectory.file('reports/verification/junit.txt'))
+}
+
+def quickCheck = tasks.register('quickCheck') {
+    group = 'verification'
+    description = 'Runs JUnit and its discovery/results guard, without starting Minecraft.'
+    dependsOn verifyJUnitResults
+}
+
+def gameTestLog = layout.projectDirectory.file('run/gameTestServer/logs/latest.log')
+def prepareGameTestRun = tasks.register('prepareGameTestRun', Delete) {
+    // A zero-exit early return (for example, missing EULA) must not reuse a previous success log.
+    delete gameTestLog
+    delete layout.buildDirectory.file('reports/verification/gametest.txt')
+}
+
+// NeoGradle creates the actual JavaExec run tasks after project evaluation.
+tasks.withType(JavaExec).configureEach {
+    if (name == 'runGameTestServer') {
+        dependsOn prepareGameTestRun
+        mustRunAfter quickCheck
+    }
+}
+
+def verifyGameTestResults = tasks.register('verifyGameTestResults', VerifyGameTestResults) {
+    group = 'verification'
+    description = 'Runs the real NeoForge GameTest server and requires a non-empty completed run.'
+    dependsOn 'runGameTestServer'
+    logFile.set(gameTestLog)
+    summaryFile.set(layout.buildDirectory.file('reports/verification/gametest.txt'))
+}
+
+def verifyReleaseJar = tasks.register('verifyReleaseJar', VerifyReleaseJar) {
+    group = 'verification'
+    description = 'Rejects GameTest, fixtures and JUnit output in the release jar.'
+    archiveFile.set(tasks.named('jar', Jar).flatMap { it.archiveFile })
+    developmentClassDirectories.from(sourceSets.test.output.classesDirs, sourceSets.gameTest.output.classesDirs)
+    summaryFile.set(layout.buildDirectory.file('reports/verification/release-jar.txt'))
+}
+
+tasks.register('fullCheck') {
+    group = 'verification'
+    description = 'Runs quickCheck, the real GameTest server and release-jar isolation checks (also used by CI).'
+    dependsOn quickCheck, verifyGameTestResults, verifyReleaseJar
+}
+
+// build/check stay lightweight; only the explicit fullCheck entry point starts GameTest.
+tasks.named('check') {
+    dependsOn verifyJUnitResults
 }
 
 
@@ -115,5 +213,122 @@ idea {
     module {
         downloadSources = true
         downloadJavadoc = true
+    }
+}
+
+// Typed task inputs keep execution independent of Project and configuration-cache friendly.
+abstract class VerifyJUnitResults extends DefaultTask {
+    @InputFiles
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract ConfigurableFileCollection getTestClassDirectories()
+
+    @InputFiles
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract ConfigurableFileCollection getResultFiles()
+
+    @OutputFile
+    abstract RegularFileProperty getSummaryFile()
+
+    @TaskAction
+    void verify() {
+        if (testClassDirectories.asFileTree.matching { include '**/*.class' }.isEmpty()) {
+            throw new GradleException('No compiled JUnit classes; an empty suite is not a successful quickCheck.')
+        }
+        def factory = DocumentBuilderFactory.newInstance()
+        factory.setFeature('http://apache.org/xml/features/disallow-doctype-decl', true)
+        def parser = factory.newDocumentBuilder()
+        int total = 0, failed = 0, skipped = 0
+        def skippedTests = []
+        resultFiles.files.sort().each { file ->
+            def cases = parser.parse(file).getElementsByTagName('testcase')
+            for (int i = 0; i < cases.length; i++) {
+                def test = cases.item(i)
+                total++
+                if (test.getElementsByTagName('failure').length || test.getElementsByTagName('error').length) {
+                    failed++
+                } else if (test.getElementsByTagName('skipped').length) {
+                    skipped++
+                    skippedTests.add("SKIPPED ${test.getAttribute('classname')}.${test.getAttribute('name')}")
+                }
+            }
+        }
+        int passed = total - failed - skipped
+        def summary = "JUnit: discovered=${total}, passed=${passed}, failed=${failed}, skipped=${skipped}"
+        def output = summaryFile.get().asFile
+        output.parentFile.mkdirs()
+        output.setText(([summary] + skippedTests).join('\n') + '\n', 'UTF-8')
+        logger.lifecycle(summary)
+        if (skipped) logger.warn('JUnit skips are not passes; review the XML reports and junit.txt.')
+        if (total == 0 || passed == 0 || failed != 0) {
+            throw new GradleException('JUnit must discover and pass tests, with no failures. See JUnit reports.')
+        }
+    }
+}
+
+abstract class VerifyGameTestResults extends DefaultTask {
+    @InputFile
+    @PathSensitive(PathSensitivity.NONE)
+    abstract RegularFileProperty getLogFile()
+
+    @OutputFile
+    abstract RegularFileProperty getSummaryFile()
+
+    @TaskAction
+    void verify() {
+        def text = logFile.get().asFile.getText('UTF-8')
+        def started = (text =~ /(\d+) tests are now running at position/).collect { it[1].toInteger() }
+        def completed = (text =~ /========= (\d+) GAME TESTS COMPLETE IN /).collect { it[1].toInteger() }
+        def passed = (text =~ /All (\d+) required tests passed :\)/).collect { it[1].toInteger() }
+        def requiredFailures = (text =~ /(\d+) required tests failed/).collect { it[1].toInteger() }.sum(0)
+        def optionalFailures = (text =~ /(\d+) optional tests failed/).collect { it[1].toInteger() }.sum(0)
+        def valid = started.size() == 1 && completed == started && passed == completed && started[0] > 0
+        def summary = "GameTest: started=${started}, completed=${completed}, requiredFailures=${requiredFailures}, optionalFailures=${optionalFailures}"
+        def output = summaryFile.get().asFile
+        output.parentFile.mkdirs()
+        output.setText(summary + '\n', 'UTF-8')
+        logger.lifecycle(summary)
+        if (!valid || requiredFailures != 0 || optionalFailures != 0) {
+            throw new GradleException('GameTest requires a fresh, non-empty completed run with no failures (including optional failures). See run/gameTestServer/logs/latest.log.')
+        }
+    }
+}
+
+abstract class VerifyReleaseJar extends DefaultTask {
+    @InputFile
+    @PathSensitive(PathSensitivity.NONE)
+    abstract RegularFileProperty getArchiveFile()
+
+    @InputFiles
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract ConfigurableFileCollection getDevelopmentClassDirectories()
+
+    @OutputFile
+    abstract RegularFileProperty getSummaryFile()
+
+    @TaskAction
+    void verify() {
+        def developmentClasses = new HashSet<String>()
+        developmentClassDirectories.files.findAll { it.isDirectory() }.each { root ->
+            root.eachFileRecurse { file ->
+                if (file.name.endsWith('.class')) {
+                    developmentClasses.add(root.toPath().relativize(file.toPath()).toString().replace('\\', '/'))
+                }
+            }
+        }
+        def leaked = []
+        new ZipFile(archiveFile.get().asFile).withCloseable { jar ->
+            jar.entries().each { entry ->
+                if (entry.name.startsWith('com/nullsora/latticeui/gametest/') ||
+                        entry.name.startsWith('org/junit/') || developmentClasses.contains(entry.name)) {
+                    leaked.add(entry.name)
+                }
+            }
+        }
+        def summary = leaked.isEmpty() ? 'Release jar: no GameTest, fixtures or JUnit classes.' : "Release jar leaked development output:\n${leaked.sort().join('\n')}"
+        def output = summaryFile.get().asFile
+        output.parentFile.mkdirs()
+        output.setText(summary + '\n', 'UTF-8')
+        logger.lifecycle(summary)
+        if (!leaked.isEmpty()) throw new GradleException('Development classes must not be published in the release jar.')
     }
 }

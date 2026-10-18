@@ -1,21 +1,17 @@
 package com.nullsora.latticeui.gametest
 
-import com.mojang.authlib.GameProfile
+import com.nullsora.latticeui.gametest.GameTestCarriedAccess.box
+import com.nullsora.latticeui.gametest.GameTestCarriedAccess.item
+import com.nullsora.latticeui.gametest.GameTestPlayers.Companion.withPlayer
 import com.nullsora.latticeui.server.CarriedContainerAccess
-import com.nullsora.latticeui.server.CarriedContainerPackets
-import io.netty.channel.embedded.EmbeddedChannel
 import net.minecraft.core.NonNullList
-import net.minecraft.core.BlockPos
 import net.minecraft.core.component.DataComponents
 import net.minecraft.core.registries.Registries
 import net.minecraft.gametest.framework.GameTest
 import net.minecraft.gametest.framework.GameTestAssertException
 import net.minecraft.gametest.framework.GameTestHelper
-import net.minecraft.network.Connection
 import net.minecraft.network.chat.Component
-import net.minecraft.network.protocol.PacketFlow
 import net.minecraft.server.level.ServerPlayer
-import net.minecraft.server.network.CommonListenerCookie
 import net.minecraft.world.inventory.ClickType
 import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.inventory.ResultSlot
@@ -25,7 +21,6 @@ import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.component.ItemContainerContents
 import net.minecraft.world.item.enchantment.Enchantments
-import net.minecraft.world.level.GameType
 import net.neoforged.neoforge.gametest.GameTestHolder
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate
 import net.neoforged.neoforge.common.NeoForge
@@ -36,21 +31,8 @@ import java.util.function.Consumer
 @GameTestHolder("latticeui")
 @PrefixGameTestTemplate(false)
 object MultiContainerInteractionGameTests {
-    private fun item(menu: AbstractContainerMenu, address: Int): ItemStack = GameTestCarriedAccess.item(menu, address)
     private fun check(condition: Boolean, message: String) {
         if (!condition) throw GameTestAssertException(message)
-    }
-
-    private fun withPlayer(helper: GameTestHelper, test: (ServerPlayer) -> Unit) = GameTestPlayers(helper).use { fixture ->
-        val player = fixture.create()
-        player.moveTo(helper.absolutePos(BlockPos.ZERO), 0f, 0f)
-        test(player)
-    }
-
-    private fun box(vararg contents: Pair<Int, ItemStack>): ItemStack = ItemStack(Items.SHULKER_BOX).apply {
-        val items = NonNullList.withSize(27, ItemStack.EMPTY)
-        contents.forEach { (index, stack) -> items[index] = stack }
-        set(DataComponents.CONTAINER, ItemContainerContents.fromItems(items))
     }
 
     private fun open(player: ServerPlayer, source: Int): CarriedContainerAccess.Access {

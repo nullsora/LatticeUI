@@ -26,5 +26,27 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
-      - name: Build with Gradle
-        run: ./gradlew build
+      - name: Prepare ephemeral GameTest server
+        run: |
+          mkdir -p run/gameTestServer
+          echo 'eula=true' > run/gameTestServer/eula.txt
+
+      - name: Full verification
+        run: ./gradlew fullCheck
+
+      - name: Upload verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-evidence
+          path: |
+            build/reports/tests/test/
+            build/test-results/test/
+            build/reports/verification/
+            run/gameTestServer/logs/
+
+      - name: Upload verified release jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: latticeui
+          path: build/libs/*.jar

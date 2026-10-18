@@ -1,9 +1,11 @@
 package com.nullsora.latticeui.gametest
 
+import com.nullsora.latticeui.gametest.GameTestCarriedAccess.box
+import com.nullsora.latticeui.gametest.GameTestPlayers.Companion.withFurnace
+import com.nullsora.latticeui.gametest.GameTestPlayers.Companion.withRealFurnace
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedInteractionPackets
-import net.minecraft.core.BlockPos
 import net.minecraft.core.NonNullList
 import net.minecraft.core.component.DataComponents
 import net.minecraft.gametest.framework.GameTest
@@ -21,11 +23,8 @@ import net.minecraft.world.inventory.FurnaceMenu
 import net.minecraft.world.inventory.SimpleContainerData
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
-import net.minecraft.world.item.component.ItemContainerContents
 import net.minecraft.world.item.crafting.RecipeType
 import net.minecraft.world.item.crafting.SingleRecipeInput
-import net.minecraft.world.level.block.Blocks
-import net.minecraft.world.level.block.entity.FurnaceBlockEntity
 import net.neoforged.neoforge.common.NeoForge
 import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent
 import net.neoforged.neoforge.event.entity.item.ItemTossEvent
@@ -34,7 +33,7 @@ import net.neoforged.neoforge.gametest.GameTestHolder
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate
 import java.util.function.Consumer
 
-/** Complements the chest gesture matrix and the ordinary/Shift furnace tests; all
+/** Complements native chest dispatch and ordinary/Shift furnace tests; all
  * operations below enter the production Intent handler, not an inventory simulation. */
 @GameTestHolder("latticeui")
 @PrefixGameTestTemplate(false)
@@ -43,44 +42,15 @@ object OverlayCompleteInteractionGameTests {
         if (!value) throw GameTestAssertException(message)
     }
 
-    private fun box(vararg contents: Pair<Int, ItemStack>) = ItemStack(Items.SHULKER_BOX).apply {
-        val items = NonNullList.withSize(27, ItemStack.EMPTY)
-        contents.forEach { (slot, stack) -> items[slot] = stack }
-        set(DataComponents.CONTAINER, ItemContainerContents.fromItems(items))
-    }
-
     // Components omit trailing empty cells; observe the real box's 27-slot inventory
     // through the native padding API, while still requiring its component to exist.
     private fun boxContents(stack: ItemStack): NonNullList<ItemStack> =
         NonNullList.withSize(27, ItemStack.EMPTY).also { stack.get(DataComponents.CONTAINER)!!.copyInto(it) }
 
-    private fun withFurnace(helper: GameTestHelper, test: (ServerPlayer, FurnaceMenu, SimpleContainer) -> Unit) {
-        GameTestPlayers(helper).use { players ->
-            val player = players.create()
-            player.moveTo(helper.absolutePos(BlockPos.ZERO), 0f, 0f)
-            val furnace = SimpleContainer(3)
-            val menu = FurnaceMenu(7, player.inventory, furnace, SimpleContainerData(4))
-            player.containerMenu = menu
-            test(player, menu, furnace)
-        }
-    }
-
     private fun open(player: ServerPlayer, source: Int, request: Long): CarriedContainerPackets.State =
         GameTestCarriedAccess.openOnServer(player, source, request).also {
             check(it.status == 0 && GameTestCarriedAccess.readyOnServer(player, it.token), "source $source becomes Ready")
         }
-
-    private fun withRealFurnace(helper: GameTestHelper, test: (ServerPlayer, FurnaceMenu, FurnaceBlockEntity) -> Unit) {
-        GameTestPlayers(helper).use { players ->
-            val player = players.create()
-            player.moveTo(helper.absolutePos(BlockPos.ZERO), 0f, 0f)
-            helper.setBlock(BlockPos.ZERO, Blocks.FURNACE)
-            val furnace = helper.getBlockEntity(BlockPos.ZERO) as FurnaceBlockEntity
-            val menu = furnace.createMenu(7, player.inventory, player) as FurnaceMenu
-            player.containerMenu = menu
-            test(player, menu, furnace)
-        }
-    }
 
     /** Observe actual machine/drop events, and remove every entity these tests spawn
      * even when an assertion fails. Listeners never replace or cancel the operation. */

@@ -1,17 +1,16 @@
 package com.nullsora.latticeui.gametest
 
+import com.nullsora.latticeui.gametest.GameTestPlayers.Companion.withPlayer
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedInteractionPackets
 import com.nullsora.latticeui.server.carriedStockSnapshot
-import net.minecraft.core.BlockPos
 import net.minecraft.core.NonNullList
 import net.minecraft.core.component.DataComponents
 import net.minecraft.gametest.framework.GameTest
 import net.minecraft.gametest.framework.GameTestAssertException
 import net.minecraft.gametest.framework.GameTestHelper
 import net.minecraft.nbt.CompoundTag
-import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.component.ItemContainerContents
@@ -26,14 +25,6 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate
 object DynamicCarriedAccessGameTests {
     private fun requireThat(value: Boolean, message: String) {
         if (!value) throw GameTestAssertException(message)
-    }
-
-    private fun withPlayer(helper: GameTestHelper, test: (ServerPlayer) -> Unit) {
-        GameTestPlayers(helper).use { players ->
-            val player = players.create()
-            player.moveTo(helper.absolutePos(BlockPos.ZERO), 0f, 0f)
-            test(player)
-        }
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty", batch = "dynamic_carried")
@@ -131,8 +122,8 @@ object DynamicCarriedAccessGameTests {
             CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(old.token, true, 0, old.epoch))
             player.closeContainer()
             CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(old.token, false, 0, old.epoch))
-            val cancelled = CarriedContainerPackets.restoreOnServer(player, CarriedContainerPackets.Restore(old.token, 2))
-            requireThat(cancelled.status == 4 && cancelled.token == 0L,
+            val cancelled = GameTestCarriedAccess.savedRestoreOnServer(player, 2)
+            requireThat(cancelled.results.isEmpty(),
                 "explicit cancellation removes the retained intent even after the original managed stage ends")
 
             val fresh = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 3))
@@ -164,10 +155,11 @@ object DynamicCarriedAccessGameTests {
             CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(old.token, false, 0, old.epoch + 1))
             CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(old.token, false, 1, old.epoch))
             requireThat(CarriedContainerAccess.accesses(player).single().token == active.token, "unqualified cancellation never revokes active authority")
-            val retained = CarriedContainerPackets.restoreOnServer(player, CarriedContainerPackets.Restore(old.token, 3, 0, old.epoch))
-            requireThat(retained.status == 0 && CarriedContainerPackets.readyOnServer(player,
-                CarriedContainerPackets.Ready(retained.token, 0, retained.epoch)), "wrong player, container and epochs did not cancel the retained intent")
-            CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(retained.token, true, 0, retained.epoch))
+            val saved = GameTestCarriedAccess.savedRestoreOnServer(player, 3)
+            val retained = saved.results.single()
+            requireThat(retained.sourceInventoryIndex == 9 && retained.status == 0 &&
+                GameTestCarriedAccess.batchReadyOnServer(player, 3, listOf(retained.token)), "wrong player, container and epochs did not cancel the retained intent")
+            CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(retained.token, true, 0, saved.epoch))
             player.closeContainer()
 
             val fresh = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(11, 4))
@@ -181,13 +173,12 @@ object DynamicCarriedAccessGameTests {
             })
             fulls = 0
             CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(retained.token, false, 0, fresh.epoch))
-            CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(retained.token, false, 0, retained.epoch))
+            CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(retained.token, false, 0, saved.epoch))
             requireThat(fulls == 0 && CarriedContainerAccess.accesses(player).single().token == fresh.token,
                 "original-grant cancellation changes only its preference, never the new stage or native synchronization")
-            val cancelled = CarriedContainerPackets.restoreOnServer(player, CarriedContainerPackets.Restore(retained.token, 5, 0, fresh.epoch))
-            requireThat(cancelled.status == 4, "exact old grant cancels the retained intent while a newer stage is managed")
-            val sibling = CarriedContainerPackets.restoreOnServer(player, CarriedContainerPackets.Restore(active.token, 6, 0, fresh.epoch))
-            requireThat(sibling.status == 0, "cancelling one retained grant does not clear sibling restore intents")
+            val reply = GameTestCarriedAccess.savedRestoreOnServer(player, 5)
+            requireThat(reply.results.map { it.sourceInventoryIndex } == listOf(10) && reply.results.single().status == 0,
+                "exact old-grant cancellation removes only its retained intent while a newer stage is managed; sibling intent still restores")
         }
         helper.succeed()
     }

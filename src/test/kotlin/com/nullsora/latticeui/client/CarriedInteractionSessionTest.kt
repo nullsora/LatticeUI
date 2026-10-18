@@ -3,15 +3,8 @@ package com.nullsora.latticeui.client
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
-import org.objectweb.asm.ClassReader
-import org.objectweb.asm.Handle
-import org.objectweb.asm.Opcodes
-import org.objectweb.asm.tree.ClassNode
-import org.objectweb.asm.tree.AnnotationNode
-import org.objectweb.asm.tree.FieldInsnNode
-import org.objectweb.asm.tree.InvokeDynamicInsnNode
-import org.objectweb.asm.tree.MethodInsnNode
 import net.minecraft.SharedConstants
 import net.minecraft.server.Bootstrap
 import net.minecraft.world.SimpleContainer
@@ -23,6 +16,77 @@ import net.neoforged.fml.loading.LoadingModList
 
 /** Real shared FIFO, not a replacement inventory/gesture algorithm. */
 class CarriedInteractionSessionTest {
+    @Test
+    fun `callback exception cancels uncommitted intents and releases scope for the next input`() {
+        val sent = mutableListOf<CarriedInteractionSession.Command<String>>()
+        var cancelled = 0
+        val session = CarriedInteractionSession<String>({ 1 }, { sent += it }, { cancelled++ })
+        session.bind(9)
+        session.receive(CarriedInteractionSession.Receipt(9, 1, 0, 1, 0)) {}
+        assertThrows(IllegalStateException::class.java) {
+            session.nativeCallback { session.submit("uncommitted"); throw IllegalStateException("callback") }
+        }
+        assertEquals(1, cancelled)
+        assertTrue(sent.isEmpty())
+        assertFalse(session.busy)
+        session.nativeCallback { session.submit("next"); true }
+        assertEquals("next", sent.single().intent)
+    }
+
+    @Test
+    fun `FIFO applies receipt before the next callback and drains a command batch before the next input`() {
+        // Production FIFO ordering, not a model of native double-click or drag decisions.
+        var nativeState = 1
+        val sent = mutableListOf<CarriedInteractionSession.Command<String>>()
+        val callbacks = mutableListOf<String>()
+        val session = CarriedInteractionSession<String>({ nativeState }, { sent += it }, { callbacks += "cancel" })
+        session.bind(42)
+        assertTrue(session.receive(CarriedInteractionSession.Receipt(42, 3, 0, 1, 0)) { callbacks += "ready:$it" })
+        session.nativeCallback { callbacks += "first"; session.submit("pickup"); true }
+        session.nativeCallback { callbacks += "release"; true }
+        session.nativeCallback { callbacks += "next"; session.submit("collect"); true }
+        assertEquals(listOf("ready:true", "first"), callbacks)
+        assertEquals(listOf("pickup"), sent.map { it.intent })
+        nativeState = 2
+        assertTrue(session.receive(CarriedInteractionSession.Receipt(42, 4, 1, 2, 0)) { callbacks += "apply:$it" })
+        assertEquals(listOf("ready:true", "first", "apply:true", "release", "next"), callbacks)
+        assertEquals(CarriedInteractionSession.Command(42, 4, 2, 2, "collect"), sent.last())
+        session.nativeCallback { listOf("start", "bank", "native", "end").forEach(session::submit); true }
+        session.nativeCallback { session.submit("later"); true }
+        for (sequence in 2L..6L) {
+            nativeState++
+            assertTrue(session.receive(CarriedInteractionSession.Receipt(42, sequence + 3, sequence, nativeState, 0)) {})
+        }
+        assertEquals(listOf("pickup", "collect", "start", "bank", "native", "end", "later"), sent.map { it.intent })
+        assertEquals(7L, sent.last().sequence)
+        assertEquals(9L, sent.last().revision)
+    }
+
+    @Test
+    fun `late receipt cannot overwrite newer stock or new host and rejection cancels the whole batch`() {
+        var nativeState = 5
+        var cancels = 0
+        val sent = mutableListOf<CarriedInteractionSession.Command<String>>()
+        val applied = mutableListOf<Boolean>()
+        val session = CarriedInteractionSession<String>({ nativeState }, { sent += it }, { cancels++ })
+        session.bind(7)
+        assertTrue(session.receive(CarriedInteractionSession.Receipt(7, 1, 0, 5, 0), applied::add))
+        session.nativeCallback { session.submit("start"); session.submit("bank-enroll"); session.submit("end"); true }
+        session.nativeCallback { error("rejection must discard queued callbacks") }
+        assertFalse(session.receive(CarriedInteractionSession.Receipt(8, 2, 1, 5, 0), applied::add))
+        assertFalse(session.receive(CarriedInteractionSession.Receipt(7, 1, 0, 5, 0), applied::add))
+        nativeState = 6
+        assertTrue(session.receive(CarriedInteractionSession.Receipt(7, 2, 1, 5, 8), applied::add))
+        assertEquals(listOf(true, false), applied)
+        assertEquals(1, cancels)
+        assertEquals(1, sent.size)
+        assertFalse(session.busy)
+        assertFalse(session.receive(CarriedInteractionSession.Receipt(7, 1, 1, 5, 0), applied::add))
+        session.close()
+        assertTrue(session.nativeCallback { error("closed host cannot replay") })
+        assertFalse(session.receive(CarriedInteractionSession.Receipt(7, 3, 1, 6, 0), applied::add))
+    }
+
     /** Headless native Slot primitives + production FIFO. This is not a Screen, native
      * clicked dispatch, transport or GPU test; no inventory algorithm is copied here. */
     private class TouchTrace(acceptsPlacement: Boolean) {
@@ -142,132 +206,6 @@ class CarriedInteractionSessionTest {
         assertFalse(closed.fifo.receive(CarriedInteractionSession.Receipt(60, 2, 2, 1, 0)) { error("old owner stock must not apply") })
         assertEquals(listOf("send take source", "apply 4", "send place target"), closed.events)
         assertFalse(closed.fifo.busy)
-    }
-
-    @Test
-    fun `production touchscreen continuation is pinned between native initial pickups and cursor-dependent return`() {
-        val node = ClassNode()
-        javaClass.classLoader.getResourceAsStream("com/nullsora/latticeui/mixin/CarriedScreenIntegrationMixin.class")!!.use {
-            ClassReader(it).accept(node, 0)
-        }
-        val hook = node.methods.singleOrNull { it.name == "latticeui\$touchscreenRelease" }
-        assertTrue(hook != null, "Managed release needs a continuation at the native touchscreen stock decision, not only the final history tail")
-        val inject = hook!!.visibleAnnotations.single { it.desc == "Lorg/spongepowered/asm/mixin/injection/Inject;" }
-        val settings = inject.values.chunked(2).associate { it[0] as String to it[1] }
-        assertEquals(listOf("mouseReleased(DDI)Z"), settings["method"])
-        assertEquals(1, settings["require"])
-        assertEquals(1, settings["allow"])
-        assertEquals(true, settings["cancellable"])
-        fun values(annotation: AnnotationNode) = annotation.values.chunked(2).associate { it[0] as String to it[1] }
-        val at = values((settings["at"] as List<*>).single() as AnnotationNode)
-        assertEquals("INVOKE", at["value"])
-        assertEquals("Lnet/minecraft/world/inventory/AbstractContainerMenu;getCarried()Lnet/minecraft/world/item/ItemStack;", at["target"])
-        val slice = values((settings["slice"] as List<*>).single() as AnnotationNode)
-        val from = values(slice["from"] as AnnotationNode)
-        val to = values(slice["to"] as AnnotationNode)
-        assertEquals(1, from["ordinal"])
-        assertEquals("Lnet/minecraft/world/inventory/AbstractContainerMenu;canItemQuickReplace(Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/item/ItemStack;Z)Z", from["target"])
-        assertEquals("Lnet/minecraft/client/gui/screens/inventory/AbstractContainerScreen;clearDraggingState()V", to["target"])
-        val native = ClassNode()
-        javaClass.classLoader.getResourceAsStream("net/minecraft/client/gui/screens/inventory/AbstractContainerScreen.class")!!.use {
-            ClassReader(it).accept(native, 0) // Parse actual native branch, never instantiate a Screen.
-        }
-        val release = native.methods.single { it.name == "mouseReleased" && it.desc == "(DDI)Z" }.instructions.toList()
-        val quickReplace = release.filterIsInstance<MethodInsnNode>().filter { it.name == "canItemQuickReplace" }
-        assertEquals(2, quickReplace.size)
-        val end = release.single { it is MethodInsnNode && it.name == "clearDraggingState" }
-        val nativeSlice = release.subList(release.indexOf(quickReplace[1]), release.indexOf(end) + 1)
-        val decision = nativeSlice.filterIsInstance<MethodInsnNode>().single { it.name == "getCarried" }
-        val clicks = nativeSlice.filterIsInstance<MethodInsnNode>().filter { it.name == "slotClicked" }
-        assertEquals(3, clicks.size)
-        assertTrue(nativeSlice.indexOf(clicks[1]) < nativeSlice.indexOf(decision) && nativeSlice.indexOf(decision) < nativeSlice.indexOf(clicks[2]),
-            "the unique interception is AFTER the two initial PICKUPs but BEFORE conditional return")
-        val calls = hook.instructions.filterIsInstance<MethodInsnNode>()
-        for (host in listOf("LatticeInventoryScreen", "SharedOverlayHost")) {
-            assertTrue(calls.any { it.owner == "com/nullsora/latticeui/client/$host" && it.name == "deferTouchscreenRelease" })
-        }
-        assertTrue(calls.any { it.name == "clearDraggingState" }, "the native release clears its private gesture after capturing the continuation")
-        assertTrue(calls.any { it.name == "setReturnValue" }, "skip the obsolete immediate cursor branch; do not force its isEmpty result")
-        val interaction = ClassNode()
-        javaClass.classLoader.getResourceAsStream("com/nullsora/latticeui/client/ClientCarriedInteraction.class")!!.use {
-            ClassReader(it).accept(interaction, 0)
-        }
-        val defer = interaction.methods.single { it.name == "deferTouchscreenRelease" }
-        assertTrue(defer.instructions.filterIsInstance<MethodInsnNode>().any { it.name == "finishTouchscreenRelease" })
-        assertTrue(defer.instructions.filterIsInstance<FieldInsnNode>().any { it.name == "event" && it.opcode == Opcodes.GETFIELD })
-        assertTrue(interaction.methods.any { method -> method.desc.contains("CarriedInputFrame;") && method.tryCatchBlocks.isNotEmpty() &&
-            method.instructions.filterIsInstance<FieldInsnNode>().count { it.name == "event" && it.opcode == Opcodes.PUTFIELD } >= 2 },
-            "production continuations restore their frozen input frame around the native delegate")
-    }
-
-    @Test
-    fun `production mouse press freezes the native hotbar hover before FIFO deferral and qualifies the exact Slot`() {
-        // Compiled delegation contract, not an execution of a woven Screen or a hand-built
-        // captured value in a test callback. Native mouse hotkeys read hoveredSlot, not x/y.
-        val node = ClassNode()
-        javaClass.classLoader.getResourceAsStream("com/nullsora/latticeui/mixin/CarriedScreenIntegrationMixin.class")!!.use {
-            ClassReader(it).accept(node, 0)
-        }
-        val press = node.methods.single { it.name == "latticeui\$mouseClicked" }
-        val instructions = press.instructions.toList()
-        val capture = instructions.indexOfFirst { it is FieldInsnNode && it.opcode == Opcodes.GETFIELD && it.name == "hoveredSlot" }
-        val enqueue = instructions.indexOfFirst { it is MethodInsnNode && it.name == "nativePress" }
-        assertTrue(capture >= 0 && capture < enqueue, "production press must capture hover before enqueue, not on replay")
-        val delegates = instructions.filterIsInstance<InvokeDynamicInsnNode>().flatMap { it.bsmArgs.filterIsInstance<Handle>() }
-            .mapNotNull { handle -> node.methods.singleOrNull { it.name == handle.name && it.desc == handle.desc } }
-        assertTrue(delegates.any { method ->
-            method.desc.contains("Lnet/minecraft/world/inventory/Slot;") && method.instructions.filterIsInstance<MethodInsnNode>()
-                .any { it.name == "latticeui\$withEventHover" }
-        }, "the deferred native delegate must receive the captured Slot")
-        val scope = node.methods.single { it.name == "latticeui\$withEventHover" }
-        val scoped = scope.instructions.toList()
-        val qualify = scoped.indexOfFirst { it is MethodInsnNode && it.name == "interactionSlot" }
-        val write = scoped.indexOfFirst { it is FieldInsnNode && it.opcode == Opcodes.PUTFIELD && it.name == "hoveredSlot" }
-        val call = scoped.indexOfFirst { it is MethodInsnNode && it.name == "getAsBoolean" }
-        assertTrue(qualify >= 0 && qualify < write && write < call)
-        assertTrue(scoped.any { it.opcode == Opcodes.IF_ACMPNE || it.opcode == Opcodes.IF_ACMPEQ }, "address reuse cannot adopt a replacement Slot")
-        assertTrue(scope.tryCatchBlocks.isNotEmpty(), "restore render hover even when the native callback throws")
-    }
-
-    private fun calls(className: String, methodName: String): List<MethodInsnNode> {
-        val node = ClassNode()
-        javaClass.classLoader.getResourceAsStream("$className.class")!!.use { ClassReader(it).accept(node, 0) }
-        return node.methods.single { it.name == methodName }.instructions.filterIsInstance<MethodInsnNode>()
-    }
-
-    @Test
-    fun `compiled host adapters wire independent slots and authority without inventory prediction`() {
-        val client = "com/nullsora/latticeui/client/"
-        for ((host, method) in listOf("LatticeInventoryScreen" to "slotClicked", "SharedOverlayHost" to "slotClickedAttached")) {
-            val click = calls(client + host, method)
-            assertTrue(click.any { it.owner == client + "ClientCarriedInteraction" && it.name == "submit" })
-            assertFalse(click.any { it.name == "clicked" && it.owner.startsWith("net/minecraft/world/inventory/") })
-        }
-        val mixin = "com/nullsora/latticeui/mixin/CarriedScreenIntegrationMixin"
-        for (method in listOf("latticeui\$externalHit", "latticeui\$shiftCandidates")) {
-            val targets = calls(mixin, method)
-            for (host in listOf("LatticeInventoryScreen", "SharedOverlayHost")) {
-                assertTrue(targets.any { it.owner == client + host && it.name in listOf("externalSlots", "externalSlotAt") }, "$host $method")
-            }
-        }
-        for (method in listOf("latticeui\$mouseClicked", "latticeui\$mouseDragged", "latticeui\$mouseReleased", "latticeui\$keyPressed")) {
-            val inputs = calls(mixin, method)
-            for (host in listOf("LatticeInventoryScreen", "SharedOverlayHost")) {
-                val (entry, descriptor) = when {
-                    method == "latticeui\$keyPressed" && host == "SharedOverlayHost" ->
-                        "nativeKeyInput" to "(IILjava/util/function/BooleanSupplier;)Z"
-                    method == "latticeui\$mouseClicked" -> "nativePress" to "(ILjava/util/function/BooleanSupplier;)Z"
-                    method == "latticeui\$mouseReleased" -> "nativeRelease" to "(ILjava/util/function/BooleanSupplier;)Z"
-                    else -> "nativeInput" to "(Ljava/util/function/BooleanSupplier;)Z"
-                }
-                assertTrue(inputs.any { it.owner == client + host && it.name == entry && it.desc == descriptor }, "$host $method")
-            }
-        }
-        val activation = calls(client + "CarriedContainerClientState", "activate")
-        val confirm = activation.indexOfFirst { it.name == "confirmClientHost" }
-        val mirror = activation.indexOfFirst { it.name == "setClientBank" }
-        val slots = activation.indexOfFirst { it.name == "ensureSlots" }
-        assertTrue(confirm >= 0 && mirror > confirm && slots > mirror)
     }
 
     @Test

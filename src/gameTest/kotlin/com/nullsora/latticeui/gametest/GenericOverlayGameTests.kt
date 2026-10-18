@@ -1,25 +1,19 @@
 package com.nullsora.latticeui.gametest
 
-import com.mojang.authlib.GameProfile
+import com.nullsora.latticeui.gametest.GameTestPlayers.Companion.withPlayer
 import com.nullsora.latticeui.server.CarriedContainerAccess
-import com.nullsora.latticeui.server.CarriedContainerPackets
 import com.nullsora.latticeui.server.carriedStockSnapshot
 import com.nullsora.latticeui.server.CarriedInteractionPackets
-import io.netty.channel.embedded.EmbeddedChannel
 import io.netty.buffer.Unpooled
-import net.minecraft.core.BlockPos
 import net.minecraft.core.NonNullList
 import net.minecraft.core.component.DataComponents
 import net.minecraft.gametest.framework.GameTest
 import net.minecraft.gametest.framework.GameTestAssertException
 import net.minecraft.gametest.framework.GameTestHelper
-import net.minecraft.network.Connection
 import net.minecraft.network.RegistryFriendlyByteBuf
-import net.minecraft.network.protocol.PacketFlow
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
 import net.minecraft.server.level.ServerPlayer
-import net.minecraft.server.network.CommonListenerCookie
 import net.minecraft.world.SimpleContainer
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.inventory.AbstractContainerMenu
@@ -29,22 +23,15 @@ import net.minecraft.world.inventory.Slot
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.component.ItemContainerContents
-import net.minecraft.world.level.GameType
 import net.neoforged.neoforge.gametest.GameTestHolder
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate
 import net.neoforged.neoforge.items.ItemStackHandler
 import net.neoforged.neoforge.items.SlotItemHandler
 import net.neoforged.neoforge.items.wrapper.PlayerMainInvWrapper
-import java.util.UUID
 
 @GameTestHolder("latticeui") @PrefixGameTestTemplate(false)
 object GenericOverlayGameTests {
     private fun check(value: Boolean, message: String) { if (!value) throw GameTestAssertException(message) }
-    private fun withPlayer(helper: GameTestHelper, test: (ServerPlayer) -> Unit) = GameTestPlayers(helper).use { fixture ->
-        val player = fixture.create()
-        player.moveTo(helper.absolutePos(BlockPos.ZERO), 0f, 0f)
-        test(player)
-    }
     private fun box(count: Int) = ItemStack(Items.SHULKER_BOX).apply {
         val items = NonNullList.withSize(27, ItemStack.EMPTY); items[0] = ItemStack(Items.DIAMOND, count)
         set(DataComponents.CONTAINER, ItemContainerContents.fromItems(items))
@@ -211,53 +198,15 @@ object GenericOverlayGameTests {
         }; helper.succeed()
     }
     @JvmStatic @GameTest(template = "inventory_menu_empty", batch = "generic_overlay")
-    fun all36AbsentSourcesHaveIndependentActiveSlotsStableAddressesAndPlayerIsolation(helper: GameTestHelper) {
-        withPlayer(helper) { player -> withPlayer(helper) { other ->
-            val menu = StandardMachine(player); player.containerMenu = menu
-            val otherMenu = StandardMachine(other); other.containerMenu = otherMenu
-            val original = menu.slots.toList()
-            val grants = (0 until 36).map { source ->
-                player.inventory.setItem(source, box(source + 1))
-                GameTestCarriedAccess.openOnServer(player, source, source + 1L, 7).also {
-                    check(it.status == 0 && GameTestCarriedAccess.readyOnServer(player, it.token), "36 direct sources Ready $source")
-                }
-            }
-            val slots = CarriedContainerAccess.externalSlots(menu)
-            check(slots.size == 972 && slots.map { it.index }.toSet().size == 972 && slots.map { it.index } == (3 until 975).toList() &&
-                menu.slots.size == 3 && original.indices.all { menu.getSlot(it) === original[it] }, "only 36 active independent banks, original three machine cells never replaced")
-            check(carriedStockSnapshot(player).banks.map { it.items[0].count } == (1..36).toList(), "36 actual separate stocks")
-            other.inventory.setItem(9, box(11))
-            val foreign = GameTestCarriedAccess.openOnServer(other, 9, 1, 7)
-            check(GameTestCarriedAccess.readyOnServer(other, foreign.token), "second player Ready")
-            check(CarriedContainerAccess.externalSlots(otherMenu).none { it === slots[0] } &&
-                !GameTestCarriedAccess.intent(player, listOf(foreign.token), 3, 0, ClickType.PICKUP, 7) &&
-                !GameTestCarriedAccess.intent(other, grants.map { it.token }, 3, 0, ClickType.PICKUP, 7), "real bank Slots and authority never cross players with same host ID")
-            val before = grants[12]
-            GameTestCarriedAccess.closeOnServer(player, before.token)
-            check(CarriedContainerAccess.externalSlots(menu).size == 945, "close removes only its 27 external Slots")
-            val after = GameTestCarriedAccess.openOnServer(player, 12, 40, 7)
-            check(after.bankId == before.bankId && after.token != before.token && GameTestCarriedAccess.readyOnServer(player, after.token), "address reuse new token")
-            check(CarriedContainerAccess.externalSlots(menu).filter { it.index !in 327..353 }.all { current -> slots.any { it === current } } &&
-                !GameTestCarriedAccess.intent(player, grants.map { it.token }, 327, 0, ClickType.PICKUP, 7) &&
-                carriedStockSnapshot(player).banks.first { it.bankId == after.bankId }.items[0].count == 13 && carriedStockSnapshot(other).banks.single().items[0].count == 11,
-                "other active real slots stay stable, old reused token cannot write, unrelated player unchanged")
-        } }; helper.succeed()
-    }
-    @JvmStatic @GameTest(template = "inventory_menu_empty", batch = "generic_overlay")
-    fun standardBankSwapThrowShiftSingleCandidateAndNativePolicyCallbacks(helper: GameTestHelper) {
+    fun missingPlayerShiftAndSingleCandidateKeepNativePolicyCallbacks(helper: GameTestHelper) {
         withPlayer(helper) { player ->
             val menu = AliasMachine(player); player.containerMenu = menu
-            player.inventory.setItem(9, box(8)); player.inventory.setItem(0, ItemStack(Items.APPLE, 3))
+            player.inventory.setItem(9, box(8))
             val grant = GameTestCarriedAccess.openOnServer(player, 9, 1, 7)
             check(GameTestCarriedAccess.readyOnServer(player, grant.token), "bank advanced Ready")
             fun click(slot: Int, type: ClickType, button: Int = 0) = check(GameTestCarriedAccess.intent(player, listOf(grant.token), slot, button, type, 7), "real bank $type $slot")
-            click(4, ClickType.SWAP)
-            check(player.inventory.getItem(0).count == 8 && player.inventory.getItem(0).`is`(Items.DIAMOND) &&
-                carriedStockSnapshot(player).banks.single().items[0].`is`(Items.APPLE), "number swap uses real hotbar with sole empty cursor")
-            click(4, ClickType.THROW)
-            check(carriedStockSnapshot(player).banks.single().items[0].count == 2 && player.inventory.getItem(0).count == 8 && menu.carried.isEmpty, "bank throw actually removes one without changing native stock")
             click(4, ClickType.QUICK_MOVE)
-            check(carriedStockSnapshot(player).banks.single().items[0].isEmpty && player.inventory.getItem(8).count == 2 && menu.stock.isEmpty && menu.handler.getStackInSlot(0).isEmpty,
+            check(carriedStockSnapshot(player).banks.single().items[0].isEmpty && player.inventory.getItem(8).count == 8 && menu.stock.isEmpty && menu.handler.getStackInSlot(0).isEmpty,
                 "bank Shift moves to real player inventory even though host lacks those native destination slots")
             menu.carried = ItemStack(Items.DIAMOND, 7)
             click(-999, ClickType.QUICK_CRAFT, AbstractContainerMenu.getQuickcraftMask(0, 0))

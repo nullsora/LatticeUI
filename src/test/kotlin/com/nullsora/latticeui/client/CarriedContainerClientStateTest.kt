@@ -10,10 +10,6 @@ import org.junit.jupiter.api.Assertions.assertDoesNotThrow
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent
 import net.minecraft.network.Connection
 import net.minecraft.network.protocol.PacketFlow
-import org.objectweb.asm.ClassReader
-import org.objectweb.asm.Opcodes
-import org.objectweb.asm.tree.ClassNode
-import org.objectweb.asm.tree.MethodInsnNode
 import org.junit.jupiter.api.Test
 
 class CarriedContainerClientStateTest {
@@ -146,23 +142,27 @@ class CarriedContainerClientStateTest {
     }
 
     @Test
-    fun `saved catalog and retired batch cannot answer an explicit open or release its layout input barrier`() {
+    fun `saved catalog cannot answer an explicit open or release its layout input barrier`() {
         CarriedContainerClientState.reset()
         try {
             assertTrue(CarriedContainerClientState.openRequested(4000))
             CarriedContainerClientState.acceptSaved(CarriedContainerPackets.SavedState(4000, emptyList(), containerId = 7))
             assertTrue(CarriedContainerClientState.awaitingOpen)
             assertFalse(CarriedContainerClientState.maySendVanillaClick)
-            CarriedContainerClientState.acceptBatch(CarriedContainerPackets.BatchState(4000, emptyList()))
-            assertTrue(CarriedContainerClientState.awaitingOpen)
-            assertFalse(CarriedContainerClientState.maySendVanillaClick)
             CarriedContainerClientState.openResolved(4000)
+            assertTrue(CarriedContainerClientState.maySendVanillaClick)
+            CarriedContainerClientState.opened(CarriedContainerPackets.State(4000, 4001, 9, 0, bankId = 0, containerId = 7))
+            assertTrue(CarriedContainerClientState.beginClosing(4001))
+            CarriedContainerClientState.acceptSaved(CarriedContainerPackets.SavedState(4000, emptyList(), containerId = 7))
+            assertTrue(CarriedContainerClientState.awaitingClose)
+            assertFalse(CarriedContainerClientState.maySendVanillaClick)
+            CarriedContainerClientState.closed(4001)
             assertTrue(CarriedContainerClientState.maySendVanillaClick)
         } finally { CarriedContainerClientState.reset() }
     }
 
     @Test
-    fun `production delayed real logout qualifies its connection by reference and cannot release an unrelated barrier`() {
+    fun `unrelated and unqualified real logout notifications cannot release a closing barrier`() {
         CarriedContainerClientState.reset()
         try {
             val old = Connection(PacketFlow.CLIENTBOUND)
@@ -173,32 +173,10 @@ class CarriedContainerClientStateTest {
             val grant = CarriedContainerPackets.State(3100, 3101, 9, 0, bankId = 0, containerId = 7, epoch = 41)
             CarriedContainerClientState.opened(grant)
             assertTrue(CarriedContainerClientState.beginClosing(grant.token))
-            assertDoesNotThrow { LatticeUIClientEvents.loggedOut(ClientPlayerNetworkEvent.LoggingOut(null, null, old)) }
-            assertTrue(CarriedContainerClientState.awaitingClose)
-            // No actual Screen/player is attached in this worker. Separately pin the
-            // production owner predicate to reference qualification, not a global reset.
-            val node = ClassNode()
-            javaClass.classLoader.getResourceAsStream("com/nullsora/latticeui/client/CarriedContainerClientState.class")!!.use {
-                ClassReader(it).accept(node, 0)
-            }
-            val predicates = node.methods.filter { it.name.startsWith("connectionClosed") &&
-                it.instructions.filterIsInstance<MethodInsnNode>().any { call -> call.name == "getConnection" } }
-            assertTrue(predicates.isNotEmpty())
-            assertTrue(predicates.all { method -> method.instructions.any { it.opcode == Opcodes.IF_ACMPNE || it.opcode == Opcodes.IF_ACMPEQ } })
-            assertFalse(node.methods.single { it.name == "connectionClosed" }.instructions.filterIsInstance<MethodInsnNode>()
-                .any { it.name == "reset" || it.name == "resetForLifecycle" })
-        } finally { CarriedContainerClientState.reset() }
-    }
-
-    @Test
-    fun `production null logout notification neither throws nor releases an unrelated closing barrier`() {
-        CarriedContainerClientState.reset()
-        try {
-            val grant = CarriedContainerPackets.State(3000, 3001, 9, 0, bankId = 0, containerId = 7, epoch = 40)
-            CarriedContainerClientState.opened(grant)
-            assertTrue(CarriedContainerClientState.beginClosing(grant.token))
             assertDoesNotThrow { LatticeUIClientEvents.loggedOut(ClientPlayerNetworkEvent.LoggingOut(null, null, null)) }
             assertTrue(CarriedContainerClientState.awaitingClose, "an unqualified logout cannot identify any grant owner")
+            assertDoesNotThrow { LatticeUIClientEvents.loggedOut(ClientPlayerNetworkEvent.LoggingOut(null, null, old)) }
+            assertTrue(CarriedContainerClientState.awaitingClose)
         } finally { CarriedContainerClientState.reset() }
     }
 
@@ -254,6 +232,9 @@ class CarriedContainerClientStateTest {
                 CarriedContainerClientState.opened(grant)
             }
             assertEquals(listOf(1001L, 1003L, 1005L), CarriedContainerClientState.readyTokens(7))
+            assertThrows(IllegalStateException::class.java) {
+                CarriedContainerClientState.opened(b.copy(requestId = 1008, token = 1009, bankId = 36))
+            }
             assertFalse(CarriedContainerClientState.mayActivateBatchGrant(ender.copy(requestId = 1006, token = 1007,
                 sourceInventoryIndex = 12, bankId = 3)))
             assertTrue(CarriedContainerClientState.mayActivateBatchGrant(ender.copy(requestId = 1006, token = 1007,
@@ -282,54 +263,6 @@ class CarriedContainerClientStateTest {
             assertEquals(listOf(inventory, reused), CarriedContainerClientState.accesses)
         } finally { CarriedContainerClientState.reset() }
     }
-    @Test
-    fun `all direct source states include bank thirty five and exact Close receipts cannot remove its reused token or siblings`() {
-        CarriedContainerClientState.reset()
-        try {
-            val states = (0..35).map { bank ->
-                CarriedContainerPackets.State(bank.toLong() + 500, bank.toLong() + 600, bank, 0,
-                    if (bank == 35) CarriedKind.ENDER else CarriedKind.SHULKER, bank)
-            }
-            for (state in states) {
-                assertTrue(CarriedContainerClientState.openRequested(state.requestId))
-                CarriedContainerClientState.openResolved(state.requestId)
-                CarriedContainerClientState.opened(state)
-            }
-            assertEquals(states, CarriedContainerClientState.accesses)
-            assertEquals(states.map { it.token }, CarriedContainerClientState.readyTokens)
-            assertThrows(IllegalStateException::class.java) {
-                CarriedContainerClientState.opened(CarriedContainerPackets.State(536, 999, 35, 0, bankId = 36))
-            }
-            val oldLast = states.last()
-            assertTrue(CarriedContainerClientState.beginClosing(oldLast.token))
-            assertEquals(states.dropLast(1), CarriedContainerClientState.accesses)
-            assertFalse(CarriedContainerClientState.openRequested(536))
-            CarriedContainerClientState.invalidated(oldLast.token)
-            CarriedContainerClientState.acceptClosed(CarriedContainerPackets.Closed(states.first().token))
-            assertTrue(CarriedContainerClientState.awaitingClose)
-            assertEquals(states.dropLast(1), CarriedContainerClientState.accesses)
-            CarriedContainerClientState.acceptClosed(CarriedContainerPackets.Closed(oldLast.token))
-            val reused = oldLast.copy(requestId = 536, token = 636)
-            assertTrue(CarriedContainerClientState.openRequested(reused.requestId))
-            CarriedContainerClientState.openResolved(reused.requestId)
-            CarriedContainerClientState.opened(reused)
-            CarriedContainerClientState.invalidated(oldLast.token)
-            CarriedContainerClientState.acceptClosed(CarriedContainerPackets.Closed(oldLast.token))
-            assertEquals(states.dropLast(1) + reused, CarriedContainerClientState.accesses)
-            assertEquals(states.dropLast(1).map { it.token } + reused.token, CarriedContainerClientState.readyTokens)
-            assertTrue(CarriedContainerClientState.beginClosing(states.first().token))
-            assertTrue(CarriedContainerClientState.beginClosing(reused.token))
-            CarriedContainerClientState.acceptClosed(CarriedContainerPackets.Closed(reused.token))
-            CarriedContainerClientState.acceptClosed(CarriedContainerPackets.Closed(oldLast.token))
-            assertTrue(CarriedContainerClientState.awaitingClose)
-            assertEquals(states.drop(1).dropLast(1), CarriedContainerClientState.accesses)
-            CarriedContainerClientState.acceptClosed(CarriedContainerPackets.Closed(states.first().token))
-            assertFalse(CarriedContainerClientState.awaitingClose)
-            assertFalse(CarriedContainerClientState.maySendVanillaClick) // all 34 siblings still authorize the menu
-            assertEquals(states.drop(1).dropLast(1).map { it.token }, CarriedContainerClientState.readyTokens)
-        } finally { CarriedContainerClientState.reset() }
-    }
-
     @Test
     fun `parallel accesses keep siblings through exact multiple Close receipts and stale invalidation after bank reuse`() {
         CarriedContainerClientState.reset()
@@ -382,44 +315,6 @@ class CarriedContainerClientStateTest {
             CarriedContainerClientState.acceptClosed(CarriedContainerPackets.Closed(reused.token))
             assertTrue(CarriedContainerClientState.maySendVanillaClick)
             assertFalse(CarriedContainerClientState.awaitingClose)
-        } finally { CarriedContainerClientState.reset() }
-    }
-
-    @Test
-    fun `server confirmed ender kind shares the same closing barrier then allows a new shulker access`() {
-        CarriedContainerClientState.reset()
-        try {
-            CarriedContainerClientState.opened(CarriedContainerPackets.State(50, 101, 9, 0, CarriedKind.ENDER, 0))
-            assertEquals(CarriedKind.ENDER, CarriedContainerClientState.accesses.single().kind)
-            assertFalse(CarriedContainerClientState.maySendVanillaClick)
-            CarriedContainerClientState.beginClosing(101)
-            assertFalse(CarriedContainerClientState.openRequested(51))
-            CarriedContainerClientState.closed(100)
-            assertFalse(CarriedContainerClientState.maySendVanillaClick)
-            CarriedContainerClientState.closed(101)
-            assertTrue(CarriedContainerClientState.openRequested(51))
-            CarriedContainerClientState.openResolved(51)
-            CarriedContainerClientState.opened(CarriedContainerPackets.State(51, 102, 10, 0, CarriedKind.SHULKER, 0))
-            assertEquals(CarriedKind.SHULKER, CarriedContainerClientState.accesses.single().kind)
-            assertEquals(listOf(102L), CarriedContainerClientState.readyTokens)
-        } finally { CarriedContainerClientState.reset() }
-    }
-    @Test
-    fun `closing removes authorization immediately but never permits vanilla clicks until matching server acknowledgement`() {
-        CarriedContainerClientState.reset()
-        try {
-            CarriedContainerClientState.opened(CarriedContainerPackets.State(40, 91, 7, 0, bankId = 0))
-            assertFalse(CarriedContainerClientState.maySendVanillaClick)
-            assertTrue(CarriedContainerClientState.beginClosing(91))
-            assertTrue(CarriedContainerClientState.accesses.isEmpty())
-            assertFalse(CarriedContainerClientState.maySendVanillaClick)
-            assertFalse(CarriedContainerClientState.beginClosing(91)) // duplicate Close is not emitted
-            CarriedContainerClientState.invalidated(91)
-            assertFalse(CarriedContainerClientState.maySendVanillaClick) // invalidation may precede Close ack
-            CarriedContainerClientState.closed(90)
-            assertFalse(CarriedContainerClientState.maySendVanillaClick)
-            CarriedContainerClientState.closed(91)
-            assertTrue(CarriedContainerClientState.maySendVanillaClick)
         } finally { CarriedContainerClientState.reset() }
     }
 

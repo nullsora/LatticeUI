@@ -406,13 +406,6 @@ object CarriedContainerAccess {
     }
 
     /** A ticket is consumed once even if revalidation fails; only its server-owned slot is used. */
-    fun prepareRestore(player: ServerPlayer, previousToken: Long): Long {
-        // Desktop restore is inventory-only. A delayed request on a transient host is
-        // not a new source intent and must not consume an unrelated desktop preference.
-        if (player.containerMenu !== player.inventoryMenu) return 0
-        return prepareScopedRestore(player, previousToken)
-    }
-
     private fun prepareScopedRestore(player: ServerPlayer, previousToken: Long): Long {
         val intents = restore(player)
         if (intents.restoreTickets[previousToken]?.scope != scope(player.containerMenu)) return 0
@@ -438,18 +431,6 @@ object CarriedContainerAccess {
         }
         access.pendingRestoreBatch = PendingRestoreBatch(requestId, results.map { it.token }.filter { it > 0 })
         return results
-    }
-
-    /** Only one outstanding batch per menu; its bounded issued set survives individual revocations. */
-    internal fun prepareRestoreBatch(player: ServerPlayer, previousTokens: List<Long>, requestId: Long): List<Long> {
-        val access = controller(player.inventoryMenu)
-        val tokens = previousTokens.map { previous ->
-            prepareRestore(player, previous).also { token ->
-                access.banks.values.firstOrNull { it.session?.token == token }?.session?.batchRequestId = requestId
-            }
-        }
-        access.pendingRestoreBatch = PendingRestoreBatch(requestId, tokens.filter { it > 0 })
-        return tokens
     }
 
     /** A matching Ready consumes the whole phase, including an empty/partial accepted subset.

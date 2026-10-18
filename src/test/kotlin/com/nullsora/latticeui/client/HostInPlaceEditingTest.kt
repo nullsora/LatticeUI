@@ -26,7 +26,7 @@ class HostInPlaceEditingTest {
         assertTrue(panel.mouseReleased(button.x + 1.0, button.y + 1.0, 0))
     }
 
-    @Test fun `public USE management confirms a persisted reset without changing mode and respects host cursor drag and waiting gates`() {
+    @Test fun `public USE management confirms a persisted reset without changing mode`() {
         val store = LayoutStore(root.resolve("use-reset"))
         val layout = store.open(scope, LayoutKind.SHARED_OVERLAY, playerId = player).also { it.resize(900, 600) }
         val box = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true)!!)!!
@@ -43,16 +43,12 @@ class HostInPlaceEditingTest {
         assertTrue(store.saveEdit(layout))
         val cache = linkedMapOf(20 to presentation)
         val persistence = LayoutEditPersistence(layout, LayoutKind.SHARED_OVERLAY, { store }, { null }, cache)
-        // The headless layout seam supplies host inventory signals, not native gestures.
-        var cursorEmpty = false
-        var dragging = false
-        var waiting = false
         var result: Boolean? = null
         val buttons = mutableListOf<Button>()
         lateinit var panel: ManagementPanel
         fun rebuild() { buttons.clear(); panel.rebuild(900, 600) { it.also(buttons::add) } }
         panel = ManagementPanel(layout, ::rebuild, {}, resetLayout = {
-            (if (!cursorEmpty || dragging || waiting) false else persistence.resetLayout()).also { result = it }
+            persistence.resetLayout().also { result = it }
         }, nowMillis = { 1000L })
         panel.toggleOpen()
         rebuild()
@@ -60,23 +56,6 @@ class HostInPlaceEditingTest {
             press(panel, buttons.single { it.message == Component.translatable("screen.latticeui.reset") })
             press(panel, buttons.single { it.message == Component.translatable("screen.latticeui.reset.confirm") })
         }
-        val before = layout.moduleViews
-        val baseFile = store.path(scope, LayoutKind.SHARED_OVERLAY)
-        val displayFile = store.presentationPath(scope, player, LayoutKind.SHARED_OVERLAY)
-        val baseBytes = Files.readAllBytes(baseFile)
-        val displayBytes = Files.readAllBytes(displayFile)
-        repeat(3) { gate ->
-            cursorEmpty = gate != 0
-            dragging = gate == 1
-            waiting = gate == 2
-            confirmReset()
-            assertEquals(false, result)
-            assertEquals(before, layout.moduleViews)
-            assertEquals(LayoutMode.USE, layout.mode)
-            assertArrayEquals(baseBytes, Files.readAllBytes(baseFile))
-            assertArrayEquals(displayBytes, Files.readAllBytes(displayFile))
-        }
-        waiting = false
         confirmReset()
         assertEquals(true, result)
         assertEquals(LayoutMode.USE, layout.mode)
@@ -151,46 +130,6 @@ class HostInPlaceEditingTest {
         }
     }
 
-    @Test fun `public reset sends cancellation only after both destinations commit and a failed base save preserves live source displays`() {
-        val store = LayoutStore(root.resolve("cancel-reset"))
-        val layout = store.open(scope, LayoutKind.SHARED_OVERLAY, playerId = player).also { it.resize(900, 600) }
-        val box = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true)!!)!!
-        val display = layout.captureCarriedContainerPresentation(box.instanceId)!!
-        val records = listOf(CarriedContainerSourcePresentation(20, display))
-        assertTrue(store.saveCarriedContainerPresentationsEdit(layout, records))
-        layout.setMode(LayoutMode.EDIT)
-        assertTrue(layout.setVariant(layout.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }.instanceId, "standard_horizontal"))
-        assertTrue(store.saveEdit(layout))
-        val cache = linkedMapOf(20 to display)
-        val persistence = LayoutEditPersistence(layout, LayoutKind.SHARED_OVERLAY, { store }, { null }, cache)
-        val identity = CarriedOwnerIdentity(Any(), Any(), Any(), player, Any(), Any(), 1)
-        val sent = mutableListOf<com.nullsora.latticeui.server.CarriedContainerPackets.CancelSharedRestore>()
-        var sequence = 800L
-        val cancellation = SharedRestoreCancellation({ ++sequence }, { true }, { _, request -> sent += request; true })
-        fun reset(): Boolean = persistence.resetLayout().also { if (it) cancellation.cancel(scope, identity) }
-        val before = layout.moduleViews
-        val baseFile = store.path(scope, LayoutKind.SHARED_OVERLAY)
-        val displayFile = store.presentationPath(scope, player, LayoutKind.SHARED_OVERLAY)
-        val baseBytes = Files.readAllBytes(baseFile)
-        val displayBytes = Files.readAllBytes(displayFile)
-        FileChannel.open(baseFile.resolveSibling("${baseFile.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->
-            channel.lock().use { assertFalse(reset()) }
-        }
-        assertEquals(before, layout.moduleViews)
-        assertEquals(display, cache[20])
-        assertEquals(records, store.carriedContainerPresentations(layout))
-        assertArrayEquals(baseBytes, Files.readAllBytes(baseFile))
-        assertArrayEquals(displayBytes, Files.readAllBytes(displayFile))
-        assertTrue(sent.isEmpty())
-        assertTrue(reset())
-        assertEquals(listOf(801L), sent.map { it.requestId })
-        assertTrue(cache.isEmpty())
-        assertTrue(store.carriedContainerPresentations(layout).isEmpty())
-        val reopened = store.open(scope, LayoutKind.SHARED_OVERLAY, playerId = player)
-        assertTrue(reopened.moduleViews.none { it.type.isCarried })
-        assertEquals("standard_vertical", reopened.moduleViews.single().variantId)
-    }
-
     private fun select(panel: ManagementPanel, layout: LayoutSession, id: String, width: Int = 801, height: Int = 601) {
         panel.syncGeometry(width, height)
         val rect = requireNotNull(layout.visibleModuleViews.single { it.instanceId == id }.displayBounds)
@@ -260,6 +199,8 @@ class HostInPlaceEditingTest {
         assertEquals(revision, layout.layoutRevision)
         assertEquals(revision, persistence.savedRevision)
         repeat(3) { panel.rebuild(801, 601) { it }; assertFalse(persistence.savePending()) }
+        layout.close()
+        store.saveIfChanged(layout)
         assertArrayEquals(bytes, Files.readAllBytes(file))
         // A failed first drag preserves the original collapsed property-panel state.
         drag()

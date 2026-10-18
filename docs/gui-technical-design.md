@@ -276,9 +276,9 @@ Issue 13 的 v0.8 跨生命周期恢复机制及身份取舍见 [ADR 0005](adr/0
 
 服务端关闭立即撤销旧 token 并清空 bank，鼠标持有物继续归原生菜单处理。Ready 已为实际展开的来源记录恢复意图，活动期间合法写回更新来源数据，不等客户端退出包才记录。在线继续用原 `ItemStack` 引用、原槽、数量、种类及潜影内容约束；原生菜单移除只保留已经 Ready 的合格意图，不自行创建 pending 资格。死亡、断线与旧实体移除冻结展示恢复意图并清理全部旧访问、批次和 live 注册；原生持有物归还／掉落不复制到新玩家。
 
-当前 GUI 在下一个可用客户端 tick 发送一次 `SavedRestore(requestId)`，请求不包含物品快照、来源槽或旧访问 token。服务端只查询自己的有序合格记录，与显式 Open／既有 Restore 共用单调请求屏障。每项只在原直接来源槽建立**新的 pending token**；玩家、功能开关、种类、数量、loot 和当前菜单仍必须合法。不扫描其他槽、不自动打开没有服务端记录的来源、不改绑另一堆末影箱；背包显式新开取代该来源的旧意图，箱子暂态访问不拥有该背包偏好。
+当前 GUI 在下一个可用客户端 tick 发送一次 `SavedRestore(requestId)`，请求不包含物品快照、来源槽或旧访问 token。服务端只查询自己的有序合格记录，与显式 Open 共用单调请求屏障。每项只在原直接来源槽建立**新的 pending token**；玩家、功能开关、种类、数量、loot 和当前菜单仍必须合法。不扫描其他槽、不自动打开没有服务端记录的来源、不改绑另一堆末影箱；背包显式新开取代该来源的旧意图，箱子暂态访问不拥有该背包偏好。
 
-协议版本为 `6`：`SavedState` 保留每项原来源槽与种类（失败项也保留），带批次 ID、新 token、bank 及结果，顺序取服务端原打开顺序。结果最多 36 项，codec 在分配列表前限长，要求唯一来源／成功 token／bank、末影单实例及合法失败形状。每菜单仅保存一份有界 pending 批次账本（请求 ID＋已发 token 集），不保存无界历史。`BatchReady(requestId, acceptedTokens)` 只确认已成功展开的子集；匹配的确认一次性消费整个阶段，空集表示全部取消，遗漏项撤销。单项 Ready 不能激活批量 token；旧 ID、重复确认或其他玩家／手动访问 token 不能借此授权或影响复用 bank。新的新鲜打开／恢复请求取消旧 pending 批次，不撤销已 Ready 的兄弟访问。既有单项与旧 token 批量入口保留其服务器行为测试，不是旧线协议迁移层。
+本节初始协议版本为 `6`：`SavedState` 保留每项原来源槽与种类（失败项也保留），带批次 ID、新 token、bank 及结果，顺序取服务端原打开顺序。结果最多 36 项，codec 在分配列表前限长，要求唯一来源／成功 token／bank、末影单实例及合法失败形状。每菜单仅保存一份有界 pending 批次账本（请求 ID＋已发 token 集），不保存无界历史。`BatchReady(requestId, acceptedTokens)` 只确认已成功展开的子集；匹配的确认一次性消费整个阶段，空集表示全部取消，遗漏项撤销。单项 Ready 不能激活批量 token；旧 ID、重复确认或其他玩家／手动访问 token 不能借此授权或影响复用 bank。新的新鲜打开／恢复请求取消旧 pending 批次，不撤销已 Ready 的兄弟访问。单项及旧 token 批量入口已在第 24 节所述清理中移除；仍有效的来源与批确认契约改由当前路径验证。
 
 恢复记录进入原生玩家库存的**同一份存档**：`NeoForgeData["latticeui:restore"]` 保存版本、已有玩家 UUID、有序原槽／种类及完整原生 ItemStack 序列化数据，不保存访问 token，不给物品添加 UUID／组件。限定 `ServerPlayer` 的 `PlayerRestoreArchiveMixin` 在 `Entity.saveWithoutId` HEAD 更新记录，早于原生复制 NeoForgeData；保存事件发生在文件写入之后，不能代替该位置。`Entity.load` HEAD 只清除本模组旧记录并暂停普通写入守卫，RETURN 在库存已载入后逐项比较完整序列化数据；普通 `Inventory.load` 仍取消来源，不获得受控加载豁免。玩家 UUID 不符、重复／坏形状、非等价或失效项拒绝，不把比较快照写回库存。记录最多 36 项，单来源 1 MiB、全记录 8 MiB，写读同限。
 
@@ -444,7 +444,7 @@ Issue 16 随本票完成导航／层级治理、保护页精简、1 GUI 像素�
 
 ## 23. Issue 19：独立公共来源恢复（2026-10-17 用户验收完成）
 
-`PlayerRestoreIntents` 以 `BACKPACK`／`SHARED_OVERLAY` 区分来源意图与顺序，每个范围至多 36 个直接来源且末影箱单实例。Ready 才建立意图，普通关闭撤销旧访问并保留合格意图；`SavedRestore` 按当前真实 Menu 推导范围，新宿主核验后签发新 token／epoch，再以一次 `BatchReady` 确认可展开子集。旧单项／按 token 批次恢复仍仅背包使用。`SavedState` 携带真实 containerId，协议为 **13**，双端必须同时更新。
+`PlayerRestoreIntents` 以 `BACKPACK`／`SHARED_OVERLAY` 区分来源意图与顺序，每个范围至多 36 个直接来源且末影箱单实例。Ready 才建立意图，普通关闭撤销旧访问并保留合格意图；`SavedRestore` 按当前真实 Menu 推导范围，新宿主核验后签发新 token／epoch，再以一次 `BatchReady` 确认可展开子集。`SavedState` 携带真实 containerId；本票验收协议为 **13**。第 24 节的开发清理删除了无生产发送方的旧单项／按 token 批次入口，现行协议为 **14**，双端必须同时更新。
 
 原生玩家存档中的恢复记录为 version 2，逐条保存范围、原槽、种类及完整物品数据；最多 72 条，仍受单来源 1 MiB／总记录 8 MiB 界限约束，不迁移旧格式。受控载入及实际重生库存交接沿用 ADR 0005 等价核验，在线移动、替换及数量变化撤销两范围对应意图。合法潜影写回只刷新另一范围已有且仍有效记录的内容核验，不创建或复活其记录，也不共享布局位置。
 
@@ -453,3 +453,11 @@ Issue 16 随本票完成导航／层级治理、保护页精简、1 GUI 像素�
 停用、成功导入／重置及早期无活动模块的清理使用 `CancelSharedRestore`：只取消该玩家公共意图及公共活动／pending 授权，不依赖当前菜单或库存 FIFO，不改物品、唯一 cursor、背包意图或管理 epoch。全局单调 requestId 拒绝过期取消；客户端只接受原连接及最新匹配请求的成功回执，回执不代替库存同步。旧 pending reply 被标记取消，不因迟到激活。正常关闭与生命周期丢失分别保留已提交展示，关闭／切换清理焦点、捕获、tooltip 和编辑草稿。
 
 真实执行命令、失败历史、审查裁定与人工矩阵集中见[Issue 19 验证记录](verification/issue-19-overlay-transition-lifecycle.md)。用户于 2026-10-17 明确确认“无问题，可标记完成”，主代理据此结案；不把总体确认扩写为代理真实客户端操作或各人工矩阵独立日志。用户明确聚焦 19，17 仍未结案，不补做管理列表避让或性能采样，也不宣告 P4 全部完成。
+
+## 24. 测试体系精简与开发测试隔离
+
+用户授权按风险删并重复、过度排列与低价值结构检查；来源、库存守恒、批确认、原生机器回调与文件失败回滚仍沿真实生产路径验证。无生产客户端发送方的 `Restore`／`BatchRestore`／`BatchState` 及对应 handler 已删除，不保留兼容空实现；当前 `SavedRestore`／`SavedState`／`BatchReady` 和内部范围恢复校验保留。协议升级到 **14**，不改变存档、布局、恢复意图或库存语义。
+
+GameTest 和共享 fixture 位于 `src/gameTest/{java,kotlin}`，独立开发源码集，不进入发布 jar；JUnit 仅依赖生产输出。原生客户端结构契约归到 `NativeScreenContractTest`／`NativeCarriedInputContractTest`，共享 fixture 放在测试专属 support 中，不把编译结构证据写成真实客户端运行。
+
+本地 `quickCheck` 验证 JUnit，`fullCheck` 复用快检并执行真实 GameTest 和发布 jar 隔离检查；CI 直接调用同一个 `fullCheck`。使用与结果口径见[测试入口](testing.md)，删并映射、失败历史及本轮实际证据见[验证记录](verification/test-suite-cleanup.md)。

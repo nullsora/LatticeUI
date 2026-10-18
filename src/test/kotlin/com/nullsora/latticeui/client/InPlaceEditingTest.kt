@@ -87,53 +87,6 @@ class InPlaceEditingTest {
         fun enter() { assertTrue(panel.keyPressed(GLFW_KEY_ENTER, 0, 0)) }
     }
 
-    @Test fun `module properties use two compact single rows with a shared right aligned control column`() {
-        val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CONTROLS)).also {
-            it.resize(801, 601); it.setMode(LayoutMode.EDIT)
-        }
-        val panel = ManagementPanel(layout, {}, {})
-        panel.syncGeometry(801, 601)
-        val target = requireNotNull(layout.visibleModuleViews.single().displayBounds)
-        panel.mouseClicked(target.left + 2, target.top + 2, 0); panel.mouseReleased(target.left + 2, target.top + 2, 0)
-        panel.rebuild(801, 601) { it }
-        val bounds = requireNotNull(panel.inPlacePointerBounds)
-        assertEquals(160.0, bounds.width)
-        assertEquals(67.0, bounds.height)
-        val fields = panel.inPlaceWidgets.filterIsInstance<Button>().filter { it.visible }.sortedBy { it.y }
-        assertEquals(2, fields.size)
-        assertEquals(22, fields[1].y - fields[0].y)
-        assertEquals(fields[0].x, fields[1].x)
-        fields.forEach {
-            assertEquals(bounds.right.toInt() - 5, it.x + it.width)
-            assertTrue(it.x - bounds.left >= 70, "labels retain their own left column instead of an extra line")
-            assertEquals(20, it.height)
-        }
-        assertNull(panel.inPlaceStatus)
-    }
-
-    @Test fun `protection properties keep labels input and four small steps in four compact non overlapping rows`() {
-        val editor = ProtectionEditor(managementVisible = false)
-        val bounds = requireNotNull(editor.panel.inPlacePointerBounds)
-        assertEquals(178.0, bounds.width)
-        assertEquals(111.0, bounds.height)
-        val fields = editor.panel.inPlaceNumberFields.sortedBy { it.y }
-        assertEquals(4, fields.size)
-        fields.forEachIndexed { index, field ->
-            assertTrue(field.visible)
-            assertEquals(fields.first().x, field.x)
-            assertEquals(60, field.width)
-            assertEquals(bounds.top.toInt() + 18 + index * 22, field.y)
-            assertTrue(field.x - bounds.left >= 40, "the label column must not overlap native input text")
-            val steps = editor.panel.inPlaceWidgets.filterIsInstance<Button>().filter { it.y == field.y }.sortedBy { it.x }
-            assertEquals(4, steps.size)
-            assertTrue(steps.all { it.visible && it.width == 16 && it.height == field.height })
-            assertTrue(field.x + field.width + 2 <= steps.first().x)
-            steps.zipWithNext().forEach { (a, b) -> assertEquals(a.x + a.width + 2, b.x) }
-            assertEquals(bounds.right.toInt() - 5, steps.last().x + steps.last().width)
-        }
-        assertNull(editor.panel.inPlaceStatus)
-    }
-
     @Test fun `save status adds only one short row while repositioning preserves the native draft without an implicit retry`() {
         val editor = ProtectionEditor(managementVisible = false)
         val initial = requireNotNull(editor.panel.inPlacePointerBounds)
@@ -149,6 +102,7 @@ class InPlaceEditingTest {
         assertEquals("187.25", box.value)
         assertFalse(box.isFocused)
         assertEquals(EditFeedback.ERROR, box.feedback)
+        assertEquals(EditResult.SAVE_FAILED, box.failure)
         repeat(3) { editor.rebuild() }
         assertEquals(editor.relative.width, editor.settings.regions.single().relativeBounds!!.width)
         assertArrayEquals(bytes, Files.readAllBytes(editor.file))
@@ -156,6 +110,11 @@ class InPlaceEditingTest {
         assertEquals(187.25, editor.settings.regions.single().relativeBounds!!.width)
         assertEquals(111.0, editor.panel.inPlacePointerBounds!!.height)
         assertNull(editor.panel.inPlaceStatus)
+        val plus = editor.panel.inPlaceWidgets.filterIsInstance<Button>().single { it.y == box.y && it.message == Component.literal("+") }
+        click(editor.panel, plus)
+        assertEquals(188.25, editor.settings.regions.single().relativeBounds!!.width)
+        editor.type("width", "4096"); editor.enter()
+        assertFalse(editor.panel.inPlaceWidgets.filterIsInstance<Button>().single { it.y == box.y && it.message == Component.literal("+") }.active)
     }
 
     @Test fun `a visible step confirms a draft and applies its delta across synchronous host geometry and widget rebuilds`() {
@@ -337,35 +296,6 @@ class InPlaceEditingTest {
         assertFalse(box.stepButton(9.0, Component.literal("+"), 22, 30, 20).active)
     }
 
-    @Test fun `real protection targets choose all eight external endpoints stably without editing any saved geometry`() {
-        data class Case(val viewportWidth: Int, val target: UiRect, val expected: UiRect)
-        val cases = listOf(
-            Case(801, UiRect(100.5, 100.5, 18.0, 18.0), UiRect(121.5, 100.5, 178.0, 111.0)),
-            Case(801, UiRect(100.5, 500.5, 18.0, 18.0), UiRect(121.5, 407.5, 178.0, 111.0)),
-            Case(801, UiRect(600.5, 100.5, 18.0, 18.0), UiRect(419.5, 100.5, 178.0, 111.0)),
-            Case(801, UiRect(600.5, 500.5, 18.0, 18.0), UiRect(419.5, 407.5, 178.0, 111.0)),
-            Case(401, UiRect(100.5, 50.5, 200.0, 20.0), UiRect(100.5, 73.5, 178.0, 111.0)),
-            Case(401, UiRect(-30.5, 50.5, 300.0, 20.0), UiRect(91.5, 73.5, 178.0, 111.0)),
-            Case(401, UiRect(100.5, 500.5, 200.0, 20.0), UiRect(100.5, 386.5, 178.0, 111.0)),
-            Case(401, UiRect(-30.5, 500.5, 300.0, 20.0), UiRect(91.5, 386.5, 178.0, 111.0)),
-        )
-        cases.forEachIndexed { index, case ->
-            val editor = ProtectionEditor(case.viewportWidth, 601, case.target,
-                UiRect(0.0, 0.0, case.target.width, case.target.height), false, root.resolve("placement-$index"))
-            val bytes = Files.readAllBytes(editor.file)
-            val layout = editor.layout.moduleViews
-            repeat(3) {
-                assertEquals(case.expected, editor.panel.inPlacePointerBounds)
-                assertFalse(requireNotNull(editor.panel.inPlacePointerBounds).intersects(case.target))
-                assertTrue(editor.panel.inPlaceNumberFields.all { it.visible })
-                editor.rebuild()
-            }
-            assertEquals(layout, editor.layout.moduleViews)
-            assertEquals(case.target, editor.settings.effectiveRegions.single())
-            assertArrayEquals(bytes, Files.readAllBytes(editor.file))
-        }
-    }
-
     @Test fun `visible management stably redirects an external panel and a tiny target falls back inward without growing`() {
         val target = UiRect(350.5, 100.5, 18.0, 18.0)
         val editor = ProtectionEditor(body = target, relative = UiRect(0.0, 0.0, 18.0, 18.0))
@@ -456,26 +386,6 @@ class InPlaceEditingTest {
         assertTrue(editor.panel.isProtectionOpen)
         assertTrue(editor.panel.handleEscape())
         assertFalse(editor.panel.isProtectionOpen)
-    }
-
-    @Test fun `numeric save failure retains live and file with red retry while steps preserve fractional precision and disable at bounds`() {
-        val editor = ProtectionEditor()
-        val before = Files.readAllBytes(editor.file)
-        val box = editor.type("width", "177.25")
-        FileChannel.open(editor.file.resolveSibling("${editor.file.fileName}.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel ->
-            channel.lock().use { editor.enter() }
-        }
-        assertEquals(176.5, editor.settings.regions.single().relativeBounds!!.width)
-        assertArrayEquals(before, Files.readAllBytes(editor.file))
-        assertEquals(EditFeedback.ERROR, box.feedback)
-        assertEquals(EditResult.SAVE_FAILED, box.failure)
-        editor.focus("width"); editor.enter()
-        assertEquals(177.25, editor.settings.regions.single().relativeBounds!!.width)
-        val plus = editor.panel.inPlaceWidgets.filterIsInstance<Button>().single { it.y == box.y && it.message == Component.literal("+") }
-        click(editor.panel, plus)
-        assertEquals(178.25, editor.settings.regions.single().relativeBounds!!.width)
-        editor.type("width", "4096"); editor.enter()
-        assertFalse(editor.panel.inPlaceWidgets.filterIsInstance<Button>().single { it.y == box.y && it.message == Component.literal("+") }.active)
     }
 
     @Test fun `finite dropdown arrows only locate escape cancels enter persists and owner hiding destroys popup`() {

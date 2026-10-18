@@ -1,0 +1,155 @@
+package com.nullsora.latticeui.gametest
+
+import com.nullsora.latticeui.gametest.GameTestCarriedAccess.box
+import com.nullsora.latticeui.server.CarriedContainerAccess
+import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
+import net.minecraft.core.component.DataComponents
+import net.minecraft.gametest.framework.GameTest
+import net.minecraft.gametest.framework.GameTestAssertException
+import net.minecraft.gametest.framework.GameTestHelper
+import net.minecraft.world.InteractionHand
+import net.minecraft.world.item.BlockItem
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.Items
+import net.minecraft.world.item.component.ItemContainerContents
+import net.minecraft.world.item.component.SeededContainerLoot
+import net.minecraft.world.item.context.BlockPlaceContext
+import net.minecraft.world.item.context.UseOnContext
+import net.minecraft.world.inventory.ClickType
+import net.minecraft.world.level.GameType
+import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity
+import net.minecraft.world.level.storage.loot.BuiltInLootTables
+import net.minecraft.world.phys.BlockHitResult
+import net.minecraft.world.phys.Vec3
+import net.neoforged.neoforge.gametest.GameTestHolder
+import net.neoforged.neoforge.gametest.PrefixGameTestTemplate
+
+/** Shulker-specific component, nesting and loot contracts; common access/gesture
+ * contracts live in DynamicCarriedAccess, EnderAccess and multi-bank tests. */
+@GameTestHolder("latticeui")
+@PrefixGameTestTemplate(false)
+object ShulkerAccessGameTests {
+    private fun check(condition: Boolean, message: String) {
+        if (!condition) throw GameTestAssertException(message)
+    }
+
+    private fun appleCount(box: ItemStack) = box.getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY)
+        .let { if (it.slots == 0) 0 else it.getStackInSlot(0).count }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun creativeAndSpectatorTransitionsRevokeAccessWithoutChangingSourceOrCursor(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        for (mode in listOf(GameType.CREATIVE, GameType.SPECTATOR)) {
+            val player = fixture.create()
+            val source = box(3)
+            player.inventory.setItem(9, source)
+            val grant = GameTestCarriedAccess.openOnServer(player, 9, 1)
+            check(GameTestCarriedAccess.readyOnServer(player, grant.token), "survival source Ready")
+            player.inventoryMenu.carried = ItemStack(Items.CARROT, 2)
+            check(player.setGameMode(mode), "actual player changes game mode")
+            check(!GameTestCarriedAccess.intent(player, listOf(grant.token), 46, 0, ClickType.PICKUP) &&
+                GameTestCarriedAccess.openOnServer(player, 9, 2).token == 0L && CarriedContainerAccess.accesses(player).isEmpty() &&
+                CarriedContainerAccess.externalSlots(player.inventoryMenu).isEmpty() && player.inventoryMenu.slots.size == 46 &&
+                player.inventoryMenu.carried.`is`(Items.CARROT) && player.inventoryMenu.carried.count == 2 && appleCount(source) == 3,
+                "creative/spectator cannot keep or reacquire carried authority; source, native table and sole cursor stay intact")
+        }
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun nativeInitializeContentsLeavesConfirmedIndependentClientBanksUnchanged(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        // Real server-side Menu mirror, not a running client or transport handshake.
+        val menu = fixture.create().inventoryMenu
+        CarriedContainerAccess.confirmClientHost(menu, 19)
+        for (bank in listOf(0, 1, 35)) CarriedContainerAccess.setClientBank(menu, bank, com.nullsora.latticeui.server.CarriedKind.SHULKER, bank.toLong() + 1)
+        check(CarriedContainerAccess.ensureSlots(menu), "accepted grants allocate mirror Slots through production activation")
+        val cells = listOf(46, 73, 1017).map { requireNotNull(CarriedContainerAccess.interactionSlot(menu, it)) }
+        cells[0].set(ItemStack(Items.APPLE, 2)); cells[1].set(ItemStack(Items.DIAMOND, 4)); cells[2].set(ItemStack(Items.EMERALD, 5))
+        menu.initializeContents(1, MutableList(46) { ItemStack.EMPTY }, ItemStack(Items.CARROT, 3))
+        check(menu.slots.size == 46 && CarriedContainerAccess.externalSlots(menu).size == 81 &&
+            listOf(46, 73, 1017).map { GameTestCarriedAccess.item(menu, it).count } == listOf(2, 4, 5) && menu.carried.count == 3 &&
+            cells.indices.all { CarriedContainerAccess.interactionSlot(menu, listOf(46, 73, 1017)[it]) === cells[it] },
+            "native correction never indexes logical addresses or recreates independent mirror Slots")
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun rejectsIllegalSourcesAndNestedBoxesAndShiftsToPlayer(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        val player = fixture.create()
+        player.inventory.setItem(40, box(1))
+        check(GameTestCarriedAccess.openOnServer(player, 40, 1).token == 0L, "offhand cannot authorize a source")
+        val oversized = box(8).apply { count = 2 }
+        player.inventory.setItem(8, oversized)
+        check(GameTestCarriedAccess.openOnServer(player, 8, 2).token == 0L && oversized.count == 2 && appleCount(oversized) == 8,
+            "oversized shulker source is refused without rewriting components")
+        player.inventory.setItem(9, box(2))
+        val grant = GameTestCarriedAccess.openOnServer(player, 9, 3)
+        check(GameTestCarriedAccess.readyOnServer(player, grant.token), "direct source Ready")
+        player.inventoryMenu.carried = ItemStack(Items.SHULKER_BOX)
+        check(GameTestCarriedAccess.intent(player, listOf(grant.token), 47, 0, ClickType.PICKUP) &&
+            GameTestCarriedAccess.item(player.inventoryMenu, 47).isEmpty && player.inventoryMenu.carried.`is`(Items.SHULKER_BOX),
+            "real Slot refuses a nested shulker without consuming it")
+        player.inventoryMenu.carried = ItemStack(Items.CARROT, 3)
+        check(GameTestCarriedAccess.intent(player, listOf(grant.token), 47, 0, ClickType.PICKUP) &&
+            player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(1).count == 3,
+            "ordinary placement commits immediately to the real source component")
+        check(GameTestCarriedAccess.intent(player, listOf(grant.token), 47, 0, ClickType.QUICK_MOVE) &&
+            (0..35).sumOf { if (player.inventory.getItem(it).`is`(Items.CARROT)) player.inventory.getItem(it).count else 0 } == 3 &&
+            GameTestCarriedAccess.item(player.inventoryMenu, 47).isEmpty && player.inventoryMenu.carried.isEmpty,
+            "Shift returns only to player inventory and commits the emptied source cell")
+        GameTestCarriedAccess.closeOnServer(player, grant.token)
+        val reopened = GameTestCarriedAccess.openOnServer(player, 9, 4)
+        check(GameTestCarriedAccess.readyOnServer(player, reopened.token) && appleCount(player.inventory.getItem(9)) == 2,
+            "reopen reads only the committed component")
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun externalReplacementAndMenuCloseDoNotWriteOldSource(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        val player = fixture.create()
+        val original = box(4)
+        player.inventory.setItem(9, original)
+        val token = CarriedContainerAccess.open(player, 9)
+        player.inventoryMenu.carried = ItemStack(Items.CARROT, 2)
+        player.inventory.setItem(9, box(6))
+        check(CarriedContainerAccess.accesses(player).isEmpty() && !GameTestCarriedAccess.intent(player, listOf(token), 46, 0, ClickType.PICKUP) &&
+            appleCount(original) == 4 && appleCount(player.inventory.getItem(9)) == 6, "external replacement refuses stale writeback to either source")
+        player.doCloseContainer()
+        check((0..35).sumOf { if (player.inventory.getItem(it).`is`(Items.CARROT)) player.inventory.getItem(it).count else 0 } == 2, "native close returns cursor once")
+        player.inventory.setItem(9, original)
+        val next = CarriedContainerAccess.open(player, 9)
+        val extracted = player.inventory.removeItem(9, 1)
+        check(next > token && CarriedContainerAccess.accesses(player).isEmpty() &&
+            !GameTestCarriedAccess.intent(player, listOf(next), 46, 0, ClickType.PICKUP) && appleCount(extracted) == 4,
+            "external extraction withdraws access and keeps the removed box's component intact")
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun lootBearingSourceIsDeniedAndVanillaPlacementStillGeneratesLootOnce(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        val player = fixture.create()
+        val source = ItemStack(Items.SHULKER_BOX).apply {
+            set(DataComponents.CONTAINER_LOOT, SeededContainerLoot(BuiltInLootTables.SIMPLE_DUNGEON, 19L))
+        }
+        player.inventory.selected = 0
+        player.inventory.setItem(0, source)
+        val response = GameTestCarriedAccess.openOnServer(player, 0, 1)
+        check(response.token == 0L && response.status == 6 && source.has(DataComponents.CONTAINER_LOOT) &&
+            source.getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY).nonEmptyStream().count() == 0L,
+            "unmaterialized loot has an explicit refusal, not an empty-box interpretation")
+        val mixed = box(2).apply { set(DataComponents.CONTAINER_LOOT, SeededContainerLoot(BuiltInLootTables.SIMPLE_DUNGEON, 19L)) }
+        player.inventory.setItem(9, mixed)
+        val mixedResponse = GameTestCarriedAccess.openOnServer(player, 9, 2)
+        check(mixedResponse.status == 6 && mixedResponse.token == 0L && mixed.has(DataComponents.CONTAINER_LOOT) && appleCount(mixed) == 2,
+            "dual CONTAINER/CONTAINER_LOOT source cannot be rewritten")
+        val support = helper.absolutePos(BlockPos.ZERO)
+        helper.level.setBlock(support, Blocks.STONE.defaultBlockState(), 3)
+        player.moveTo(helper.absolutePos(BlockPos(5, 0, 0)).center, 0f, 0f)
+        val hit = BlockHitResult(Vec3.atCenterOf(support), Direction.UP, support, false)
+        val result = (Items.SHULKER_BOX as BlockItem).place(BlockPlaceContext(UseOnContext(player, InteractionHand.MAIN_HAND, hit)))
+        check(result.consumesAction(), "vanilla BlockItem.place succeeded")
+        val placed = helper.level.getBlockEntity(support.above()) as? ShulkerBoxBlockEntity
+        check(placed != null && placed.lootTable == BuiltInLootTables.SIMPLE_DUNGEON, "placed source retains original loot table")
+        val first = (0 until 27).sumOf { placed!!.getItem(it).count }
+        check(first > 0 && placed!!.lootTable == null, "first native access materializes loot exactly once")
+        val second = (0 until 27).sumOf { placed!!.getItem(it).count }
+        check(second == first && player.inventoryMenu.carried.isEmpty, "repeated native access cannot generate a second loot set")
+    }
+}

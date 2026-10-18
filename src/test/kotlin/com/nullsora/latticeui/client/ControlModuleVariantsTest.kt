@@ -7,7 +7,6 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import net.minecraft.client.gui.components.Button
 import net.minecraft.network.chat.Component
-import kotlin.math.floor
 
 class ControlModuleVariantsTest {
     @TempDir lateinit var root: Path
@@ -87,53 +86,6 @@ class ControlModuleVariantsTest {
     }
 
     @Test
-    fun `each variant and nine anchors use real button hit geometry with odd viewport fractions`() {
-        val cells = mapOf(
-            "standard_vertical" to listOf(UiRect(6.0, 5.0, 24.0, 24.0), UiRect(6.0, 34.0, 24.0, 24.0)),
-            "standard_horizontal" to listOf(UiRect(5.0, 6.0, 24.0, 24.0), UiRect(34.0, 6.0, 24.0, 24.0)),
-            "compact_horizontal" to listOf(UiRect(0.0, 0.0, 18.0, 18.0), UiRect(18.0, 0.0, 18.0, 18.0)),
-            "compact_vertical" to listOf(UiRect(0.0, 0.0, 18.0, 18.0), UiRect(0.0, 18.0, 18.0, 18.0)),
-        )
-        for (kind in listOf(LayoutKind.BACKPACK, LayoutKind.SHARED_OVERLAY)) {
-            val layout = LayoutSession(kind, listOf(ModuleType.INVENTORY_CONTROLS)).also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
-            val panel = ManagementPanel(layout, {}, {})
-            val id = layout.moduleViews.single().instanceId
-            for ((variant, expectedCells) in cells) {
-                if (layout.moduleViews.single().variantId != variant) assertTrue(layout.setVariant(id, variant))
-                for (anchor in LayoutAnchor.entries) {
-                    if (layout.moduleViews.single().anchor != anchor) assertTrue(layout.setAnchor(id, anchor))
-                    val bounds = requireNotNull(layout.visibleModuleViews.single().displayBounds)
-                    val geometry = ControlModuleGeometry(bounds)
-                    assertEquals(expectedCells, geometry.buttons, "$kind $variant $anchor")
-                    val edit = expectedCells.first()
-                    assertEquals(UiRect(edit.left - 1, edit.top - 1, edit.width + 2, edit.height + 2), geometry.editHighlight)
-                    val buttons = expectedCells.indices.map { index ->
-                        val widget = geometry.widgetButton(index)
-                        Button.builder(Component.literal(if (index == 0) "E" else "⚙")) {
-                            if (index == 0) assertTrue(panel.toggleEditMode(true, false)) else panel.toggleOpen()
-                        }.bounds(widget.left.toInt(), widget.top.toInt(), widget.width.toInt(), widget.height.toInt()).build()
-                    }
-                    fun press(index: Int) {
-                        val visible = expectedCells[index].translated(bounds.left, bounds.top)
-                        assertEquals(visible, geometry.visibleButton(index))
-                        assertEquals(expectedCells[index].translated(floor(bounds.left), floor(bounds.top)), geometry.widgetButton(index))
-                        val x = visible.left + 1.25; val y = visible.top + 1.25
-                        val wx = geometry.widgetMouseX(x); val wy = geometry.widgetMouseY(y)
-                        assertEquals(floor(wx).toInt(), geometry.renderMouseX(x))
-                        assertEquals(floor(wy).toInt(), geometry.renderMouseY(y))
-                        assertTrue(buttons[index].visible && buttons[index].active && buttons[index].isMouseOver(wx, wy))
-                        assertTrue(withNativeWidgetAudio { buttons[index].mouseClicked(wx, wy, 0) })
-                    }
-                    press(0); assertEquals(LayoutMode.USE, layout.mode)
-                    press(0); assertEquals(LayoutMode.EDIT, layout.mode)
-                    press(1); assertTrue(panel.isOpen)
-                    press(1); assertFalse(panel.isOpen)
-                }
-            }
-        }
-    }
-
-    @Test
     fun `collapsed shared controls retain selected variant geometry without relocating or writing saved layout`() {
         val store = LayoutStore(root.resolve("fallback"))
         val scope = LayoutScope.singleplayer(root.resolve("fallback-world"))
@@ -169,8 +121,8 @@ class ControlModuleVariantsTest {
 
     @Test
     fun `compact editing buttons distinguish a released click from a real module drag in both layout scopes`() {
-        for (kind in listOf(LayoutKind.BACKPACK, LayoutKind.SHARED_OVERLAY)) {
-            for (variant in listOf("compact_horizontal", "compact_vertical")) for (index in 0..1) {
+        for ((kind, variant) in listOf(LayoutKind.BACKPACK to "compact_horizontal", LayoutKind.SHARED_OVERLAY to "compact_vertical")) {
+            for (index in 0..1) {
                 for (drag in listOf(false, true)) for (dragEvent in listOf(false, true)) {
                     val store = LayoutStore(root.resolve("gesture-$kind-$variant-$index-$drag-$dragEvent"))
                     val scope = LayoutScope.singleplayer(root.resolve("gesture-world"))

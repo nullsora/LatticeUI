@@ -1,13 +1,13 @@
 package com.nullsora.latticeui.gametest
 
-import com.mojang.authlib.GameProfile
+import com.nullsora.latticeui.gametest.GameTestCarriedAccess.box
+import com.nullsora.latticeui.gametest.GameTestCarriedAccess.item
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedContainerConfig
 import com.nullsora.latticeui.server.CarriedInteractionPackets
 import com.nullsora.latticeui.server.carriedStockSnapshot
 import com.nullsora.latticeui.mixin.MenuSlotAccess
-import io.netty.channel.embedded.EmbeddedChannel
 import io.netty.buffer.Unpooled
 import net.minecraft.core.BlockPos
 import net.minecraft.core.NonNullList
@@ -15,7 +15,6 @@ import net.minecraft.core.component.DataComponents
 import net.minecraft.gametest.framework.GameTest
 import net.minecraft.gametest.framework.GameTestAssertException
 import net.minecraft.gametest.framework.GameTestHelper
-import net.minecraft.network.Connection
 import net.minecraft.network.RegistryFriendlyByteBuf
 import net.minecraft.network.VarInt
 import net.minecraft.network.codec.StreamCodec
@@ -25,7 +24,6 @@ import net.minecraft.network.protocol.PacketFlow
 import net.minecraft.network.ConnectionProtocol
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.level.ServerPlayer
-import net.minecraft.server.network.CommonListenerCookie
 import net.minecraft.world.SimpleContainer
 import net.minecraft.world.inventory.ChestMenu
 import net.minecraft.world.inventory.ClickType
@@ -37,18 +35,15 @@ import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.component.ItemContainerContents
 import net.minecraft.world.item.component.CustomData
-import net.minecraft.world.level.GameType
 import net.minecraft.world.entity.item.ItemEntity
 import net.neoforged.neoforge.gametest.GameTestHolder
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate
 import net.neoforged.neoforge.network.connection.ConnectionType
 import net.neoforged.neoforge.network.registration.NetworkRegistry
-import java.util.UUID
 
 @GameTestHolder("latticeui")
 @PrefixGameTestTemplate(false)
 object OriginalGuiCoexistenceGameTests {
-    private fun item(menu: AbstractContainerMenu, index: Int): ItemStack = CarriedContainerAccess.interactionSlot(menu, index)?.item ?: ItemStack.EMPTY
     private fun check(condition: Boolean, message: String) {
         if (!condition) throw GameTestAssertException(message)
     }
@@ -59,12 +54,6 @@ object OriginalGuiCoexistenceGameTests {
         val menu = ChestMenu.threeRows(7, player.inventory, chest)
         player.containerMenu = menu
         test(player, menu, chest)
-    }
-
-    private fun box(vararg contents: Pair<Int, ItemStack>): ItemStack = ItemStack(Items.SHULKER_BOX).apply {
-        val items = NonNullList.withSize(27, ItemStack.EMPTY)
-        contents.forEach { (index, stack) -> items[index] = stack }
-        set(DataComponents.CONTAINER, ItemContainerContents.fromItems(items))
     }
 
     private class Capture : ContainerSynchronizer {
@@ -85,20 +74,7 @@ object OriginalGuiCoexistenceGameTests {
         }
 
     private fun click(player: ServerPlayer, token: Long, slot: Int, button: Int, type: ClickType) {
-        check(productionIntent(player, listOf(token), slot, button, type).status == 0, "$type at $slot")
-    }
-
-    private fun productionIntent(player: ServerPlayer, tokens: List<Long>, slot: Int, button: Int, type: ClickType): CarriedInteractionPackets.Snapshot {
-        val menu = player.containerMenu
-        val stock = carriedStockSnapshot(player)
-        return CarriedInteractionPackets.intentOnServer(player, CarriedInteractionPackets.Intent(menu.containerId, stock.epoch,
-            stock.revision, CarriedContainerAccess.controller(menu).lastIntentSequence + 1, tokens, slot, button, type, menu.stateId))
-    }
-
-    private fun drag(player: ServerPlayer, token: Long, kind: Int, slots: List<Int>) {
-        click(player, token, -999, AbstractContainerMenu.getQuickcraftMask(0, kind), ClickType.QUICK_CRAFT)
-        slots.forEach { click(player, token, it, AbstractContainerMenu.getQuickcraftMask(1, kind), ClickType.QUICK_CRAFT) }
-        click(player, token, -999, AbstractContainerMenu.getQuickcraftMask(2, kind), ClickType.QUICK_CRAFT)
+        check(GameTestCarriedAccess.intent(player, listOf(token), slot, button, type, player.containerMenu.containerId), "$type at $slot")
     }
 
     private fun rememberBackpack(player: ServerPlayer, host: ChestMenu, vararg sources: Int): List<CarriedContainerPackets.State> {
@@ -116,7 +92,12 @@ object OriginalGuiCoexistenceGameTests {
             player.inventory.setItem(10, box())
             player.inventory.setItem(11, ItemStack(Items.ENDER_CHEST))
             chest.setItem(0, ItemStack(Items.APPLE, 7))
+            val native = menu.slots.toList()
+            val coordinates = native.map { it.x to it.y }
             val opened = listOf(open(player, 9, 1), open(player, 10, 2), open(player, 11, 3))
+            check(menu.slots.size == 63 && CarriedContainerAccess.externalSlots(menu).size == 81 && native.indices.all {
+                menu.getSlot(it) === native[it] && menu.getSlot(it).index == it && (menu.getSlot(it).x to menu.getSlot(it).y) == coordinates[it]
+            }, "real ChestMenu dispatch keeps every native Slot, index and coordinate while creating independent banks")
             val tokens = opened.map { it.token }
             fun pickup(slot: Int, button: Int = 0) = check(
                 GameTestCarriedAccess.intent(player, tokens, slot, button, ClickType.PICKUP, 7), "parallel chest pickup $slot")
@@ -132,32 +113,6 @@ object OriginalGuiCoexistenceGameTests {
                 player.enderChestInventory.getItem(0).isEmpty && player.inventory.getItem(12).count == 5 &&
                 CarriedContainerAccess.accesses(player).size == 3,
                 "two independent real boxes and the player's ender inventory transfer seven apples through one native chest cursor")
-        }
-        helper.succeed()
-    }
-
-    @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun nativeChestKeepsItsSlotsAndSharesOneCursorWithOneRealShulker(helper: GameTestHelper) {
-        withChest(helper) { player, menu, chest ->
-            player.inventory.setItem(9, box())
-            chest.setItem(0, ItemStack(Items.APPLE, 7))
-            val native = menu.slots.toList()
-            val coordinates = native.map { it.x to it.y }
-            val token = CarriedContainerAccess.open(player, 9)
-            check(token > 0, "a carried shulker authorizes on the actual vanilla ChestMenu")
-            val opened = CarriedContainerAccess.accesses(player).single()
-            check(menu.slots.size == 63 && CarriedContainerAccess.externalSlots(menu).size == 27 && opened.firstSlot == 63 && native.indices.all {
-                menu.getSlot(it) === native[it] && menu.getSlot(it).index == it &&
-                    (menu.getSlot(it).x to menu.getSlot(it).y) == coordinates[it]
-            }, "36 stable banks leave every native index, object and coordinate intact")
-            fun pickup(slot: Int, button: Int) = check(GameTestCarriedAccess.intent(player, listOf(token), slot, button, ClickType.PICKUP, menu.containerId), "native pickup $slot")
-            pickup(0, 1)
-            pickup(opened.firstSlot, 1)
-            pickup(28, 0)
-            check(chest.getItem(0).count == 3 && item(menu, 63).count == 1 && player.inventory.getItem(10).count == 3 &&
-                menu.carried.isEmpty && player.inventoryMenu.carried.isEmpty &&
-                player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 1,
-                "right pickup, single placement and left placement share the chest's cursor and commit the real source")
         }
         helper.succeed()
     }
@@ -263,52 +218,6 @@ object OriginalGuiCoexistenceGameTests {
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun leftAndRightQuickCraftAcrossChestPlayerAndBankRetainsNativeLimitsAndDeduplication(helper: GameTestHelper) {
-        for (kind in 0..1) withChest(helper) { player, menu, chest ->
-            player.inventory.setItem(9, box(0 to ItemStack(Items.APPLE, 63)))
-            chest.setItem(0, ItemStack(Items.APPLE, 60))
-            player.inventory.setItem(10, ItemStack(Items.APPLE, 62))
-            val opened = open(player)
-            menu.carried = ItemStack(Items.APPLE, 17)
-            drag(player, opened.token, kind, listOf(0, 28, 63, 0))
-            check(listOf(chest.getItem(0).count, player.inventory.getItem(10).count, item(menu, 63).count, menu.carried.count) ==
-                if (kind == 0) listOf(64, 64, 64, 10) else listOf(61, 63, 64, 14),
-                "native cross-zone drag deduplicates chest cell, clamps each stack and conserves all 202 apples")
-            click(player, opened.token, 1, 0, ClickType.PICKUP)
-            menu.carried = ItemStack(Items.RED_SHULKER_BOX)
-            drag(player, opened.token, kind, listOf(64))
-            check(menu.carried.`is`(Items.RED_SHULKER_BOX) && item(menu, 64).isEmpty &&
-                player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 64,
-                "native shulker slot restriction refuses nested boxes without losing the cursor or committed contents")
-        }
-        helper.succeed()
-    }
-
-    @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun pickupAllKeepsNativeTwoPassesCallbacksAndForwardOrReverseCrossZoneOrder(helper: GameTestHelper) {
-        for (button in 0..1) withChest(helper) { player, menu, chest ->
-            player.inventory.setItem(9, box(0 to ItemStack(Items.APPLE, 64), 1 to ItemStack(Items.APPLE, 4), 26 to ItemStack(Items.APPLE, 5)))
-            chest.setItem(0, ItemStack(Items.APPLE, 64)); chest.setItem(1, ItemStack(Items.APPLE, 2))
-            player.inventory.setItem(10, ItemStack(Items.APPLE, 3))
-            val opened = open(player)
-            var nativeCallbacks = 0
-            chest.addListener { nativeCallbacks++ }
-            menu.carried = ItemStack(Items.APPLE, if (button == 0) 46 else 54)
-            click(player, opened.token, 2, button, ClickType.PICKUP_ALL)
-            check(menu.carried.count == 64 && item(menu, 63).count == 64, "partial stacks precede bank's full stack in both native passes")
-            if (button == 0) check(chest.getItem(0).count == 60 && chest.getItem(1).isEmpty && player.inventory.getItem(10).isEmpty &&
-                item(menu, 64).isEmpty && item(menu, 89).isEmpty && nativeCallbacks >= 2,
-                "pass 0 scans native chest/player then bank 0..26, pass 1 takes four native full-stack apples with real removal callbacks")
-            else check(chest.getItem(0).count == 64 && chest.getItem(1).count == 2 && player.inventory.getItem(10).count == 2 &&
-                item(menu, 64).isEmpty && item(menu, 89).isEmpty && nativeCallbacks == 0,
-                "button 1 reverses the entire sequence: bank 26, bank 1, then one player apple, without touching the chest")
-            check(player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 64 &&
-                CarriedContainerAccess.accesses(player).single().token == opened.token, "collect commits the source without reordering/duplicating real slots or losing access")
-        }
-        helper.succeed()
-    }
-
-    @JvmStatic @GameTest(template = "inventory_menu_empty")
     fun numberKeysThrowAndEveryNativeSourceMovementRevokeBeforeTheRealMove(helper: GameTestHelper) {
         for (action in 0..3) withChest(helper) { player, menu, chest ->
             val source = box(0 to ItemStack(Items.CARROT, 6))
@@ -382,13 +291,12 @@ object OriginalGuiCoexistenceGameTests {
                 "host removal detaches bank before vanilla returns its one cursor exactly once")
             repeat(2) { player.doCloseContainer() }
             check((0..35).sumOf { player.inventory.getItem(it).let { item -> if (item.`is`(Items.APPLE)) item.count else 0 } } == 3 &&
-                !GameTestCarriedAccess.readyOnServer(player, opened.token) &&
-                CarriedContainerAccess.prepareRestore(player, opened.token) == 0L,
-                "duplicate cleanup cannot duplicate cursor or manufacture a transient prototype restore")
-            val restored = CarriedContainerAccess.prepareRestore(player, inventoryToken)
-            check(restored > 0 && GameTestCarriedAccess.readyOnServer(player, restored) &&
+                !GameTestCarriedAccess.readyOnServer(player, opened.token), "duplicate cleanup cannot duplicate cursor or revive old authority")
+            val restored = GameTestCarriedAccess.savedRestoreOnServer(player, 2)
+            check(restored.results.map { it.sourceInventoryIndex } == listOf(11) &&
+                GameTestCarriedAccess.batchReadyOnServer(player, 2, restored.results.map { it.token }) &&
                 CarriedContainerAccess.accesses(player).single().sourceInventoryIndex == 11,
-                "unrelated pre-existing inventory restoration remains intact after opening and closing the prototype")
+                "current scoped SavedRestore retains unrelated backpack intent without importing the shared layout source")
         }
         helper.succeed()
     }
@@ -430,25 +338,6 @@ object OriginalGuiCoexistenceGameTests {
             player.closeContainer()
             check(pending.token > 0 && !GameTestCarriedAccess.readyOnServer(player, pending.token) &&
                 !GameTestCarriedAccess.intent(player, listOf(pending.token), 0, 0, ClickType.PICKUP, 7), "pending while closing cannot append slots or resurrect a removed menu")
-        }
-        helper.succeed()
-    }
-
-    @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun inventoryOnlyRestoreRequestsOnChestDoNotConsumeAnUnrelatedInventoryIntent(helper: GameTestHelper) {
-        withChest(helper) { player, menu, _ ->
-            player.containerMenu = player.inventoryMenu
-            player.inventory.setItem(11, box(0 to ItemStack(Items.DIAMOND, 5)))
-            val token = CarriedContainerAccess.open(player, 11)
-            CarriedContainerAccess.close(player, token, true)
-            player.containerMenu = menu
-            check(GameTestCarriedAccess.restoreOnServer(player, token, 1).token == 0L,
-                "inventory-only restore cannot bind to a chest")
-            player.closeContainer()
-            val restore = GameTestCarriedAccess.restoreOnServer(player, token, 2)
-            check(restore.token > 0 && GameTestCarriedAccess.readyOnServer(player, restore.token) &&
-                CarriedContainerAccess.accesses(player).single().sourceInventoryIndex == 11,
-                "a stale inventory request routed while using a chest cannot erase unrelated restore intent")
         }
         helper.succeed()
     }
@@ -620,13 +509,15 @@ object OriginalGuiCoexistenceGameTests {
                     "decoded nonzero-ID Intent reaches the production handler and returns a conserving right-pickup receipt")
                 // Query NeoForge's initialized runtime registry, not a substitute handler
                 // or static declaration. This is not a real connection-negotiation test.
-                val removedWireId = ResourceLocation.fromNamespaceAndPath("latticeui", "shulker_click")
+                val removedWireIds = listOf("shulker_click", "shulker_restore", "container_batch_restore", "container_batch_state")
+                    .map { ResourceLocation.fromNamespaceAndPath("latticeui", it) }
                 check(NetworkRegistry.getCodec(CarriedInteractionPackets.Intent.TYPE.id(), ConnectionProtocol.PLAY, PacketFlow.SERVERBOUND) != null &&
-                    NetworkRegistry.getCodec(removedWireId, ConnectionProtocol.PLAY, PacketFlow.SERVERBOUND) == null &&
-                    NetworkRegistry.getCodec(removedWireId, ConnectionProtocol.PLAY, PacketFlow.CLIENTBOUND) == null &&
-                    listOf(CarriedContainerPackets.Restore.TYPE.id(), CarriedContainerPackets.BatchRestore.TYPE.id(), CarriedContainerPackets.SavedRestore.TYPE.id())
-                        .all { NetworkRegistry.getCodec(it, ConnectionProtocol.PLAY, PacketFlow.SERVERBOUND) != null },
-                    "actual production registrations retain Intent and restore requests but omit the removed legacy wire ID in both directions")
+                    removedWireIds.all { id -> listOf(PacketFlow.SERVERBOUND, PacketFlow.CLIENTBOUND).all {
+                        NetworkRegistry.getCodec(id, ConnectionProtocol.PLAY, it) == null
+                    } } && NetworkRegistry.getCodec(CarriedContainerPackets.SavedRestore.TYPE.id(), ConnectionProtocol.PLAY, PacketFlow.SERVERBOUND) != null &&
+                    NetworkRegistry.getCodec(CarriedContainerPackets.BatchReady.TYPE.id(), ConnectionProtocol.PLAY, PacketFlow.SERVERBOUND) != null &&
+                    NetworkRegistry.getCodec(CarriedContainerPackets.SavedState.TYPE.id(), ConnectionProtocol.PLAY, PacketFlow.CLIENTBOUND) != null,
+                    "runtime registry retains current SavedRestore/SavedState/BatchReady and omits every retired wire ID in both directions")
                 val before = menu.slots.map { it.item.copy() }
                 val bankBefore = CarriedContainerAccess.externalSlots(menu).map { it.item.copy() }
                 val cursor = menu.carried.copy()

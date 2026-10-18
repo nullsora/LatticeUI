@@ -24,10 +24,6 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
-import org.objectweb.asm.ClassReader
-import org.objectweb.asm.tree.AnnotationNode
-import org.objectweb.asm.tree.ClassNode
-import org.objectweb.asm.tree.MethodInsnNode
 
 class InventorySlotDisplayTest {
     @Test
@@ -261,36 +257,6 @@ class InventorySlotDisplayTest {
     }
 
     @Test
-    fun `both native floating item sites have exactly one cursor or snapback redirect at pinned ordinals`() {
-        val target = "Lnet/minecraft/client/gui/screens/inventory/AbstractContainerScreen;renderFloatingItem(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/world/item/ItemStack;IILjava/lang/String;)V"
-        fun readClass(name: String) = ClassNode().also { node ->
-            requireNotNull(javaClass.classLoader.getResourceAsStream("$name.class")).use { ClassReader(it).accept(node, 0) }
-        }
-        val native = readClass("net/minecraft/client/gui/screens/inventory/AbstractContainerScreen")
-        val render = native.methods.single { it.name == "render" && it.desc == "(Lnet/minecraft/client/gui/GuiGraphics;IIF)V" }
-        assertEquals(2, render.instructions.filterIsInstance<MethodInsnNode>().count {
-            "L${it.owner};${it.name}${it.desc}" == target
-        })
-        val mixin = readClass("com/nullsora/latticeui/mixin/InventorySlotDisplayMixin")
-        val redirects = mixin.methods.flatMap { it.visibleAnnotations.orEmpty() }
-            .filter { it.desc == "Lorg/spongepowered/asm/mixin/injection/Redirect;" }
-            .map { it.values.chunked(2).associate { entry -> entry[0] as String to entry[1] } }
-            .filter { settings ->
-                val at = settings["at"] as AnnotationNode
-                at.values.chunked(2).any { it[0] == "target" && it[1] == target }
-            }
-        assertEquals(2, redirects.size)
-        assertEquals(setOf(0, 1), redirects.map { settings ->
-            assertEquals(listOf("render(Lnet/minecraft/client/gui/GuiGraphics;IIF)V"), settings["method"])
-            assertEquals(1, settings["require"])
-            assertEquals(1, settings["allow"])
-            val at = (settings["at"] as AnnotationNode).values.chunked(2).associate { it[0] as String to it[1] }
-            assertEquals("INVOKE", at["value"])
-            at["ordinal"] as Int
-        }.toSet())
-    }
-
-    @Test
     fun `a sparse bank thirty five has only its own logical addresses and leaves native display unchanged`() {
         val session = LayoutSession().also { it.resize(801, 601) }
         val native = InventorySlotDisplay(session.visibleModuleViews)
@@ -308,58 +274,6 @@ class InventorySlotDisplayTest {
     }
 
     @Test
-    fun `all direct source modules map explicit high addresses independently of order and collapse only for real viewport space`() {
-        val session = LayoutSession().also { it.resize(2401, 1801) }
-        val views = (0..35).map { index ->
-            val type = if (index == 35) ModuleType.CARRIED_ENDER else ModuleType.CARRIED_SHULKER
-            val placement = session.planCarriedContainerOpen(index % 2 == 0, type)
-            assertTrue(placement != null, "sufficient geometry must allow source module $index")
-            session.activateCarriedContainer(placement!!)!!
-        }
-        // Reverse bank assignments as well as view iteration: neither can infer a source.
-        val firstSlots = views.mapIndexed { index, view -> view.instanceId to 46 + (35 - index) * 27 }.toMap()
-        val display = InventorySlotDisplay(session.visibleModuleViews, firstSlots)
-        val reversed = InventorySlotDisplay(session.visibleModuleViews.reversed(), firstSlots)
-        assertEquals((0..1017).toSet(), display.visibleSlotIndices)
-        for (index in 0..1017) assertEquals(display.rect(index), reversed.rect(index))
-        for ((index, view) in views.withIndex()) {
-            val bounds = view.displayBounds!!
-            val titleHeight = if (index % 2 == 0) 9 else 0
-            val firstSlot = firstSlots.getValue(view.instanceId)
-            for (cell in 0 until 27) {
-                val rect = UiRect(bounds.left + cell % 9 * 18 + 1, bounds.top + titleHeight + cell / 9 * 18 + 1, 16.0, 16.0)
-                assertEquals(rect, display.rect(firstSlot + cell))
-                assertTrue(display.hits(firstSlot + cell, rect.left + 7, rect.top + 7))
-                assertEquals(1, (46..1017).count { display.hits(it, rect.left + 7, rect.top + 7) })
-            }
-            if (titleHeight != 0) assertFalse((46..1017).any { display.hits(it, bounds.left + 3, bounds.top + 3) })
-        }
-        val high = views.first().displayBounds!!
-        assertEquals(UiRect(high.left + 1, high.top + 10, 16.0, 16.0), display.rect(991))
-        assertEquals(UiRect(high.left + 145, high.top + 46, 16.0, 16.0), display.rect(1017))
-        assertNull(session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)) // still a singleton
-        val ended = views[17]
-        assertTrue(session.endCarriedContainer(ended.instanceId))
-        val afterClose = InventorySlotDisplay(session.visibleModuleViews, firstSlots - ended.instanceId)
-        for (index in 46..1017) {
-            if (index in firstSlots.getValue(ended.instanceId) until firstSlots.getValue(ended.instanceId) + 27) assertNull(afterClose.rect(index))
-            else assertEquals(display.rect(index), afterClose.rect(index))
-        }
-        val persistedGeometry = session.moduleViews.filter { it.type.isCarried }.map { Triple(it.instanceId, it.anchor, it.gridOffset) }
-        session.resize(100, 100)
-        assertEquals(views.filter { it.instanceId != ended.instanceId }.map { it.instanceId }.toSet(), session.collapsedCarriedContainerIds.toSet())
-        assertEquals(persistedGeometry, session.moduleViews.filter { it.type.isCarried }.map { Triple(it.instanceId, it.anchor, it.gridOffset) })
-        assertNull(session.planCarriedContainerOpen(true)) // no_room, not a quantity cap
-        assertTrue(InventorySlotDisplay(session.visibleModuleViews, firstSlots).visibleSlotIndices.none { it >= 46 })
-        // Use the existing Screen-facing collapse result to end invisible accesses.
-        for (id in session.collapsedCarriedContainerIds.toList()) assertTrue(session.endCarriedContainer(id))
-        assertTrue(session.moduleViews.none { it.type.isCarried })
-        session.resize(2401, 1801)
-        assertTrue(session.planCarriedContainerOpen(true) != null)
-        assertTrue(session.moduleViews.none { it.type.isCarried }) // geometry restoration is not authorization restoration
-    }
-
-    @Test
     fun `two shulkers and ender retain explicit twenty seven slot bindings through reorder drag variant and selected close`() {
         val session = LayoutSession().also { it.resize(1201, 901) }
         val a = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
@@ -369,6 +283,7 @@ class InventorySlotDisplayTest {
         val firstSlots = mapOf(a.instanceId to 100, b.instanceId to 46, ender.instanceId to 73)
         val before = InventorySlotDisplay(session.visibleModuleViews, firstSlots)
         val reversed = InventorySlotDisplay(session.visibleModuleViews.reversed(), firstSlots)
+        val plan = ModuleDrawingPlan.create(session.visibleModuleViews)
         assertEquals(127, before.visibleSlotIndices.size)
         for (index in 0 until 127) assertEquals(before.rect(index), reversed.rect(index))
         for ((view, firstSlot, titleHeight) in listOf(Triple(a, 100, 9), Triple(b, 46, 0), Triple(ender, 73, 9))) {
@@ -378,6 +293,9 @@ class InventorySlotDisplayTest {
                 assertEquals(rect, before.rect(firstSlot + index))
                 assertTrue(before.hits(firstSlot + index, rect.left + 7, rect.top + 7))
                 assertEquals(1, (46..126).count { before.hits(it, rect.left + 7, rect.top + 7) })
+                assertEquals(1, plan.slots.count {
+                    it.rect == UiRect(rect.left - 1, rect.top - 1, 18.0, 18.0)
+                })
             }
             if (titleHeight != 0) assertFalse((46..126).any { before.hits(it, bounds.left + 3, bounds.top + 3) })
         }
@@ -411,64 +329,6 @@ class InventorySlotDisplayTest {
         assertNotEquals(a.instanceId, reused.instanceId)
         assertEquals(UiRect(reused.displayBounds!!.left + 1, reused.displayBounds.top + 10, 16.0, 16.0), afterReuse.rect(100))
         for (index in 46..99) assertEquals(before.rect(index), afterReuse.rect(index))
-    }
-
-    @Test
-    fun `authorized carried variants map all 27 independent logical addresses without including the title`() {
-        for (type in listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)) {
-            for ((titled, top) in listOf(true to 9, false to 0)) {
-                val session = LayoutSession().also { it.resize(801, 601) }
-                val placement = session.planCarriedContainerOpen(titled, type)!!
-                val view = session.activateCarriedContainer(placement)!!
-                val bounds = view.displayBounds!!
-                val display = InventorySlotDisplay(session.visibleModuleViews, mapOf(view.instanceId to 46))
-                assertEquals(if (titled) 63 else 54, view.size.height)
-                for (i in 0 until 27) {
-                    val expected = UiRect(bounds.left + i % 9 * 18 + 1, bounds.top + top + i / 9 * 18 + 1, 16.0, 16.0)
-                    assertEquals(expected, display.rect(46 + i))
-                    assertTrue(display.hits(46 + i, expected.left - 1, expected.top - 1))
-                    val cell = UiRect(expected.left - 1, expected.top - 1, 18.0, 18.0)
-                    assertEquals(1, ModuleDrawingPlan.create(session.visibleModuleViews).slots.count { it.rect == cell })
-                }
-                if (titled) assertFalse((46..72).any { display.hits(it, bounds.left + 3, bounds.top + 3) })
-                assertFalse(display.hits(72, bounds.right, bounds.bottom))
-            }
-        }
-    }
-    @Test
-    fun `all variant slot textures coincide with fractional native item display rectangles`() {
-        val session = LayoutSession().also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
-        val equipmentId = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.instanceId
-        val craftingId = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }.instanceId
-        // Default horizontal armor / vertical crafting footprints overlap the main inventory.
-        // Keep the full sibling scene and the 3x2 variant matrix, but explicitly make room first.
-        placeVariantTestModule(session, equipmentId, 112.5, 111.5)
-        placeVariantTestModule(session, craftingId, 625.5, 111.5)
-        for (armor in listOf("vertical", "horizontal", "square")) {
-            if (armor != "vertical") setVariantWithoutMovingSiblings(session, equipmentId, armor)
-            for (craft in listOf("horizontal", "vertical")) {
-                if (session.moduleViews.single { it.instanceId == craftingId }.variantId != craft) {
-                    setVariantWithoutMovingSiblings(session, craftingId, craft)
-                }
-                val plan = ModuleDrawingPlan.create(session.visibleModuleViews)
-                val display = InventorySlotDisplay(session.visibleModuleViews)
-                val equipment = session.visibleModuleViews.single { it.instanceId == equipmentId }.displayBounds!!
-                val crafting = session.visibleModuleViews.single { it.instanceId == craftingId }.displayBounds!!
-                for ((bounds, indices) in listOf(equipment to (5..8), crafting to (0..4))) {
-                    for (index in indices) {
-                        val item = display.rect(index)!!
-                        val cell = UiRect(item.left - 1, item.top - 1, 18.0, 18.0)
-                        assertEquals(0.5, cell.left % 1.0)
-                        assertEquals(0.5, cell.top % 1.0)
-                        assertTrue(bounds.contains(cell.left, cell.top))
-                        assertEquals(1, plan.slots.count { it.rect == cell && it.u == 27 }, "$armor/$craft slot $index")
-                        assertTrue(display.hits(index, cell.left, cell.top))
-                    }
-                }
-                val arrow = plan.arrows.single().rect
-                assertTrue((0..4).none { display.hits(it, arrow.left + 9, arrow.top + 9) })
-            }
-        }
     }
 
     @Test
@@ -513,11 +373,14 @@ class InventorySlotDisplayTest {
             assertEquals(0.5, display.rect(0)!!.left % 1.0)
             assertEquals(0.5, display.rect(0)!!.top % 1.0)
             val origin = view.displayBounds!!
+            val plan = ModuleDrawingPlan.create(session.visibleModuleViews)
             val slots = listOf(geometry.second, 0 to 0, 18 to 0, 0 to 18, 18 to 18)
             assertEquals(slots, view.type.variants.single { it.stableId == id }
                 .slotOffsets.map { it.x to it.y })
             slots.forEachIndexed { index, (x, y) ->
-                assertEquals(UiRect(origin.left + x + 1, origin.top + y + 1, 16.0, 16.0), display.rect(index))
+                val cell = UiRect(origin.left + x, origin.top + y, 18.0, 18.0)
+                assertEquals(UiRect(cell.left + 1, cell.top + 1, 16.0, 16.0), display.rect(index))
+                assertEquals(1, plan.slots.count { it.rect == cell })
                 assertTrue(display.hits(index, origin.left + x, origin.top + y))
             }
             val (gapX, gapY) = geometry.third
@@ -563,54 +426,6 @@ class InventorySlotDisplayTest {
     }
 
     @Test
-    fun `center anchored armor and offhand slot hits share main grid phase at odd viewport widths`() {
-        val session = LayoutSession().also { it.resize(801, 601) }
-        val display = InventorySlotDisplay(session.visibleModuleViews)
-        val main = display.rect(9)!!
-        assertEquals(UiRect(320.5, 274.5, 16.0, 16.0), main)
-        assertEquals(UiRect(275.5, 265.5, 16.0, 16.0), display.rect(5))
-        assertEquals(UiRect(275.5, 319.5, 16.0, 16.0), display.rect(8))
-        assertEquals(UiRect(284.5, 355.5, 16.0, 16.0), display.rect(45))
-        for (slot in listOf(5, 6, 7, 8, 45)) {
-            assertEquals(0.0, kotlin.math.abs((display.rect(slot)!!.left - main.left) % 9.0), "menu slot $slot x phase")
-        }
-    }
-
-    @Test
-    fun `native slot cells fill the entire equipment and offhand footprints`() {
-        val session = LayoutSession().also { it.resize(801, 601) }
-        val equipment = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
-        val offhand = session.moduleViews.single { it.type == ModuleType.INVENTORY_OFFHAND }
-        assertEquals(18, offhand.size.width)
-        assertEquals(0.0, InventorySlotGeometry.cell(0, 0).left)
-        assertEquals(0.0, offhand.size.width - InventorySlotGeometry.cell(0, 0).right)
-        for ((variantId, width) in listOf("vertical" to 18, "horizontal" to 72, "square" to 36)) {
-            val variant = equipment.type.variants.single { it.stableId == variantId }
-            assertEquals(width, variant.size.width, "$variantId width")
-            val cells = (0..3).map { InventorySlotGeometry.equipmentCell(variantId, it) }
-            assertEquals(0.0, cells.minOf { it.left }, "$variantId left padding")
-            assertEquals(0.0, variant.size.width - cells.maxOf { it.right }, "$variantId right padding")
-        }
-    }
-
-    @Test
-    fun `equipment variant definitions own the ordered four native slot cells`() {
-        val expected = mapOf(
-            "vertical" to listOf(0 to 0, 0 to 18, 0 to 36, 0 to 54),
-            "horizontal" to listOf(0 to 0, 18 to 0, 36 to 0, 54 to 0),
-            "square" to listOf(0 to 0, 18 to 0, 0 to 18, 18 to 18),
-        )
-        for (variant in ModuleType.INVENTORY_EQUIPMENT.variants) {
-            val positions = expected.getValue(variant.stableId)
-            assertEquals(positions, variant.slotOffsets.map { it.x to it.y })
-            positions.forEachIndexed { index, (x, y) ->
-                assertEquals(UiRect(x.toDouble(), y.toDouble(), 18.0, 18.0),
-                    InventorySlotGeometry.equipmentCell(variant.stableId, index))
-            }
-        }
-    }
-
-    @Test
     fun `equipment cells use explicit variant ID even if two views have the same footprint`() {
         val armor = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
             .single { it.type == ModuleType.INVENTORY_EQUIPMENT }
@@ -648,6 +463,13 @@ class InventorySlotDisplayTest {
         assertEquals(UiRect(squareBounds.left + 1, squareBounds.top + 19, 16.0, 16.0), square.rect(7))
         assertFalse(square.hits(8, squareBounds.left + 54, squareBounds.top))
         assertEquals(display.rect(45), square.rect(45))
+        val plan = ModuleDrawingPlan.create(session.visibleModuleViews)
+        for (index in 5..8) {
+            val rect = square.rect(index)!!
+            assertEquals(1, plan.slots.count {
+                it.rect == UiRect(rect.left - 1, rect.top - 1, 18.0, 18.0)
+            })
+        }
         assertTrue(session.hideModule(armor.instanceId))
         assertNull(InventorySlotDisplay(session.visibleModuleViews).rect(5))
         assertEquals(display.rect(45), InventorySlotDisplay(session.visibleModuleViews).rect(45))
@@ -690,36 +512,4 @@ class InventorySlotDisplayTest {
         assertFalse(display.hits(36, 337.5, 346.5))
         assertFalse(display.hits(9, 320.5, 274.5))
     }
-}
-
-/** Real edit-session fixture placement, retaining every registered sibling and half-pixel phase.
- * The default CENTER anchors keep the same top-left for all these named arrangements. */
-internal fun placeVariantTestModule(session: LayoutSession, id: String, left: Double, top: Double) {
-    val target = session.visibleModuleViews.single { it.instanceId == id }
-    val siblings = session.moduleViews.filter { it.instanceId != id }
-    val from = requireNotNull(target.displayBounds)
-    assertEquals(LayoutMode.EDIT, session.mode)
-    assertEquals(com.nullsora.latticeui.layout.LayoutAnchor.CENTER, target.anchor)
-    val allVariantSpace = UiRect(left, top, target.type.variants.maxOf { it.size.width }.toDouble(),
-        target.type.variants.maxOf { it.size.height }.toDouble())
-    assertTrue(siblings.none { it.displayBounds?.intersects(allVariantSpace) == true },
-        "all variants of ${target.type} need the explicit clear fixture space $allVariantSpace")
-    assertTrue(session.mouseClicked(from.left + 3, from.top + 3, 0))
-    assertTrue(session.mouseDragged(left + 3, top + 3, 0))
-    assertTrue(session.mouseReleased(left + 3, top + 3, 0))
-    val placed = session.visibleModuleViews.single { it.instanceId == id }
-    assertEquals(UiRect(left, top, from.width, from.height), placed.displayBounds)
-    assertFalse(placed.isTemporarilyCollapsed)
-    assertEquals(siblings, session.moduleViews.filter { it.instanceId != id }, "fixture drag must not relocate a sibling")
-}
-
-internal fun setVariantWithoutMovingSiblings(session: LayoutSession, id: String, variant: String) {
-    val siblings = session.moduleViews.filter { it.instanceId != id }
-    val before = requireNotNull(session.visibleModuleViews.single { it.instanceId == id }.displayBounds)
-    assertTrue(session.setVariant(id, variant), "$variant must fit in the explicitly cleared fixture space")
-    val selected = session.visibleModuleViews.single { it.instanceId == id }
-    assertEquals(variant, selected.variantId)
-    assertEquals(before.left to before.top, requireNotNull(selected.displayBounds).let { it.left to it.top },
-        "variant selection must remain in place")
-    assertEquals(siblings, session.moduleViews.filter { it.instanceId != id }, "variant selection must not relocate a sibling")
 }

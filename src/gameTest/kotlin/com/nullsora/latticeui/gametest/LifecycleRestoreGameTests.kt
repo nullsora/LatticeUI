@@ -1,10 +1,9 @@
 package com.nullsora.latticeui.gametest
 
-import com.mojang.authlib.GameProfile
+import com.nullsora.latticeui.gametest.GameTestCarriedAccess.box
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedContainerConfig
-import io.netty.channel.embedded.EmbeddedChannel
 import io.netty.buffer.Unpooled
 import net.minecraft.core.NonNullList
 import net.minecraft.core.BlockPos
@@ -13,7 +12,6 @@ import net.minecraft.core.component.DataComponents
 import net.minecraft.gametest.framework.GameTest
 import net.minecraft.gametest.framework.GameTestAssertException
 import net.minecraft.gametest.framework.GameTestHelper
-import net.minecraft.network.Connection
 import net.minecraft.network.DisconnectionDetails
 import net.minecraft.network.RegistryFriendlyByteBuf
 import net.minecraft.network.chat.Component
@@ -21,10 +19,8 @@ import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.Tag
 import net.minecraft.nbt.ListTag
 import net.minecraft.nbt.StringTag
-import net.minecraft.network.protocol.PacketFlow
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket
 import net.minecraft.server.level.ServerPlayer
-import net.minecraft.server.network.CommonListenerCookie
 import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.inventory.ChestMenu
 import net.minecraft.world.inventory.FurnaceMenu
@@ -32,8 +28,9 @@ import net.minecraft.world.inventory.ClickType
 import net.minecraft.world.inventory.ContainerSynchronizer
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
-import net.minecraft.world.item.component.ItemContainerContents
 import net.minecraft.world.item.component.CustomData
+import net.minecraft.world.item.component.SeededContainerLoot
+import net.minecraft.world.level.storage.loot.BuiltInLootTables
 import net.minecraft.world.level.GameType
 import net.minecraft.world.level.GameRules
 import net.minecraft.world.entity.Entity
@@ -53,12 +50,6 @@ import java.util.function.Consumer
 object LifecycleRestoreGameTests {
     private fun check(condition: Boolean, message: String) {
         if (!condition) throw GameTestAssertException(message)
-    }
-
-    private fun box(count: Int) = ItemStack(Items.SHULKER_BOX).apply {
-        val items = NonNullList.withSize(27, ItemStack.EMPTY)
-        items[0] = ItemStack(Items.APPLE, count)
-        set(DataComponents.CONTAINER, ItemContainerContents.fromItems(items))
     }
 
     private fun open(player: ServerPlayer, source: Int, id: Long) =
@@ -491,6 +482,8 @@ object LifecycleRestoreGameTests {
             for (count in listOf(-1, 37, Int.MAX_VALUE)) {
                 buf.clear(); buf.writeLong(4); buf.writeVarInt(count)
                 check(rejects { CarriedContainerPackets.SavedState.CODEC.decode(buf) }, "read count is bounded BEFORE allocating entries")
+                buf.clear(); buf.writeLong(4); buf.writeVarInt(count)
+                check(rejects { CarriedContainerPackets.BatchReady.CODEC.decode(buf) }, "Ready bounds its list BEFORE allocating tokens")
             }
             for (results in listOf(List(37) { reply.results.first() }, listOf(reply.results[0], reply.results[0]),
                 listOf(reply.results[0].copy(token = 0)), listOf(reply.results[0].copy(sourceInventoryIndex = 36)),
@@ -500,7 +493,24 @@ object LifecycleRestoreGameTests {
             }
             val capture = Capture(); player.inventoryMenu.setSynchronizer(capture)
             capture.clear()
-            check(GameTestCarriedAccess.batchReadyOnServer(player, 3, reply.results.map { it.token }) &&
+            for (tokens in listOf(listOf(0L), listOf(-1L), listOf(1L, 1L), (1L..37L).toList())) {
+                buf.clear()
+                check(rejects { CarriedContainerPackets.BatchReady.CODEC.encode(buf, CarriedContainerPackets.BatchReady(4, tokens)) }, "Ready encoder rejects nonpositive/duplicate/oversized tokens")
+                buf.clear(); buf.writeLong(4); buf.writeVarInt(tokens.size); tokens.forEach(buf::writeLong)
+                check(rejects { CarriedContainerPackets.BatchReady.CODEC.decode(buf) }, "Ready decoder rejects the same malformed shapes")
+            }
+            for (tokens in listOf(emptyList(), (1L..36L).toList())) {
+                buf.clear()
+                val ready = CarriedContainerPackets.BatchReady(4, tokens)
+                CarriedContainerPackets.BatchReady.CODEC.encode(buf, ready)
+                check(CarriedContainerPackets.BatchReady.CODEC.decode(buf) == ready && buf.readableBytes() == 0, "Ready permits explicit cancellation and natural 36-source capacity")
+            }
+            buf.clear(); buf.writeLong(0); buf.writeVarInt(0)
+            check(rejects { CarriedContainerPackets.BatchReady.CODEC.decode(buf) }, "Ready rejects nonpositive request identity")
+            buf.clear()
+            CarriedContainerPackets.BatchReady.CODEC.encode(buf, CarriedContainerPackets.BatchReady(3, reply.results.map { it.token }, 0, reply.epoch))
+            val ready = CarriedContainerPackets.BatchReady.CODEC.decode(buf)
+            check(GameTestCarriedAccess.batchReadyOnServer(player, ready) &&
                 capture.snapshots.size == 1 && capture.snapshots.single().size == 46 &&
                 GameTestCarriedAccess.stockItem(player, 46).count == 5 && GameTestCarriedAccess.stockItem(player, 73).count == 7,
                 "decoded saved catalog uses the existing once-only BatchReady phase and one real snapshot")
@@ -747,7 +757,7 @@ object LifecycleRestoreGameTests {
         val original = setting.get()
         try {
             setting.set(true)
-            for (path in 0..7) {
+            for (path in 0..9) {
                 val player = fixture.create()
                 player.inventory.setItem(9, box(5)); player.inventory.setItem(10, ItemStack(Items.ENDER_CHEST, 3))
                 player.inventory.setItem(11, box(7)); player.inventory.setItem(12, box(9))
@@ -789,6 +799,8 @@ object LifecycleRestoreGameTests {
                     4 -> player.inventory.setItem(9, player.inventory.getItem(9).copy())
                     5 -> setting.set(false)
                     6 -> { val ender = player.inventory.getItem(10); ender.grow(1); ender.shrink(1) }
+                    8 -> player.inventory.getItem(9).set(DataComponents.CONTAINER, box(8).get(DataComponents.CONTAINER)!!)
+                    9 -> player.inventory.getItem(9).set(DataComponents.CONTAINER_LOOT, SeededContainerLoot(BuiltInLootTables.SIMPLE_DUNGEON, 19L))
                 }
                 if (path < 4) check(!GameTestCarriedAccess.batchReadyOnServer(player, 4, tokens) &&
                     capture.snapshots.size == (if (path < 2) 1 else 0) && capture.snapshots.all { it.size == 46 } &&
@@ -797,8 +809,8 @@ object LifecycleRestoreGameTests {
                     "matching cancellation commits one native-only correction; superseded/stale phase cannot cause another or grant reused banks")
                 else check(GameTestCarriedAccess.batchReadyOnServer(player, 4, tokens) &&
                     capture.snapshots.size == 1 && capture.snapshots.single().size == 46 && GameTestCarriedAccess.stockItem(player, 46).isEmpty &&
-                    GameTestCarriedAccess.stockItem(player, if (path >= 6) 73 else 100).count == if (path >= 6) 5 else 6,
-                    "saved Ready revalidates reference/config/count and syncs only the surviving sibling once")
+                    GameTestCarriedAccess.stockItem(player, if (path in 6..7) 73 else 100).count == if (path in 6..7) 5 else 6,
+                    "saved Ready revalidates reference/config/count/components/loot and syncs only the surviving sibling once")
                 check(!GameTestCarriedAccess.batchReadyOnServer(player, 4, tokens), "each saved Ready phase is consumed exactly once")
                 setting.set(true); capture.clear()
                 if (path == 5) {
@@ -810,7 +822,8 @@ object LifecycleRestoreGameTests {
                         "explicit new Open/Ready can reacquire unchanged seven-apple source after re-enable")
                 } else check(GameTestCarriedAccess.readyOnServer(player, manual.token), "unaffected manual pending source can still Ready")
                 check(capture.snapshots.size == 1 && capture.snapshots.single().size == 46 && GameTestCarriedAccess.stockItem(player, 46).count == 7 && player.inventoryMenu.carried.isEmpty &&
-                    player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 5 &&
+                    player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == (if (path == 8) 8 else 5) &&
+                    (path != 9 || player.inventory.getItem(9).has(DataComponents.CONTAINER_LOOT)) &&
                     player.inventory.getItem(10).count == if (path == 7) 5 else 3, "current direct ender count is never overwritten from a preference")
                 check(player.enderChestInventory.getItem(0).count == 6,
                     "unrelated manual Ready keeps its exact seven apples; all rejected sequences conserve current source and ender totals")

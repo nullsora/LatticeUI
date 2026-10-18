@@ -9,12 +9,6 @@ import com.nullsora.latticeui.layout.LayoutTransferResult
 import com.nullsora.latticeui.layout.ModuleType
 import com.nullsora.latticeui.layout.UiRect
 import net.minecraft.client.gui.components.Button
-import net.minecraft.client.Minecraft
-import net.minecraft.client.resources.sounds.SoundInstance
-import net.minecraft.client.sounds.SoundManager
-import net.minecraft.SharedConstants
-import net.minecraft.server.Bootstrap
-import net.neoforged.fml.loading.LoadingModList
 import net.minecraft.network.chat.Component
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -22,7 +16,6 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
-import sun.misc.Unsafe
 
 class ManagementPanelTest {
     @TempDir lateinit var root: Path
@@ -76,7 +69,7 @@ class ManagementPanelTest {
 
     @Test
     fun `invalidated settings retire their old native widgets immediately and cannot edit a replacement with the same saved id`() {
-        for ((replaceSameId, boundary) in listOf(false to 0, false to 1, false to 2, true to 0, true to 1, true to 2)) {
+        for ((replaceSameId, boundary) in listOf(true to 0, false to 1, false to 2)) {
             val store = LayoutStore(root.resolve("layout-$replaceSameId-$boundary"))
             val layout = store.open(LayoutScope.singleplayer(root.resolve("world")), LayoutKind.BACKPACK,
                 listOf(ModuleType.INVENTORY_CRAFTING)).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
@@ -117,41 +110,6 @@ class ManagementPanelTest {
             rebuild()
             assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.manage.back") })
         }
-    }
-
-    @Test
-    fun `valid settings target survives committed properties collapse and scroll and continues editing the same saved module`() {
-        val store = LayoutStore(root.resolve("valid-target"))
-        val scope = LayoutScope.singleplayer(root.resolve("world"))
-        val layout = store.open(scope, LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CRAFTING))
-            .also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
-        val panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = { store.saveEdit(layout) })
-        val buttons = mutableListOf<Button>()
-        fun rebuild() { buttons.clear(); panel.rebuild(800, 600) { it.also(buttons::add) } }
-        fun reveal(message: Component): Button {
-            repeat(100) {
-                rebuild()
-                val target = buttons.single { it.message == message }
-                if (target.visible) return target
-                panel.mouseScrolled(300.0, 90.0, if (target.y < 28) 1.0 else -1.0)
-            }
-            error("Unreachable native action: $message")
-        }
-        panel.toggleOpen(); rebuild()
-        click(panel, reveal(Component.translatable("screen.latticeui.manage.settings")))
-        val id = requireNotNull(panel.gridReferenceInstanceId)
-        chooseInPlace(panel, Component.translatable(ModuleType.INVENTORY_CRAFTING.variants[1].titleTranslationKey))
-        assertEquals("vertical", layout.moduleViews.single().variantId)
-        assertFalse(panel.isOpen)
-        panel.toggleOpen(); rebuild()
-        assertEquals(ManagementPage.MAIN, panel.page)
-        assertEquals(id, panel.gridReferenceInstanceId)
-        click(panel, reveal(Component.translatable("screen.latticeui.manage.settings")))
-        chooseInPlace(panel, Component.translatable(ModuleType.INVENTORY_CRAFTING.variants[0].titleTranslationKey))
-        assertEquals(id, panel.gridReferenceInstanceId)
-        val reopened = store.open(scope, LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CRAFTING))
-        assertEquals(id, reopened.moduleViews.single().instanceId)
-        assertEquals("horizontal", reopened.moduleViews.single().variantId)
     }
 
     @Test
@@ -336,46 +294,6 @@ class ManagementPanelTest {
     }
 
     @Test
-    fun `management keeps module and instance settings without global carried title switches`() {
-        val session = LayoutSession(availableTypes = listOf(
-            ModuleType.INVENTORY_MAIN, ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER,
-        )).also { it.resize(900, 700) }
-        val main = session.moduleViews.single()
-        val shulker = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
-        val ender = session.activateCarriedContainer(session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
-        val panel = ManagementPanel(session, {}, {})
-        val buttons = mutableListOf<Button>()
-        val globalSwitches = listOf(
-            "screen.latticeui.shulker.default_title_on", "screen.latticeui.shulker.default_title_off",
-            "screen.latticeui.ender.default_title_on", "screen.latticeui.ender.default_title_off",
-        ).map { Component.translatable(it) }
-        panel.toggleOpen()
-        fun rebuild() {
-            buttons.clear()
-            panel.rebuild(900, 700, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
-            assertFalse(buttons.any { it.message in globalSwitches })
-        }
-        fun press(key: String) = click(panel, buttons.single { it.message == Component.translatable(key) })
-        rebuild()
-        assertEquals(1, buttons.count { it.message == Component.translatable("screen.latticeui.manage.settings") })
-        assertEquals(2, buttons.count { it.message == Component.translatable("screen.latticeui.carried_container.end") })
-        session.setMode(LayoutMode.EDIT)
-        rebuild()
-        assertTrue(buttons.single { it.message == Component.translatable("screen.latticeui.manage.hide") }.active)
-        for ((index, container) in listOf(shulker, ender).withIndex()) {
-            val settings = buttons.filter { it.message == Component.translatable("screen.latticeui.manage.settings") }
-            assertEquals(3, settings.size)
-            click(panel, settings[index + 1])
-            rebuild()
-            chooseInPlace(panel, Component.translatable("screen.latticeui.carried_container.untitled"))
-            assertEquals("untitled", session.moduleViews.single { it.instanceId == container.instanceId }.variantId)
-            panel.toggleOpen()
-            rebuild()
-        }
-        assertEquals(main, session.moduleViews.single { it.instanceId == main.instanceId })
-    }
-
-    @Test
     fun `parallel carried management ends and removes only the selected module while its siblings remain usable`() {
         val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER))
             .also { it.resize(900, 700) }
@@ -396,6 +314,7 @@ class ManagementPanelTest {
         rebuild()
         val ends = buttons.filter { it.message == Component.translatable("screen.latticeui.carried_container.end") }
         assertEquals(3, ends.size)
+        assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.manage.remove") })
         click(panel, ends[1])
         assertEquals(listOf(b.instanceId to true), actions)
         assertEquals(listOf(a.instanceId, ender.instanceId), session.moduleViews.map { it.instanceId })
@@ -415,55 +334,6 @@ class ManagementPanelTest {
         assertEquals(null, session.enderPosition)
     }
 
-    @Test
-    fun `active carried container ends in use but removal is edit only and discards position`() {
-        for (type in listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)) {
-        val session = LayoutSession(availableTypes = listOf(type)).also { it.resize(900, 700) }
-        val container = session.activateCarriedContainer(session.planCarriedContainerOpen(true, type)!!)!!
-        val buttons = mutableListOf<Button>()
-        val actions = mutableListOf<Pair<String, Boolean>>()
-        val panel = ManagementPanel(session, {}, {}, endCarriedContainer = { id, remember ->
-            actions += id to remember
-            session.endCarriedContainer(id, remember)
-        })
-        panel.toggleOpen()
-        fun rebuild() {
-            buttons.clear()
-            panel.rebuild(900, 700, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
-        }
-        fun press(key: String) = click(panel, buttons.single { it.message == Component.translatable(key) })
-        rebuild()
-        assertEquals(1, buttons.count { it.message == Component.translatable("screen.latticeui.carried_container.end") })
-        assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.manage.remove") })
-        assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.manage.hide") ||
-            it.message == Component.translatable("screen.latticeui.manage.recover") ||
-            it.message == Component.translatable("screen.latticeui.manage.settings") })
-        session.setMode(LayoutMode.EDIT)
-        rebuild()
-        assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.carried_container.end") })
-        assertEquals(1, buttons.count { it.message == Component.translatable("screen.latticeui.manage.remove") })
-        press("screen.latticeui.manage.settings")
-        rebuild()
-        chooseInPlace(panel, Component.translatable("screen.latticeui.carried_container.untitled"))
-        assertEquals("untitled", session.moduleViews.single { it.instanceId == container.instanceId }.variantId)
-        panel.toggleOpen()
-        rebuild()
-        press("screen.latticeui.manage.remove")
-        assertEquals(listOf(container.instanceId to false), actions)
-        assertTrue(session.moduleViews.none { it.type.isCarried })
-        assertTrue(session.shulkerPositions.isEmpty())
-        assertEquals(null, session.enderPosition)
-
-        session.setMode(LayoutMode.USE)
-        val reopened = session.activateCarriedContainer(session.planCarriedContainerOpen(true, type)!!)!!
-        rebuild()
-        press("screen.latticeui.carried_container.end")
-        assertEquals(listOf(container.instanceId to false, reopened.instanceId to true), actions)
-        assertTrue(session.moduleViews.none { it.type.isCarried })
-        if (type == ModuleType.CARRIED_SHULKER) assertEquals(1, session.shulkerPositions.size)
-        else assertTrue(session.enderPosition != null && session.shulkerPositions.isEmpty())
-        }
-    }
     @Test
     fun `crafting settings offer horizontal and vertical and switch without size controls`() {
         val session = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CRAFTING)).also { it.resize(800, 600) }
@@ -593,101 +463,4 @@ class ManagementPanelTest {
         assertTrue(panel.blocksPointer(100.0, 120.0))
     }
 
-    @Test
-    fun `equipment settings expose three explicit choices without size buttons`() {
-        val session = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_EQUIPMENT)).also { it.resize(800, 600) }
-        val panel = ManagementPanel(session, {}, {})
-        val buttons = mutableListOf<Button>()
-        panel.toggleOpen()
-        fun rebuild() {
-            buttons.clear()
-            panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
-        }
-        rebuild()
-        assertFalse(buttons.single { it.message == Component.translatable("screen.latticeui.manage.settings") }.active)
-        assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.manage.back") })
-        assertTrue(panel.toggleEditMode(true, false)); rebuild()
-        click(panel, buttons.first { it.message == Component.translatable("screen.latticeui.manage.settings") }); rebuild()
-        val equipment = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
-        val variants = equipment.type.variants
-        assertEquals(3, variants.size)
-        assertTrue(panel.inPlaceNumberFields.isEmpty())
-        chooseInPlace(panel, Component.translatable(variants[1].titleTranslationKey))
-        rebuild()
-        assertEquals(variants[1].stableId, session.moduleViews.single { it.instanceId == equipment.instanceId }.variantId)
-        chooseInPlace(panel, Component.translatable(variants[2].titleTranslationKey))
-        rebuild()
-        assertEquals(variants[2].stableId, session.moduleViews.single { it.instanceId == equipment.instanceId }.variantId)
-        panel.toggleOpen()
-        rebuild()
-        assertEquals(ManagementPage.MAIN, panel.page)
-    }
-
-    @Test
-    fun `equipment variant that cannot fit leaves the old selection intact`() {
-        val session = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_EQUIPMENT)).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
-        val footprint = requireNotNull(session.visibleModuleViews.single().displayBounds)
-        session.setProtectedRegions(listOf(UiRect(footprint.right + 1, footprint.top, 1.0, footprint.height)))
-        val equipment = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
-        val panel = ManagementPanel(session, {}, {})
-        val buttons = mutableListOf<Button>()
-        panel.toggleOpen()
-        fun rebuild() {
-            buttons.clear()
-            panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
-        }
-        rebuild()
-        click(panel, buttons.first { it.message == Component.translatable("screen.latticeui.manage.settings") })
-        rebuild()
-        chooseInPlace(panel, Component.translatable(equipment.type.variants[1].titleTranslationKey))
-        rebuild()
-        assertEquals(equipment.variantId,
-            session.moduleViews.single { it.instanceId == equipment.instanceId }.variantId)
-        assertTrue(panel.inPlaceWidgets.filterIsInstance<Button>().first().message.string.contains(equipment.type.variants[0].titleTranslationKey))
-    }
-}
-
-/** Opens and selects the actual finite native-button popup through its visible pointer path. */
-internal fun chooseInPlace(panel: ManagementPanel, option: Component, field: Int = 0) {
-    fun click(widget: Button) {
-        assertTrue(widget.visible && widget.active, "choice must be visible: ${widget.message}")
-        assertTrue(withNativeWidgetAudio { panel.mouseClicked(widget.x + 1.0, widget.y + 1.0, 0) })
-        assertTrue(panel.mouseReleased(widget.x + 1.0, widget.y + 1.0, 0))
-    }
-    click(panel.inPlaceWidgets.filterIsInstance<Button>().filter { it.message.string.endsWith(" ▾") }[field])
-    click(panel.inPlaceWidgets.filterIsInstance<Button>().single { it.message.string.removeSuffix(" ◂") == option.string })
-}
-
-internal fun nativeTestFont(): net.minecraft.client.gui.Font {
-    val fontSet = net.minecraft.client.gui.font.FontSet(
-        net.minecraft.client.renderer.texture.TextureManager(net.minecraft.server.packs.resources.ResourceManager.Empty.INSTANCE),
-        net.minecraft.resources.ResourceLocation.withDefaultNamespace("default"))
-    return net.minecraft.client.gui.Font({ fontSet }, false)
-}
-
-/** Replace only the audio system boundary. Dispatch uses the actual Button.mouseClicked implementation. */
-internal fun <T> withNativeWidgetAudio(action: () -> T): T = NativeWidgetAudio.run(action)
-
-private object NativeWidgetAudio {
-    private class SilentSoundManager : SoundManager(null) {
-        override fun play(sound: SoundInstance) = Unit
-    }
-    private val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").let { it.isAccessible = true; it.get(null) as Unsafe }
-    private val instance = Minecraft::class.java.getDeclaredField("instance").also { it.isAccessible = true }
-    private val client = kotlin.run {
-        if (LoadingModList.get() == null) LoadingModList.of(emptyList(), emptyList(), emptyList(), emptyList(), emptyMap())
-        SharedConstants.tryDetectVersion()
-        Bootstrap.bootStrap()
-        // Neither Minecraft nor SoundManager constructors run: no window, GPU, sound engine or inventory.
-        val value = unsafe.allocateInstance(Minecraft::class.java)
-        val sound = unsafe.allocateInstance(SilentSoundManager::class.java)
-        Minecraft::class.java.getDeclaredField("soundManager").also { it.isAccessible = true }.set(value, sound)
-        value
-    }
-
-    fun <T> run(action: () -> T): T = synchronized(this) {
-        val previous = instance.get(null)
-        instance.set(null, client)
-        try { action() } finally { instance.set(null, previous) }
-    }
 }

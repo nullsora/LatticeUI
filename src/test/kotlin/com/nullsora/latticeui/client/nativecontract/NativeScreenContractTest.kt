@@ -1,0 +1,206 @@
+package com.nullsora.latticeui.client.nativecontract
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.objectweb.asm.Opcodes
+import org.objectweb.asm.tree.AnnotationNode
+import org.objectweb.asm.tree.MethodInsnNode
+
+/** Pinned 1.21.1 descriptors and injection sites only, not woven Screen or GPU behavior. */
+class NativeScreenContractTest {
+    @Test
+    fun `native press and release outside decisions retain the exact inside surface adapter contract`() {
+        val container = "net/minecraft/client/gui/screens/inventory/AbstractContainerScreen"
+        val native = readCompiledClass(container)
+        assertTrue(native.methods.any { it.name == "hasClickedOutside" && it.desc == "(DDIII)Z" })
+        for (method in listOf("mouseClicked", "mouseReleased")) {
+            assertEquals(1, native.methods.single { it.name == method && it.desc == "(DDI)Z" }
+                .instructions.filterIsInstance<MethodInsnNode>().count {
+                    it.owner == container && it.name == "hasClickedOutside" && it.desc == "(DDIII)Z"
+                }, "$method must use the adapted outside decision")
+        }
+        val mixin = readCompiledClass("com/nullsora/latticeui/mixin/CarriedScreenIntegrationMixin")
+        val (handler, settings) = mixin.methods.flatMap { method -> method.visibleAnnotations.orEmpty()
+            .filter { it.desc == "Lorg/spongepowered/asm/mixin/injection/Inject;" }
+            .map { method to it.values.chunked(2).associate { entry -> entry[0] as String to entry[1] } }
+        }.single { (_, settings) -> settings["method"] == listOf("hasClickedOutside") }
+        assertEquals("(DDIIILorg/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable;)V", handler.desc)
+        assertEquals(true, settings["cancellable"])
+        assertEquals(1, settings["require"])
+        assertEquals(1, settings["allow"])
+        val at = ((settings["at"] as List<*>).single() as AnnotationNode).values.chunked(2)
+            .associate { it[0] as String to it[1] }
+        assertEquals("HEAD", at["value"])
+        assertTrue(handler.instructions.filterIsInstance<MethodInsnNode>().any {
+            it.owner == "com/nullsora/latticeui/client/SharedOverlayHost" && it.name == "moduleAt" && it.desc == "(DD)Z"
+        })
+    }
+
+    @Test
+    fun `UI events retain real character modifier and native override descriptors and reset even canceled frames`() {
+        val client = "com/nullsora/latticeui/client/"
+        val events = readCompiledClass(client + "LatticeUIClientEvents")
+        val keyCalls = events.methods.single { it.name == "sharedKey" }.instructions.filterIsInstance<MethodInsnNode>()
+        assertTrue(keyCalls.any { it.name == "getModifiers" && it.desc == "()I" })
+        assertTrue(keyCalls.any { it.owner == client + "SharedOverlayHost" && it.name == "keyPressed" && it.desc == "(III)Z" })
+        val charCalls = events.methods.single { it.name == "sharedCharacter" }.instructions.filterIsInstance<MethodInsnNode>()
+        assertTrue(charCalls.any { it.name == "getCodePoint" && it.desc == "()C" })
+        assertTrue(charCalls.any { it.name == "getModifiers" && it.desc == "()I" })
+        assertTrue(charCalls.any { it.owner == client + "SharedOverlayHost" && it.name == "charTyped" && it.desc == "(CI)Z" })
+        for (name in listOf("SharedOverlayHost", "LatticeInventoryScreen")) {
+            val methods = readCompiledClass(client + name).methods
+            assertTrue(methods.any { it.name == "keyPressed" && it.desc == "(III)Z" })
+            assertTrue(methods.any { it.name == "charTyped" && it.desc == "(CI)Z" })
+        }
+        val subscription = events.methods.single { it.name == "sharedPreRender" }.visibleAnnotations.single {
+            it.desc == "Lnet/neoforged/bus/api/SubscribeEvent;"
+        }.values.chunked(2).associate { it[0] as String to it[1] }
+        assertEquals("HIGHEST", (subscription["priority"] as Array<*>)[1])
+        assertEquals(true, subscription["receiveCanceled"])
+    }
+
+    @Test
+    fun `recipe key adapters retain original book entry and pinned native bank parent signatures`() {
+        val prefix = "net/minecraft/client/gui/screens/"
+        val parent = prefix + "inventory/AbstractContainerScreen"
+        for ((screen, book, adapter) in listOf(
+            listOf("CraftingScreen", "RecipeBookComponent", "SharedOverlayCraftingScreenMixin"),
+            listOf("AbstractFurnaceScreen", "AbstractFurnaceRecipeBookComponent", "SharedOverlayFurnaceScreenMixin"),
+        )) {
+            val nativeKey = readCompiledClass(prefix + "inventory/$screen").methods.single { it.name == "keyPressed" && it.desc == "(III)Z" }
+            val calls = nativeKey.instructions.filterIsInstance<MethodInsnNode>()
+            val bookCall = calls.single { it.owner == prefix + "recipebook/$book" && it.name == "keyPressed" }
+            assertEquals("(III)Z", bookCall.desc)
+            assertEquals(Opcodes.INVOKEVIRTUAL, bookCall.opcode)
+            val parentCall = calls.single { it.owner == parent && it.name == "keyPressed" }
+            assertEquals("(III)Z", parentCall.desc)
+            assertEquals(Opcodes.INVOKESPECIAL, parentCall.opcode)
+            val wrapper = readCompiledClass("com/nullsora/latticeui/mixin/$adapter").methods.flatMap { method -> method.visibleAnnotations.orEmpty()
+                .filter { it.desc == "Lcom/llamalad7/mixinextras/injector/wrapmethod/WrapMethod;" }
+                .map { method to it.values.chunked(2).associate { entry -> entry[0] as String to entry[1] } }
+            }.single { (_, settings) -> (settings["method"] as List<*>).any { (it as String).startsWith("keyPressed") } }
+            assertEquals(listOf("keyPressed(III)Z"), wrapper.second["method"])
+            assertEquals("(IIILcom/llamalad7/mixinextras/injector/wrapoperation/Operation;)Z", wrapper.first.desc)
+            assertEquals(1, wrapper.second["require"])
+            assertEquals(1, wrapper.second["allow"])
+        }
+    }
+
+    @Test
+    fun `recipe tooltip adapters intercept actual page and ghost submissions with exact native descriptors`() {
+        val recipePackage = "net/minecraft/client/gui/screens/recipebook/"
+        val gui = "net/minecraft/client/gui/GuiGraphics"
+        val pageTooltip = "(Lnet/minecraft/client/gui/Font;Ljava/util/List;II)V"
+        val ghostTooltip = "(Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/world/item/ItemStack;)V"
+        val config = requireNotNull(javaClass.classLoader.getResourceAsStream("latticeui.mixins.json")).reader().use {
+            com.google.gson.JsonParser.parseReader(it).asJsonObject
+        }
+        for ((nativeClass, nativeMethod, tooltipDesc, adapter) in listOf(
+            listOf("RecipeBookPage", "renderTooltip(L$gui;II)V", pageTooltip, "RecipeBookPageTooltipMixin"),
+            listOf("RecipeBookComponent", "renderGhostRecipeTooltip(L$gui;IIII)V", ghostTooltip, "RecipeBookGhostTooltipMixin"),
+        )) {
+            val target = "L$gui;renderComponentTooltip$tooltipDesc"
+            val native = readCompiledClass(recipePackage + nativeClass)
+            val method = native.methods.single { it.name + it.desc == nativeMethod }
+            val call = method.instructions.filterIsInstance<MethodInsnNode>().single { "L${it.owner};${it.name}${it.desc}" == target }
+            assertEquals(Opcodes.INVOKEVIRTUAL, call.opcode)
+            val mixin = readCompiledClass("com/nullsora/latticeui/mixin/$adapter")
+            val (wrapper, settings) = mixin.methods.flatMap { handler -> handler.visibleAnnotations.orEmpty()
+                .filter { it.desc == "Lcom/llamalad7/mixinextras/injector/wrapoperation/WrapOperation;" }
+                .map { handler to it.values.chunked(2).associate { entry -> entry[0] as String to entry[1] } }
+            }.single()
+            assertEquals(listOf(nativeMethod), settings["method"])
+            assertEquals(1, settings["require"])
+            assertEquals(1, settings["allow"])
+            val at = ((settings["at"] as List<*>).single() as AnnotationNode).values.chunked(2).associate { it[0] as String to it[1] }
+            assertEquals(target, at["target"])
+            assertEquals("INVOKE", at["value"])
+            assertEquals("(L$gui;" + tooltipDesc.substring(1, tooltipDesc.length - 2) + "Lcom/llamalad7/mixinextras/injector/wrapoperation/Operation;)V", wrapper.desc)
+            assertTrue(config.getAsJsonArray("client").any { it.asString == adapter })
+            assertFalse(config.getAsJsonArray("mixins").any { it.asString == adapter })
+        }
+    }
+
+    @Test
+    fun `both floating sites use the sole cursor channel and the slot tooltip retains its staged wrapper`() {
+        val container = "net/minecraft/client/gui/screens/inventory/AbstractContainerScreen"
+        val native = readCompiledClass(container)
+        val renderDesc = "(Lnet/minecraft/client/gui/GuiGraphics;IIF)V"
+        val floating = "L$container;renderFloatingItem(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/world/item/ItemStack;IILjava/lang/String;)V"
+        assertEquals(2, native.methods.single { it.name == "render" && it.desc == renderDesc }.instructions.filterIsInstance<MethodInsnNode>().count {
+            "L${it.owner};${it.name}${it.desc}" == floating
+        })
+        val display = readCompiledClass("com/nullsora/latticeui/mixin/InventorySlotDisplayMixin")
+        val cursorAdapters = display.methods.flatMap { method -> method.visibleAnnotations.orEmpty()
+            .filter { it.desc == "Lorg/spongepowered/asm/mixin/injection/Redirect;" }
+            .map { method to it.values.chunked(2).associate { entry -> entry[0] as String to entry[1] } }
+        }.filter { (_, settings) ->
+            val at = settings["at"] as AnnotationNode
+            at.values.chunked(2).any { it[0] == "target" && it[1] == floating }
+        }
+        assertEquals(2, cursorAdapters.size)
+        val ordinals = cursorAdapters.map { (method, settings) ->
+            assertEquals(listOf("render$renderDesc"), settings["method"])
+            assertEquals("(L$container;Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/world/item/ItemStack;IILjava/lang/String;)V", method.desc)
+            assertEquals(1, settings["require"])
+            assertEquals(1, settings["allow"])
+            val at = (settings["at"] as AnnotationNode).values.chunked(2).associate { it[0] as String to it[1] }
+            assertEquals("INVOKE", at["value"])
+            at["ordinal"] as Int
+        }.toSet()
+        assertEquals(setOf(0, 1), ordinals, "both carried and snapback visuals use the same final channel")
+        val integration = readCompiledClass("com/nullsora/latticeui/mixin/CarriedScreenIntegrationMixin")
+        val tooltip = integration.methods.flatMap { method -> method.visibleAnnotations.orEmpty()
+            .filter { it.desc == "Lcom/llamalad7/mixinextras/injector/wrapmethod/WrapMethod;" }
+            .map { method to it.values.chunked(2).associate { entry -> entry[0] as String to entry[1] } }
+        }.single { (_, settings) -> settings["method"] == listOf("renderTooltip(Lnet/minecraft/client/gui/GuiGraphics;II)V") }
+        assertEquals("(Lnet/minecraft/client/gui/GuiGraphics;IILcom/llamalad7/mixinextras/injector/wrapoperation/Operation;)V", tooltip.first.desc)
+        assertEquals(1, tooltip.second["require"])
+        assertEquals(1, tooltip.second["allow"])
+    }
+
+    @Test
+    fun `native child widget click precedes findSlot and bank priority wrapper uses the exact receiver`() {
+        val native = readCompiledClass("net/minecraft/client/gui/screens/inventory/AbstractContainerScreen")
+        val click = native.methods.single { it.name == "mouseClicked" && it.desc == "(DDI)Z" }
+        val calls = click.instructions.filterIsInstance<MethodInsnNode>()
+        val target = "Lnet/minecraft/client/gui/screens/Screen;mouseClicked(DDI)Z"
+        val dispatch = calls.single { "L${it.owner};${it.name}${it.desc}" == target }
+        assertEquals(Opcodes.INVOKESPECIAL, dispatch.opcode)
+        assertTrue(calls.indexOf(dispatch) < calls.indexOfFirst { it.name == "findSlot" })
+        val mixin = readCompiledClass("com/nullsora/latticeui/mixin/CarriedScreenIntegrationMixin")
+        val (wrapperMethod, wrapper) = mixin.methods.flatMap { method ->
+            method.visibleAnnotations.orEmpty()
+                .filter { it.desc == "Lcom/llamalad7/mixinextras/injector/wrapoperation/WrapOperation;" }
+                .map { method to it.values.chunked(2).associate { entry -> entry[0] as String to entry[1] } }
+        }.single { (_, settings) ->
+            val at = (settings["at"] as List<*>).single() as AnnotationNode
+            at.values.chunked(2).any { it[0] == "target" && it[1] == target }
+        }
+        // INVOKESPECIAL uses the current target class, not the call owner Screen.
+        assertEquals(
+            "(Lnet/minecraft/client/gui/screens/inventory/AbstractContainerScreen;DDILcom/llamalad7/mixinextras/injector/wrapoperation/Operation;)Z",
+            wrapperMethod.desc,
+        )
+        assertEquals(listOf("mouseClicked"), wrapper["method"])
+        assertEquals(1, wrapper["require"])
+        assertEquals(1, wrapper["allow"])
+        val at = ((wrapper["at"] as List<*>).single() as AnnotationNode).values.chunked(2).associate { it[0] as String to it[1] }
+        assertEquals("INVOKE", at["value"])
+    }
+
+    @Test
+    fun `native release history tail and modifier calls retain their pinned bytecode contracts`() {
+        val node = readCompiledClass("net/minecraft/client/gui/screens/inventory/AbstractContainerScreen")
+        val release = node.methods.single { it.name == "mouseReleased" }
+        val emptyCalls = release.instructions.filterIsInstance<MethodInsnNode>().filter { it.owner == "net/minecraft/world/item/ItemStack" && it.name == "isEmpty" }
+        assertEquals(7, emptyCalls.size, "ordinal6 must be the LAST cursor check, not the earlier placement branch")
+        val tailReceiver = emptyCalls.last().previous as MethodInsnNode
+        assertEquals("net/minecraft/world/inventory/AbstractContainerMenu", tailReceiver.owner)
+        assertEquals("getCarried", tailReceiver.name)
+        val key = node.methods.single { it.name == "keyPressed" }
+        assertEquals(1, key.instructions.filterIsInstance<MethodInsnNode>().count { it.name == "hasControlDown" && it.owner == node.name })
+    }
+}

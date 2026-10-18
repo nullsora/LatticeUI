@@ -5,13 +5,25 @@ import com.nullsora.latticeui.server.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedInteractionPackets
 import com.nullsora.latticeui.server.carriedStockSnapshot
 import com.nullsora.latticeui.client.CarriedInteractionSession
+import net.minecraft.core.NonNullList
+import net.minecraft.core.component.DataComponents
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.inventory.ClickType
 import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.Items
+import net.minecraft.world.item.component.ItemContainerContents
 
 /** Thin production-handler adapter; never predicts or reimplements inventory operations. */
 internal object GameTestCarriedAccess {
+    fun box(vararg contents: Pair<Int, ItemStack>): ItemStack = ItemStack(Items.SHULKER_BOX).apply {
+        val items = NonNullList.withSize(27, ItemStack.EMPTY)
+        contents.forEach { (index, stack) -> items[index] = stack }
+        set(DataComponents.CONTAINER, ItemContainerContents.fromItems(items))
+    }
+
+    fun box(count: Int): ItemStack = box(0 to ItemStack(Items.APPLE, count))
+
     fun item(menu: AbstractContainerMenu, address: Int): ItemStack =
         CarriedContainerAccess.interactionSlot(menu, address)?.item ?: ItemStack.EMPTY
 
@@ -24,12 +36,6 @@ internal object GameTestCarriedAccess {
     fun openOnServer(player: ServerPlayer, request: CarriedContainerPackets.Open): CarriedContainerPackets.State =
         CarriedContainerPackets.openOnServer(player, request)
 
-    fun restoreOnServer(player: ServerPlayer, request: CarriedContainerPackets.Restore): CarriedContainerPackets.State =
-        CarriedContainerPackets.restoreOnServer(player, request)
-
-    fun batchRestoreOnServer(player: ServerPlayer, request: CarriedContainerPackets.BatchRestore): CarriedContainerPackets.BatchState =
-        CarriedContainerPackets.batchRestoreOnServer(player, request)
-
     fun savedRestoreOnServer(player: ServerPlayer, request: CarriedContainerPackets.SavedRestore): CarriedContainerPackets.SavedState =
         CarriedContainerPackets.savedRestoreOnServer(player, request)
 
@@ -38,14 +44,6 @@ internal object GameTestCarriedAccess {
     fun openOnServer(player: ServerPlayer, source: Int, requestId: Long, containerId: Int = player.containerMenu.containerId,
                      epoch: Long = carriedStockSnapshot(player).epoch) =
         openOnServer(player, CarriedContainerPackets.Open(source, requestId, containerId, epoch))
-
-    fun restoreOnServer(player: ServerPlayer, token: Long, requestId: Long, containerId: Int = player.containerMenu.containerId,
-                        epoch: Long = carriedStockSnapshot(player).epoch) =
-        restoreOnServer(player, CarriedContainerPackets.Restore(token, requestId, containerId, epoch))
-
-    fun batchRestoreOnServer(player: ServerPlayer, tokens: List<Long>, requestId: Long, containerId: Int = player.containerMenu.containerId,
-                             epoch: Long = carriedStockSnapshot(player).epoch) =
-        batchRestoreOnServer(player, CarriedContainerPackets.BatchRestore(tokens.toList(), requestId, containerId, epoch))
 
     fun savedRestoreOnServer(player: ServerPlayer, requestId: Long, containerId: Int = player.containerMenu.containerId,
                              epoch: Long = carriedStockSnapshot(player).epoch) =
