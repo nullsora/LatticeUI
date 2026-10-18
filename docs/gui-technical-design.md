@@ -444,13 +444,13 @@ Issue 16 随本票完成导航／层级治理、保护页精简、1 GUI 像素�
 
 ## 23. Issue 19：独立公共来源恢复（2026-10-17 用户验收完成）
 
-`PlayerRestoreIntents` 以 `BACKPACK`／`SHARED_OVERLAY` 区分来源意图与顺序，每个范围至多 36 个直接来源且末影箱单实例。Ready 才建立意图，普通关闭撤销旧访问并保留合格意图；`SavedRestore` 按当前真实 Menu 推导范围，新宿主核验后签发新 token／epoch，再以一次 `BatchReady` 确认可展开子集。`SavedState` 携带真实 containerId；本票验收协议为 **13**。第 24 节的开发清理删除了无生产发送方的旧单项／按 token 批次入口，现行协议为 **14**，双端必须同时更新。
+`PlayerRestoreIntents` 以 `BACKPACK`／`SHARED_OVERLAY` 区分来源意图与顺序，每个范围至多 36 个直接来源且末影箱单实例。Ready 才建立意图，普通关闭撤销旧访问并保留合格意图；`SavedRestore` 按当前真实 Menu 推导范围，新宿主核验后签发新 token／epoch，再以一次 `BatchReady` 确认可展开子集。`SavedState` 携带真实 containerId；本票验收协议为 **13**。第 24 节的开发清理删除了无生产发送方的旧单项／按 token 批次入口，协议升为 **14**；第 25 节统一范围取消后现行协议为 **15**，双端必须同时更新。
 
 原生玩家存档中的恢复记录为 version 2，逐条保存范围、原槽、种类及完整物品数据；最多 72 条，仍受单来源 1 MiB／总记录 8 MiB 界限约束，不迁移旧格式。受控载入及实际重生库存交接沿用 ADR 0005 等价核验，在线移动、替换及数量变化撤销两范围对应意图。合法潜影写回只刷新另一范围已有且仍有效记录的内容核验，不创建或复活其记录，也不共享布局位置。
 
 `SharedOverlayHost` 在下一客户端 tick、旧关闭与在途请求屏障解除后发起一次恢复；绑定具体 host 的展示准备／提交／回退沿共同 `CarriedHostView` 激活协调器处理。`LayoutStore` 的来源展示文件按布局种类、环境及玩家隔离，不进入布局导入导出或空闲位置池。活动展示修改提交到所属文件；公共导入／重置把布局和展示清空置于同一受保护保存操作，失败保留 live 与原文件。临时收起、来源失效或显式结束移除展示及相应授权，不因空间恢复复活。
 
-停用、成功导入／重置及早期无活动模块的清理使用 `CancelSharedRestore`：只取消该玩家公共意图及公共活动／pending 授权，不依赖当前菜单或库存 FIFO，不改物品、唯一 cursor、背包意图或管理 epoch。全局单调 requestId 拒绝过期取消；客户端只接受原连接及最新匹配请求的成功回执，回执不代替库存同步。旧 pending reply 被标记取消，不因迟到激活。正常关闭与生命周期丢失分别保留已提交展示，关闭／切换清理焦点、捕获、tooltip 和编辑草稿。
+本票的停用、成功导入／重置及早期无活动模块清理使用 `CancelSharedRestore`：只取消该玩家公共意图及公共活动／pending 授权，不依赖当前菜单或库存 FIFO，不改物品、唯一 cursor、背包意图或管理 epoch。全局单调 requestId 拒绝过期取消；客户端只接受原连接及最新匹配请求的成功回执，回执不代替库存同步。旧 pending reply 被标记取消，不因迟到激活。正常关闭与生命周期丢失分别保留已提交展示，关闭／切换清理焦点、捕获、tooltip 和编辑草稿。该旧消息现由第 25 节的显式范围 `CancelRestore` 承接，不保留旧 wire 兼容实现。
 
 真实执行命令、失败历史、审查裁定与人工矩阵集中见[Issue 19 验证记录](verification/issue-19-overlay-transition-lifecycle.md)。用户于 2026-10-17 明确确认“无问题，可标记完成”，主代理据此结案；不把总体确认扩写为代理真实客户端操作或各人工矩阵独立日志。用户明确聚焦 19，17 仍未结案，不补做管理列表避让或性能采样，也不宣告 P4 全部完成。
 
@@ -461,3 +461,13 @@ Issue 16 随本票完成导航／层级治理、保护页精简、1 GUI 像素�
 GameTest 和共享 fixture 位于 `src/gameTest/{java,kotlin}`，独立开发源码集，不进入发布 jar；JUnit 仅依赖生产输出。原生客户端结构契约归到 `NativeScreenContractTest`／`NativeCarriedInputContractTest`，共享 fixture 放在测试专属 support 中，不把编译结构证据写成真实客户端运行。
 
 本地 `quickCheck` 验证 JUnit，`fullCheck` 复用快检并执行真实 GameTest 和发布 jar 隔离检查；CI 直接调用同一个 `fullCheck`。使用与结果口径见[测试入口](testing.md)，删并映射、失败历史及本轮实际证据见[验证记录](verification/test-suite-cleanup.md)。
+
+## 25. 统一恢复展示保存与所属布局取消
+
+规格见[恢复展示统一保存](../.scratch/restore-presentation/spec.md)。`LayoutEditPersistence` 的每个实例拥有所属布局的恢复展示记录、末影去重、成功保存基线和候选回退记账，两宿主不再各自保存可变缓存／基线；实际 bindings、来源／几何门控、模块激活与可见性、生命周期仍归真实 host adapter。记录维护不授予库存访问资格。候选记录以来源版本和替换代次防止回退覆盖后续提交或复活已清记录。
+
+属性编辑成功只保存展示或布局，不结束访问。两宿主的导入／重置都先复用 `LayoutStore` 联合提交本地布局与展示清理，成功后才执行活动清理和范围取消；失败保留本次操作前的活动、记录与恢复意图。普通关闭保存失败仍退出并提示，不推进成功基线；不增加展示补存队列。渲染、缩放与控件重建不承担保存或失败重试。
+
+`CancelRestore(requestId, scope)`／`RestoreCancelled(requestId, accepted, scope)` 显式指定 `BACKPACK` 或 `SHARED_OVERLAY`，不依赖接收时的当前 GUI。服务端在实际玩家／生命周期及全局单调请求身份合格后，只清目标范围 catalog、tickets、pending batch 与相关 banks；快照只发往仍匹配的当前目标 host。客户端按环境布局、玩家、布局种类隔离取消标记，拒绝错误范围／旧连接／迟到回执并保留有界重试。取消回执不是 stock，不绑定 epoch、不结算 FIFO；底层库存算法、唯一 cursor、存档与布局格式未改。
+
+现行开发协议 **15**，客户端与服务端同批更新；旧 shared-only 消息不兼容保留。真实 RED/GREEN、复审、完整回归及用户实机证据边界集中见[验证记录](verification/restore-presentation.md)，不以技术导航文字代替验证状态。

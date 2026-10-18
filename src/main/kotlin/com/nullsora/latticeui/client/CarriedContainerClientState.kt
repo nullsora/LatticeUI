@@ -92,17 +92,17 @@ object CarriedContainerClientState {
         original.view.interactions.close()
     }
 
-    fun openRequested(id: Long): Boolean = !awaitingRestore && requestStarted(id, RequestKind.OPEN)
+    private fun cancellationPending(original: Owner): Boolean = restoreCancellation.awaiting(original.view.layoutScope, original.playerId, original.view.layoutKind)
+    fun openRequested(id: Long): Boolean = !awaitingRestore && owner?.let { !cancellationPending(it) } != false && requestStarted(id, RequestKind.OPEN)
     internal fun ownOpen(id: Long, screen: LatticeInventoryScreen) {
         if (pending?.id == id && owner?.view === screen.carriedView) pending?.owner = owner
     }
     internal fun openSharedRequested(id: Long, host: SharedOverlayHost): Boolean =
-        owner?.let { it.view === host.carriedView && !sharedRestoreCancellation.awaiting(it.view.layoutScope, it.playerId) } == true && requestStarted(id, RequestKind.OPEN)
+        owner?.let { it.view === host.carriedView && !cancellationPending(it) } == true && requestStarted(id, RequestKind.OPEN)
     internal fun beginSavedRestore(id: Long, screen: LatticeInventoryScreen): Boolean = beginSavedRestore(id, screen.carriedView)
     internal fun beginSavedRestore(id: Long, view: CarriedHostView): Boolean {
         val original = owner ?: return false
-        if (original.view !== view || view.layoutKind == LayoutKind.SHARED_OVERLAY &&
-            sharedRestoreCancellation.awaiting(view.layoutScope, original.playerId) || !requestStarted(id, RequestKind.SAVED)) return false
+        if (original.view !== view || cancellationPending(original) || !requestStarted(id, RequestKind.SAVED)) return false
         restoreQueue.removeAll { it.owner.view.layoutKind == view.layoutKind }
         return true
     }
@@ -125,30 +125,30 @@ object CarriedContainerClientState {
         return connection.isConnected && player.isAlive && !player.isRemoved && identity.sameEnvironment(
             CarriedOwnerIdentity(identity.screen, player.containerMenu, player, player.uuid, client.level, connection, identity.generation))
     }
-    private val sharedRestoreCancellation = SharedRestoreCancellation(::nextRequestId, ::currentCancellationEnvironment) { identity, request ->
+    private val restoreCancellation = RestoreCancellation(::nextRequestId, ::currentCancellationEnvironment) { identity, request ->
         // Recheck immediately before using the distributor: an old connection never sends
         // a cancellation through whichever connection happens to be current now.
         if (!currentCancellationEnvironment(identity)) false
         else try { PacketDistributor.sendToServer(request); true }
-        catch (failure: Exception) { LogUtils.getLogger().warn("Could not send shared restore cancellation {}", request.requestId, failure); false }
+        catch (failure: Exception) { LogUtils.getLogger().warn("Could not send {} restore cancellation {}", request.scope, request.requestId, failure); false }
     }
-    internal fun cancelSharedRestore(layout: LayoutScope?, view: CarriedHostView): Boolean {
-        if (view.layoutKind != LayoutKind.SHARED_OVERLAY || view.layoutScope != layout) return false
+    internal fun cancelRestore(layout: LayoutScope?, view: CarriedHostView): Boolean {
+        if (view.layoutScope != layout) return false
         val original = owner?.takeIf { it.view === view && it.player.containerMenu === it.menu && it.environmentValid() } ?: return false
         val identity = original.identity
         if (!currentCancellationEnvironment(identity)) return false
         (listOfNotNull(pending) + abandoned.values).filter { request ->
-            request.owner?.let { it.view.layoutKind == LayoutKind.SHARED_OVERLAY && it.identity.sameEnvironment(identity) } == true
+            request.owner?.let { it.view.layoutKind == view.layoutKind && it.view.layoutScope == layout && it.identity.sameEnvironment(identity) } == true
         }.forEach { it.cancelled = true }
-        restoreQueue.removeAll { it.owner.view.layoutKind == LayoutKind.SHARED_OVERLAY && it.owner.identity.sameEnvironment(identity) }
-        sharedRestoreCancellation.cancel(layout, identity)
+        restoreQueue.removeAll { it.owner.view.layoutKind == view.layoutKind && it.owner.view.layoutScope == layout && it.owner.identity.sameEnvironment(identity) }
+        restoreCancellation.cancel(layout, identity, view.layoutKind)
         return true
     }
-    internal fun awaitingSharedRestoreCancellation(layout: LayoutScope?, playerId: UUID): Boolean = sharedRestoreCancellation.awaiting(layout, playerId)
-    internal fun resumeSharedRestoreCancellation(layout: LayoutScope?, view: CarriedHostView) {
-        if (view.layoutKind != LayoutKind.SHARED_OVERLAY || view.layoutScope != layout) return
+    internal fun awaitingRestoreCancellation(layout: LayoutScope?, playerId: UUID, kind: LayoutKind): Boolean = restoreCancellation.awaiting(layout, playerId, kind)
+    internal fun resumeRestoreCancellation(layout: LayoutScope?, view: CarriedHostView) {
+        if (view.layoutScope != layout) return
         owner?.takeIf { it.view === view && it.player.containerMenu === it.menu && it.environmentValid() }
-            ?.let { sharedRestoreCancellation.resume(layout, it.identity) }
+            ?.let { restoreCancellation.resume(layout, it.identity, view.layoutKind) }
     }
     internal fun enterLayoutScope(layout: LayoutScope?): Boolean {
         val client = Minecraft.getInstance()
@@ -196,7 +196,7 @@ object CarriedContainerClientState {
     }
 
     @JvmStatic fun checkLifecycle() {
-        sharedRestoreCancellation.releaseInactive()
+        restoreCancellation.releaseInactive()
         owner?.let { if (!it.live()) endOwner(it, lifecycle = !it.environmentValid()) }
         val scope = restoreScope ?: return
         val client = Minecraft.getInstance()
@@ -220,7 +220,7 @@ object CarriedContainerClientState {
         // NeoForge also emits LoggingOut before any connection/player exists. It carries
         // no owner identity, so it must not match null/retired barriers or a live new host.
         if (connection == null) return
-        sharedRestoreCancellation.connectionClosed(connection)
+        restoreCancellation.connectionClosed(connection)
         // An old connection's delayed logout cannot clear a newly attached host/barrier.
         owner?.takeIf { it.connection === connection }?.let { endOwner(it, lifecycle = true) }
         closing.entries.removeIf { it.value.owner?.connection === connection }
@@ -337,9 +337,9 @@ object CarriedContainerClientState {
         if (accepted) PacketDistributor.sendToServer(CarriedContainerPackets.Ready(state.token, state.containerId, state.epoch))
         else rejectGrant(state, request)
     }
-    @JvmStatic @JvmOverloads fun acceptSharedRestoreCancelled(state: CarriedContainerPackets.SharedRestoreCancelled, connection: Connection? = null) {
+    @JvmStatic @JvmOverloads fun acceptRestoreCancelled(state: CarriedContainerPackets.RestoreCancelled, connection: Connection? = null) {
         if (connection == null || !currentReceiptConnection(connection)) return
-        sharedRestoreCancellation.accept(state, connection)
+        restoreCancellation.accept(state, connection)
         // Preference-only receipt: never bind an epoch, settle stock or release requests.
     }
 
@@ -393,7 +393,7 @@ object CarriedContainerClientState {
         if (original.live() && snapshot.containerId == original.menu.containerId) original.view.interactions.accept(snapshot)
     }
     @JvmStatic fun reset() {
-        sharedRestoreCancellation.resetEnvironment()
+        restoreCancellation.resetEnvironment()
         owner?.let { endOwner(it, lifecycle = true) }
         active.clear(); grantOwners.clear(); closing.clear(); pending = null; abandoned.clear()
         restoreQueue.clear(); restoreScope = null; restoreDiscardNotice = false

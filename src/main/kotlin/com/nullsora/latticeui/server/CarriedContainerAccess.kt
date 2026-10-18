@@ -43,8 +43,8 @@ object CarriedContainerAccess {
     private val sessionSources = Collections.synchronizedMap(IdentityHashMap<ItemStack, BankSession>())
     private val restoreSources = Collections.synchronizedMap(IdentityHashMap<ItemStack, MutableList<RestoreTicket>>())
 
-    internal enum class RestoreScope { BACKPACK, SHARED_OVERLAY }
-    private fun scope(menu: AbstractContainerMenu) = if (menu is InventoryMenu) RestoreScope.BACKPACK else RestoreScope.SHARED_OVERLAY
+    enum class RestoreScope { BACKPACK, SHARED_OVERLAY }
+    internal fun scope(menu: AbstractContainerMenu) = if (menu is InventoryMenu) RestoreScope.BACKPACK else RestoreScope.SHARED_OVERLAY
 
     private fun registerTicket(ticket: RestoreTicket) {
         restore(ticket.player).restoreTickets[ticket.previousToken] = ticket
@@ -96,19 +96,19 @@ object CarriedContainerAccess {
     }
 
     /** Preference revocation is deliberately independent of the current GUI and its inventory FIFO. */
-    internal fun cancelSharedRestore(player: ServerPlayer, requestId: Long): Boolean {
+    internal fun cancelRestore(player: ServerPlayer, requestId: Long, target: RestoreScope): Boolean {
         val intents = restore(player)
         if (intents.loading || intents.retired || !player.isAlive || player.isRemoved || player.hasDisconnected() ||
             player.server.playerList.getPlayer(player.uuid) !== player || !acceptRequest(player, requestId)) return false
-        intents.savedCatalog = intents.savedCatalog?.filter { it.scope != RestoreScope.SHARED_OVERLAY }
-        val sharedHosts = listOfNotNull(controller(player.inventoryMenu).transientHost,
-            player.containerMenu.takeIf { supportsMenu(it) && scope(it) == RestoreScope.SHARED_OVERLAY }).distinct()
-        sharedHosts.filter { controller(it).owner === player }.forEach { menu ->
+        intents.savedCatalog = intents.savedCatalog?.filter { it.scope != target }
+        val hosts = listOfNotNull(player.inventoryMenu, controller(player.inventoryMenu).transientHost,
+            player.containerMenu.takeIf(::supportsMenu)).distinct()
+        hosts.filter { scope(it) == target && controller(it).owner === player }.forEach { menu ->
             cancelRestoreBatch(menu)
             controller(menu).banks.values.mapNotNull { it.session }.filter { it.player === player }
                 .forEach { revoke(menu, it) }
         }
-        discardTickets(intents) { it.scope == RestoreScope.SHARED_OVERLAY }
+        discardTickets(intents) { it.scope == target }
         writePersistedRecord(player)
         return true
     }

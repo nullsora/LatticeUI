@@ -12,7 +12,6 @@ import com.nullsora.latticeui.layout.LayoutTransferResult
 import com.nullsora.latticeui.layout.ModuleType
 import com.nullsora.latticeui.layout.CarriedContainerPlacement
 import com.nullsora.latticeui.layout.CarriedContainerPresentation
-import com.nullsora.latticeui.layout.CarriedContainerSourcePresentation
 import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.server.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedContainerAccess
@@ -73,15 +72,15 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private var pendingCarriedContainerOpen: PendingOpen? = null
     private var pendingSavedRestore = 0L
     private var savedRestoreQueried = false
-    private val savedPresentations = linkedMapOf<Int, CarriedContainerPresentation>()
-    private var lastAttemptedPresentations: List<CarriedContainerSourcePresentation> = emptyList()
     private val carriedInputBlocked: Boolean get() = closeRequested || removedOnce || !nativeShapeValid || !stockSurfaceVisible || !savedRestoreQueried || pendingCarriedContainerOpen != null || pendingSavedRestore != 0L ||
-        CarriedContainerClientState.awaitingOpen || CarriedContainerClientState.awaitingClose || CarriedContainerClientState.awaitingRestore || interactions.waitingStock
+        CarriedContainerClientState.awaitingOpen || CarriedContainerClientState.awaitingClose || CarriedContainerClientState.awaitingRestore ||
+        CarriedContainerClientState.awaitingRestoreCancellation(layoutScope, openedPlayer.uuid, LayoutKind.BACKPACK) || interactions.waitingStock
     private val carriedBindings = linkedMapOf<String, CarriedContainerPackets.State>()
     private val interactions = ClientCarriedInteraction(menu, openedPlayer, { mayAcceptCarriedContainerState() }, ::cancelNativeGesture) {
         showCarriedContainerNotice(if (it == 8) "screen.latticeui.shared.special_click_policy" else "screen.latticeui.carried_container.unavailable")
     }
     internal val carriedView: CarriedHostView = object : CarriedHostView {
+        override val layoutScope get() = this@LatticeInventoryScreen.layoutScope
         override val screen get() = this@LatticeInventoryScreen
         override val interactions get() = this@LatticeInventoryScreen.interactions
         override fun mayAccept(requestId: Long, restoring: Boolean) = if (restoring) mayAcceptSavedRestore(requestId) else mayAcceptCarriedContainerState(requestId)
@@ -114,10 +113,13 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private val controlButtonBounds = mutableListOf<UiRect>()
     private var controlsBounds: UiRect? = null
     private var controlGeometry: ControlModuleGeometry? = null
-    private val editPersistence by lazy { LayoutEditPersistence(session, LayoutKind.BACKPACK, { store }, { id ->
+    private val editPersistence by lazy { LayoutEditPersistence(session, { store }, { id ->
         carriedBindings[id]?.takeIf { mayAcceptCarriedContainerState() && validLocalSource(it) &&
             it.token in CarriedContainerClientState.readyTokens }?.sourceInventoryIndex
-    }, savedPresentations, { lastAttemptedPresentations = it }) }
+    }, {
+        cancelRestoration()
+        endAllCarriedContainers(false, notifyServer = false)
+    }) }
     private val panel by lazy { ManagementPanel(
         session, ::rebuildInventoryWidgets, ::clearNativeWidgetInput,
         closeScreen = ::onClose, resetLayout = ::resetInventoryLayout,
@@ -126,12 +128,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         exportLayout = { store?.exportLayout(session) ?: LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION) },
         importLayout = { name ->
             if (carriedInputBlocked || interactions.busy) LayoutTransferResult.Failed(LayoutTransferFailure.EDIT_REQUIRED)
-            else {
-                CarriedContainerClientState.discardRestoreIntents()
-                endAllCarriedContainers(false)
-                clearSavedPresentations()
-                store?.importLayout(session, name) ?: LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION)
-            }
+            else editPersistence.importLayout(name)
         },
         openExportDirectory = ::openExportDirectory,
         endCarriedContainer = { id, remember -> endCarriedContainer(id, remember) },
@@ -169,15 +166,18 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             if (scope != null) {
                 store = LayoutStore(minecraft!!.gameDirectory.toPath().resolve("config/latticeui/layouts"))
                 session = store!!.open(scope, LayoutKind.BACKPACK, ModuleType.entries, openedPlayerId)
-                store!!.carriedContainerPresentations(session).forEach { savedPresentations[it.sourceInventoryIndex] = it.presentation }
-                lastAttemptedPresentations = presentationRecords()
             } else {
                 missingScope = true
                 session = LayoutSession(LayoutKind.BACKPACK, ModuleType.entries)
                 savedRestoreQueried = true // No durable display scope: manual opens still work.
             }
         }
-        if (!removedOnce && !closeRequested) CarriedContainerClientState.attach(carriedView)
+        if (!removedOnce && !closeRequested) {
+            CarriedContainerClientState.attach(carriedView)
+            if (CarriedContainerClientState.awaitingRestoreCancellation(layoutScope, openedPlayer.uuid, LayoutKind.BACKPACK))
+                savedRestoreQueried = true
+            CarriedContainerClientState.resumeRestoreCancellation(layoutScope, carriedView)
+        }
         interactions.cancelNativeCallbacks()
         if (interactions.epoch != 0L) cancelNativeGesture()
         panel.cancelInput()
@@ -766,7 +766,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private fun restoreSavedContainers() {
         if (savedRestoreQueried || !mayAcceptCarriedContainerState() || pendingCarriedContainerOpen != null || pendingSavedRestore != 0L) return
         if (!CarriedContainerClientState.matchesRestoreScope(layoutScope)) return
-        if (CarriedContainerClientState.awaitingOpen || CarriedContainerClientState.awaitingClose) return
+        if (CarriedContainerClientState.awaitingOpen || CarriedContainerClientState.awaitingClose ||
+            CarriedContainerClientState.awaitingRestoreCancellation(layoutScope, openedPlayer.uuid, LayoutKind.BACKPACK)) return
         val request = CarriedContainerClientState.nextRequestId()
         if (!CarriedContainerClientState.beginSavedRestore(request, this)) return
         savedRestoreQueried = true
@@ -788,9 +789,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private fun finishSavedRestore(accepted: List<CarriedContainerPackets.State>) {
         pendingSavedRestore = 0L
         // An owned authoritative empty/denied catalog prunes stale preferences, not a stale reply.
-        savedPresentations.keys.retainAll(accepted.map { it.sourceInventoryIndex }.toSet())
-        captureCommittedPresentations()
-        persistPresentations()
+        editPersistence.savePresentations(carriedBindings.mapValues { it.value.sourceInventoryIndex }, accepted.map { it.sourceInventoryIndex }.toSet())
         rebuildInventoryWidgets()
     }
 
@@ -798,7 +797,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         if (!validLocalSource(state)) return null
         val type = if (state.kind == CarriedKind.ENDER) ModuleType.CARRIED_ENDER else ModuleType.CARRIED_SHULKER
         val placement = if (restoring) {
-            val presentation = savedPresentations[state.sourceInventoryIndex]?.takeIf { it.type == type } ?: return null
+            val presentation = editPersistence.presentation(state.sourceInventoryIndex)?.takeIf { it.type == type } ?: return null
             session.planCarriedContainerRestore(presentation)
         } else {
             val request = pendingCarriedContainerOpen ?: return null
@@ -808,7 +807,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             request.placement
         } ?: return null
         var id: String? = null
-        val previousPresentation = savedPresentations[state.sourceInventoryIndex]
+        var rollbackPresentation: (() -> Unit)? = null
         return PreparedCarriedView(commit = {
             val view = if (mayAcceptCarriedContainerState()) session.activateCarriedContainer(placement) else null
             if (view == null) { showCarriedContainerNotice("screen.latticeui.carried_container.no_room"); false }
@@ -816,8 +815,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                 id = view.instanceId
                 carriedBindings[view.instanceId] = state
                 bindingRevision++
-                captureCommittedPresentations()
-                persistPresentations()
+                rollbackPresentation = editPersistence.recordActivation(view.instanceId, state.sourceInventoryIndex)
                 rebuildInventoryWidgets()
                 true
             }
@@ -826,11 +824,9 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                 (restoring || pendingCarriedContainerOpen?.let { ItemStack.matches(it.stack, openedPlayer.inventory.getItem(it.source)) } == true) &&
                 session.visibleModuleViews.any { it.instanceId == id && it.displayBounds != null }
         }, rollback = {
-            id?.let { carriedBindings.remove(it); session.endCarriedContainer(it, false) }
-            if (previousPresentation == null) savedPresentations.remove(state.sourceInventoryIndex)
-            else savedPresentations[state.sourceInventoryIndex] = previousPresentation
+            id?.takeIf { carriedBindings[it] === state }?.let { carriedBindings.remove(it); session.endCarriedContainer(it, false) }
+            rollbackPresentation?.invoke()
             bindingRevision++
-            persistPresentations()
             rebuildInventoryWidgets()
         })
     }
@@ -860,8 +856,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         carriedContainerNoticeUntil = Util.getMillis() + 3000L
     }
 
-    private fun endAllCarriedContainers(rememberPosition: Boolean) {
-        carriedBindings.keys.toList().forEach { endCarriedContainer(it, rememberPosition) }
+    private fun endAllCarriedContainers(rememberPosition: Boolean, notifyServer: Boolean = true) {
+        carriedBindings.keys.toList().forEach { endCarriedContainer(it, rememberPosition, notifyServer) }
         // A late Open cannot activate a module after import/reset/removal. Its receipt is
         // still tracked globally until it arrives and is explicitly closed without Ready.
         pendingCarriedContainerOpen = null
@@ -870,10 +866,10 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
 
     private fun endCarriedContainer(instanceId: String, rememberPosition: Boolean, notifyServer: Boolean = true,
         restorePresentation: CarriedContainerPresentation? = null, preservePresentation: Boolean = false) {
-        if (preservePresentation) captureCommittedPresentations()
         val state = carriedBindings.remove(instanceId) ?: return
         val token = state.token
-        if (!preservePresentation && restorePresentation == null) savedPresentations.remove(state.sourceInventoryIndex)
+        if (preservePresentation) editPersistence.capturePresentations(mapOf(instanceId to state.sourceInventoryIndex))
+        else if (restorePresentation == null) editPersistence.forgetPresentation(state.sourceInventoryIndex)
         if (notifyServer && (restorePresentation == null || !CarriedContainerClientState.retainForRestore(token)))
             CarriedContainerClientState.closeWithoutRestore(token)
         if (isQuickCrafting) {
@@ -887,8 +883,6 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         bindingRevision++
         refreshDisplay()
         rebuildInventoryWidgets()
-        store?.saveIfChanged(session)
-        persistPresentations()
     }
 
     private fun shulkerColor(state: CarriedContainerPackets.State): Int {
@@ -954,9 +948,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         val normalClose = mayAcceptCarriedContainerState()
         val lifecycleLoss = hasLifecycleLoss()
         if (this::session.isInitialized) {
-            captureCommittedPresentations()
-            if (!lifecycleLoss && (pendingSavedRestore != 0L || !savedRestoreQueried)) clearSavedPresentations()
-            persistPresentations()
+            val retained = if (!lifecycleLoss && (pendingSavedRestore != 0L || !savedRestoreQueried)) emptySet<Int>() else null
+            editPersistence.savePresentations(carriedBindings.mapValues { it.value.sourceInventoryIndex }, retained)
         }
         closeRequested = true
         // Closing mid-restore preserves only modules actually active now, never queued/pending ones.
@@ -985,8 +978,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         if (!closeRequested && !lifecycleLoss) CarriedContainerClientState.discardRestoreIntents()
         if (this::session.isInitialized) {
             stopPerformance("inventory screen removed")
-            captureCommittedPresentations()
-            if (!closeRequested && !lifecycleLoss) clearSavedPresentations()
+            editPersistence.savePresentations(carriedBindings.mapValues { it.value.sourceInventoryIndex })
+            if (!closeRequested && !lifecycleLoss) editPersistence.savePresentations(retainSources = emptySet())
             carriedBindings.keys.toList().forEach {
                 endCarriedContainer(it, true, notifyServer = !lifecycleLoss, preservePresentation = lifecycleLoss)
             }
@@ -994,7 +987,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             pendingSavedRestore = 0L
             panel.close()
             session.close()
-            store?.saveIfChanged(session)
+            editPersistence.saveOnExit()
             warningKey()?.let { minecraft?.gui?.setOverlayMessage(Component.translatable(it), false) }
         }
         CarriedContainerClientState.detach(carriedView)
@@ -1007,29 +1000,11 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         if (previous != warningKey()) rebuildInventoryWidgets()
     }
 
-    private fun presentationRecords(): List<CarriedContainerSourcePresentation> =
-        savedPresentations.map { (source, presentation) -> CarriedContainerSourcePresentation(source, presentation) }
-
-    private fun captureCommittedPresentations() {
-        carriedBindings.forEach { (id, state) ->
-            session.captureCarriedContainerPresentation(id)?.let { presentation ->
-                if (presentation.type == ModuleType.CARRIED_ENDER) savedPresentations.entries.removeIf {
-                    it.key != state.sourceInventoryIndex && it.value.type == ModuleType.CARRIED_ENDER
-                }
-                savedPresentations[state.sourceInventoryIndex] = presentation
-            }
-        }
-    }
-
-    private fun persistPresentations() {
-        val records = presentationRecords()
-        if (records == lastAttemptedPresentations) return
-        if (store?.saveCarriedContainerPresentationsEdit(session, records) == true) lastAttemptedPresentations = records
-    }
-
-    private fun clearSavedPresentations() {
-        savedPresentations.clear()
-        persistPresentations()
+    private fun cancelRestoration() {
+        if (!CarriedContainerClientState.cancelRestore(layoutScope, carriedView)) return
+        pendingSavedRestore = 0L
+        pendingCarriedContainerOpen = null
+        savedRestoreQueried = true
     }
 
     private fun hasLifecycleLoss(): Boolean {
@@ -1042,8 +1017,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     internal fun revokeForLifecycle() {
         lifecycleRevoked = true
         if (!this::session.isInitialized) return
-        captureCommittedPresentations()
-        persistPresentations()
+        editPersistence.savePresentations(carriedBindings.mapValues { it.value.sourceInventoryIndex })
         panel.close()
         carriedBindings.keys.toList().forEach {
             endCarriedContainer(it, true, notifyServer = false, preservePresentation = true)
@@ -1063,13 +1037,10 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             panel.showNotice(Component.translatable("screen.latticeui.reset.finish_drag"))
             return false
         }
-        if (!editPersistence.clearPresentationsForReset()) {
+        if (!editPersistence.resetLayout()) {
             panel.showNotice(Component.translatable(warningKey() ?: "screen.latticeui.layout.save_failed"))
             return false
         }
-        CarriedContainerClientState.discardRestoreIntents()
-        endAllCarriedContainers(false)
-        session.resetToDefaultLayout()
         refreshDisplay()
         return true
     }

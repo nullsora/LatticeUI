@@ -2,6 +2,10 @@ package com.nullsora.latticeui.client
 
 import com.nullsora.latticeui.server.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedKind
+import com.nullsora.latticeui.server.CarriedContainerAccess.RestoreScope
+import com.nullsora.latticeui.server.CarriedContainerAccess.RestoreScope.SHARED_OVERLAY
+import com.nullsora.latticeui.layout.LayoutKind
+import com.nullsora.latticeui.layout.LayoutScope
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -14,31 +18,56 @@ import org.junit.jupiter.api.Test
 
 class CarriedContainerClientStateTest {
     @Test
+    fun `layout cancellations coexist and only matching scope receipt removes its marker without releasing stock`() {
+        val layout = LayoutScope.multiplayer("two-layout-cancel.example")
+        val identity = CarriedOwnerIdentity(Any(), Any(), Any(), java.util.UUID.randomUUID(), Any(), Any(), 1)
+        var sequence = 100L
+        val sent = mutableListOf<CarriedContainerPackets.CancelRestore>()
+        val cancellation = RestoreCancellation({ ++sequence }, { it.sameEnvironment(identity) }, { _, request -> sent += request; true })
+        val stock = CarriedInteractionSession<String>({ 0 }, {}, {})
+        stock.bind(40)
+        cancellation.cancel(layout, identity, LayoutKind.BACKPACK)
+        cancellation.cancel(layout, identity, LayoutKind.SHARED_OVERLAY)
+        cancellation.accept(CarriedContainerPackets.RestoreCancelled(102, true, RestoreScope.SHARED_OVERLAY), identity.connection)
+        assertFalse(cancellation.awaiting(layout, identity.playerId, LayoutKind.SHARED_OVERLAY))
+        assertTrue(cancellation.awaiting(layout, identity.playerId, LayoutKind.BACKPACK), "shared acknowledgement must not erase backpack cancellation")
+        cancellation.accept(CarriedContainerPackets.RestoreCancelled(101, true, RestoreScope.SHARED_OVERLAY), identity.connection)
+        cancellation.accept(CarriedContainerPackets.RestoreCancelled(101, false, RestoreScope.SHARED_OVERLAY), identity.connection)
+        assertTrue(cancellation.awaiting(layout, identity.playerId, LayoutKind.BACKPACK), "right ID with wrong scope is not an acknowledgement")
+        assertEquals(2, sent.size, "wrong-scope rejection must not trigger a retry either")
+        cancellation.accept(CarriedContainerPackets.RestoreCancelled(101, true, RestoreScope.BACKPACK), identity.connection)
+        assertFalse(cancellation.awaiting(layout, identity.playerId, LayoutKind.BACKPACK))
+        assertEquals(listOf(RestoreScope.BACKPACK, RestoreScope.SHARED_OVERLAY), sent.map { it.scope })
+        assertTrue(stock.waitingStock, "preference acknowledgements never settle inventory FIFO")
+    }
+
+    @Test
     fun `lifecycle and invalid environment detach cancellation until a fresh same connection player resumes it`() {
-        for (reason in listOf("lifecycle", "invalid-environment")) {
+        for (kind in LayoutKind.entries) for (reason in listOf("lifecycle", "invalid-environment")) {
+            val wireScope = RestoreScope.valueOf(kind.name)
             val scope = com.nullsora.latticeui.layout.LayoutScope.multiplayer("lifecycle-cancel.example")
             val old = CarriedOwnerIdentity(Any(), Any(), Any(), java.util.UUID.randomUUID(), Any(), Any(), 1)
             var current = old
             var sendingAllowed = true
             var sequence = 1000L
             val sent = mutableListOf<Long>()
-            val cancellation = SharedRestoreCancellation({ ++sequence }, { sendingAllowed && it.sameEnvironment(current) }, { _, request -> sent += request.requestId; true })
-            cancellation.cancel(scope, old)
+            val cancellation = RestoreCancellation({ ++sequence }, { sendingAllowed && it.sameEnvironment(current) }, { _, request -> sent += request.requestId; true })
+            cancellation.cancel(scope, old, kind)
             if (reason == "lifecycle") cancellation.resetEnvironment()
             else {
                 sendingAllowed = false
                 cancellation.releaseInactive()
                 sendingAllowed = true
             }
-            cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(1001, true), old.connection)
-            assertTrue(cancellation.awaiting(scope, old.playerId), "a retired binding cannot become valid again without resume")
+            cancellation.accept(CarriedContainerPackets.RestoreCancelled(1001, true, wireScope), old.connection)
+            assertTrue(cancellation.awaiting(scope, old.playerId, kind), "a retired binding cannot become valid again without resume")
             current = CarriedOwnerIdentity(Any(), Any(), Any(), old.playerId, old.world, old.connection, 2)
-            cancellation.resume(scope, current)
+            cancellation.resume(scope, current, kind)
             assertEquals(listOf(1001L, 1002L), sent)
-            cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(1001, true), current.connection)
-            assertTrue(cancellation.awaiting(scope, current.playerId))
-            cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(1002, true), current.connection)
-            assertFalse(cancellation.awaiting(scope, current.playerId))
+            cancellation.accept(CarriedContainerPackets.RestoreCancelled(1001, true, wireScope), current.connection)
+            assertTrue(cancellation.awaiting(scope, current.playerId, kind))
+            cancellation.accept(CarriedContainerPackets.RestoreCancelled(1002, true, wireScope), current.connection)
+            assertFalse(cancellation.awaiting(scope, current.playerId, kind))
         }
     }
 
@@ -49,24 +78,24 @@ class CarriedContainerClientStateTest {
         var current = old
         val sent = mutableListOf<Pair<Any?, Long>>()
         var sequence = 900L
-        val cancellation = SharedRestoreCancellation({ ++sequence }, { it.sameEnvironment(current) }, { identity, request -> sent += identity.connection to request.requestId; true })
-        cancellation.cancel(scope, old)
+        val cancellation = RestoreCancellation({ ++sequence }, { it.sameEnvironment(current) }, { identity, request -> sent += identity.connection to request.requestId; true })
+        cancellation.cancel(scope, old, LayoutKind.SHARED_OVERLAY)
         cancellation.connectionClosed(old.connection)
         // Even before the environment supplier changes, logout retires this binding.
-        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(901, true), old.connection)
-        assertTrue(cancellation.awaiting(scope, old.playerId))
-        cancellation.resume(scope, old)
+        cancellation.accept(CarriedContainerPackets.RestoreCancelled(901, true, SHARED_OVERLAY), old.connection)
+        assertTrue(cancellation.awaiting(scope, old.playerId, LayoutKind.SHARED_OVERLAY))
+        cancellation.resume(scope, old, LayoutKind.SHARED_OVERLAY)
         assertEquals(listOf(old.connection to 901L, old.connection to 902L), sent)
         cancellation.connectionClosed(old.connection)
         current = CarriedOwnerIdentity(Any(), Any(), Any(), old.playerId, Any(), Any(), 2)
-        cancellation.resume(scope, current)
+        cancellation.resume(scope, current, LayoutKind.SHARED_OVERLAY)
         assertEquals(current.connection to 903L, sent.last())
-        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(902, true), old.connection)
-        assertTrue(cancellation.awaiting(scope, current.playerId))
+        cancellation.accept(CarriedContainerPackets.RestoreCancelled(902, true, SHARED_OVERLAY), old.connection)
+        assertTrue(cancellation.awaiting(scope, current.playerId, LayoutKind.SHARED_OVERLAY))
         cancellation.connectionClosed(null)
         cancellation.connectionClosed(old.connection)
-        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(903, true), current.connection)
-        assertFalse(cancellation.awaiting(scope, current.playerId))
+        cancellation.accept(CarriedContainerPackets.RestoreCancelled(903, true, SHARED_OVERLAY), current.connection)
+        assertFalse(cancellation.awaiting(scope, current.playerId, LayoutKind.SHARED_OVERLAY))
     }
 
     @Test
@@ -76,48 +105,51 @@ class CarriedContainerClientStateTest {
         var current = old
         val sent = mutableListOf<Pair<Any?, Long>>()
         var sequence = 700L
-        val cancellation = SharedRestoreCancellation({ ++sequence }, { it.sameEnvironment(current) }, { identity, request -> sent += identity.connection to request.requestId; true })
-        cancellation.cancel(scope, old)
+        val cancellation = RestoreCancellation({ ++sequence }, { it.sameEnvironment(current) }, { identity, request -> sent += identity.connection to request.requestId; true })
+        cancellation.cancel(scope, old, LayoutKind.SHARED_OVERLAY)
         current = CarriedOwnerIdentity(Any(), Any(), Any(), old.playerId, Any(), Any(), 2)
-        cancellation.resume(scope, current)
+        cancellation.resume(scope, current, LayoutKind.SHARED_OVERLAY)
         assertEquals(listOf(old.connection to 701L, current.connection to 702L), sent)
-        cancellation.cancel(scope, old)
-        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(701, true), old.connection)
+        cancellation.cancel(scope, old, LayoutKind.SHARED_OVERLAY)
+        cancellation.accept(CarriedContainerPackets.RestoreCancelled(701, true, SHARED_OVERLAY), old.connection)
         assertEquals(2, sent.size)
-        assertTrue(cancellation.awaiting(scope, current.playerId))
-        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(702, false), current.connection)
-        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(703, false), current.connection)
-        repeat(5) { cancellation.resume(scope, current) }
+        assertTrue(cancellation.awaiting(scope, current.playerId, LayoutKind.SHARED_OVERLAY))
+        cancellation.accept(CarriedContainerPackets.RestoreCancelled(702, false, SHARED_OVERLAY), current.connection)
+        cancellation.accept(CarriedContainerPackets.RestoreCancelled(703, false, SHARED_OVERLAY), current.connection)
+        repeat(5) { cancellation.resume(scope, current, LayoutKind.SHARED_OVERLAY) }
         assertEquals(3, sent.size)
         current = CarriedOwnerIdentity(Any(), Any(), current.player, current.playerId, current.world, current.connection, 3)
-        cancellation.resume(scope, current)
+        cancellation.resume(scope, current, LayoutKind.SHARED_OVERLAY)
         assertEquals(current.connection to 704L, sent.last())
-        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(703, true), current.connection)
-        assertTrue(cancellation.awaiting(scope, current.playerId))
-        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(704, true), current.connection)
-        assertFalse(cancellation.awaiting(scope, current.playerId))
+        cancellation.accept(CarriedContainerPackets.RestoreCancelled(703, true, SHARED_OVERLAY), current.connection)
+        assertTrue(cancellation.awaiting(scope, current.playerId, LayoutKind.SHARED_OVERLAY))
+        cancellation.accept(CarriedContainerPackets.RestoreCancelled(704, true, SHARED_OVERLAY), current.connection)
+        assertFalse(cancellation.awaiting(scope, current.playerId, LayoutKind.SHARED_OVERLAY))
     }
 
     @Test
-    fun `a rejected public cancellation retries fresh once and an old receipt cannot clear a later cancellation`() {
-        val scope = com.nullsora.latticeui.layout.LayoutScope.multiplayer("retry-cancel.example")
-        val connection = Any()
-        val identity = CarriedOwnerIdentity(Any(), Any(), Any(), java.util.UUID.randomUUID(), Any(), connection, 1)
-        val sent = mutableListOf<CarriedContainerPackets.CancelSharedRestore>()
-        var sequence = 600L
-        val cancellation = SharedRestoreCancellation({ ++sequence }, { it.sameEnvironment(identity) }, { _, request -> sent += request; true })
-        cancellation.cancel(scope, identity)
-        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(601, false), connection)
-        assertEquals(listOf(601L, 602L), sent.map { it.requestId })
-        repeat(4) { cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(601, false), connection) }
-        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(602, false), connection)
-        assertEquals(2, sent.size, "rejection is not an unlimited resend loop")
-        assertTrue(cancellation.awaiting(scope, identity.playerId))
-        cancellation.cancel(scope, identity)
-        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(602, true), connection)
-        assertTrue(cancellation.awaiting(scope, identity.playerId))
-        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(603, true), connection)
-        assertFalse(cancellation.awaiting(scope, identity.playerId))
+    fun `each layout retries a rejection once and an old receipt cannot clear a later cancellation`() {
+        for (kind in LayoutKind.entries) {
+            val wireScope = RestoreScope.valueOf(kind.name)
+            val scope = LayoutScope.multiplayer("retry-cancel.example")
+            val connection = Any()
+            val identity = CarriedOwnerIdentity(Any(), Any(), Any(), java.util.UUID.randomUUID(), Any(), connection, 1)
+            val sent = mutableListOf<CarriedContainerPackets.CancelRestore>()
+            var sequence = 600L
+            val cancellation = RestoreCancellation({ ++sequence }, { it.sameEnvironment(identity) }, { _, request -> sent += request; true })
+            cancellation.cancel(scope, identity, kind)
+            cancellation.accept(CarriedContainerPackets.RestoreCancelled(601, false, wireScope), connection)
+            assertEquals(listOf(601L, 602L), sent.map { it.requestId })
+            repeat(4) { cancellation.accept(CarriedContainerPackets.RestoreCancelled(601, false, wireScope), connection) }
+            cancellation.accept(CarriedContainerPackets.RestoreCancelled(602, false, wireScope), connection)
+            assertEquals(2, sent.size, "rejection is not an unlimited resend loop")
+            assertTrue(cancellation.awaiting(scope, identity.playerId, kind))
+            cancellation.cancel(scope, identity, kind)
+            cancellation.accept(CarriedContainerPackets.RestoreCancelled(602, true, wireScope), connection)
+            assertTrue(cancellation.awaiting(scope, identity.playerId, kind))
+            cancellation.accept(CarriedContainerPackets.RestoreCancelled(603, true, wireScope), connection)
+            assertFalse(cancellation.awaiting(scope, identity.playerId, kind))
+        }
     }
 
     @Test
@@ -125,19 +157,19 @@ class CarriedContainerClientStateTest {
         val scope = com.nullsora.latticeui.layout.LayoutScope.multiplayer("cancel.example")
         val connection = Any()
         val identity = CarriedOwnerIdentity(Any(), Any(), Any(), java.util.UUID.randomUUID(), Any(), connection, 1)
-        val sent = mutableListOf<CarriedContainerPackets.CancelSharedRestore>()
+        val sent = mutableListOf<CarriedContainerPackets.CancelRestore>()
         var sequence = 500L
-        val cancellation = SharedRestoreCancellation({ ++sequence }, { it.sameEnvironment(identity) }, { _, request -> sent += request; true })
+        val cancellation = RestoreCancellation({ ++sequence }, { it.sameEnvironment(identity) }, { _, request -> sent += request; true })
         val stock = CarriedInteractionSession<String>({ 0 }, {}, {})
         stock.bind(40)
-        cancellation.cancel(scope, identity)
-        assertEquals(listOf(CarriedContainerPackets.CancelSharedRestore(501)), sent)
-        assertTrue(cancellation.awaiting(scope, identity.playerId))
-        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(500, true), connection)
-        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(501, true), Any())
-        assertTrue(cancellation.awaiting(scope, identity.playerId))
-        cancellation.accept(CarriedContainerPackets.SharedRestoreCancelled(501, true), connection)
-        assertFalse(cancellation.awaiting(scope, identity.playerId))
+        cancellation.cancel(scope, identity, LayoutKind.SHARED_OVERLAY)
+        assertEquals(listOf(CarriedContainerPackets.CancelRestore(501, SHARED_OVERLAY)), sent)
+        assertTrue(cancellation.awaiting(scope, identity.playerId, LayoutKind.SHARED_OVERLAY))
+        cancellation.accept(CarriedContainerPackets.RestoreCancelled(500, true, SHARED_OVERLAY), connection)
+        cancellation.accept(CarriedContainerPackets.RestoreCancelled(501, true, SHARED_OVERLAY), Any())
+        assertTrue(cancellation.awaiting(scope, identity.playerId, LayoutKind.SHARED_OVERLAY))
+        cancellation.accept(CarriedContainerPackets.RestoreCancelled(501, true, SHARED_OVERLAY), connection)
+        assertFalse(cancellation.awaiting(scope, identity.playerId, LayoutKind.SHARED_OVERLAY))
         assertTrue(stock.waitingStock, "a preference acknowledgement is not an inventory receipt")
     }
 

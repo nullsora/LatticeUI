@@ -25,25 +25,26 @@ internal class CarriedOwnerIdentity(
         screen === other.screen && menu === other.menu && generation == other.generation
 }
 
-/** Shared preference cancellation only; deliberately independent of inventory epochs/FIFO. */
-internal class SharedRestoreCancellation(
+/** Layout-qualified preference cancellation, independent of inventory epochs/FIFO. */
+internal class RestoreCancellation(
     private val nextRequest: () -> Long,
     private val maySend: (CarriedOwnerIdentity) -> Boolean,
-    private val send: (CarriedOwnerIdentity, CarriedContainerPackets.CancelSharedRestore) -> Boolean,
+    private val send: (CarriedOwnerIdentity, CarriedContainerPackets.CancelRestore) -> Boolean,
 ) {
-    private data class Scope(val layout: LayoutScope?, val playerId: UUID)
+    private data class Scope(val layout: LayoutScope?, val playerId: UUID, val kind: LayoutKind)
     private data class Request(var identity: CarriedOwnerIdentity?, val id: Long, val retries: Int, var sent: Boolean = false, var rejected: Boolean = false)
     private val pending = mutableMapOf<Scope, Request>()
-    fun cancel(layout: LayoutScope?, identity: CarriedOwnerIdentity) {
+    fun cancel(layout: LayoutScope?, identity: CarriedOwnerIdentity, kind: LayoutKind) {
         if (!maySend(identity)) return
-        issue(Scope(layout, identity.playerId), identity, 0)
+        issue(Scope(layout, identity.playerId, kind), identity, 0)
     }
     private fun issue(scope: Scope, identity: CarriedOwnerIdentity, retries: Int) {
         val request = Request(identity, nextRequest(), retries)
         pending[scope] = request
-        if (maySend(identity)) request.sent = send(identity, CarriedContainerPackets.CancelSharedRestore(request.id))
+        if (maySend(identity)) request.sent = send(identity, CarriedContainerPackets.CancelRestore(request.id,
+            CarriedContainerAccess.RestoreScope.valueOf(scope.kind.name)))
     }
-    fun awaiting(layout: LayoutScope?, playerId: UUID) = Scope(layout, playerId) in pending
+    fun awaiting(layout: LayoutScope?, playerId: UUID, kind: LayoutKind) = Scope(layout, playerId, kind) in pending
     /** Preserve only the scope/player cancellation marker, not a retired client's objects. */
     fun connectionClosed(connection: Any?) {
         if (connection == null) return
@@ -57,17 +58,18 @@ internal class SharedRestoreCancellation(
     }
     /** Called on a new host, never on its tick/rebuild. At most one rejection retry per
      * owner environment; a changed player/connection can send its own fresh cancellation. */
-    fun resume(layout: LayoutScope?, identity: CarriedOwnerIdentity) {
-        val scope = Scope(layout, identity.playerId)
+    fun resume(layout: LayoutScope?, identity: CarriedOwnerIdentity, kind: LayoutKind) {
+        val scope = Scope(layout, identity.playerId, kind)
         val request = pending[scope] ?: return
         if (!maySend(identity)) return
         val previous = request.identity
         if (previous == null || !previous.sameEnvironment(identity) ||
             !previous.sameHost(identity) && (!request.sent || request.rejected)) issue(scope, identity, 0)
     }
-    fun accept(receipt: CarriedContainerPackets.SharedRestoreCancelled, connection: Any?) {
+    fun accept(receipt: CarriedContainerPackets.RestoreCancelled, connection: Any?) {
         if (connection == null) return
-        val entry = pending.entries.firstOrNull { it.value.id == receipt.requestId && it.value.identity?.connection === connection } ?: return
+        val entry = pending.entries.firstOrNull { it.value.id == receipt.requestId && it.key.kind.name == receipt.scope.name &&
+            it.value.identity?.connection === connection } ?: return
         val request = entry.value
         val identity = request.identity ?: return
         if (!request.sent || !maySend(identity)) return

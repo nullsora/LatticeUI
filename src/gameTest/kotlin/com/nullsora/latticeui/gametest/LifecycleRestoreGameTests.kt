@@ -4,6 +4,7 @@ import com.nullsora.latticeui.gametest.GameTestCarriedAccess.box
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedContainerConfig
+import com.nullsora.latticeui.server.CarriedContainerAccess.RestoreScope.SHARED_OVERLAY
 import io.netty.buffer.Unpooled
 import net.minecraft.core.NonNullList
 import net.minecraft.core.BlockPos
@@ -48,6 +49,71 @@ import java.util.function.Consumer
 @GameTestHolder("latticeui")
 @PrefixGameTestTemplate(false)
 object LifecycleRestoreGameTests {
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun decodedBackpackCancellationKeepsItsTargetAfterMenuSwitchAndNeverSynchronizesSharedHost(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        val player = fixture.create()
+        player.inventory.setItem(9, box(5)); player.inventory.setItem(10, box(7))
+        open(player, 9, 1); player.doCloseContainer()
+        val request = CarriedContainerPackets.CancelRestore(3, CarriedContainerAccess.RestoreScope.BACKPACK)
+        val buf = RegistryFriendlyByteBuf(Unpooled.buffer(), player.registryAccess(), ConnectionType.NEOFORGE)
+        try {
+            CarriedContainerPackets.CancelRestore.CODEC.encode(buf, request)
+            player.containerMenu = ChestMenu.threeRows(7, player.inventory)
+            val shared = open(player, 10, 2)
+            val menu = player.containerMenu
+            menu.carried = ItemStack(Items.CARROT, 2)
+            val capture = Capture(); menu.setSynchronizer(capture); capture.clear()
+            val decoded = CarriedContainerPackets.CancelRestore.CODEC.decode(buf)
+            check(decoded.scope == CarriedContainerAccess.RestoreScope.BACKPACK && buf.readableBytes() == 0,
+                "wire freezes the initiating backpack target instead of falling back to shared or current GUI")
+            val ack = CarriedContainerPackets.cancelRestoreOnServer(player, decoded)
+            check(ack.accepted && ack.scope == CarriedContainerAccess.RestoreScope.BACKPACK && capture.snapshots.isEmpty() &&
+                CarriedContainerAccess.accesses(player).single().token == shared.token && GameTestCarriedAccess.item(menu, 63).count == 7 &&
+                menu.carried.`is`(Items.CARROT) && menu.carried.count == 2 && player.inventoryMenu.carried.isEmpty,
+                "delayed backpack cancellation cannot revoke, synchronize or settle stock on the newer shared host")
+            check(!CarriedContainerPackets.cancelRestoreOnServer(player, decoded).accepted &&
+                !CarriedContainerPackets.cancelRestoreOnServer(player, request.copy(requestId = 2, scope = SHARED_OVERLAY)).accepted &&
+                capture.snapshots.isEmpty() && CarriedContainerAccess.accesses(player).single().token == shared.token,
+                "global freshness rejects duplicate and other-scope stale requests without touching the new host")
+            player.closeContainer()
+            check(GameTestCarriedAccess.savedRestoreOnServer(player, 4).results.isEmpty() &&
+                player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 5 &&
+                player.inventory.getItem(10).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 7 && player.inventory.getItem(0).count == 2,
+                "target scope stays cancelled after normal host removal; vanilla alone returns its two-carrot cursor")
+        } finally { buf.release() }
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun backpackCancellationClearsUnseenCatalogAndPendingBatchButKeepsSharedSiblingAndNativeStock(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        for (pending in listOf(false, true)) {
+            val player = fixture.create()
+            player.inventory.setItem(9, box(5)); player.inventory.setItem(10, box(7))
+            open(player, 9, 1); open(player, 10, 2); player.doCloseContainer()
+            player.containerMenu = ChestMenu.threeRows(7, player.inventory)
+            open(player, 9, 3); player.closeContainer()
+            player.load(player.saveWithoutId(CompoundTag()))
+            val menu = player.inventoryMenu
+            val nativeSlots = menu.slots.toList()
+            val items = player.inventory.items.map { it.copy() }
+            menu.carried = ItemStack(Items.CARROT, 2)
+            val capture = Capture(); menu.setSynchronizer(capture); capture.clear()
+            val batch = if (pending) GameTestCarriedAccess.savedRestoreOnServer(player, 7) else null
+            check(batch == null || batch.results.size == 2 && batch.results.all { it.token > 0 }, "loaded backpack catalog reserves its two unseen sources")
+            val ack = CarriedContainerPackets.cancelRestoreOnServer(player, CarriedContainerPackets.CancelRestore(8, CarriedContainerAccess.RestoreScope.BACKPACK))
+            check(ack.accepted && GameTestCarriedAccess.savedRestoreOnServer(player, 9).results.isEmpty() &&
+                (batch == null || !GameTestCarriedAccess.batchReadyOnServer(player, 7, batch.results.map { it.token })),
+                "explicit backpack target removes unseen catalog/tickets and pending batch, never just visible client tokens")
+            check(capture.snapshots.size == (if (pending) 1 else 0) && CarriedContainerAccess.externalSlots(menu).isEmpty() &&
+                menu.carried.`is`(Items.CARROT) && menu.carried.count == 2 && nativeSlots.indices.all { menu.getSlot(it) === nativeSlots[it] } &&
+                items.indices.all { ItemStack.matches(items[it], player.inventory.getItem(it)) }, "target cancellation preserves native slots, every source and the sole cursor")
+            player.containerMenu = ChestMenu.threeRows(8, player.inventory)
+            val shared = GameTestCarriedAccess.savedRestoreOnServer(player, 10)
+            check(shared.results.map { it.sourceInventoryIndex } == listOf(9) && GameTestCarriedAccess.batchReadyOnServer(player, 10, shared.results.map { it.token }) &&
+                GameTestCarriedAccess.stockItem(player, 63).count == 5 && menu.carried.count == 2 && player.containerMenu.carried.isEmpty,
+                "backpack cancellation never removes the same player's shared sibling intent or alters either native cursor")
+        }
+    }
+
     private fun check(condition: Boolean, message: String) {
         if (!condition) throw GameTestAssertException(message)
     }
@@ -70,10 +136,10 @@ object LifecycleRestoreGameTests {
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun pureSharedCancellationSurvivesCloneAndStaleIdsCannotRevokeNewOpenOrRestore(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+    fun scopedCancellationSurvivesCloneAndStaleIdsCannotRevokeNewOpenOrRestore(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
         val rule = helper.level.gameRules.getRule(GameRules.RULE_KEEPINVENTORY)
         val original = rule.get()
-        try {
+        for (target in CarriedContainerAccess.RestoreScope.entries) try {
             rule.set(true, helper.level.server)
             val old = fixture.create()
             old.inventory.setItem(9, box(5)); old.inventory.setItem(10, box(7))
@@ -81,57 +147,64 @@ object LifecycleRestoreGameTests {
             old.containerMenu = ChestMenu.threeRows(7, old.inventory)
             open(old, 9, 2); open(old, 10, 3)
             old.closeContainer()
-            check(CarriedContainerPackets.cancelSharedRestoreOnServer(old, CarriedContainerPackets.CancelSharedRestore(4)).accepted,
-                "shared preferences are explicitly cancelled after native host closure, before actual keep-inventory handoff")
+            check(CarriedContainerPackets.cancelRestoreOnServer(old, CarriedContainerPackets.CancelRestore(4, target)).accepted,
+                "target layout is explicitly cancelled after native host closure, before actual keep-inventory handoff")
             old.health = 0f; old.die(old.damageSources().genericKill())
             val next = fixture.own(helper.level.server.playerList.respawn(old, false, Entity.RemovalReason.KILLED))
             next.containerMenu = FurnaceMenu(8, next.inventory)
-            check(GameTestCarriedAccess.savedRestoreOnServer(next, 1).results.isEmpty(), "actual native Clone never reconstructs explicitly cancelled shared intent")
+            val sharedAfterClone = GameTestCarriedAccess.savedRestoreOnServer(next, 1)
+            check(sharedAfterClone.results.map { it.sourceInventoryIndex } == (if (target == SHARED_OVERLAY) emptyList() else listOf(9, 10)),
+                "actual native Clone retains only the uncancelled shared scope")
+            if (sharedAfterClone.results.isNotEmpty()) check(GameTestCarriedAccess.batchReadyOnServer(next, 1, sharedAfterClone.results.map { it.token }), "surviving shared intent receives fresh clone authority")
             next.closeContainer()
             val desktop = GameTestCarriedAccess.savedRestoreOnServer(next, 2)
-            check(desktop.results.map { it.sourceInventoryIndex } == listOf(9) && GameTestCarriedAccess.batchReadyOnServer(next, 2, desktop.results.map { it.token }),
-                "actual handoff still restores the untouched five-apple backpack preference")
+            check(desktop.results.map { it.sourceInventoryIndex } == (if (target == SHARED_OVERLAY) listOf(9) else emptyList()),
+                "actual handoff retains only the uncancelled backpack scope")
+            if (desktop.results.isNotEmpty()) check(GameTestCarriedAccess.batchReadyOnServer(next, 2, desktop.results.map { it.token }), "untouched five-apple backpack preference restores")
             next.doCloseContainer()
             val furnace = FurnaceMenu(9, next.inventory); next.containerMenu = furnace
             val fresh = GameTestCarriedAccess.openOnServer(next, 9, 3)
             val capture = Capture(); furnace.setSynchronizer(capture); capture.clear()
-            check(!CarriedContainerPackets.cancelSharedRestoreOnServer(old, CarriedContainerPackets.CancelSharedRestore(Long.MAX_VALUE)).accepted &&
-                !CarriedContainerPackets.cancelSharedRestoreOnServer(next, CarriedContainerPackets.CancelSharedRestore(2)).accepted &&
-                !CarriedContainerPackets.cancelSharedRestoreOnServer(next, CarriedContainerPackets.CancelSharedRestore(3)).accepted &&
+            check(!CarriedContainerPackets.cancelRestoreOnServer(old, CarriedContainerPackets.CancelRestore(Long.MAX_VALUE, SHARED_OVERLAY)).accepted &&
+                !CarriedContainerPackets.cancelRestoreOnServer(next, CarriedContainerPackets.CancelRestore(2, SHARED_OVERLAY)).accepted &&
+                !CarriedContainerPackets.cancelRestoreOnServer(next, CarriedContainerPackets.CancelRestore(3, SHARED_OVERLAY)).accepted &&
                 capture.snapshots.isEmpty() && GameTestCarriedAccess.readyOnServer(next, fresh.token),
                 "removed old entity and stale/equal IDs cannot consume sequence, synchronize or revoke the new entity's pending explicit Open")
-            val firstAck = CarriedContainerPackets.cancelSharedRestoreOnServer(next, CarriedContainerPackets.CancelSharedRestore(4))
-            check(firstAck.accepted && !CarriedContainerPackets.cancelSharedRestoreOnServer(next, CarriedContainerPackets.CancelSharedRestore(4)).accepted,
+            val firstAck = CarriedContainerPackets.cancelRestoreOnServer(next, CarriedContainerPackets.CancelRestore(4, SHARED_OVERLAY))
+            check(firstAck.accepted && !CarriedContainerPackets.cancelRestoreOnServer(next, CarriedContainerPackets.CancelRestore(4, SHARED_OVERLAY)).accepted,
                 "new cancellation is accepted once; duplicate acknowledgement reports refusal rather than claiming a newer cancellation")
             val newer = GameTestCarriedAccess.openOnServer(next, 9, 5)
-            check(!CarriedContainerPackets.cancelSharedRestoreOnServer(next, CarriedContainerPackets.CancelSharedRestore(4)).accepted &&
+            check(!CarriedContainerPackets.cancelRestoreOnServer(next, CarriedContainerPackets.CancelRestore(4, SHARED_OVERLAY)).accepted &&
                 GameTestCarriedAccess.readyOnServer(next, newer.token), "delayed duplicate cancellation never revokes a newer explicit Open")
             next.closeContainer()
             next.containerMenu = ChestMenu.threeRows(10, next.inventory)
             val batch = GameTestCarriedAccess.savedRestoreOnServer(next, 6)
             check(batch.results.map { it.sourceInventoryIndex } == listOf(9) &&
-                !CarriedContainerPackets.cancelSharedRestoreOnServer(next, CarriedContainerPackets.CancelSharedRestore(5)).accepted &&
+                !CarriedContainerPackets.cancelRestoreOnServer(next, CarriedContainerPackets.CancelRestore(5, SHARED_OVERLAY)).accepted &&
                 GameTestCarriedAccess.batchReadyOnServer(next, 6, batch.results.map { it.token }),
                 "global monotonic IDs also protect newer SavedRestore pending grants and their once-only BatchReady")
-            val request = CarriedContainerPackets.CancelSharedRestore(7)
+            val request = CarriedContainerPackets.CancelRestore(7, SHARED_OVERLAY)
             val buf = RegistryFriendlyByteBuf(Unpooled.buffer(), next.registryAccess(), ConnectionType.NEOFORGE)
             try {
-                CarriedContainerPackets.CancelSharedRestore.CODEC.encode(buf, request)
-                check(buf.readableBytes() == 8, "pure cancellation request has only its ID, no host, epoch, scope, token or stack authority")
-                val decoded = CarriedContainerPackets.CancelSharedRestore.CODEC.decode(buf)
-                val ack = CarriedContainerPackets.cancelSharedRestoreOnServer(next, decoded)
+                CarriedContainerPackets.CancelRestore.CODEC.encode(buf, request)
+                check(buf.readableBytes() == 9, "pure cancellation request has only ID and layout target, no host, epoch, token or stack authority")
+                val decoded = CarriedContainerPackets.CancelRestore.CODEC.decode(buf)
+                val ack = CarriedContainerPackets.cancelRestoreOnServer(next, decoded)
                 check(decoded == request && ack.accepted && buf.readableBytes() == 0, "decoded request executes the real cancellation handler")
-                for (state in listOf(ack, ack.copy(accepted = false))) {
-                    buf.clear(); CarriedContainerPackets.SharedRestoreCancelled.CODEC.encode(buf, state)
-                    check(buf.readableBytes() == 9 && CarriedContainerPackets.SharedRestoreCancelled.CODEC.decode(buf) == state && buf.readableBytes() == 0,
-                        "independent ack wire preserves exact request ID and accepted/refused result")
+                for (state in listOf(ack, ack.copy(accepted = false), ack.copy(scope = CarriedContainerAccess.RestoreScope.BACKPACK))) {
+                    buf.clear(); CarriedContainerPackets.RestoreCancelled.CODEC.encode(buf, state)
+                    check(buf.readableBytes() == 10 && CarriedContainerPackets.RestoreCancelled.CODEC.decode(buf) == state && buf.readableBytes() == 0,
+                        "independent ack wire preserves exact request ID, target scope and accepted/refused result")
                 }
                 for (id in listOf(0L, -1L)) {
-                    buf.clear(); buf.writeLong(id)
-                    check(rejects { CarriedContainerPackets.CancelSharedRestore.CODEC.decode(buf) }, "request decoder rejects nonpositive IDs")
+                    buf.clear(); buf.writeLong(id); buf.writeEnum(SHARED_OVERLAY)
+                    check(rejects { CarriedContainerPackets.CancelRestore.CODEC.decode(buf) }, "request decoder rejects nonpositive IDs")
                     buf.clear()
-                    check(rejects { CarriedContainerPackets.CancelSharedRestore.CODEC.encode(buf, request.copy(requestId = id)) }, "request writer rejects nonpositive IDs")
+                    check(rejects { CarriedContainerPackets.CancelRestore.CODEC.encode(buf, request.copy(requestId = id)) }, "request writer rejects nonpositive IDs")
                 }
+                buf.clear(); buf.writeLong(8); buf.writeVarInt(99)
+                check(runCatching { CarriedContainerPackets.CancelRestore.CODEC.decode(buf) }.exceptionOrNull() is IndexOutOfBoundsException,
+                    "unknown wire scope is rejected, never guessed from the receiving GUI")
             } finally { buf.release() }
             check(GameTestCarriedAccess.savedRestoreOnServer(next, 8).results.isEmpty() &&
                 next.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 5 &&
@@ -141,29 +214,35 @@ object LifecycleRestoreGameTests {
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
-    fun pureSharedCancellationIsSavedByActualLogoutAndCannotReturnOnReconnect(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
-        val old = fixture.create()
-        old.inventory.setItem(9, box(5)); old.inventory.setItem(10, box(7))
-        open(old, 9, 1); old.doCloseContainer()
-        old.containerMenu = ChestMenu.threeRows(7, old.inventory)
-        val shared = listOf(open(old, 10, 2), open(old, 9, 3))
-        check(GameTestCarriedAccess.intent(old, shared.map { it.token }, 90, 1, ClickType.PICKUP, 7) &&
-            GameTestCarriedAccess.intent(old, shared.map { it.token }, 30, 0, ClickType.PICKUP, 7), "real shared write commits two source apples and three native apples before cancellation")
-        old.closeContainer()
-        check(CarriedContainerPackets.cancelSharedRestoreOnServer(old, CarriedContainerPackets.CancelSharedRestore(4)).accepted,
-            "cancellation is acknowledged without waiting for an old menu or close response")
-        helper.level.server.playerList.remove(old)
-        val next = fixture.create(old.gameProfile)
-        check(next.inventory.getItem(9) !== old.inventory.getItem(9) && next.inventory.getItem(12).count == 3,
-            "actual logout/reconnect loads the native inventory archive into a new owner")
-        next.containerMenu = FurnaceMenu(8, next.inventory)
-        check(GameTestCarriedAccess.savedRestoreOnServer(next, 1).results.isEmpty(), "actual login cannot recover the cancelled shared catalog or tickets")
-        next.closeContainer()
-        val desktop = GameTestCarriedAccess.savedRestoreOnServer(next, 2)
-        check(desktop.results.map { it.sourceInventoryIndex } == listOf(9) &&
-            GameTestCarriedAccess.batchReadyOnServer(next, 2, desktop.results.map { it.token }) &&
-            GameTestCarriedAccess.stockItem(next, 46).count == 2 && next.inventory.getItem(12).count == 3 && next.inventoryMenu.carried.isEmpty,
-            "reconnect preserves only the original desktop intent, latest lawful write and literal five-apple total")
+    fun scopedCancellationIsSavedByActualLogoutAndCannotReturnOnReconnect(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        for (target in CarriedContainerAccess.RestoreScope.entries) {
+            val old = fixture.create()
+            old.inventory.setItem(9, box(5)); old.inventory.setItem(10, box(7))
+            open(old, 9, 1); old.doCloseContainer()
+            old.containerMenu = ChestMenu.threeRows(7, old.inventory)
+            val shared = listOf(open(old, 10, 2), open(old, 9, 3))
+            check(GameTestCarriedAccess.intent(old, shared.map { it.token }, 90, 1, ClickType.PICKUP, 7) &&
+                GameTestCarriedAccess.intent(old, shared.map { it.token }, 30, 0, ClickType.PICKUP, 7), "real shared write commits two source apples and three native apples before cancellation")
+            old.closeContainer()
+            check(CarriedContainerPackets.cancelRestoreOnServer(old, CarriedContainerPackets.CancelRestore(4, target)).accepted,
+                "cancellation is acknowledged without waiting for an old menu or close response")
+            helper.level.server.playerList.remove(old)
+            val next = fixture.create(old.gameProfile)
+            check(next.inventory.getItem(9) !== old.inventory.getItem(9) && next.inventory.getItem(12).count == 3,
+                "actual logout/reconnect loads the native inventory archive into a new owner")
+            next.containerMenu = FurnaceMenu(8, next.inventory)
+            val sharedAfterLogin = GameTestCarriedAccess.savedRestoreOnServer(next, 1)
+            check(sharedAfterLogin.results.map { it.sourceInventoryIndex } == (if (target == SHARED_OVERLAY) emptyList() else listOf(10, 9)),
+                "actual login preserves only the uncancelled shared catalog and original order")
+            if (sharedAfterLogin.results.isNotEmpty()) check(GameTestCarriedAccess.batchReadyOnServer(next, 1, sharedAfterLogin.results.map { it.token }), "surviving shared records restore after login")
+            next.closeContainer()
+            val desktop = GameTestCarriedAccess.savedRestoreOnServer(next, 2)
+            check(desktop.results.map { it.sourceInventoryIndex } == (if (target == SHARED_OVERLAY) listOf(9) else emptyList()), "actual login preserves only uncancelled backpack records")
+            if (desktop.results.isNotEmpty()) check(GameTestCarriedAccess.batchReadyOnServer(next, 2, desktop.results.map { it.token }) &&
+                GameTestCarriedAccess.stockItem(next, 46).count == 2, "remaining backpack record reads latest committed source")
+            check(next.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 2 && next.inventory.getItem(12).count == 3 && next.inventoryMenu.carried.isEmpty,
+                "both cancellation scopes conserve the latest lawful five-apple split across real reconnect")
+        }
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")

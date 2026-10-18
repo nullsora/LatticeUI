@@ -90,7 +90,7 @@ object SharedOverlayContainerGameTests {
             val native = menu.slots.toList()
             val source = player.inventory.getItem(9)
             val capture = Capture(); menu.setSynchronizer(capture); capture.snapshots.clear()
-            val ack = CarriedContainerPackets.cancelSharedRestoreOnServer(player, CarriedContainerPackets.CancelSharedRestore(6))
+            val ack = CarriedContainerPackets.cancelRestoreOnServer(player, CarriedContainerPackets.CancelRestore(6, CarriedContainerAccess.RestoreScope.SHARED_OVERLAY))
             check(ack.requestId == 6L && ack.accepted, "host-independent cancellation confirms that shared retained intent and loaded catalog were removed")
             check(player.containerMenu === menu && native.indices.all { menu.slots[it] === native[it] } && capture.snapshots.isEmpty() &&
                 CarriedContainerAccess.accesses(player).map { it.token } == desktop.results.map { it.token } &&
@@ -138,7 +138,7 @@ object SharedOverlayContainerGameTests {
             val native = furnace.slots.toList()
             val source = player.inventory.getItem(9)
             val capture = Capture(); furnace.setSynchronizer(capture); capture.snapshots.clear()
-            val ack = CarriedContainerPackets.cancelSharedRestoreOnServer(player, CarriedContainerPackets.CancelSharedRestore(9))
+            val ack = CarriedContainerPackets.cancelRestoreOnServer(player, CarriedContainerPackets.CancelRestore(9, CarriedContainerAccess.RestoreScope.SHARED_OVERLAY))
             check(ack.accepted && CarriedContainerAccess.accesses(player).isEmpty() && CarriedContainerAccess.externalSlots(furnace).isEmpty(),
                 "independent cancellation revokes all shared Ready/manual-pending/batch-pending authority without waiting for any old inventory receipt")
             check(player.containerMenu === furnace && native.indices.all { furnace.slots[it] === native[it] } &&
