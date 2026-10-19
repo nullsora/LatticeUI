@@ -277,29 +277,6 @@ class ModuleDrawingPlanTest {
     private data class Quad(val variant: String, val x: Double, val y: Double, val down: Boolean)
 
     @Test
-    fun `published atlas preserves source pixel colors and alpha including the translucent arrow`() {
-        fun image(name: String) = ImageIO.read(requireNotNull(javaClass.getResourceAsStream(
-            "/assets/latticeui/textures/gui/$name.png")))
-        val atlas = image("module_atlas")
-        assertEquals(63, atlas.width)
-        assertEquals(27, atlas.height)
-        for ((name, offset) in listOf("gui_tile" to 0, "slot" to 27, "arrow" to 45)) {
-            val source = image(name)
-            for (y in 0 until source.height) for (x in 0 until source.width) {
-                assertEquals(source.getRGB(x, y), atlas.getRGB(x + offset, y), "$name ($x,$y)")
-            }
-        }
-        val slot = image("slot")
-        assertTrue((0 until slot.width).all { x -> (0 until slot.height).all { y ->
-            slot.getRGB(x, y) ushr 24 == 255
-        } })
-        val arrow = image("arrow")
-        assertTrue((0 until arrow.width).any { x -> (0 until arrow.height).any { y ->
-            (arrow.getRGB(x, y) ushr 24) in 1..254
-        } })
-    }
-
-    @Test
     fun `adjacent modules lose only the shared section of both decorative edges`() {
         val modules = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
         val a = modules.first { it.type == ModuleType.INVENTORY_MAIN }.copy(displayBounds = UiRect(100.5, 100.5, 162.0, 54.0))

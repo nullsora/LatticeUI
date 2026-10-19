@@ -19,6 +19,8 @@
 
 分组显露 locality，不是互不依赖的独立产品。宿主可以组合 editing／rendering／carried；编辑 UI 不拥有服务端库存授权，绘制几何不修改真实 Slot，配置不授予服务器能力。
 
+GUI 材质只发布 `src/main/resources/assets/latticeui/textures/gui/module_atlas.png`；它是运行时直接读取的单一图集。不再发布三张拼合前的素材副本，也不要求它们参与测试。相关清理及产物核对见[验证记录](verification/atlas-only-resources.md)。
+
 ## 测试源码
 
 - `src/test/kotlin/.../client/{host,carried,editing,rendering}`：尽量镜像生产职责，保留既有高层行为 seam，不为每个新目录添加一套测试框架。

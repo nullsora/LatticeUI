@@ -113,6 +113,7 @@ Scope: 已有背包布局的 UI 模块材质、装饰外沿及必要的显示几
 
 - 本规格补充[本体总规格](../latticeui-core/spec.md)的现有背包视觉切片；当前阶段与图形事实见[GUI 技术设计](../../docs/gui-technical-design.md)。已接受的[原生绘制](../../docs/adr/0001-native-gui-and-scoped-integration.md)、[真实槽位显示映射](../../docs/adr/0002-separate-slot-display-mapping.md)及[隐藏基础模块语义](../../docs/adr/0003-hidden-modules-preserve-inventory-semantics.md)均保持不变。
 - 玩家源素材目前位于仓库之外的 `/mnt/d/Codes/Projects/MinecraftMod/LatticeUI/textures/`：`gui_tile.png`（27×27 RGBA）、`slot.png`（18×18、当前完全不透明）、`arrow.png`（18×18 RGBA，当前图形 alpha 77/255）。编写此规格时未移动或改动这些文件，后续实施须把需要发布的材质作为模组资源接入。
+- 2026-10-19 后续任务 03：用户要求模组资源只保留现有 `module_atlas.png`，移除 `gui_tile.png`／`slot.png`／`arrow.png` 三张资源副本及其源图一致性测试；不改图集字节、UV／绘制实现或其他图集行为测试，不删除仓库外玩家原始素材。历史接入／验证记录保留当时事实，当前资源以[任务 03](issues/03-atlas-only-resources.md)为准。
 - 代码库近期改良优先级：本轮解决装备／合成变体格位单位歧义，避免绘制／命中分叉；独立扩展示例出现时再检验静态类型定义与原生绘制／存取分支是否需要新的 seam，并处理已启用扩展的展示设置；公共叠加层出现时再检验保护区域能否沿用布局会话。现有布局存取已承担校验、备份与恢复，不以拆分它为本轮目标。
 - 具体回归来源见[装备与副手验证记录](../../docs/verification/issue-07-equipment-offhand-module.md)的变体格位校验建议，以及[合成模块验证记录](../../docs/verification/issue-08-crafting-module.md)的 F02（逐帧几何分配）／F03（格位单位不一致）；早先绘制与命中各持一份合成格位的 F01 已解决，不应重新引入。布局导入／导出交互的回调收束建议等公共叠加层出现第二个宿主后再评估。
 - 当前 CI 仅运行构建，菜单 GameTest 的既有通过记录不等于在每次提交时自动复跑；推进 P3 多库存行为时另行评估将 GameTest 纳入持续验证。本规格只要求材质实施时主动复跑受影响的回归。
