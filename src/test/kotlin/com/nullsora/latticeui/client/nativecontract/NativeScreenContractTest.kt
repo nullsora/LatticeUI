@@ -1,5 +1,6 @@
 package com.nullsora.latticeui.client.nativecontract
 
+import com.nullsora.latticeui.client.support.readCompiledClass
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -34,7 +35,7 @@ class NativeScreenContractTest {
             .associate { it[0] as String to it[1] }
         assertEquals("HEAD", at["value"])
         assertTrue(handler.instructions.filterIsInstance<MethodInsnNode>().any {
-            it.owner == "com/nullsora/latticeui/client/SharedOverlayHost" && it.name == "moduleAt" && it.desc == "(DD)Z"
+            it.owner == "com/nullsora/latticeui/client/host/SharedOverlayHost" && it.name == "moduleAt" && it.desc == "(DD)Z"
         })
     }
 
@@ -44,13 +45,13 @@ class NativeScreenContractTest {
         val events = readCompiledClass(client + "LatticeUIClientEvents")
         val keyCalls = events.methods.single { it.name == "sharedKey" }.instructions.filterIsInstance<MethodInsnNode>()
         assertTrue(keyCalls.any { it.name == "getModifiers" && it.desc == "()I" })
-        assertTrue(keyCalls.any { it.owner == client + "SharedOverlayHost" && it.name == "keyPressed" && it.desc == "(III)Z" })
+        assertTrue(keyCalls.any { it.owner == client + "host/SharedOverlayHost" && it.name == "keyPressed" && it.desc == "(III)Z" })
         val charCalls = events.methods.single { it.name == "sharedCharacter" }.instructions.filterIsInstance<MethodInsnNode>()
         assertTrue(charCalls.any { it.name == "getCodePoint" && it.desc == "()C" })
         assertTrue(charCalls.any { it.name == "getModifiers" && it.desc == "()I" })
-        assertTrue(charCalls.any { it.owner == client + "SharedOverlayHost" && it.name == "charTyped" && it.desc == "(CI)Z" })
+        assertTrue(charCalls.any { it.owner == client + "host/SharedOverlayHost" && it.name == "charTyped" && it.desc == "(CI)Z" })
         for (name in listOf("SharedOverlayHost", "LatticeInventoryScreen")) {
-            val methods = readCompiledClass(client + name).methods
+            val methods = readCompiledClass(client + "host/" + name).methods
             assertTrue(methods.any { it.name == "keyPressed" && it.desc == "(III)Z" })
             assertTrue(methods.any { it.name == "charTyped" && it.desc == "(CI)Z" })
         }

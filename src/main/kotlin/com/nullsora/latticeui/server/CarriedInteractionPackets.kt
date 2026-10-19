@@ -1,7 +1,7 @@
 package com.nullsora.latticeui.server
 
 import com.nullsora.latticeui.LatticeUI
-import com.nullsora.latticeui.client.CarriedContainerClientState
+import com.nullsora.latticeui.client.carried.CarriedContainerClientState
 import net.minecraft.network.RegistryFriendlyByteBuf
 import net.minecraft.network.codec.StreamCodec
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload

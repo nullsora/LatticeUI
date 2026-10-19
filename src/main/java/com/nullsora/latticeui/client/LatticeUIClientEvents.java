@@ -1,5 +1,8 @@
 package com.nullsora.latticeui.client;
 
+import com.nullsora.latticeui.client.carried.CarriedContainerClientState;
+import com.nullsora.latticeui.client.host.LatticeInventoryScreen;
+import com.nullsora.latticeui.client.host.SharedOverlayHost;
 import com.nullsora.latticeui.LatticeUI;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.DeathScreen;

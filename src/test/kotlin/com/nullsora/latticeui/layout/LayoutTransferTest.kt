@@ -462,10 +462,10 @@ class LayoutTransferTest {
     }
 
     @Test
-    fun `mode missing file and symlink protections do not mutate layout`() {
+    fun `USE missing file and symlink protections do not mutate layout`() {
         val store = store()
         val session = open(store, "source")
-        failure(store.importLayout(session, "missing.json"), LayoutTransferFailure.EDIT_REQUIRED)
+        failure(store.importLayout(session, "missing.json"), LayoutTransferFailure.FILE_MISSING)
         session.setMode(LayoutMode.EDIT)
         failure(store.importLayout(session, "missing.json"), LayoutTransferFailure.FILE_MISSING)
         failure(store.importLayout(LayoutSession(), "missing.json"), LayoutTransferFailure.NO_SESSION)

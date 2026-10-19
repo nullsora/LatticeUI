@@ -1,11 +1,11 @@
 package com.nullsora.latticeui.mixin;
 
-import com.nullsora.latticeui.client.SharedOverlayHost;
-import com.nullsora.latticeui.client.UiLayers;
-import com.nullsora.latticeui.client.UiSurface;
-import com.nullsora.latticeui.client.NativeUiPath;
-import com.nullsora.latticeui.client.LatticeInventoryScreen;
-import com.nullsora.latticeui.client.CarriedScreenAccess;
+import com.nullsora.latticeui.client.host.SharedOverlayHost;
+import com.nullsora.latticeui.client.rendering.UiLayers;
+import com.nullsora.latticeui.client.rendering.UiSurface;
+import com.nullsora.latticeui.client.rendering.NativeUiPath;
+import com.nullsora.latticeui.client.host.LatticeInventoryScreen;
+import com.nullsora.latticeui.client.host.CarriedScreenAccess;
 import com.nullsora.latticeui.server.CarriedContainerAccess;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;

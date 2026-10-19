@@ -1,5 +1,6 @@
 package com.nullsora.latticeui.client.nativecontract
 
+import com.nullsora.latticeui.client.support.readCompiledClass
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -46,11 +47,11 @@ class NativeCarriedInputContractTest {
             "intercept AFTER the two initial PICKUPs but BEFORE conditional return")
         val calls = hook.instructions.filterIsInstance<MethodInsnNode>()
         for (host in listOf("LatticeInventoryScreen", "SharedOverlayHost")) {
-            assertTrue(calls.any { it.owner == "com/nullsora/latticeui/client/$host" && it.name == "deferTouchscreenRelease" })
+            assertTrue(calls.any { it.owner == "com/nullsora/latticeui/client/host/$host" && it.name == "deferTouchscreenRelease" })
         }
         assertTrue(calls.any { it.name == "clearDraggingState" })
         assertTrue(calls.any { it.name == "setReturnValue" }, "skip the obsolete immediate cursor branch")
-        val interaction = readCompiledClass("com/nullsora/latticeui/client/ClientCarriedInteraction")
+        val interaction = readCompiledClass("com/nullsora/latticeui/client/carried/ClientCarriedInteraction")
         assertTrue(interaction.methods.single { it.name == "deferTouchscreenRelease" }
             .instructions.filterIsInstance<MethodInsnNode>().any { it.name == "finishTouchscreenRelease" })
     }
@@ -83,9 +84,9 @@ class NativeCarriedInputContractTest {
     fun `native input hooks retain both host descriptors and managed clicks submit without local menu prediction`() {
         val client = "com/nullsora/latticeui/client/"
         for ((host, method) in listOf("LatticeInventoryScreen" to "slotClicked", "SharedOverlayHost" to "slotClickedAttached")) {
-            val click = readCompiledClass(client + host).methods.single { it.name == method }
+            val click = readCompiledClass(client + "host/" + host).methods.single { it.name == method }
                 .instructions.filterIsInstance<MethodInsnNode>()
-            assertTrue(click.any { it.owner == client + "ClientCarriedInteraction" && it.name == "submit" })
+            assertTrue(click.any { it.owner == client + "carried/ClientCarriedInteraction" && it.name == "submit" })
             assertFalse(click.any { it.name == "clicked" && it.owner.startsWith("net/minecraft/world/inventory/") })
         }
         val mixin = readCompiledClass("com/nullsora/latticeui/mixin/CarriedScreenIntegrationMixin")
@@ -99,7 +100,7 @@ class NativeCarriedInputContractTest {
                     method == "latticeui\$mouseReleased" -> "nativeRelease" to "(ILjava/util/function/BooleanSupplier;)Z"
                     else -> "nativeInput" to "(Ljava/util/function/BooleanSupplier;)Z"
                 }
-                assertTrue(inputs.any { it.owner == "com/nullsora/latticeui/client/$host" && it.name == entry && it.desc == descriptor }, "$host $method")
+                assertTrue(inputs.any { it.owner == "com/nullsora/latticeui/client/host/$host" && it.name == entry && it.desc == descriptor }, "$host $method")
             }
         }
     }

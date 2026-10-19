@@ -47,7 +47,7 @@ sealed interface LayoutTransferResult {
 }
 
 enum class LayoutTransferFailure {
-    NO_SESSION, EDIT_REQUIRED, READ_ONLY, SOURCE_UNAVAILABLE, FILE_MISSING, INVALID_DATA, UNSUPPORTED_FORMAT, IO_ERROR, SAVE_FAILED,
+    NO_SESSION, BUSY, CURSOR_NOT_EMPTY, GESTURE_ACTIVE, READ_ONLY, SOURCE_UNAVAILABLE, FILE_MISSING, INVALID_DATA, UNSUPPORTED_FORMAT, IO_ERROR, SAVE_FAILED,
 }
 
 /** An environment identity, never a player-controlled path component. Dimensions are intentionally absent. */
@@ -303,7 +303,6 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
 
     fun importLayout(session: LayoutSession, fileName: String): LayoutTransferResult {
         val layout = opened[session] ?: return LayoutTransferResult.Failed(LayoutTransferFailure.NO_SESSION)
-        if (session.mode != LayoutMode.EDIT) return LayoutTransferResult.Failed(LayoutTransferFailure.EDIT_REQUIRED)
         if (!layout.writable) return LayoutTransferResult.Failed(LayoutTransferFailure.READ_ONLY)
         if (!validTransferName(fileName)) return LayoutTransferResult.Failed(LayoutTransferFailure.INVALID_DATA)
         val file = exportDirectory.resolve(fileName)

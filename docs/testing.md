@@ -32,6 +32,8 @@ CI 使用 Ubuntu／JDK 21，准备一次性 GameTest 工作目录后调用同一
 
 GameTest 与共享 fixture 只放在 `gameTest` 源码集。该 Kotlin compilation 通过 `associateWith(main)` 访问生产 `internal`，不为测试放宽生产 interface。只有 `runGameTestServer` 同时加载 main 与 gameTest；普通客户端、服务端、JUnit 和发布 Java 构建产物均不引入 GameTest 输出。
 
+客户端行为测试按 host／carried／editing／rendering 分组，`support` 与必要的 `nativecontract` 独立；package 与目录一致，仍属于同一个测试 compilation，不增加 Gradle 产品 module。具体职责及结构迁移状态见[源码导航](code-structure.md)；定点筛选可继续使用类名通配符，不依赖旧的平铺 package。
+
 ## 结果与产物
 
 - 测试数量随用例调整，不固定旧方法数。JUnit 零发现／全 skip、GameTest 零发现／未完整结束均失败；GameTest 启动前清除旧 `latest.log`，缺少 EULA 等零退出也不能冒充成功。

@@ -471,3 +471,15 @@ GameTest 和共享 fixture 位于 `src/gameTest/{java,kotlin}`，独立开发源
 `CancelRestore(requestId, scope)`／`RestoreCancelled(requestId, accepted, scope)` 显式指定 `BACKPACK` 或 `SHARED_OVERLAY`，不依赖接收时的当前 GUI。服务端在实际玩家／生命周期及全局单调请求身份合格后，只清目标范围 catalog、tickets、pending batch 与相关 banks；快照只发往仍匹配的当前目标 host。客户端按环境布局、玩家、布局种类隔离取消标记，拒绝错误范围／旧连接／迟到回执并保留有界重试。取消回执不是 stock，不绑定 epoch、不结算 FIFO；底层库存算法、唯一 cursor、存档与布局格式未改。
 
 现行开发协议 **15**，客户端与服务端同批更新；旧 shared-only 消息不兼容保留。真实 RED/GREEN、复审、完整回归及用户实机证据边界集中见[验证记录](verification/restore-presentation.md)，不以技术导航文字代替验证状态。
+
+## 26. 面板工作流与客户端职责分组
+
+2026-10-19 用户授权修订，规格见[面板工作流](../.scratch/ui-workflow/spec.md)，实施／复审／最终验证状态见[记录](verification/ui-workflow.md)。以下是新契约，不追溯修改第 20／21 节历史验收结果。
+
+`LayoutUiSession` 继续集中页面、工具、可见性、有效编辑目标和捕获；MAIN／ADD／TRANSFER 的模块模式切换不再等同回主页或收起管理面板，只有编辑状态和危险确认结束。保护工具仍与其子页作用域绑定。导入是一项有独立安全条件的显式布局替换，使用态可选文件并确认；host 提供真实 cursor／手势／等待／环境资格，store 仍复用布局与展示联合保存，不以临时切模式绕过检查。
+
+管理主页的模块区域改为紧凑恢复清单，不列正常可见模块；隐藏／移除放入单目标就地面板。普通布局动作的提交不能依赖“修改后目标仍可见”，随身容器结束／移除继续由真实 host 撤权，不因文件失败回滚授权。附加面板以模块实际占位贴边，装饰外沿不参与布局碰撞；保护目标保留原间距。绘制层级与实际命中矩形一致，渲染／缩放／重建仍不保存。
+
+原生空手界面外输入为 `-999 + THROW`；在已有权威资格与顺序校验之后应按无物品效果输入正常结算，不用全局静音隐藏拒绝，也不破坏持物丢弃、拖分配或 FIFO。该修正不要求新增 wire schema。
+
+客户端按 `host`／`carried`／`editing`／`rendering` 显露已有职责，两真实 adapter 和域状态不合并；Mixin 固定包不动，必要 Java／Kotlin 引用与描述符同步。源码和测试导航见[结构说明](code-structure.md)。目录移动本身不是 module depth，文件提交机制集中仍属原候选 03 的未实施事项。

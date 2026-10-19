@@ -86,6 +86,155 @@ object OriginalGuiCoexistenceGameTests {
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun emptyCursorOutsideThrowAcknowledgesWithoutChangingStockAndAllowsTheNextIntent(helper: GameTestHelper) {
+        for (button in 0..1) withChest(helper) { player, menu, chest ->
+            player.inventory.setItem(9, box(0 to ItemStack(Items.APPLE, 6)))
+            chest.setItem(0, ItemStack(Items.DIAMOND, 4))
+            val opened = open(player)
+            val nativeBefore = menu.slots.map { it.item.copy() }
+            val bankBefore = CarriedContainerAccess.externalSlots(menu).map { it.item.copy() }
+            val accessBefore = CarriedContainerAccess.accesses(player)
+            val dropsBefore = helper.level.getEntitiesOfClass(ItemEntity::class.java, player.boundingBox.inflate(4.0)).map { it.uuid }.toSet()
+            val stock = carriedStockSnapshot(player)
+            val outside = CarriedInteractionPackets.Intent(menu.containerId, stock.epoch, stock.revision, 1,
+                listOf(opened.token), -999, button, ClickType.THROW, menu.stateId)
+            val receipt = CarriedInteractionPackets.intentOnServer(player, outside)
+            check(receipt.status == 0 && receipt.sequence == 1L && receipt.stock.epoch == stock.epoch,
+                "native empty-cursor outside THROW must receive a successful correlated receipt, got ${receipt.status}")
+            check(menu.carried.isEmpty && receipt.stock.cursor.isEmpty &&
+                nativeBefore.indices.all { ItemStack.matches(nativeBefore[it], menu.getSlot(it).item) } &&
+                bankBefore.indices.all { ItemStack.matches(bankBefore[it], CarriedContainerAccess.externalSlots(menu)[it].item) } &&
+                CarriedContainerAccess.accesses(player) == accessBefore &&
+                helper.level.getEntitiesOfClass(ItemEntity::class.java, player.boundingBox.inflate(4.0)).all { it.uuid in dropsBefore },
+                "outside THROW changes no real native/source/bank/cursor stack or live access")
+            val next = CarriedInteractionPackets.intentOnServer(player, outside.copy(revision = receipt.stock.revision,
+                sequence = 2, slot = 0, button = 0, action = ClickType.PICKUP, nativeStateId = receipt.nativeStateId))
+            check(next.status == 0 && next.sequence == 2L && chest.getItem(0).isEmpty &&
+                menu.carried.`is`(Items.DIAMOND) && menu.carried.count == 4,
+                "the receipt qualifies the next sequential native pickup instead of breaking managed input")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun outsideThrowPreservesFifoNativeDropsQuickCraftAndTheEmptyBankManagedStageInBothHosts(helper: GameTestHelper) {
+        fun exercise(player: ServerPlayer, menu: AbstractContainerMenu) {
+            val source = box(0 to ItemStack(Items.CARROT, 6))
+            player.inventory.setItem(9, source)
+            player.inventory.setItem(10, ItemStack(Items.APPLE, 8))
+            val opened = open(player)
+            val appleSlot = menu.slots.single { CarriedContainerAccess.sourceInventoryIndex(it, player.inventory) == 10 }.index
+            val destination = menu.slots.single { CarriedContainerAccess.sourceInventoryIndex(it, player.inventory) == 11 }.index
+            val bankDestination = CarriedContainerAccess.nativeSlotCount(menu) + 1
+            val dropsBefore = helper.level.getEntitiesOfClass(ItemEntity::class.java, player.boundingBox.inflate(4.0)).map { it.uuid }.toSet()
+            val fifo = GameTestCarriedAccess.Fifo(player)
+            fifo.submit(-999, 1, ClickType.THROW)
+            fifo.submit(appleSlot, 0, ClickType.PICKUP)
+            fifo.submit(-999, 1, ClickType.PICKUP)
+            fifo.submit(-999, AbstractContainerMenu.getQuickcraftMask(0, 0), ClickType.QUICK_CRAFT)
+            fifo.submit(destination, AbstractContainerMenu.getQuickcraftMask(1, 0), ClickType.QUICK_CRAFT)
+            fifo.submit(bankDestination, AbstractContainerMenu.getQuickcraftMask(1, 0), ClickType.QUICK_CRAFT)
+            fifo.submit(-999, AbstractContainerMenu.getQuickcraftMask(2, 0), ClickType.QUICK_CRAFT)
+            fifo.submit(-999, 0, ClickType.PICKUP)
+            fifo.submit(-999, 0, ClickType.THROW)
+            check(fifo.receipts.size == 1 && fifo.receipts.single().status == 0 && menu.carried.isEmpty &&
+                player.inventory.getItem(10).count == 8 && fifo.session.busy,
+                "successful outside no-op awaits its receipt before queued real pickup/drop/drag inputs execute")
+            repeat(9) { index ->
+                val receipt = fifo.acknowledge()
+                check(receipt.status == 0 && receipt.sequence == index.toLong() + 1,
+                    "each ordered input receives a successful production receipt")
+            }
+            val dropped = helper.level.getEntitiesOfClass(ItemEntity::class.java, player.boundingBox.inflate(4.0)) {
+                it.uuid !in dropsBefore && it.item.`is`(Items.APPLE)
+            }.sumOf { it.item.count }
+            check(!fifo.session.busy && menu.carried.isEmpty && player.inventory.getItem(10).isEmpty &&
+                player.inventory.getItem(11).count == 3 && item(menu, bankDestination).count == 3 && dropped == 2 &&
+                source.get(DataComponents.CONTAINER)!!.let { it.getStackInSlot(0).count == 6 && it.getStackInSlot(1).count == 3 },
+                "native right/left outside PICKUP drops two real apples while native cross-zone drag commits three to each target")
+            val committed = source.copy()
+            GameTestCarriedAccess.closeOnServer(player, opened.token)
+            check(CarriedContainerAccess.ownsInteractions(menu) && CarriedContainerAccess.accesses(player).isEmpty() &&
+                CarriedContainerAccess.externalSlots(menu).isEmpty(), "ending the last access leaves this host's managed epoch, not usable banks")
+            for (button in 0..1) {
+                val receipt = GameTestCarriedAccess.receipt(player, emptyList(), -999, button, ClickType.THROW, menu.containerId)
+                check(receipt.status == 0 && receipt.stock.epoch == opened.epoch && receipt.stock.banks.isEmpty() &&
+                    menu.carried.isEmpty && ItemStack.matches(source, committed),
+                    "empty-token outside THROW also succeeds after access ended without reviving a bank or changing its source")
+            }
+            check(GameTestCarriedAccess.receipt(player, listOf(opened.token), -999, 0, ClickType.THROW, menu.containerId).status == 4,
+                "a revoked token does not become valid just because outside THROW has no item effect")
+            val next = GameTestCarriedAccess.receipt(player, emptyList(), destination, 0, ClickType.PICKUP, menu.containerId)
+            check(next.status == 0 && menu.carried.count == 3 && player.inventory.getItem(11).isEmpty &&
+                CarriedContainerAccess.accesses(player).isEmpty(), "a denial still permits the next qualified empty-bank native operation")
+        }
+        GameTestPlayers.withPlayer(helper) { player -> exercise(player, player.inventoryMenu) }
+        withChest(helper) { player, menu, _ -> exercise(player, menu) }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun outsideThrowStillRequiresCurrentAuthorityVersionsSequenceAndANonReentrantHandler(helper: GameTestHelper) {
+        withChest(helper) { player, menu, chest ->
+            player.inventory.setItem(9, box(0 to ItemStack(Items.APPLE, 6)))
+            chest.setItem(0, ItemStack(Items.DIAMOND, 4))
+            val opened = open(player)
+            val sourceBefore = player.inventory.getItem(9).copy()
+            fun outside(): CarriedInteractionPackets.Intent {
+                val stock = carriedStockSnapshot(player)
+                return CarriedInteractionPackets.Intent(menu.containerId, stock.epoch, stock.revision,
+                    CarriedContainerAccess.controller(menu).lastIntentSequence + 1, listOf(opened.token), -999, 0, ClickType.THROW, menu.stateId)
+            }
+            val first = outside()
+            check(CarriedInteractionPackets.intentOnServer(player, first.copy(containerId = 0)).status == 4 &&
+                CarriedInteractionPackets.intentOnServer(player, first.copy(epoch = first.epoch + 1)).status == 4 &&
+                CarriedInteractionPackets.intentOnServer(player, first.copy(sequence = 2)).status == 4 &&
+                !CarriedContainerAccess.click(player, listOf(opened.token), -999, 0, ClickType.THROW, menu.containerId),
+                "outside no-op cannot bypass exact host/epoch/sequence or the production dispatch boundary")
+            val accepted = CarriedInteractionPackets.intentOnServer(player, first)
+            check(accepted.status == 0 && accepted.sequence == 1L,
+                "unqualified outside requests do not consume the current stage's next sequence")
+            check(CarriedInteractionPackets.intentOnServer(player, outside().copy(slot = -998)).status == 4 &&
+                CarriedInteractionPackets.intentOnServer(player, outside().copy(button = 2)).status == 4 &&
+                CarriedInteractionPackets.intentOnServer(player, outside().copy(tokens = emptyList())).status == 4,
+                "unknown negative slots, illegal THROW buttons and missing live tokens remain denied")
+            val staleStock = outside()
+            player.inventory.setItem(10, ItemStack(Items.EMERALD, 2))
+            val revised = CarriedInteractionPackets.intentOnServer(player, staleStock)
+            check(revised.status == 4 && revised.stock.revision > staleStock.revision,
+                "even a no-op must acknowledge externally changed real stock before operating")
+            val oldNativeState = menu.stateId
+            menu.incrementStateId()
+            check(CarriedInteractionPackets.intentOnServer(player, outside().copy(nativeStateId = oldNativeState)).status == 4 &&
+                CarriedInteractionPackets.intentOnServer(player, first).status == 4 &&
+                menu.carried.isEmpty && chest.getItem(0).count == 4 && player.inventory.getItem(10).count == 2 &&
+                ItemStack.matches(sourceBefore, player.inventory.getItem(9)) && item(menu, 63).count == 6 &&
+                CarriedContainerAccess.accesses(player).single().token == opened.token,
+                "stale native state/replay and all prior denied no-ops preserve real stock, cursor and access")
+
+            val pickup = outside().copy(slot = 0, action = ClickType.PICKUP)
+            var attempted = false
+            var nested: CarriedInteractionPackets.Snapshot? = null
+            chest.addListener {
+                if (!attempted) {
+                    attempted = true
+                    nested = CarriedInteractionPackets.intentOnServer(player, pickup.copy(sequence = pickup.sequence + 1,
+                        slot = -999, action = ClickType.THROW))
+                }
+            }
+            val moved = CarriedInteractionPackets.intentOnServer(player, pickup)
+            check(moved.status == 0 && nested?.status == 4 && nested?.nativeStateId == -1 &&
+                menu.carried.count == 4 && chest.getItem(0).isEmpty,
+                "real native inventory callback cannot reenter the handler with an outside no-op during an operation")
+            val next = CarriedInteractionPackets.intentOnServer(player, pickup.copy(revision = moved.stock.revision,
+                sequence = moved.sequence + 1, slot = -999, action = ClickType.THROW, nativeStateId = moved.nativeStateId))
+            check(next.status == 0 && menu.carried.count == 4 && ItemStack.matches(sourceBefore, player.inventory.getItem(9)),
+                "reentrant denial consumes no sequence and native THROW with a held cursor also has no item effect")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
     fun chestSharesItsNativeCursorWithTwoShulkersAndOneRealEnderInventory(helper: GameTestHelper) {
         withChest(helper) { player, menu, chest ->
             player.inventory.setItem(9, box())

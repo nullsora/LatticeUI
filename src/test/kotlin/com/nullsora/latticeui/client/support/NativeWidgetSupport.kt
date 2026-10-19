@@ -1,5 +1,6 @@
-package com.nullsora.latticeui.client
+package com.nullsora.latticeui.client.support
 
+import com.nullsora.latticeui.client.editing.ManagementPanel
 import net.minecraft.SharedConstants
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.components.Button

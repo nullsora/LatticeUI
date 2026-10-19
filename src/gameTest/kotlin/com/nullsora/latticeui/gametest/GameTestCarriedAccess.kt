@@ -4,7 +4,7 @@ import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedInteractionPackets
 import com.nullsora.latticeui.server.carriedStockSnapshot
-import com.nullsora.latticeui.client.CarriedInteractionSession
+import com.nullsora.latticeui.client.carried.CarriedInteractionSession
 import net.minecraft.core.NonNullList
 import net.minecraft.core.component.DataComponents
 import net.minecraft.server.level.ServerPlayer

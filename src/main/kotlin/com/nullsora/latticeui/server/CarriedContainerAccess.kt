@@ -875,7 +875,7 @@ object CarriedContainerAccess {
             ready.isEmpty() && access.banks.values.any { it.session?.ready == false } ||
             tokens.size > SOURCE_SLOT_COUNT || tokens.toSet().size != tokens.size || tokens.toSet() != ready ||
             type == null || type == ClickType.CLONE || slot < 0 && slot != -999 ||
-            slot == -999 && type != ClickType.PICKUP && type != ClickType.QUICK_CRAFT ||
+            slot == -999 && type != ClickType.PICKUP && type != ClickType.QUICK_CRAFT && type != ClickType.THROW ||
             slot >= 0 && interactionSlot(menu, slot) == null ||
             type == ClickType.SWAP && button !in 0..8 && button != 40 ||
             type in listOf(ClickType.PICKUP, ClickType.QUICK_MOVE, ClickType.THROW, ClickType.PICKUP_ALL) && button !in 0..1 ||

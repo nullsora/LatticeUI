@@ -2,6 +2,8 @@
 
 Use `gradlew.bat quickCheck` for local JUnit checks and `gradlew.bat fullCheck` for JUnit, the real GameTest server, and release-jar isolation (also used by CI). See [testing requirements, commands, and evidence](docs/testing.md).
 
+See the [source map](docs/code-structure.md) for client host, carried-access, editing, rendering, and test responsibilities.
+
 Installation information
 =======
 

@@ -2,7 +2,7 @@ package com.nullsora.latticeui.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
-import com.nullsora.latticeui.client.SharedOverlayHost;
+import com.nullsora.latticeui.client.host.SharedOverlayHost;
 import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;

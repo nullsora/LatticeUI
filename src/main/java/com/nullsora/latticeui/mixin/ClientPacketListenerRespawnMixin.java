@@ -1,6 +1,6 @@
 package com.nullsora.latticeui.mixin;
 
-import com.nullsora.latticeui.client.CarriedContainerClientState;
+import com.nullsora.latticeui.client.carried.CarriedContainerClientState;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
 import org.spongepowered.asm.mixin.Mixin;

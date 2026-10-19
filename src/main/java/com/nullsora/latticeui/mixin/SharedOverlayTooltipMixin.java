@@ -2,9 +2,9 @@ package com.nullsora.latticeui.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
-import com.nullsora.latticeui.client.SharedOverlayHost;
-import com.nullsora.latticeui.client.LatticeInventoryScreen;
-import com.nullsora.latticeui.client.SharedOverlayTooltipAccess;
+import com.nullsora.latticeui.client.host.SharedOverlayHost;
+import com.nullsora.latticeui.client.host.LatticeInventoryScreen;
+import com.nullsora.latticeui.client.host.SharedOverlayTooltipAccess;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;

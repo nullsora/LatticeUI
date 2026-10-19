@@ -1,7 +1,7 @@
 package com.nullsora.latticeui.mixin;
 
-import com.nullsora.latticeui.client.LatticeInventoryScreen;
-import com.nullsora.latticeui.client.SharedOverlayHost;
+import com.nullsora.latticeui.client.host.LatticeInventoryScreen;
+import com.nullsora.latticeui.client.host.SharedOverlayHost;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import net.minecraft.client.gui.screens.Screen;
