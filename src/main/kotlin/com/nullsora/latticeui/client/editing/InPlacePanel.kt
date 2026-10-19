@@ -27,6 +27,7 @@ internal class InPlacePanel(
     private val numbers = mutableListOf<NumberRow>()
     private val choices = mutableListOf<ChoiceRow>()
     private val actions = mutableListOf<ModuleAction>()
+    private val rowCount get() = numbers.size + choices.size + if (actions.isEmpty()) 0 else 1
     private val controls = mutableListOf<AbstractWidget>()
     private data class StepControl(val box: NumericEditBox, val delta: Double)
     private val steps = mutableMapOf<Button, StepControl>()
@@ -74,7 +75,7 @@ internal class InPlacePanel(
         if (!ui.inPlaceVisible) { hide(); placement = null; return }
         numbers.forEach { it.box.refreshBaseline() }
         val target = ui.targetBounds ?: run { hide(); placement = null; return }
-        val naturalHeight = HEADER_HEIGHT + (numbers.size + choices.size + actions.size) * ROW_HEIGHT + PADDING
+        val naturalHeight = HEADER_HEIGHT + rowCount * ROW_HEIGHT + PADDING
         footerHeight = if (saveFailed || height < naturalHeight) STATUS_HEIGHT else 0
         val next = InPlacePlacement.place(target,
             if (numbers.isEmpty()) CHOICE_WIDTH else NUMBER_WIDTH, (naturalHeight + footerHeight).toDouble(),
@@ -158,7 +159,7 @@ internal class InPlacePanel(
         val right = panel.right.toInt() - PADDING
         val contentTop = panel.top.toInt() + HEADER_HEIGHT
         val bottom = panel.bottom.toInt() - PADDING - footerHeight
-        maxScroll = ((numbers.size + choices.size + actions.size) * ROW_HEIGHT - (bottom - contentTop)).coerceAtLeast(0)
+        maxScroll = (rowCount * ROW_HEIGHT - (bottom - contentTop)).coerceAtLeast(0)
         scroll = scroll.coerceIn(0, maxScroll)
         fun rowGeometry(key: String, index: Int, labelWidth: Int): RowLayout {
             val top = contentTop + index * ROW_HEIGHT - scroll
@@ -198,8 +199,12 @@ internal class InPlacePanel(
             val controlLeft = left + geometry.labelWidth + LABEL_GAP
             controls += row.dropdown.bind(controlLeft, geometry.top, right - controlLeft, width, height, geometry.visible)
         }
+        val actionRow = if (actions.isNotEmpty()) rowGeometry("", numbers.size + choices.size, 0) else null
+        val actionWidth = if (actions.isEmpty()) 0 else ((right - left - (actions.size - 1) * PANEL_GAP) / actions.size).coerceAtLeast(1)
         actions.forEachIndexed { index, action ->
-            val geometry = rowGeometry("", numbers.size + choices.size + index, 0)
+            val geometry = requireNotNull(actionRow)
+            val actionLeft = left + index * (actionWidth + PANEL_GAP)
+            val buttonWidth = if (index == actions.lastIndex) right - actionLeft else actionWidth
             val token = identity
             val button = Button.builder(Component.translatable(action.translationKey)) {
                 if (token != null && valid(token)) {
@@ -210,7 +215,7 @@ internal class InPlacePanel(
                     if (result == EditResult.SAVE_FAILED && !ui.inPlaceVisible) detachedSaveFailure()
                     changed()
                 }
-            }.bounds(left, geometry.top, (right - left).coerceAtLeast(1), CONTROL_HEIGHT).build()
+            }.bounds(actionLeft, geometry.top, buttonWidth.coerceAtLeast(1), CONTROL_HEIGHT).build()
             button.visible = geometry.visible
             controls += button
         }

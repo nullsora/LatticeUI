@@ -346,6 +346,18 @@ class HostInPlaceEditingTest {
                 saveModuleAction = persistence::saveModuleAction)
             val original = layout.moduleViews.single()
             select(panel, layout, original.instanceId)
+            val hide = panel.inPlaceWidgets.filterIsInstance<Button>().single {
+                it.message == Component.translatable("screen.latticeui.manage.hide")
+            }
+            val remove = panel.inPlaceWidgets.filterIsInstance<Button>().single {
+                it.message == Component.translatable("screen.latticeui.manage.remove")
+            }
+            assertTrue(hide.visible && remove.visible && hide.active && remove.active)
+            assertEquals(hide.y, remove.y, "ordinary target actions share a single row")
+            assertEquals(hide.height, remove.height)
+            assertTrue(hide.x + hide.width < remove.x, "the two visible actions do not overlap")
+            val panelBounds = requireNotNull(panel.inPlacePointerBounds)
+            assertTrue(hide.x >= panelBounds.left && remove.x + remove.width <= panelBounds.right)
             fun actionButton() = panel.inPlaceWidgets.filterIsInstance<Button>().single {
                 it.message == Component.translatable("screen.latticeui.manage.$action")
             }
@@ -440,10 +452,10 @@ class HostInPlaceEditingTest {
         }
     }
 
-    @Test fun `failed carried end and remove persistence expose feedback without resurrecting retired display or replaying old widgets`() {
-        for (kind in LayoutKind.entries) for (type in listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER))
-            for (remember in listOf(true, false)) {
-                val directory = root.resolve("carried-action-$kind-$type-$remember")
+    @Test fun `failed carried end persistence exposes feedback without resurrecting retired display or replaying old widgets`() {
+        for (kind in LayoutKind.entries) {
+            for (type in listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)) {
+                val directory = root.resolve("carried-end-$kind-$type")
                 val store = LayoutStore(directory)
                 val types = listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)
                 val layout = store.open(scope, kind, types, player).also { it.resize(801, 601) }
@@ -467,15 +479,15 @@ class HostInPlaceEditingTest {
                     // Existing panel removal seam only: this is not a token grant or network host.
                     ends++
                     assertEquals(target.instanceId, id)
-                    assertEquals(remember, keepPosition)
+                    assertTrue(keepPosition, "the sole carried action always remembers its placement")
                     persistence.forgetPresentation(20)
                     assertTrue(layout.endCarriedContainer(id, keepPosition))
                     persistence.saveAfterCarriedAction()
                 })
                 select(panel, layout, target.instanceId)
                 val oldWidgets = panel.inPlaceWidgets.toList()
-                val action = panel.inPlaceWidgets.filterIsInstance<Button>().single { it.message == Component.translatable(
-                    if (remember) "screen.latticeui.carried_container.end" else "screen.latticeui.manage.remove") }
+                val action = panel.inPlaceWidgets.filterIsInstance<Button>().single {
+                    it.message == Component.translatable("screen.latticeui.carried_container.end") }
                 val file = store.presentationPath(scope, player, kind)
                 val bytes = Files.readAllBytes(file)
                 FileChannel.open(file.resolveSibling("${file.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->
@@ -500,8 +512,8 @@ class HostInPlaceEditingTest {
                         assertArrayEquals(bytes, Files.readAllBytes(file))
                     }
                 }
-                assertEquals(if (remember && type == ModuleType.CARRIED_SHULKER) 1 else 0, layout.shulkerPositions.size)
-                assertEquals(remember && type == ModuleType.CARRIED_ENDER, layout.enderPosition != null)
+                assertEquals(if (type == ModuleType.CARRIED_SHULKER) 1 else 0, layout.shulkerPositions.size)
+                assertEquals(type == ModuleType.CARRIED_ENDER, layout.enderPosition != null)
                 assertTrue(persistence.saveOnExit(), "exit can retry the retired display without restoring live access")
                 assertTrue(persistence.saveAfterCarriedAction(), "a clean explicit no-op is not a failed write")
                 assertEquals(1, ends)
@@ -514,6 +526,7 @@ class HostInPlaceEditingTest {
                 assertEquals(layout.enderPosition, reopened.enderPosition)
                 assertEquals(otherRecords, store.carriedContainerPresentations(other))
             }
+        }
     }
 
     @Test fun `both ordinary host adapters immediately save released module drags and dropdowns without a scope rejecting the same edits`() {

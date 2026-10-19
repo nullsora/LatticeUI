@@ -302,7 +302,7 @@ class ManagementPanelTest {
     }
 
     @Test
-    fun `parallel carried management ends and removes only the selected module while its siblings remain usable`() {
+    fun `parallel carried management only offers end access and preserves each selected position while siblings remain usable`() {
         for (kind in LayoutKind.entries) {
         val session = LayoutSession(kind, availableTypes = listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER))
             .also { it.resize(900, 700) }
@@ -327,6 +327,9 @@ class ManagementPanelTest {
         select(panel, session, b.instanceId, 900, 700)
         fun inPlace(key: String) = panel.inPlaceWidgets.filterIsInstance<Button>().single { it.message == Component.translatable(key) }
         assertFalse(panel.inPlaceWidgets.any { it.message == Component.translatable("screen.latticeui.manage.hide") })
+        assertFalse(panel.inPlaceWidgets.any { it.message == Component.translatable("screen.latticeui.manage.remove") })
+        assertEquals(EditResult.INVALID, panel.ui.performModuleAction(b.instanceId, ModuleAction.REMOVE))
+        assertTrue(actions.isEmpty(), "a removed UI action must not reach the host revocation callback")
         click(panel, inPlace("screen.latticeui.carried_container.end"))
         assertEquals(listOf(b.instanceId to true), actions)
         assertEquals(listOf(a.instanceId, ender.instanceId), session.moduleViews.map { it.instanceId })
@@ -335,13 +338,21 @@ class ManagementPanelTest {
         assertEquals(1, session.shulkerPositions.size)
         assertEquals(null, session.enderPosition)
         select(panel, session, a.instanceId, 900, 700)
-        click(panel, inPlace("screen.latticeui.manage.remove"))
-        assertEquals(listOf(b.instanceId to true, a.instanceId to false), actions)
+        assertFalse(panel.inPlaceWidgets.any { it.message == Component.translatable("screen.latticeui.manage.remove") })
+        click(panel, inPlace("screen.latticeui.carried_container.end"))
+        assertEquals(listOf(b.instanceId to true, a.instanceId to true), actions)
         assertEquals(listOf(ender.instanceId), session.moduleViews.map { it.instanceId })
         assertEquals(ender.displayBounds, session.moduleViews.single().displayBounds)
-        assertEquals(1, session.shulkerPositions.size) // explicit removal does not add A's preference
+        assertEquals(2, session.shulkerPositions.size)
         assertEquals(null, session.enderPosition)
         assertEquals(null, panel.gridReferenceInstanceId)
+        select(panel, session, ender.instanceId, 900, 700)
+        assertFalse(panel.inPlaceWidgets.any { it.message == Component.translatable("screen.latticeui.manage.hide") ||
+            it.message == Component.translatable("screen.latticeui.manage.remove") })
+        click(panel, inPlace("screen.latticeui.carried_container.end"))
+        assertTrue(session.moduleViews.isEmpty())
+        assertTrue(session.enderPosition != null)
+        assertEquals(listOf(b.instanceId to true, a.instanceId to true, ender.instanceId to true), actions)
         panel.toggleOpen(); rebuild()
         assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.manage.restore") ||
             it.message == Component.translatable("screen.latticeui.manage.recover") }, "idle and ended access never become recovery entries")

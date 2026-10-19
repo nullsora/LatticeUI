@@ -135,7 +135,7 @@ internal class LayoutUiSession(
         return when {
             !module.isVisible -> listOf(ModuleAction.RESTORE)
             module.isOffscreen || module.isTemporarilyCollapsed -> listOf(ModuleAction.RECOVER)
-            module.type.isCarried -> listOf(ModuleAction.END_ACCESS, ModuleAction.REMOVE)
+            module.type.isCarried -> listOf(ModuleAction.END_ACCESS)
             module.type == ModuleType.INVENTORY_CONTROLS -> emptyList()
             else -> listOf(ModuleAction.HIDE, ModuleAction.REMOVE)
         }
@@ -147,10 +147,10 @@ internal class LayoutUiSession(
         // The pre-operation target determines the destination: hide/remove intentionally make
         // it disappear from visibleModuleViews before persistence is called.
         val target = layout.moduleViews.firstOrNull { it.instanceId == id } ?: return EditResult.INVALID
-        if (target.type.isCarried && (action == ModuleAction.END_ACCESS || action == ModuleAction.REMOVE)) {
+        if (target.type.isCarried && action == ModuleAction.END_ACCESS) {
             // Host revocation is irreversible. Never put authorization or its live instance
             // inside the ordinary layout checkpoint/rollback, even if a later file write fails.
-            val saved = endCarriedContainer(id, action == ModuleAction.END_ACCESS)
+            val saved = endCarriedContainer(id, true)
             validate()
             return if (layout.moduleViews.any { it.instanceId == id }) EditResult.INVALID
                 else if (saved) EditResult.SAVED else EditResult.SAVE_FAILED
