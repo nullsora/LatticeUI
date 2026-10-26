@@ -3,6 +3,9 @@ package com.nullsora.latticeui.client;
 import com.nullsora.latticeui.client.carried.CarriedContainerClientState;
 import com.nullsora.latticeui.client.host.LatticeInventoryScreen;
 import com.nullsora.latticeui.client.host.SharedOverlayHost;
+import com.nullsora.latticeui.client.host.NativeScreenLifecycle;
+import com.nullsora.latticeui.client.modules.ClientModuleDispatcher;
+import com.nullsora.latticeui.client.modules.ClientModuleInputRetirement;
 import com.nullsora.latticeui.LatticeUI;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.DeathScreen;
@@ -32,12 +35,16 @@ public final class LatticeUIClientEvents {
     public static void loggedOut(ClientPlayerNetworkEvent.LoggingOut event) {
         ClientTransferLayoutScope.loggedOut(event.getConnection());
         CarriedContainerClientState.connectionClosed(event.getConnection());
+        NativeScreenLifecycle.invalidateAll();
+        ClientModuleInputRetirement.clear();
     }
 
     @SubscribeEvent
     public static void tick(ClientTickEvent.Post event) {
+        NativeScreenLifecycle.tick();
         CarriedContainerClientState.checkLifecycle();
         SharedOverlayHost.tick();
+        ClientModuleDispatcher.tick();
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = false)
@@ -95,42 +102,75 @@ public final class LatticeUIClientEvents {
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void sharedKey(ScreenEvent.KeyPressed.Pre event) {
+        NativeScreenLifecycle.observeKeyPress(event.getScreen(), event.getKeyCode(), event.getScanCode());
+        if (NativeScreenLifecycle.blockedKey(event.getScreen(), event.getKeyCode(), event.getScanCode())) {
+            ClientModuleInputRetirement.INSTANCE.retireKey(event.getKeyCode(), event.getScanCode()); event.setCanceled(true); return;
+        }
+        if (event.getScreen() instanceof LatticeInventoryScreen inventory
+            && inventory.preModuleKey(event.getKeyCode(), event.getScanCode(), event.getModifiers())) { event.setCanceled(true); return; }
         var overlay = SharedOverlayHost.find(event.getScreen());
         if (overlay != null && overlay.keyPressed(event.getKeyCode(), event.getScanCode(), event.getModifiers())) event.setCanceled(true);
+        if (ClientModuleInputRetirement.isRetiredKey(event.getKeyCode(), event.getScanCode())) event.setCanceled(true);
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void sharedPress(ScreenEvent.MouseButtonPressed.Pre event) {
+        ClientModuleInputRetirement.newMousePress(event.getButton());
+        NativeScreenLifecycle.observeMousePress(event.getScreen(), event.getButton());
+        if (NativeScreenLifecycle.blocksInput(event.getScreen())) {
+            ClientModuleInputRetirement.INSTANCE.retireMousePress(event.getButton()); event.setCanceled(true); return;
+        }
+        if (event.getScreen() instanceof LatticeInventoryScreen inventory
+            && inventory.preModulePress(event.getMouseX(), event.getMouseY(), event.getButton())) { event.setCanceled(true); return; }
         var overlay = SharedOverlayHost.find(event.getScreen());
         if (overlay != null && overlay.mousePressed(event.getMouseX(), event.getMouseY(), event.getButton())) event.setCanceled(true);
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void sharedRelease(ScreenEvent.MouseButtonReleased.Pre event) {
+        NativeScreenLifecycle.observeMouseRelease(event.getButton());
+        if (ClientModuleInputRetirement.consumeMouseRelease(event.getButton())) { event.setCanceled(true); return; }
+        if (NativeScreenLifecycle.blocksInput(event.getScreen())) { event.setCanceled(true); return; }
+        if (event.getScreen() instanceof LatticeInventoryScreen inventory
+            && inventory.preModuleRelease(event.getMouseX(), event.getMouseY(), event.getButton())) { event.setCanceled(true); return; }
         var overlay = SharedOverlayHost.find(event.getScreen());
         if (overlay != null && overlay.mouseReleased(event.getMouseX(), event.getMouseY(), event.getButton())) event.setCanceled(true);
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void sharedDrag(ScreenEvent.MouseDragged.Pre event) {
+        if (NativeScreenLifecycle.blocksInput(event.getScreen())) { event.setCanceled(true); return; }
+        if (event.getScreen() instanceof LatticeInventoryScreen inventory
+            && inventory.preModuleDrag(event.getMouseX(), event.getMouseY(), event.getMouseButton(), event.getDragX(), event.getDragY())) { event.setCanceled(true); return; }
         var overlay = SharedOverlayHost.find(event.getScreen());
-        if (overlay != null && overlay.mouseDragged(event.getMouseX(), event.getMouseY(), event.getMouseButton())) event.setCanceled(true);
+        if (overlay != null && overlay.mouseDragged(event.getMouseX(), event.getMouseY(), event.getMouseButton(), event.getDragX(), event.getDragY())) event.setCanceled(true);
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void sharedScroll(ScreenEvent.MouseScrolled.Pre event) {
+        if (NativeScreenLifecycle.blocksInput(event.getScreen())) { event.setCanceled(true); return; }
+        if (event.getScreen() instanceof LatticeInventoryScreen inventory
+            && inventory.preModuleScroll(event.getMouseX(), event.getMouseY(), event.getScrollDeltaX(), event.getScrollDeltaY())) { event.setCanceled(true); return; }
         var overlay = SharedOverlayHost.find(event.getScreen());
-        if (overlay != null && overlay.mouseScrolled(event.getMouseX(), event.getMouseY(), event.getScrollDeltaY())) event.setCanceled(true);
+        if (overlay != null && overlay.mouseScrolled(event.getMouseX(), event.getMouseY(), event.getScrollDeltaY(), event.getScrollDeltaX())) event.setCanceled(true);
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void sharedKeyRelease(ScreenEvent.KeyReleased.Pre event) {
+        NativeScreenLifecycle.observeKeyRelease(event.getKeyCode(), event.getScanCode());
+        if (ClientModuleInputRetirement.consumeKeyRelease(event.getKeyCode(), event.getScanCode())) { event.setCanceled(true); return; }
+        if (NativeScreenLifecycle.blocksInput(event.getScreen())) { event.setCanceled(true); return; }
+        if (event.getScreen() instanceof LatticeInventoryScreen inventory
+            && inventory.preModuleKeyRelease(event.getKeyCode(), event.getScanCode(), event.getModifiers())) { event.setCanceled(true); return; }
         var overlay = SharedOverlayHost.find(event.getScreen());
-        if (overlay != null && overlay.auxiliaryInputBlocked()) event.setCanceled(true);
+        if (overlay != null && overlay.moduleKeyReleased(event.getKeyCode(), event.getScanCode(), event.getModifiers())) event.setCanceled(true);
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void sharedCharacter(ScreenEvent.CharacterTyped.Pre event) {
+        if (NativeScreenLifecycle.blocksInput(event.getScreen())) { event.setCanceled(true); return; }
+        if (event.getScreen() instanceof LatticeInventoryScreen inventory
+            && inventory.preModuleCharacter(event.getCodePoint(), event.getModifiers())) { event.setCanceled(true); return; }
         var overlay = SharedOverlayHost.find(event.getScreen());
         if (overlay != null && overlay.charTyped(event.getCodePoint(), event.getModifiers())) event.setCanceled(true);
     }
@@ -147,5 +187,15 @@ public final class LatticeUIClientEvents {
             && !(event.getCurrentScreen() instanceof LatticeInventoryScreen)) {
             event.setNewScreen(new LatticeInventoryScreen(minecraft.player));
         }
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = false)
+    public static void nativeParentOpening(ScreenEvent.Opening event) {
+        event.setNewScreen(NativeScreenLifecycle.opening(event.getNewScreen()));
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void nativeParentClosing(ScreenEvent.Closing event) {
+        NativeScreenLifecycle.closing(event.getScreen());
     }
 }

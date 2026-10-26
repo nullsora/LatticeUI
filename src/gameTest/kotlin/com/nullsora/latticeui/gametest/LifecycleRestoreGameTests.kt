@@ -547,9 +547,9 @@ object LifecycleRestoreGameTests {
         open(player, 9, 1); open(player, 10, 2); player.doCloseContainer()
         val buf = RegistryFriendlyByteBuf(Unpooled.buffer(), player.registryAccess(), ConnectionType.NEOFORGE)
         try {
-            CarriedContainerPackets.SavedRestore.CODEC.encode(buf, CarriedContainerPackets.SavedRestore(3))
+            CarriedContainerPackets.SavedRestore.CODEC.encode(buf, CarriedContainerPackets.SavedRestore(3, host = GameTestCarriedAccess.host(player)))
             val query = CarriedContainerPackets.SavedRestore.CODEC.decode(buf)
-            check(query.requestId == 3L && buf.readableBytes() == 0, "query contains only a monotonic request ID")
+            check(query.requestId == 3L && query.host > 0 && buf.readableBytes() == 0, "query carries its monotonic request ID and real host qualification")
             val state = GameTestCarriedAccess.savedRestoreOnServer(player, query)
             buf.clear(); CarriedContainerPackets.SavedState.CODEC.encode(buf, state)
             val reply = CarriedContainerPackets.SavedState.CODEC.decode(buf)

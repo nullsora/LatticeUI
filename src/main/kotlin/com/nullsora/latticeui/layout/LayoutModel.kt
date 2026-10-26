@@ -1,7 +1,11 @@
 package com.nullsora.latticeui.layout
 
+import com.nullsora.latticeui.api.ModuleSettings
+
 /** One layout-grid unit, expressed in GUI logical pixels. */
 const val GRID_SIZE = 9.0
+
+internal const val MAX_LAYOUT_MODULES = 1024
 
 enum class LayoutMode {
     USE,
@@ -98,4 +102,6 @@ data class ModuleView(
     val variantId: String? = null,
     /** Committed footprint retained while a drag preview moves elsewhere. */
     val committedBounds: UiRect? = displayBounds,
+    val settings: ModuleSettings = type.definition.settings.defaults,
+    val settingsRevision: Long = 0,
 )

@@ -1,5 +1,6 @@
 package com.nullsora.latticeui.client.editing
 
+import com.nullsora.latticeui.api.client.ModuleAvailability
 import com.nullsora.latticeui.client.rendering.ClientText
 import com.nullsora.latticeui.client.rendering.ControlModuleGeometry
 import com.nullsora.latticeui.client.rendering.NativeUiPath
@@ -45,6 +46,7 @@ internal class ManagementPanel(
     private val protectionTextHeight: (Component, Int) -> Int = { _, _ -> 96 },
     private val saveLayoutEdit: (String) -> Boolean = { true },
     private val inputFont: () -> Font? = { Minecraft.getInstance()?.font },
+    private val moduleAvailability: () -> Map<ModuleType, ModuleAvailability> = { emptyMap() },
     private val saveModuleAction: (ModuleView) -> Boolean = { true },
 ) {
     private val surface = ManagementSurface()
@@ -55,8 +57,11 @@ internal class ManagementPanel(
     val protectionEditable get() = ui.protectionEditable
     val page get() = ui.page
     private val list = ManagementListContent(ui, surface, ::showNotice, ::openAdd, ::openTransfer, requestRebuild,
-        if (protection == null) null else ::openProtection, protection, ::setProtectionEnabled, protectionTextHeight)
-    private val add = ManagementAddContent(session, surface, ::showNotice, requestRebuild)
+        if (protection == null) null else ::openProtection, protection, ::setProtectionEnabled, protectionTextHeight,
+        hasRegisteredTypes = { moduleAvailability().isNotEmpty() })
+    private val add = ManagementAddContent(session, surface, ::showNotice, requestRebuild, moduleAvailability,
+        textHeight = { text, width -> inputFont()?.let { font -> font.split(text, width.coerceAtLeast(1)).size * font.lineHeight }
+            ?: PANEL_NOTICE_HEIGHT })
     private val transfer = ManagementTransferContent(surface, ::showNotice,
         exportFileName, listTransferFiles, exportLayout, importLayout, openExportDirectory, requestRebuild)
     private val showingProtection get() = ui.page == ManagementPage.PROTECTION
@@ -422,7 +427,13 @@ internal class ManagementPanel(
             }
             surface.renderClipped(gui, mouseX, mouseY, partialTick) {
                 selected.render(gui, font)
-                ClientText.wrapped(gui, font, managementStatus,
+                val status = managementStatus
+                if (selected === add && add.availabilityNotice != null && status != null && surface.width > 0) {
+                    // Provider recovery instructions are not limited to the usual two-line notice.
+                    font.split(status, surface.width).forEachIndexed { index, line ->
+                        gui.drawString(font, line, surface.left, surface.y(selected.noticeTop) + 1 + index * font.lineHeight, STATUS_COLOR)
+                    }
+                } else ClientText.wrapped(gui, font, status,
                     surface.left, surface.y(selected.noticeTop) + 1, surface.width, STATUS_COLOR)
             }
             footerButtons.forEach { it.render(gui, mouseX, mouseY, partialTick) }
@@ -483,14 +494,22 @@ internal class ManagementPanel(
         requestRebuild()
     }
 
-    private fun panelNotice(selected: ManagementContent): Component? = when {
-        notice != null -> notice
-        selected === list && list.protectionExplanation != null -> null
-        selected === protectionContent -> notice
-        selected === transfer -> notice
-        session.mode == LayoutMode.USE -> Component.translatable("screen.latticeui.manage.edit_required")
-        selected.selectedModule == null -> null
-        else -> moduleNotice(selected.selectedModule!!)
+    private fun panelNotice(selected: ManagementContent): Component? {
+        val message = when {
+            notice != null -> notice
+            selected === list && list.protectionExplanation != null -> null
+            selected === protectionContent -> notice
+            selected === transfer -> notice
+            session.mode == LayoutMode.USE -> Component.translatable("screen.latticeui.manage.edit_required")
+            selected.selectedModule == null -> null
+            else -> moduleNotice(selected.selectedModule!!)
+        }
+        val availability = if (selected === add) add.availabilityNotice else null
+        return when {
+            availability == null -> message
+            message == null -> availability
+            else -> Component.empty().append(message).append("\n").append(availability)
+        }
     }
 
     private fun moduleNotice(module: ModuleView): Component? = when {

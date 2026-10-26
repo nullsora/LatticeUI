@@ -74,6 +74,7 @@ object CarriedContainerAccess {
 
     private fun endManaged(menu: AbstractContainerMenu) {
         val access = controller(menu)
+        access.commandHost = null
         access.endEpoch()
         // InventoryMenu is reused even when only native cells were enrolled in a drag.
         if (access.operationDepth == 0) (menu as MenuSlotAccess).`latticeui$resetQuickCraft`()
@@ -338,9 +339,9 @@ object CarriedContainerAccess {
         return access.epoch == epoch && access.owner === player && mayInteract(player, menu)
     }
 
-    internal fun acceptsHostRequest(player: ServerPlayer, containerId: Int, epoch: Long): Boolean {
+    internal fun acceptsHostRequest(player: ServerPlayer, containerId: Int, epoch: Long, host: Long): Boolean {
         val menu = player.containerMenu
-        return menu.containerId == containerId && mayInteract(player, menu) &&
+        return HostCommands.matches(player, containerId, host) && mayInteract(player, menu) &&
             if (ownsInteractions(menu)) acceptsEpoch(player, containerId, epoch) else epoch == 0L
     }
 
@@ -507,8 +508,18 @@ object CarriedContainerAccess {
         else closeMenu(player.inventoryMenu)
     }
 
-    /** Normal host close retains that layout's displayed intent; vanilla cleans its cursor next. */
+    /** Client presentation ended, not necessarily the actual native Menu. Revoke its H/E,
+     * but keep watching this Menu for a later real close/replacement. Never clean its cursor. */
+    internal fun retireClientHost(player: ServerPlayer, menu: AbstractContainerMenu) {
+        endHostStage(player, menu, nativeMenuClosed = false)
+    }
+
+    /** Native Menu close retains that layout's displayed intent; vanilla cleans its cursor next. */
     @JvmStatic fun closeHostMenu(player: ServerPlayer, menu: AbstractContainerMenu) {
+        endHostStage(player, menu, nativeMenuClosed = true)
+    }
+
+    private fun endHostStage(player: ServerPlayer, menu: AbstractContainerMenu, nativeMenuClosed: Boolean) {
         if (menu is InventoryMenu) { closeNativeMenu(player); return }
         if (!supportsMenu(menu)) return
         val access = controller(menu)
@@ -519,9 +530,10 @@ object CarriedContainerAccess {
             if (retain) restore(player).restoreTickets[it.token]?.eligible = true
             revoke(menu, it, retain = retain)
         }
-        access.closed = true
+        if (nativeMenuClosed) access.closed = true
         endManaged(menu)
-        if (controller(player.inventoryMenu).transientHost === menu) controller(player.inventoryMenu).transientHost = null
+        if (nativeMenuClosed && controller(player.inventoryMenu).transientHost === menu)
+            controller(player.inventoryMenu).transientHost = null
     }
 
     /** Lifecycle handoff freezes preferences, not old authority or old object references. */
@@ -587,7 +599,7 @@ object CarriedContainerAccess {
             return
         }
         val inventoryAccess = controller(player.inventoryMenu)
-        if (player.containerMenu !== player.inventoryMenu && inventoryAccess.epoch > 0 && inventoryAccess.operationDepth == 0)
+        if (player.containerMenu !== player.inventoryMenu && (inventoryAccess.epoch > 0 || inventoryAccess.commandHost != null) && inventoryAccess.operationDepth == 0)
             closeMenu(player.inventoryMenu)
         inventoryAccess.transientHost?.takeIf { it !== player.containerMenu }?.let { closeHostMenu(player, it) }
         discardTickets(access) { !valid(it) }
@@ -926,6 +938,8 @@ object CarriedContainerAccess {
     }
 
     class CarriedMenuSession {
+        internal var commandHost: HostCommands.Binding? = null
+        internal var lastHostAttach = 0L
         internal val banks = sortedMapOf<Int, CarriedContainerInventory>()
         internal var nativeSlots: List<Slot>? = null
         internal var nativeCoordinates: List<Triple<Int, Int, Int>>? = null
@@ -951,7 +965,7 @@ object CarriedContainerAccess {
             check(epoch == 0L || banks.isEmpty())
             epoch = value
             revision = 0
-            lastIntentSequence = 0
+            if (commandHost == null) lastIntentSequence = 0
             observedStock = null
             sentStockRevision = -1
             stockEstablished = false

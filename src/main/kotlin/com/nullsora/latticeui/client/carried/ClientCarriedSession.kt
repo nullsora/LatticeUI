@@ -3,6 +3,10 @@ package com.nullsora.latticeui.client.carried
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedInteractionPackets
+import com.nullsora.latticeui.server.HostCommands
+import com.nullsora.latticeui.server.HostCommandPackets
+import com.nullsora.latticeui.api.commands.*
+import net.minecraft.client.Minecraft
 import com.nullsora.latticeui.layout.LayoutKind
 import com.nullsora.latticeui.layout.LayoutScope
 import net.minecraft.Util
@@ -83,6 +87,7 @@ internal class RestoreCancellation(
 
 /** The two layouts prepare/commit their own presentation; only ClientState owns authority. */
 internal interface CarriedHostView {
+    fun maySubmitCommand(): Boolean = false
     val layoutKind: LayoutKind get() = LayoutKind.BACKPACK
     val layoutScope: LayoutScope? get() = null
     val screen: AbstractContainerScreen<*>
@@ -120,22 +125,38 @@ internal class ClientCarriedInteraction(
     cancelGesture: () -> Unit,
     private val denied: (Int) -> Unit,
 ) {
-    private data class Intent(val tokens: List<Long>, val slot: Int, val button: Int, val type: ClickType)
-    private val fifo = CarriedInteractionSession<Intent>({ menu.stateId }, { command ->
-        val intent = command.intent
-        val current = CarriedContainerClientState.readyTokens(menu.containerId)
-        PacketDistributor.sendToServer(CarriedInteractionPackets.Intent(menu.containerId, command.epoch, command.revision,
-            command.sequence, if (intent.slot < CarriedContainerAccess.nativeSlotCount(menu)) intent.tokens.filter { it in current }
-            else intent.tokens, intent.slot, intent.button, intent.type, command.nativeStateId))
+    private val connection = Minecraft.getInstance().connection?.connection
+    private val attach = CarriedContainerClientState.nextRequestId()
+    private var host = 0L
+    private var binding = false
+    private var bindingDenied = false
+    private var boundInventoryRequest: ((Long) -> Unit)? = null
+    private val actions = HostActionSession({ menu.stateId }, { command ->
+        when (val intent = command.intent) {
+            is HostAction.Click -> {
+                val current = CarriedContainerClientState.readyTokens(menu.containerId)
+                PacketDistributor.sendToServer(CarriedInteractionPackets.Intent(menu.containerId, command.epoch, command.revision,
+                    command.sequence, if (intent.slot < CarriedContainerAccess.nativeSlotCount(menu)) intent.tokens.filter { it in current }
+                    else intent.tokens, intent.slot, intent.button, intent.type, command.nativeStateId))
+            }
+            is HostAction.Semantic -> {
+                PacketDistributor.sendToServer(HostCommandPackets.Request(HostCommands.Request(menu.containerId, host, epoch,
+                    command.revision, command.sequence, command.nativeStateId, intent.id, intent.schema, intent.parameters)))
+            }
+        }
     }, cancelGesture)
+    private val fifo: CarriedInteractionSession<HostAction> get() = actions.fifo
     var epoch = 0L; private set
     private var event: CarriedInputFrame? = null
     val waitingStock get() = fifo.waitingStock
     val busy get() = fifo.busy
 
-    fun bind(epoch: Long) { fifo.bind(epoch); this.epoch = epoch }
+    fun bind(epoch: Long) {
+        if (this.epoch == 0L && host > 0) fifo.promote(epoch) else fifo.bind(epoch)
+        this.epoch = epoch
+    }
     fun submit(slot: Int, button: Int, type: ClickType) {
-        fifo.submit(Intent(CarriedContainerClientState.readyTokens(menu.containerId), slot, button, type))
+        fifo.submit(HostAction.Click(CarriedContainerClientState.readyTokens(menu.containerId), slot, button, type))
     }
     fun nativeInput(input: () -> Boolean): Boolean {
         if (epoch == 0L) return input()
@@ -165,15 +186,81 @@ internal class ClientCarriedInteraction(
             { scoped(returnSource) }, { returning -> scoped { snapback(returning) } })
         return true
     }
-    fun close() = fifo.close()
+    fun commandPort(moduleType: String, kind: LayoutKind, maySubmit: () -> Boolean): HostCommandPort =
+        actions.port(moduleType, { live() && maySubmit() }, {
+            if (!HostCommands.supportsCommands(menu)) CommandAvailability.Unavailable(CommandRejection.UNAVAILABLE)
+            else ClientHostCommands.availability(it, kind)
+        }, { ensureBinding() })
+
+    private fun ensureBinding(): Boolean =
+            when {
+                bindingDenied || fifo.isClosed -> false
+                host > 0 || binding -> true
+                fifo.busy -> false
+                else -> {
+                    val listener = Minecraft.getInstance().connection
+                    if (listener == null || listener.connection !== connection || !listener.hasChannel(HostCommandPackets.Bind.TYPE)) false
+                    else {
+                        binding = true; fifo.holdBinding()
+                        PacketDistributor.sendToServer(HostCommandPackets.Bind(menu.containerId, attach)); true
+                    }
+                }
+            }
+
+    /** Caller has already installed its Open/restore input barrier, before network binding. */
+    fun inventoryRequest(send: (Long) -> Unit, rejected: () -> Unit) {
+        if (!live() || fifo.busy || bindingDenied || fifo.isClosed) { rejected(); return }
+        if (host > 0) { send(host); return }
+        boundInventoryRequest = { bound -> if (bound > 0 && live()) send(bound) else rejected() }
+        if (!ensureBinding()) { boundInventoryRequest = null; rejected() }
+    }
+
+    fun acceptBinding(bound: HostCommands.Bound) {
+        if (!live() || !binding || bound.attach != attach) return
+        binding = false
+        if (bound.host <= 0 || bound.sequence != fifo.lastSequence) {
+            bindingDenied = true
+            actions.cancelSemantics(CommandRejection.UNAVAILABLE)
+        } else {
+            host = bound.host
+            if (epoch == 0L) fifo.bind(host, stockRequired = false)
+        }
+        fifo.releaseBinding()
+        boundInventoryRequest?.also { boundInventoryRequest = null }?.invoke(if (bindingDenied) 0 else host)
+    }
+
+    fun acceptResult(result: HostCommands.Result) {
+        val action = actions.semanticInFlight ?: return
+        if (!live() || result.host != host || result.sequence != actions.activeSequence) return
+        val snapshot = result.stock
+        if (epoch > 0 && snapshot == null) {
+            action.complete(result.result)
+            close() // No qualified stock: never release queued managed gestures speculatively.
+        } else if (snapshot != null) {
+            acceptStock(snapshot, result.result)
+        } else actions.receiveSemantic(CarriedInteractionSession.Receipt(host, 0, result.sequence, menu.stateId, 0), result.result) {}
+    }
+
+    fun close() {
+        if (fifo.isClosed) return
+        actions.close()
+        if ((host > 0 || binding) && connection?.isConnected == true && Minecraft.getInstance().connection?.connection === connection)
+            PacketDistributor.sendToServer(HostCommandPackets.Retire(attach, host))
+        binding = false
+        boundInventoryRequest = null
+    }
 
     fun accept(snapshot: CarriedInteractionPackets.Snapshot) {
+        acceptStock(snapshot)
+    }
+    private fun acceptStock(snapshot: CarriedInteractionPackets.Snapshot, result: CommandFinal<ByteArray>? = null) {
         if (!live() || snapshot.containerId != menu.containerId || snapshot.stock.epoch != epoch || snapshot.stock.owner != player.uuid) return
         val bindings = CarriedContainerClientState.accesses.filter { it.containerId == menu.containerId && it.epoch == epoch }
         // A pre-Ready tick is not the associated stock receipt for the new bank.
         if (waitingStock && bindings.any { binding -> snapshot.stock.banks.none { it.token == binding.token } }) return
-        fifo.receive(CarriedInteractionSession.Receipt(snapshot.stock.epoch, snapshot.stock.revision,
-            snapshot.sequence, snapshot.nativeStateId, snapshot.status)) { applyNative ->
+        val receipt = CarriedInteractionSession.Receipt(snapshot.stock.epoch, snapshot.stock.revision,
+            snapshot.sequence, snapshot.nativeStateId, snapshot.status)
+        val apply: (Boolean) -> Unit = { applyNative ->
             val incoming = snapshot.stock.banks.associateBy { it.token }
             snapshot.stock.banks.forEach { bank ->
                 val binding = bindings.firstOrNull { it.token == bank.token && it.bankId == bank.bankId } ?: return@forEach
@@ -190,5 +277,6 @@ internal class ClientCarriedInteraction(
             }
             if (snapshot.status != 0) denied(snapshot.status)
         }
+        if (result == null) actions.receiveStock(receipt, apply) else actions.receiveSemantic(receipt, result, apply)
     }
 }

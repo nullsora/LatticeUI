@@ -5,6 +5,13 @@ import com.nullsora.latticeui.server.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedInteractionPackets
 import com.nullsora.latticeui.server.carriedStockSnapshot
 import com.nullsora.latticeui.client.carried.CarriedInteractionSession
+import com.nullsora.latticeui.client.carried.HostActionSession
+import com.nullsora.latticeui.client.carried.HostAction
+import com.nullsora.latticeui.api.commands.*
+import com.nullsora.latticeui.server.HostCommands
+import com.nullsora.latticeui.server.HostCommandPackets
+import net.minecraft.network.RegistryFriendlyByteBuf
+import io.netty.buffer.Unpooled
 import net.minecraft.core.NonNullList
 import net.minecraft.core.component.DataComponents
 import net.minecraft.server.level.ServerPlayer
@@ -39,15 +46,27 @@ internal object GameTestCarriedAccess {
     fun savedRestoreOnServer(player: ServerPlayer, request: CarriedContainerPackets.SavedRestore): CarriedContainerPackets.SavedState =
         CarriedContainerPackets.savedRestoreOnServer(player, request)
 
+    /** Capture a qualification for a NEW request, never upgrade a frozen foreign/stale payload. */
+    fun host(player: ServerPlayer): Long = CarriedContainerAccess.controller(player.containerMenu).commandHost?.epoch
+        ?: HostCommands.bind(player, player.containerMenu.containerId,
+            CarriedContainerAccess.controller(player.inventoryMenu).lastHostAttach + 1).host
+
+    fun openReadyOnServer(player: ServerPlayer, source: Int, requestId: Long): CarriedContainerAccess.Access {
+        val grant = openOnServer(player, source, requestId)
+        check(grant.status == 0 && grant.token > 0) { "Current qualified host must prepare the real source" }
+        check(readyOnServer(player, grant.token)) { "Production Ready must establish its associated stock" }
+        return CarriedContainerAccess.accesses(player).single { it.token == grant.token }
+    }
+
     // Convenience construction for a NEW current-host request. Payload overloads above
     // and below forward unchanged, including deliberate foreign/stale qualifications.
     fun openOnServer(player: ServerPlayer, source: Int, requestId: Long, containerId: Int = player.containerMenu.containerId,
                      epoch: Long = carriedStockSnapshot(player).epoch) =
-        openOnServer(player, CarriedContainerPackets.Open(source, requestId, containerId, epoch))
+        openOnServer(player, CarriedContainerPackets.Open(source, requestId, containerId, epoch, host(player)))
 
     fun savedRestoreOnServer(player: ServerPlayer, requestId: Long, containerId: Int = player.containerMenu.containerId,
                              epoch: Long = carriedStockSnapshot(player).epoch) =
-        savedRestoreOnServer(player, CarriedContainerPackets.SavedRestore(requestId, containerId, epoch))
+        savedRestoreOnServer(player, CarriedContainerPackets.SavedRestore(requestId, containerId, epoch, host(player)))
 
     fun intent(player: ServerPlayer, tokens: List<Long>, slot: Int, button: Int, type: ClickType?, containerId: Int = 0): Boolean {
         if (type == null) return false
@@ -117,6 +136,69 @@ internal object GameTestCarriedAccess {
             check(session.receive(CarriedInteractionSession.Receipt(receipt.stock.epoch, receipt.stock.revision,
                 receipt.sequence - sequenceBase, receipt.nativeStateId, receipt.status)) { stock = receipt.stock })
             return receipt
+        }
+    }
+
+    /** Same production input seam, real click handler, explicitly withheld native/stock receipts. */
+    class CommandFifo(private val player: ServerPlayer) {
+        private val menu = player.containerMenu
+        private var nativeStateId = menu.stateId
+        var stock = carriedStockSnapshot(player); private set
+        private val pending = ArrayDeque<() -> Unit>()
+        private val host = host(player)
+        private val actions: HostActionSession = HostActionSession({ nativeStateId }, { command ->
+            when (val action = command.intent) {
+                is HostAction.Click -> {
+                    val receipt = CarriedInteractionPackets.intentOnServer(player, CarriedInteractionPackets.Intent(menu.containerId,
+                        command.epoch, command.revision, command.sequence, action.tokens, action.slot, action.button, action.type, command.nativeStateId))
+                    pending += {
+                        nativeStateId = receipt.nativeStateId
+                        check(actions.receiveStock(CarriedInteractionSession.Receipt(receipt.stock.epoch, receipt.stock.revision,
+                            receipt.sequence, receipt.nativeStateId, receipt.status)) { stock = receipt.stock })
+                    }
+                }
+                is HostAction.Semantic -> {
+                    val requestBuffer = RegistryFriendlyByteBuf(Unpooled.buffer(), player.registryAccess())
+                    val request = try {
+                        HostCommandPackets.Request.CODEC.encode(requestBuffer, HostCommandPackets.Request(HostCommands.Request(menu.containerId, host,
+                            stock.epoch, command.revision, command.sequence, command.nativeStateId, action.id, action.schema, action.parameters)))
+                        HostCommandPackets.Request.CODEC.decode(requestBuffer).value.also { check(!requestBuffer.isReadable) }
+                    } finally { requestBuffer.release() }
+                    val replyBuffer = RegistryFriendlyByteBuf(Unpooled.buffer(), player.registryAccess())
+                    val receipt = try {
+                        HostCommandPackets.Result.CODEC.encode(replyBuffer, HostCommandPackets.Result(HostCommands.execute(player, request)))
+                        HostCommandPackets.Result.CODEC.decode(replyBuffer).value.also { check(!replyBuffer.isReadable) }
+                    } finally { replyBuffer.release() }
+                    val associatedNative = menu.stateId
+                    pending += {
+                        val snapshot = receipt.stock
+                        nativeStateId = snapshot?.nativeStateId ?: associatedNative
+                        check(actions.receiveSemantic(CarriedInteractionSession.Receipt(snapshot?.stock?.epoch ?: host, snapshot?.stock?.revision ?: 0,
+                            receipt.sequence, nativeStateId, snapshot?.status ?: 0), receipt.result) {
+                            if (snapshot != null) stock = snapshot.stock
+                        })
+                    }
+                }
+            }
+        }, {})
+        val session: CarriedInteractionSession<HostAction> get() = actions.fifo
+        val lastSequence: Long get() = CarriedContainerAccess.controller(menu).lastIntentSequence
+        val commands: HostCommandPort = actions.port("latticeui:inventory_controls", { true }, { CommandAvailability.Available })
+        init {
+            check(host > 0)
+            session.bind(stock.epoch.takeIf { it > 0 } ?: host, stockRequired = stock.epoch > 0)
+            if (stock.epoch > 0) session.receive(CarriedInteractionSession.Receipt(stock.epoch, stock.revision, 0, nativeStateId, 0)) {}
+        }
+        fun click(slot: Int) = session.submit(HostAction.Click(stock.banks.map { it.token }, slot, 0, ClickType.PICKUP))
+        fun acknowledge() = pending.removeFirst().invoke()
+        fun promote() {
+            val receipt = CarriedInteractionPackets.synchronizeOnServer(player) ?: error("Managed promotion requires associated stock")
+            session.promote(receipt.stock.epoch)
+            check(actions.receiveStock(CarriedInteractionSession.Receipt(receipt.stock.epoch, receipt.stock.revision,
+                receipt.sequence, receipt.nativeStateId, receipt.status)) {
+                stock = receipt.stock
+                nativeStateId = receipt.nativeStateId
+            })
         }
     }
 }

@@ -1,4 +1,6 @@
 {
+  "screen.latticeui.native_page.return_unavailable": "The original container is no longer available. Its previous session was not restored.",
+  "screen.latticeui.module.provider_failed": "Provider unavailable; see the log for details.",
   "screen.latticeui.title": "LatticeUI",
   "latticeui.configuration.title": "%s Configuration",
   "latticeui.configuration.section.latticeui.client.toml": "Client settings",

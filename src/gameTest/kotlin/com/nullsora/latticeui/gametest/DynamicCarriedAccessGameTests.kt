@@ -1,6 +1,7 @@
 package com.nullsora.latticeui.gametest
 
 import com.nullsora.latticeui.gametest.GameTestPlayers.Companion.withPlayer
+import com.nullsora.latticeui.gametest.GameTestCarriedAccess.host
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedInteractionPackets
@@ -34,18 +35,18 @@ object DynamicCarriedAccessGameTests {
             val originals = menu.slots.toList()
             player.inventory.setItem(9, ItemStack(Items.SHULKER_BOX))
             player.inventory.setItem(10, ItemStack(Items.SHULKER_BOX))
-            val first = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1))
+            val first = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1, host = host(player)))
             requireThat(first.status == 0 && CarriedContainerAccess.externalSlots(menu).isEmpty(), "Open has no real bank Slots")
             requireThat(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(first.token, first.containerId, first.epoch)), "Ready accepted")
             requireThat(menu.slots.size == 46 && menu.slots.indices.all { menu.slots[it] === originals[it] }, "Ready preserves the exact native 46-Slot table")
             val firstSlots = CarriedContainerAccess.externalSlots(menu)
             requireThat(firstSlots.size == 27, "Ready creates exactly 27 independent real Slots")
-            val second = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(10, 2, 0, first.epoch))
+            val second = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(10, 2, 0, first.epoch, host(player)))
             requireThat(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(second.token, second.containerId, second.epoch)), "second Ready accepted")
             val secondSlots = CarriedContainerAccess.externalSlots(menu).filter { it !in firstSlots }
             CarriedContainerAccess.close(player, first.token)
             requireThat(CarriedContainerAccess.externalSlots(menu) == secondSlots && secondSlots.size == 27, "close removes only its bank, retaining sibling Slot identities")
-            val reused = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 3, 0, first.epoch))
+            val reused = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 3, 0, first.epoch, host(player)))
             requireThat(reused.bankId == first.bankId && reused.token != first.token, "released address reuses a fresh token")
             requireThat(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(reused.token, reused.containerId, reused.epoch)), "reused Ready accepted")
             requireThat(CarriedContainerAccess.externalSlots(menu).none { it in firstSlots }, "reused bank owns new Slot objects")
@@ -73,7 +74,7 @@ object DynamicCarriedAccessGameTests {
                 override fun sendDataChange(menu: AbstractContainerMenu, id: Int, value: Int) = Unit
             })
             fulls = 0
-            val old = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1))
+            val old = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1, host = host(player)))
             requireThat(old.epoch > 0 && fulls == 0, "Open starts a managed stage without synchronizing inventory")
             requireThat(!CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(old.token)), "default epoch cannot authorize a production Ready")
             requireThat(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(old.token, 0, old.epoch)) && fulls == 1,
@@ -82,7 +83,7 @@ object DynamicCarriedAccessGameTests {
             requireThat(CarriedContainerAccess.ownsInteractions(menu), "last bank close preserves managed-stage gating")
             player.closeContainer()
             requireThat(!CarriedContainerAccess.ownsInteractions(menu), "native GUI close ends this stage without retiring the player")
-            val fresh = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 2))
+            val fresh = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 2, host = host(player)))
             requireThat(fresh.status == 0 && fresh.epoch > 0 && fresh.epoch != old.epoch, "same InventoryMenu starts a distinct new epoch")
             requireThat(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(fresh.token, 0, fresh.epoch)), "fresh Ready accepted")
             val beforeStale = fulls
@@ -117,7 +118,7 @@ object DynamicCarriedAccessGameTests {
     fun explicitCancellationAfterRetainingCloseDoesNotRestoreOrRevokeNewAuthority(helper: GameTestHelper) {
         withPlayer(helper) { player ->
             player.inventory.setItem(9, ItemStack(Items.SHULKER_BOX))
-            val old = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1))
+            val old = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1, host = host(player)))
             requireThat(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(old.token, 0, old.epoch)), "old grant Ready")
             CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(old.token, true, 0, old.epoch))
             player.closeContainer()
@@ -126,7 +127,7 @@ object DynamicCarriedAccessGameTests {
             requireThat(cancelled.results.isEmpty(),
                 "explicit cancellation removes the retained intent even after the original managed stage ends")
 
-            val fresh = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 3))
+            val fresh = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 3, host = host(player)))
             requireThat(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(fresh.token, 0, fresh.epoch)), "fresh grant Ready")
             CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(old.token, false, 0, old.epoch))
             requireThat(CarriedContainerAccess.accesses(player).single().token == fresh.token,
@@ -144,10 +145,10 @@ object DynamicCarriedAccessGameTests {
             player.inventory.setItem(9, ItemStack(Items.SHULKER_BOX))
             player.inventory.setItem(10, ItemStack(Items.SHULKER_BOX))
             player.inventory.setItem(11, ItemStack(Items.SHULKER_BOX))
-            val old = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1))
+            val old = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1, host = host(player)))
             requireThat(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(old.token, 0, old.epoch)), "retained source Ready")
             CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(old.token, true, 0, old.epoch))
-            val active = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(10, 2, 0, old.epoch))
+            val active = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(10, 2, 0, old.epoch, host(player)))
             requireThat(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(active.token, 0, active.epoch)), "sibling source Ready")
             CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(active.token, false, 0, 0))
             CarriedContainerPackets.closeOnServer(foreign, CarriedContainerPackets.Close(old.token, false, 0, old.epoch))
@@ -162,7 +163,7 @@ object DynamicCarriedAccessGameTests {
             CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(retained.token, true, 0, saved.epoch))
             player.closeContainer()
 
-            val fresh = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(11, 4))
+            val fresh = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(11, 4, host = host(player)))
             requireThat(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(fresh.token, 0, fresh.epoch)), "new stage Ready")
             var fulls = 0
             menu.setSynchronizer(object : ContainerSynchronizer {
@@ -187,7 +188,7 @@ object DynamicCarriedAccessGameTests {
     fun loadedRestoreCatalogDoesNotInheritOnlineCancellationAuthority(helper: GameTestHelper) {
         withPlayer(helper) { player ->
             player.inventory.setItem(9, ItemStack(Items.SHULKER_BOX))
-            val old = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1))
+            val old = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1, host = host(player)))
             requireThat(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(old.token, 0, old.epoch)), "saved source Ready")
             CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(old.token, true, 0, old.epoch))
             player.closeContainer()
@@ -196,7 +197,7 @@ object DynamicCarriedAccessGameTests {
             CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(old.token, false, 0, old.epoch))
             CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(old.token, false, 0, 0))
             CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(-old.token, false, 0, old.epoch))
-            val saved = CarriedContainerPackets.savedRestoreOnServer(player, CarriedContainerPackets.SavedRestore(2, 0, 0))
+            val saved = CarriedContainerPackets.savedRestoreOnServer(player, CarriedContainerPackets.SavedRestore(2, 0, 0, host(player)))
             requireThat(saved.results.single().let { it.sourceInventoryIndex == 9 && it.status == 0 && it.token > 0 },
                 "native loaded catalog has no online-grant cancellation provenance and still restores its legal source")
             requireThat(CarriedContainerPackets.batchReadyOnServer(player, CarriedContainerPackets.BatchReady(2,
@@ -211,7 +212,7 @@ object DynamicCarriedAccessGameTests {
             val menu = player.inventoryMenu
             player.inventory.setItem(0, ItemStack(Items.ENDER_CHEST))
             player.enderChestInventory.setItem(0, ItemStack(Items.ENDER_CHEST, 2))
-            val grant = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(0, 1))
+            val grant = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(0, 1, host = host(player)))
             requireThat(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(grant.token, 0, grant.epoch)), "ender Ready")
             val slots = CarriedContainerAccess.externalSlots(menu)
             menu.carried = ItemStack(Items.ENDER_CHEST)
@@ -226,7 +227,7 @@ object DynamicCarriedAccessGameTests {
                 listOf(grant.token), 46, 0, ClickType.PICKUP, menu.stateId))
             requireThat(denied.status == 4 && menu.carried.count == 4, "old finishing token cannot authorize the next request")
             player.inventory.setItem(1, ItemStack(Items.ENDER_CHEST))
-            val fresh = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(1, 2, 0, grant.epoch))
+            val fresh = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(1, 2, 0, grant.epoch, host(player)))
             requireThat(fresh.bankId == grant.bankId && fresh.token != grant.token &&
                 CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(fresh.token, 0, fresh.epoch)), "released bank ID becomes reusable with fresh authority")
             requireThat(CarriedContainerAccess.externalSlots(menu).none { it in slots }, "reuse never adopts finishing Slot objects")
@@ -239,7 +240,7 @@ object DynamicCarriedAccessGameTests {
         withPlayer(helper) { player ->
             val menu = player.inventoryMenu
             player.inventory.setItem(9, ItemStack(Items.SHULKER_BOX))
-            val grant = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1))
+            val grant = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 1, host = host(player)))
             requireThat(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(grant.token, 0, grant.epoch)), "initial Ready")
             CarriedContainerPackets.closeOnServer(player, CarriedContainerPackets.Close(grant.token, false, 0, grant.epoch))
             menu.carried = ItemStack(Items.DIAMOND, 2)
@@ -253,7 +254,7 @@ object DynamicCarriedAccessGameTests {
             drag(2, 11, 1)
             player.closeContainer() // No bank is left to perform incidental drag cleanup.
             player.inventory.setItem(10, ItemStack(Items.CARROT, 4))
-            val fresh = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 2))
+            val fresh = CarriedContainerPackets.openOnServer(player, CarriedContainerPackets.Open(9, 2, host = host(player)))
             requireThat(CarriedContainerPackets.readyOnServer(player, CarriedContainerPackets.Ready(fresh.token, 0, fresh.epoch)), "new stage Ready")
             val before = carriedStockSnapshot(player)
             val receipt = CarriedInteractionPackets.intentOnServer(player, CarriedInteractionPackets.Intent(0, fresh.epoch, before.revision, 1,

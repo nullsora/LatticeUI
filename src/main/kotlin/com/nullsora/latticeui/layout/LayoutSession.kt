@@ -1,5 +1,8 @@
 package com.nullsora.latticeui.layout
 
+import com.nullsora.latticeui.api.ModuleRegistries
+import com.nullsora.latticeui.api.ModuleRegistry
+
 internal const val SHULKER_POSITION_HISTORY_CAPACITY = 16
 
 /** A location preference only; neither this nor a preflight grants inventory access. */
@@ -31,8 +34,10 @@ class CarriedContainerPlacement internal constructor(
  */
 class LayoutSession(
     private val kind: LayoutKind = LayoutKind.BACKPACK,
-    private val availableTypes: List<ModuleType> = ModuleType.entries,
+    availableTypes: List<ModuleType> = ModuleRegistries.snapshot().types,
 ) {
+    constructor(kind: LayoutKind = LayoutKind.BACKPACK, registry: ModuleRegistry) : this(kind, registry.types)
+    private var availableTypes = availableTypes.toList()
     private sealed class InputCapture(
         open val instance: ModuleInstance,
         open val button: Int,
@@ -51,6 +56,7 @@ class LayoutSession(
     private val moduleInstances = mutableListOf<ModuleInstance>()
     private val savedOrder = mutableListOf<String>()
     private val dormantModules = mutableMapOf<String, SavedModule>()
+    private val hasModuleCapacity: Boolean get() = moduleInstances.size + dormantModules.size < MAX_LAYOUT_MODULES
     private val shulkerPositionHistory = mutableListOf<CarriedContainerPosition>() // newest first
     val shulkerPositions: List<CarriedContainerPosition> get() = shulkerPositionHistory.toList()
     private val enderPositionHistory = mutableListOf<CarriedContainerPosition>() // at most the last location
@@ -71,10 +77,14 @@ class LayoutSession(
     private var consumedEditButton: Int? = null
     private var lastEditedInstanceId: String? = null
     private val layoutCache = LayoutResolutionCache()
+    private var expandedInstances: Set<ModuleInstance> = emptySet()
     private var placementEvaluationCount = 0L
     private var placementEvaluationNanos = 0L
 
     var mode: LayoutMode = LayoutMode.USE
+        private set
+
+    internal var isClosed: Boolean = false
         private set
 
     init {
@@ -92,6 +102,44 @@ class LayoutSession(
     /** Expanded instances in their stable rendering order. */
     val visibleModuleViews: List<ModuleView>
         get() = layoutCache.visibleModuleViews()
+
+    /** Local preservation identities only; dormant records have no geometry, content or access. */
+    val dormantModuleTypeIds: Map<String, String>
+        get() = dormantModules.mapValues { it.value.typeId }
+
+    /** Incremental directory changes never rebuild unrelated instances or authorized activities. */
+    internal fun refreshAvailableTypes(types: List<ModuleType>, validate: (SavedModule) -> SavedModule?): Boolean {
+        if (isClosed || availableTypes == types) return false
+        val previous = savedModules().associateBy { it.instanceId }
+        availableTypes = types.toList()
+        val removed = moduleInstances.filter { !it.type.isCarried && it.type !in availableTypes }
+        removed.forEach { instance -> previous[instance.instanceId]?.let { dormantModules[instance.instanceId] = it } }
+        moduleInstances.removeAll(removed.toSet())
+        savedOrder.forEach { id ->
+            val record = dormantModules[id] ?: return@forEach
+            val type = availableTypes.firstOrNull { it.stableId == record.typeId && kind in it.allowedKinds && !it.isCarried }
+                ?: return@forEach
+            if (type.singleton && moduleInstances.any { it.type == type }) return@forEach
+            val checked = validate(record) ?: return@forEach
+            if (!type.supports(checked.variantId, checked.size)) return@forEach
+            val usedNumbers = moduleInstances.map { it.instanceNumber }.toSet()
+            val suffix = id.substringAfterLast('-').toIntOrNull()?.takeIf { it > 0 && it !in usedNumbers }
+            val number = suffix ?: generateSequence(1) { it + 1 }.first { it !in usedNumbers }
+            val instance = createModuleInstance(type, id, number, checked.offset).apply {
+                anchor = checked.anchor
+                size = checked.size
+                variantId = checked.variantId
+                hidden = checked.hidden
+                settings = checked.settings ?: type.definition.settings.defaults
+            }
+            moduleInstances += instance
+            dormantModules.remove(id)
+        }
+        moduleInstances.sortBy { savedOrder.indexOf(it.instanceId) }
+        clearInput()
+        recalculateLayout()
+        return true
+    }
 
     /** Describes the edit grid for the dragged, selected, last edited, or first expanded module. */
     fun editGridGuide(preferredInstanceId: String? = null): EditGridGuide {
@@ -167,7 +215,7 @@ class LayoutSession(
 
     /** Call in USE before requesting server access. No module, inventory, or authorization is created. */
     fun planCarriedContainerOpen(showTitle: Boolean, type: ModuleType = ModuleType.CARRIED_SHULKER): CarriedContainerPlacement? {
-        if (mode != LayoutMode.USE || !permitsCarried(type) || !type.isCarried || type !in availableTypes ||
+        if (mode != LayoutMode.USE || !hasModuleCapacity || !permitsCarried(type) || !type.isCarried || type !in availableTypes ||
             type.singleton && moduleInstances.any { it.type == type }) return null
         val variant = type.variants[if (showTitle) 0 else 1]
         val preview = createModulePreview(type).apply {
@@ -212,7 +260,7 @@ class LayoutSession(
 
     private fun planExactCarriedContainer(presentation: CarriedContainerPresentation): CarriedContainerPlacement? {
         val type = presentation.type
-        if (mode != LayoutMode.USE || !permitsCarried(type) || !type.isCarried || type !in availableTypes ||
+        if (mode != LayoutMode.USE || !hasModuleCapacity || !permitsCarried(type) || !type.isCarried || type !in availableTypes ||
             type.singleton && moduleInstances.any { it.type == type }) return null
         val variant = type.variants.firstOrNull { it.stableId == presentation.variantId } ?: return null
         val preview = createModulePreview(type)
@@ -225,7 +273,7 @@ class LayoutSession(
     /** Invoke only on a matching server success. A stale/invalid placement fails closed: end the server access. */
     fun activateCarriedContainer(placement: CarriedContainerPlacement): ModuleView? {
         val type = placement.type
-        if (placement.session !== this || mode != LayoutMode.USE || !permitsCarried(type) ||
+        if (placement.session !== this || mode != LayoutMode.USE || !hasModuleCapacity || !permitsCarried(type) ||
             !type.isCarried || type !in availableTypes || type.singleton && moduleInstances.any { it.type == type }) return null
         val variant = type.variants.firstOrNull { it.stableId == placement.variantId } ?: return null
         val preview = createModulePreview(type)
@@ -283,7 +331,7 @@ class LayoutSession(
 
     /** Adds a new instance at the first stable grid location, if the type permits it. */
     fun addModule(type: ModuleType): ModuleView? {
-        if (mode != LayoutMode.EDIT || type !in moduleTypes) {
+        if (mode != LayoutMode.EDIT || !hasModuleCapacity || type !in moduleTypes) {
             return null
         }
 
@@ -309,7 +357,7 @@ class LayoutSession(
     }
 
     fun canAdd(type: ModuleType): Boolean {
-        if (mode != LayoutMode.EDIT || type !in moduleTypes || (type.singleton && moduleInstances.any { it.type == type })) {
+        if (mode != LayoutMode.EDIT || !hasModuleCapacity || type !in moduleTypes || (type.singleton && moduleInstances.any { it.type == type })) {
             return false
         }
 
@@ -607,6 +655,7 @@ class LayoutSession(
     }
 
     fun close() {
+        isClosed = true
         cancelInput()
         moduleInstances.filter { it.type.isCarried }.map { it.instanceId }
             .forEach { endCarriedContainer(it) }
@@ -626,6 +675,7 @@ class LayoutSession(
                     size = instance.size,
                     hidden = instance.hidden,
                     variantId = instance.variantId,
+                    settings = instance.settings,
                 )
             }
         }
@@ -673,6 +723,9 @@ class LayoutSession(
 
     /** Called only after the complete file has been parsed and validated. Never merges partial input. */
     internal fun loadSaved(modules: List<SavedModule>, savedNextNumber: Int? = null) {
+        val carriedIds = ModuleType.entries.filter { it.isCarried }.map { it.stableId }.toSet()
+        val needsControl = ModuleType.INVENTORY_CONTROLS in availableTypes && modules.none { it.typeId == ModuleType.INVENTORY_CONTROLS.stableId }
+        require(modules.count { it.typeId !in carriedIds } + (if (needsControl) 1 else 0) <= MAX_LAYOUT_MODULES) { "Too many modules" }
         clearInput()
         // A layout transfer/local load cannot recreate an authorized container session.
         moduleInstances.clear()
@@ -705,6 +758,7 @@ class LayoutSession(
                 instance.size = record.size
                 instance.variantId = record.variantId
                 instance.hidden = record.hidden && !isRequiredControl(instance)
+                instance.settings = record.settings ?: type.definition.settings.defaults
                 moduleInstances += instance
             }
         }
@@ -843,6 +897,11 @@ class LayoutSession(
 
     private fun recalculateLayout() {
         layoutCache.recalculate(viewportWidth, viewportHeight, moduleInstances, currentDragPreview(), protectedRegions)
+        val expanded = moduleInstances.filter { layoutCache.committedResolution.isAccepted(it.instanceId) }.toSet()
+        // Retire synchronously: hide/restore or collapse/recover can both happen before host tick.
+        // A rolled-back edit may restore its geometry, never an already-issued runtime capability.
+        (expandedInstances - expanded).forEach { it.visibilityToken = Any() }
+        expandedInstances = expanded
     }
 
     private fun currentDragPreview(): DragPreview? = (inputCapture as? InputCapture.Edit)?.let { capture ->
@@ -857,7 +916,7 @@ class LayoutSession(
     private fun participantsWithAdded(state: LayoutParticipant): List<LayoutParticipant> =
         participants() + state
 
-    private fun instanceById(instanceId: String): ModuleInstance? =
+    internal fun instanceById(instanceId: String): ModuleInstance? =
         moduleInstances.firstOrNull { it.instanceId == instanceId }
 
     private fun installDefaultModules() {
@@ -931,9 +990,11 @@ class LayoutSession(
     private fun createInstance(type: ModuleType, gridOffset: GridOffset): ModuleInstance {
         val instanceNumber = nextInstanceNumber
         if (nextInstanceNumber < Int.MAX_VALUE) nextInstanceNumber++
-        var id = "${type.stableId}-$instanceNumber"
+        // A definition ID may have a ResourceLocation path; instance IDs are opaque, path-free labels.
+        val idPrefix = type.stableId.replace('/', '_')
+        var id = "$idPrefix-$instanceNumber"
         while (id in savedOrder) {
-            id = "${type.stableId}-${java.util.UUID.randomUUID()}"
+            id = "${idPrefix.take(90)}-${java.util.UUID.randomUUID()}"
         }
         savedOrder += id
         return createModuleInstance(type, id, instanceNumber, gridOffset)

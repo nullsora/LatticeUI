@@ -12,6 +12,44 @@ import org.objectweb.asm.tree.MethodInsnNode
 /** Pinned 1.21.1 descriptors and injection sites only, not woven Screen or GPU behavior. */
 class NativeScreenContractTest {
     @Test
+    fun `module cancellation hooks cover actual native init resize and both host geometry entries before layout changes`() {
+        val native = readCompiledClass("net/minecraft/client/gui/screens/Screen")
+        val signature = "(Lnet/minecraft/client/Minecraft;II)V"
+        for (name in listOf("init", "resize")) assertTrue(native.methods.any { it.name == name && it.desc == signature })
+        val adapter = "ModuleScreenGeometryMixin"
+        val mixin = readCompiledClass("com/nullsora/latticeui/mixin/$adapter")
+        val (handler, settings) = mixin.methods.flatMap { method -> method.visibleAnnotations.orEmpty()
+            .filter { it.desc == "Lorg/spongepowered/asm/mixin/injection/Inject;" }
+            .map { method to it.values.chunked(2).associate { entry -> entry[0] as String to entry[1] } }
+        }.single()
+        assertEquals(listOf("init$signature", "resize$signature"), settings["method"])
+        assertEquals("(Lnet/minecraft/client/Minecraft;IILorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V", handler.desc)
+        val at = ((settings["at"] as List<*>).single() as AnnotationNode).values.chunked(2).associate { it[0] as String to it[1] }
+        assertEquals("HEAD", at["value"])
+        assertEquals(2, settings["require"])
+        assertEquals(2, settings["allow"])
+        val prefix = "com/nullsora/latticeui/client/"
+        for ((host, entry) in listOf("LatticeInventoryScreen" to "init", "SharedOverlayHost" to "synchronizeGeometry")) {
+            assertTrue(handler.instructions.filterIsInstance<MethodInsnNode>().any {
+                it.owner == prefix + "host/$host" && it.name == "moduleGeometryChanged" && it.desc == "()V"
+            })
+            val node = readCompiledClass(prefix + "host/$host")
+            assertTrue(node.methods.single { it.name == "moduleGeometryChanged" }.instructions.filterIsInstance<MethodInsnNode>().any {
+                it.owner == prefix + "modules/ClientModuleHostContent" && it.name == "geometryChanged" && it.desc == "()V"
+            })
+            val calls = node.methods.single { it.name == entry }.instructions.filterIsInstance<MethodInsnNode>()
+            val cancellation = calls.indexOfFirst { it.name == "moduleGeometryChanged" }
+            val resize = calls.indexOfFirst { it.owner == "com/nullsora/latticeui/layout/LayoutSession" && it.name == "resize" }
+            assertTrue(cancellation >= 0 && resize > cancellation, "$host must cancel before changing session geometry")
+        }
+        val config = requireNotNull(javaClass.classLoader.getResourceAsStream("latticeui.mixins.json")).reader().use {
+            com.google.gson.JsonParser.parseReader(it).asJsonObject
+        }
+        assertTrue(config.getAsJsonArray("client").any { it.asString == adapter })
+        assertFalse(config.getAsJsonArray("mixins").any { it.asString == adapter })
+    }
+
+    @Test
     fun `native press and release outside decisions retain the exact inside surface adapter contract`() {
         val container = "net/minecraft/client/gui/screens/inventory/AbstractContainerScreen"
         val native = readCompiledClass(container)

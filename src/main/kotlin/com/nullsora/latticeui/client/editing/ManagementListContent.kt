@@ -20,6 +20,7 @@ internal class ManagementListContent(
     private val protection: ScreenProtectionSession? = null,
     private val setProtectionEnabled: (Boolean) -> Unit = {},
     private val textHeight: (Component, Int) -> Int = { _, _ -> PANEL_NOTICE_HEIGHT },
+    private val hasRegisteredTypes: () -> Boolean = { false },
 ) : ManagementContent {
     private val session get() = ui.layout
     private var page = 0
@@ -70,7 +71,7 @@ internal class ManagementListContent(
         }
         surface.button(surface.left, 0, surface.width, Component.translatable("screen.latticeui.manage.add.open"), confirmDraft = false) {
             openAdd()
-        }.active = session.moduleTypes.isNotEmpty()
+        }.active = session.moduleTypes.isNotEmpty() || hasRegisteredTypes()
         openProtection?.let { open ->
             surface.button(surface.left, PANEL_CONTROL_HEIGHT + PANEL_GAP, surface.width,
                 Component.translatable("screen.latticeui.protection.open"), confirmDraft = false) { open() }

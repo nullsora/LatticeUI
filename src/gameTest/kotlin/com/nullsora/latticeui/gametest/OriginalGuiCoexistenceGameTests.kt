@@ -640,7 +640,7 @@ object OriginalGuiCoexistenceGameTests {
                     buf.clear(); codec.encode(buf, value)
                     return codec.decode(buf).also { check(buf.readableBytes() == 0, "codec consumes its full nonzero-ID payload") }
                 }
-                val request = CarriedContainerPackets.Open(9, 1, 7)
+                val request = CarriedContainerPackets.Open(9, 1, 7, host = GameTestCarriedAccess.host(player))
                 val decodedOpen = roundTrip(CarriedContainerPackets.Open.CODEC, request)
                 check(decodedOpen == request && decodedOpen.containerId == 7, "Open wire retains the real nonzero host ID")
                 val accepted = GameTestCarriedAccess.openOnServer(player, decodedOpen)

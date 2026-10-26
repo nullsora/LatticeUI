@@ -5,15 +5,20 @@ import com.nullsora.latticeui.gametest.GameTestCarriedAccess.item
 import com.nullsora.latticeui.gametest.GameTestPlayers.Companion.withPlayer
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import net.minecraft.core.NonNullList
+import net.minecraft.core.BlockPos
 import net.minecraft.core.component.DataComponents
 import net.minecraft.core.registries.Registries
 import net.minecraft.gametest.framework.GameTest
 import net.minecraft.gametest.framework.GameTestAssertException
 import net.minecraft.gametest.framework.GameTestHelper
 import net.minecraft.network.chat.Component
+import net.minecraft.network.DisconnectionDetails
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.inventory.ClickType
 import net.minecraft.world.inventory.AbstractContainerMenu
+import net.minecraft.world.inventory.FurnaceMenu
+import net.minecraft.world.inventory.SimpleContainerData
+import net.minecraft.world.SimpleContainer
 import net.minecraft.world.inventory.ResultSlot
 import net.minecraft.world.inventory.ContainerSynchronizer
 import net.minecraft.world.entity.item.ItemEntity
@@ -21,18 +26,416 @@ import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.component.ItemContainerContents
 import net.minecraft.world.item.enchantment.Enchantments
+import net.minecraft.world.level.block.Blocks
 import net.neoforged.neoforge.gametest.GameTestHolder
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate
 import net.neoforged.neoforge.common.NeoForge
 import net.neoforged.neoforge.event.entity.player.PlayerEvent
 import java.util.UUID
 import java.util.function.Consumer
+import com.nullsora.latticeui.api.commands.*
+import com.nullsora.latticeui.layout.LayoutKind
+import com.nullsora.latticeui.server.HostCommands
 
 @GameTestHolder("latticeui")
 @PrefixGameTestTemplate(false)
 object MultiContainerInteractionGameTests {
     private fun check(condition: Boolean, message: String) {
         if (!condition) throw GameTestAssertException(message)
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun commandWaitsForEarlierNativeGestureAndReportsRealItemMutation(helper: GameTestHelper) {
+        withPlayer(helper) { player ->
+            player.inventory.setItem(9, box(4))
+            val bank = GameTestCarriedAccess.openReadyOnServer(player, 9, 1)
+            val fifo = GameTestCarriedAccess.CommandFifo(player)
+            val command = CommandDefinition("fixture:set_cell_name", "latticeui:inventory_controls", 1,
+                CommandCodecs.pair(CommandCodecs.int(0, 35), CommandCodecs.pair(CommandCodecs.long(1, Long.MAX_VALUE), CommandCodecs.text(64))),
+                CommandCodecs.pair(CommandCodecs.long(1, Long.MAX_VALUE), CommandCodecs.text(64)), setOf(LayoutKind.BACKPACK))
+            var targetRevision = 1L
+            ServerCommands.register(command) { context, (index, expectedAndName) ->
+                val (expected, name) = expectedAndName
+                val target = context.sender.inventory.getItem(index)
+                when {
+                    expected != targetRevision -> CommandFinal.Rejected(CommandRejection.STALE_TARGET)
+                    !target.`is`(Items.APPLE) || target.count != 4 -> CommandFinal.Rejected(CommandRejection.TARGET_MISSING)
+                    else -> {
+                        target.set(DataComponents.CUSTOM_NAME, Component.literal(name))
+                        targetRevision++
+                        CommandFinal.Completed(targetRevision to target.get(DataComponents.CUSTOM_NAME)!!.string)
+                    }
+                }
+            }
+            var completed: CommandFinal<Pair<Long, String>>? = null
+            fifo.click(bank.firstSlot)
+            fifo.session.nativeCallback { fifo.click(12); true }
+            val submitted = fifo.commands.submit(command, 12 to (1L to "after-fifo")) { completed = it }
+            check(submitted is CommandSubmission.Queued, "semantic command is queued, not reported successful or unavailable")
+            check(completed == null && player.inventory.getItem(12).isEmpty, "no optimistic completion before click receipt")
+            fifo.acknowledge()
+            check(player.inventory.getItem(12).count == 4 && completed == null &&
+                !player.inventory.getItem(12).has(DataComponents.CUSTOM_NAME), "earlier native callback places apples before command")
+            fifo.acknowledge()
+            check(player.inventory.getItem(12).get(DataComponents.CUSTOM_NAME)?.string == "after-fifo" && completed == null,
+                "real server command changes the actual item but its delayed receipt is not yet projected")
+            fifo.acknowledge()
+            check(completed == CommandFinal.Completed(2L to "after-fifo") && !fifo.session.busy, "only final authoritative state/revision completes command")
+            check(player.containerMenu.carried.isEmpty && item(player.containerMenu, bank.firstSlot).isEmpty &&
+                player.inventory.getItem(12).count == 4, "real inventory and cursor conserve all four apples")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun commandOnlyHostPromotesWithoutResettingTheSharedSequence(helper: GameTestHelper) {
+        withPlayer(helper) { player ->
+            player.inventory.setItem(12, ItemStack(Items.APPLE, 4))
+            val command = CommandDefinition("fixture:command_only_name", "latticeui:inventory_controls", 1,
+                CommandCodecs.text(64), CommandCodecs.text(64), setOf(LayoutKind.BACKPACK))
+            ServerCommands.register(command) { context, name ->
+                context.sender.inventory.getItem(12).set(DataComponents.CUSTOM_NAME, Component.literal(name))
+                CommandFinal.Completed(name)
+            }
+            val fifo = GameTestCarriedAccess.CommandFifo(player)
+            check(!CarriedContainerAccess.ownsInteractions(player.containerMenu) && player.containerMenu.slots.size == 46 &&
+                CarriedContainerAccess.accesses(player).isEmpty(), "command qualification allocates no bank and does not own inventory interactions")
+            var completed: CommandFinal<String>? = null
+            check(fifo.commands.submit(command, "lightweight") { completed = it } is CommandSubmission.Queued, "command-only action queues")
+            check(completed == null, "command-only acknowledgement is also deferred")
+            fifo.acknowledge()
+            check(completed == CommandFinal.Completed("lightweight"), "typed command-only reply is delivered")
+            player.inventory.setItem(9, box(2))
+            val bank = GameTestCarriedAccess.openReadyOnServer(player, 9, 1)
+            fifo.promote()
+            fifo.click(bank.firstSlot)
+            fifo.acknowledge()
+            check(player.containerMenu.carried.count == 2 && fifo.lastSequence == 2L,
+                "promotion preserves the same action sequence, with the next real click at S=2")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun retiredCommandHostCannotReviveWhenTheInventoryMenuObjectIsReused(helper: GameTestHelper) {
+        GameTestPlayers.run(helper) { players ->
+            val player = players.create()
+            val foreign = players.create()
+            val menu = player.inventoryMenu
+            player.inventory.setItem(12, ItemStack(Items.APPLE, 4))
+            foreign.inventory.setItem(12, ItemStack(Items.CARROT, 2))
+            val command = CommandDefinition("fixture:host_lifetime", "latticeui:inventory_controls", 1,
+                CommandCodecs.text(64), CommandCodecs.text(64), setOf(LayoutKind.BACKPACK))
+            var calls = 0
+            ServerCommands.register(command) { context, name ->
+                calls++
+                context.sender.inventory.getItem(12).set(DataComponents.CUSTOM_NAME, Component.literal(name))
+                CommandFinal.Completed(name)
+            }
+            val old = HostCommands.bind(player, menu.containerId, 11)
+            fun request(host: Long, sequence: Long) = HostCommands.Request(menu.containerId, host, 0, 0, sequence, menu.stateId,
+                command.id, command.schemaVersion, command.parameters.encode("authorized"))
+            check(old.host > 0 && HostCommands.execute(player, request(0, 1)).result is CommandFinal.Rejected,
+                "epoch zero is never a command qualification")
+            check(HostCommands.execute(foreign, request(old.host, 1)).result is CommandFinal.Rejected && calls == 0,
+                "another sender cannot adopt the first player's qualification")
+            check(HostCommands.execute(player, request(old.host, 1)).result is CommandFinal.Completed && calls == 1, "qualified action really mutates its sender")
+            check(HostCommands.execute(player, request(old.host, 1)).result is CommandFinal.Rejected && calls == 1, "duplicate action never replays")
+            player.doCloseContainer()
+            check(player.containerMenu === menu, "InventoryMenu object and container ID are actually reused")
+            val fresh = HostCommands.bind(player, menu.containerId, 12)
+            check(fresh.host > 0 && fresh.host != old.host, "same native menu gets new H")
+            check(HostCommands.bind(player, menu.containerId, 11).host == 0L &&
+                HostCommands.execute(player, request(old.host, 2)).result is CommandFinal.Rejected && calls == 1,
+                "old bind and old semantic action cannot regain authority")
+            HostCommands.retire(player, 11, old.host)
+            check(HostCommands.execute(player, request(fresh.host, 1)).result is CommandFinal.Completed && calls == 2 &&
+                !foreign.inventory.getItem(12).has(DataComponents.CUSTOM_NAME), "late retire does not end new host or mutate a different player")
+        }
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun retiredSharedHostCanBindFreshAuthorityToTheSameStillValidNativeMenu(helper: GameTestHelper) {
+        GameTestPlayers.withFurnace(helper) { player, menu, _ ->
+            player.inventory.setItem(12, ItemStack(Items.APPLE, 4))
+            val command = CommandDefinition("fixture:shared_host_return", "latticeui:inventory_controls", 1,
+                CommandCodecs.text(64), CommandCodecs.text(64), setOf(LayoutKind.SHARED_OVERLAY))
+            var calls = 0
+            ServerCommands.register(command) { context, name ->
+                check(context.sender === player && context.menu === menu, "adapter receives the actual player and native menu")
+                calls++
+                context.sender.inventory.getItem(12).set(DataComponents.CUSTOM_NAME, Component.literal(name))
+                CommandFinal.Completed(name)
+            }
+            val old = HostCommands.bind(player, menu.containerId, 1)
+            check(old.host > 0, "original shared host is actually qualified")
+            val stale = HostCommands.Request(menu.containerId, old.host, 0, 0, 1, menu.stateId,
+                command.id, command.schemaVersion, command.parameters.encode("stale"))
+            HostCommands.retire(player, old.attach, old.host)
+            check(player.containerMenu === menu && menu.stillValid(player), "client host retirement leaves the actual native menu current and valid")
+            check(HostCommands.execute(player, stale).result is CommandFinal.Rejected, "retired H immediately loses its command authority")
+            val fresh = HostCommands.bind(player, menu.containerId, 2)
+            check(fresh.host > 0 && fresh.host != old.host, "same still-valid shared Menu must accept a fresh host qualification")
+            check(HostCommands.bind(player, menu.containerId, old.attach).host == 0L, "old attach cannot resurrect its retired H")
+            HostCommands.retire(player, old.attach, old.host)
+            check(HostCommands.execute(player, stale).result is CommandFinal.Rejected && calls == 0, "late old action cannot enter the fresh host")
+            val result = HostCommands.execute(player, stale.copy(host = fresh.host, parameters = command.parameters.encode("fresh")))
+            check(result.result is CommandFinal.Completed && calls == 1 &&
+                player.inventory.getItem(12).get(DataComponents.CUSTOM_NAME)?.string == "fresh" && player.inventory.getItem(12).count == 4,
+                "late old Retire leaves fresh H able to execute a real native item mutation")
+            check(player.containerMenu === menu && menu.carried.isEmpty && !CarriedContainerAccess.ownsInteractions(menu),
+                "command-only return does not replace the Menu, cursor or inventory management phase")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun retiringManagedSharedHostPreservesNativeStockAndRequiresFreshRestoreAuthority(helper: GameTestHelper) {
+        GameTestPlayers.withFurnace(helper) { player, menu, _ ->
+            val originals = menu.slots.toList()
+            player.inventory.setItem(9, box(5))
+            val oldBank = GameTestCarriedAccess.openReadyOnServer(player, 9, 1)
+            val oldHost = CarriedContainerAccess.controller(menu).commandHost!!
+            val picked = GameTestCarriedAccess.receipt(player, listOf(oldBank.token), oldBank.firstSlot, 1, ClickType.PICKUP, menu.containerId)
+            check(picked.status == 0 && menu.carried.count == 3 && item(menu, oldBank.firstSlot).count == 2,
+                "real shared-host pickup splits five apples into bank two and the sole native cursor three")
+            val staleClick = com.nullsora.latticeui.server.CarriedInteractionPackets.Intent(menu.containerId, picked.stock.epoch,
+                picked.stock.revision, picked.sequence + 1, listOf(oldBank.token), oldBank.firstSlot, 0, ClickType.PICKUP, menu.stateId)
+            HostCommands.retire(player, oldHost.attach, oldHost.epoch)
+            check(player.containerMenu === menu && menu.stillValid(player) && !CarriedContainerAccess.ownsInteractions(menu) &&
+                CarriedContainerAccess.externalSlots(menu).isEmpty() && CarriedContainerAccess.accesses(player).isEmpty(),
+                "retirement ends H/E and releases every bank without declaring the real Menu closed")
+            check(menu.carried.`is`(Items.APPLE) && menu.carried.count == 3 && player.inventoryMenu.carried.isEmpty &&
+                player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 2,
+                "only vanilla native close can dispose of the cursor; retirement preserves committed source contents")
+            check(com.nullsora.latticeui.server.CarriedInteractionPackets.intentOnServer(player, staleClick).status != 0 &&
+                !GameTestCarriedAccess.readyOnServer(player, oldBank.token, menu.containerId, picked.stock.epoch),
+                "retired epoch, token and click cannot revive the old bank")
+            val fresh = HostCommands.bind(player, menu.containerId, oldHost.attach + 1)
+            check(fresh.host > 0 && fresh.host != oldHost.epoch && !CarriedContainerAccess.ownsInteractions(menu),
+                "fresh H alone grants neither the old bank nor inventory management")
+            val restored = GameTestCarriedAccess.savedRestoreOnServer(player, 2)
+            val restoredBank = restored.results.single()
+            check(restoredBank.status == 0 && restoredBank.token != oldBank.token && restored.epoch > 0 && restored.epoch != picked.stock.epoch &&
+                GameTestCarriedAccess.batchReadyOnServer(player, 2, listOf(restoredBank.token)),
+                "only explicit production restore and Ready establish a new inventory epoch/token")
+            val active = CarriedContainerAccess.accesses(player).single()
+            HostCommands.retire(player, oldHost.attach, oldHost.epoch)
+            check(active.token == restoredBank.token && item(menu, active.firstSlot).count == 2 && menu.carried.count == 3,
+                "late old Retire cannot revoke the restored bank or touch the cursor")
+            val merged = GameTestCarriedAccess.receipt(player, listOf(active.token), active.firstSlot, 0, ClickType.PICKUP, menu.containerId)
+            check(merged.status == 0 && merged.sequence == 1L && menu.carried.isEmpty && item(menu, active.firstSlot).count == 5 &&
+                player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 5,
+                "fresh host restarts its own sequence and native merging conserves all five apples")
+            check(menu.slots.size == originals.size && originals.indices.all { menu.slots[it] === originals[it] },
+                "retirement and restore never replace or append the native Slot table")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun actualSharedMenuCloseAndInvalidationRemainTerminalAfterClientRetirement(helper: GameTestHelper) {
+        for (directRemoved in listOf(true, false)) GameTestPlayers.withFurnace(helper) { player, menu, _ ->
+            val old = HostCommands.bind(player, menu.containerId, 1)
+            check(old.host > 0, "shared host starts qualified before actual close")
+            HostCommands.retire(player, old.attach, old.host)
+            if (directRemoved) menu.removed(player) else player.doCloseContainer()
+            if (directRemoved) check(player.containerMenu === menu && menu.stillValid(player),
+                "native removed is observed even before the caller replaces this still-valid Menu reference")
+            check(HostCommands.bind(player, menu.containerId, 2).host == 0L, "actual native close is not an invitation to rebind")
+            player.containerMenu = menu // Deliberate stale-reference revival attempt, not a legal native opening.
+            check(HostCommands.bind(player, menu.containerId, 3).host == 0L,
+                "making a truly closed Menu current again cannot clear its terminal close marker")
+        }
+        GameTestPlayers.withRealFurnace(helper) { player, menu, _ ->
+            val old = HostCommands.bind(player, menu.containerId, 1)
+            check(old.host > 0, "real furnace target qualifies before invalidation")
+            HostCommands.retire(player, old.attach, old.host)
+            helper.setBlock(BlockPos.ZERO, Blocks.AIR)
+            check(!menu.stillValid(player) && HostCommands.bind(player, menu.containerId, 2).host == 0L,
+                "a removed real block target cannot gain fresh authority merely because its Menu stays current")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun returningSharedHostDoesNotAuthorizeAnotherPlayerOrAnotherMenuWithTheSameContainerId(helper: GameTestHelper) {
+        GameTestPlayers.run(helper) { players ->
+            val player = players.create()
+            val foreign = players.create()
+            val menu = FurnaceMenu(7, player.inventory, SimpleContainer(3), SimpleContainerData(4))
+            val foreignMenu = FurnaceMenu(7, foreign.inventory, SimpleContainer(3), SimpleContainerData(4))
+            player.containerMenu = menu
+            foreign.containerMenu = foreignMenu
+            player.inventory.setItem(12, ItemStack(Items.APPLE, 4))
+            foreign.inventory.setItem(12, ItemStack(Items.CARROT, 2))
+            val command = CommandDefinition("fixture:shared_return_isolation", "latticeui:inventory_controls", 1,
+                CommandCodecs.text(64), CommandCodecs.text(64), setOf(LayoutKind.SHARED_OVERLAY))
+            var calls = 0
+            ServerCommands.register(command) { context, name ->
+                calls++
+                context.sender.inventory.getItem(12).set(DataComponents.CUSTOM_NAME, Component.literal(name))
+                CommandFinal.Completed(name)
+            }
+            val old = HostCommands.bind(player, 7, 1)
+            val other = HostCommands.bind(foreign, 7, 1)
+            check(old.host > 0 && other.host > 0 && old.host != other.host, "both real players independently qualify same-ID native Menus")
+            HostCommands.retire(player, old.attach, old.host)
+            val fresh = HostCommands.bind(player, 7, 2)
+            check(fresh.host > 0, "original player returns with fresh H")
+            fun request(host: Long) = HostCommands.Request(7, host, 0, 0, 1, menu.stateId, command.id, 1, command.parameters.encode("isolated"))
+            check(HostCommands.execute(foreign, request(fresh.host)).result is CommandFinal.Rejected && calls == 0,
+                "same container ID never lets a different sender borrow returning host authority")
+            HostCommands.retire(foreign, old.attach, old.host)
+            check(HostCommands.execute(foreign, request(other.host)).result is CommandFinal.Completed && calls == 1 &&
+                !player.inventory.getItem(12).has(DataComponents.CUSTOM_NAME), "foreign old Retire cannot kill the other player's own qualified host")
+            HostCommands.retire(player, fresh.attach, fresh.host)
+            val replacement = FurnaceMenu(7, player.inventory, SimpleContainer(3), SimpleContainerData(4))
+            player.containerMenu = replacement
+            val replacementHost = HostCommands.bind(player, 7, 3)
+            check(replacementHost.host > 0 && replacementHost.host != fresh.host &&
+                HostCommands.execute(player, request(fresh.host)).result is CommandFinal.Rejected && calls == 1,
+                "same-ID replacement Menu never adopts the previous object's H")
+            player.containerMenu = menu // The retired Menu was actually replaced and observed before this invalid reuse.
+            check(menu.stillValid(player) && HostCommands.bind(player, 7, 4).host == 0L,
+                "host retirement must retain lifecycle tracking until true replacement makes the old Menu terminal")
+        }
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun retiredSharedHostCannotBindAfterActualDeathOrDisconnect(helper: GameTestHelper) {
+        for (disconnect in listOf(false, true)) GameTestPlayers.withFurnace(helper) { player, menu, _ ->
+            val old = HostCommands.bind(player, menu.containerId, 1)
+            check(old.host > 0, "shared host qualified before terminal player lifecycle")
+            HostCommands.retire(player, old.attach, old.host)
+            if (disconnect) {
+                player.connection.onDisconnect(DisconnectionDetails(Component.literal("shared host retirement test")))
+                check(player.hasDisconnected(), "real native disconnect was processed")
+            } else {
+                player.health = 0f
+                player.die(player.damageSources().genericKill())
+                check(!player.isAlive, "real native death was processed")
+            }
+            check(HostCommands.bind(player, menu.containerId, 2).host == 0L,
+                "a terminal player cannot use presentation retirement to establish another H")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun unqualifiedInventoryPromotionCannotAdoptAReusedCommandOnlyHost(helper: GameTestHelper) {
+        withPlayer(helper) { player ->
+            player.inventory.setItem(9, box(3))
+            val menu = player.inventoryMenu
+            val old = HostCommands.bind(player, menu.containerId, 21)
+            check(old.host > 0, "old command-only qualification exists")
+            player.doCloseContainer()
+            val fresh = HostCommands.bind(player, menu.containerId, 22)
+            check(fresh.host > 0 && fresh.host != old.host, "reused menu has a new command-only host")
+            val denied = com.nullsora.latticeui.server.CarriedContainerPackets.openOnServer(player,
+                com.nullsora.latticeui.server.CarriedContainerPackets.Open(9, 1, menu.containerId, 0))
+            check(denied.status != 0 && CarriedContainerAccess.accesses(player).isEmpty() && !CarriedContainerAccess.ownsInteractions(menu),
+                "epoch-zero Open cannot enter the replacement host without its H")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun failedCommandReportsPossibleEffectsAndDoesNotRetryItsNativeMutation(helper: GameTestHelper) {
+        withPlayer(helper) { player ->
+            player.inventory.setItem(9, box(3))
+            GameTestCarriedAccess.openReadyOnServer(player, 9, 1)
+            player.inventory.setItem(12, ItemStack(Items.APPLE, 4))
+            val command = CommandDefinition("fixture:failing_mutation", "latticeui:inventory_controls", 1,
+                CommandCodecs.text(64), CommandCodecs.text(64), setOf(LayoutKind.BACKPACK))
+            var calls = 0
+            ServerCommands.register(command) { context, name ->
+                calls++
+                context.sender.inventory.getItem(12).set(DataComponents.CUSTOM_NAME, Component.literal(name))
+                throw AssertionError("fixture callback failed after its native setter")
+            }
+            val fifo = GameTestCarriedAccess.CommandFifo(player)
+            var final: CommandFinal<String>? = null
+            check(fifo.commands.submit(command, "already-applied") { final = it } is CommandSubmission.Queued, "failure begins as a submission, not a success")
+            check(calls == 1 && final == null, "provider executed once but receipt is not yet projected")
+            fifo.acknowledge()
+            val rejected = final as? CommandFinal.Rejected
+            check(rejected?.mayHaveApplied == true && rejected.refreshRequired && calls == 1 && !fifo.session.busy,
+                "callback failure is explicitly uncertain and never automatically retries")
+            check(fifo.stock.playerInventory[12].get(DataComponents.CUSTOM_NAME)?.string == "already-applied" &&
+                player.inventory.getItem(12).count == 4 && player.containerMenu.carried.isEmpty,
+                "associated authoritative stock retains the real mutation instead of pretending rollback")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun commandAdapterRejectsInvalidParametersMissingTargetsAndStaleRevisionsBeforeMutation(helper: GameTestHelper) {
+        withPlayer(helper) { player ->
+            player.inventory.setItem(12, ItemStack(Items.APPLE, 4).apply { set(DataComponents.REPAIR_COST, 1) })
+            val command = CommandDefinition("fixture:validated_state", "latticeui:inventory_controls", 1,
+                CommandCodecs.pair(CommandCodecs.int(0, 35), CommandCodecs.pair(CommandCodecs.long(1, 1000), CommandCodecs.boolean)),
+                CommandCodecs.pair(CommandCodecs.long(1, 1000), CommandCodecs.boolean), setOf(LayoutKind.BACKPACK))
+            var mutations = 0
+            ServerCommands.register(command) { context, (index, expectedAndDesired) ->
+                val (expected, desired) = expectedAndDesired
+                val target = context.sender.inventory.getItem(index)
+                val revision = target.getOrDefault(DataComponents.REPAIR_COST, 0).toLong()
+                when {
+                    index !in 12..13 -> CommandFinal.Rejected(CommandRejection.UNAUTHORIZED)
+                    target.isEmpty || !target.`is`(Items.APPLE) -> CommandFinal.Rejected(CommandRejection.TARGET_MISSING)
+                    expected != revision -> CommandFinal.Rejected(CommandRejection.STALE_TARGET)
+                    else -> {
+                        mutations++
+                        target.set(DataComponents.REPAIR_COST, (revision + 1).toInt())
+                        if (desired) target.set(DataComponents.CUSTOM_NAME, Component.literal("rendered")) else target.remove(DataComponents.CUSTOM_NAME)
+                        CommandFinal.Completed((revision + 1) to desired)
+                    }
+                }
+            }
+            val host = GameTestCarriedAccess.host(player)
+            var sequence = 0L
+            fun send(bytes: ByteArray, id: String = command.id, schema: Int = 1): HostCommands.Result = HostCommands.execute(player,
+                HostCommands.Request(0, host, 0, 0, ++sequence, player.containerMenu.stateId, id, schema, bytes))
+            val valid = command.parameters.encode(12 to (1L to true))
+            val malformed = valid.copyOf().also { it[it.lastIndex] = 2 }
+            check(send(malformed).result == CommandFinal.Rejected(CommandRejection.INVALID_PARAMETERS) && mutations == 0,
+                "non-boolean wire value is rejected before provider mutation")
+            val accepted = send(valid).result as? CommandFinal.Completed
+            check(accepted != null && command.reply.decode(accepted.reply) == (2L to true) && mutations == 1,
+                "typed reply contains the authoritative real item revision and desired state")
+            check(send(command.parameters.encode(12 to (1L to false))).result == CommandFinal.Rejected(CommandRejection.STALE_TARGET) && mutations == 1,
+                "adapter re-resolves the current real target revision rather than blindly toggling")
+            check(send(command.parameters.encode(13 to (1L to false))).result == CommandFinal.Rejected(CommandRejection.TARGET_MISSING) &&
+                send(command.parameters.encode(0 to (1L to false))).result == CommandFinal.Rejected(CommandRejection.UNAUTHORIZED),
+                "missing and unauthorized semantic addresses are distinct refusals")
+            check(send(valid, id = "fixture:missing_handler").result == CommandFinal.Rejected(CommandRejection.UNAVAILABLE) &&
+                send(valid, schema = 2).result == CommandFinal.Rejected(CommandRejection.PROTOCOL_MISMATCH) && mutations == 1,
+                "actual handler presence and exact schema, not installed mod IDs, determine availability")
+            check(player.inventory.getItem(12).count == 4 && player.inventory.getItem(12).get(DataComponents.REPAIR_COST) == 2 &&
+                player.containerMenu.carried.isEmpty && CarriedContainerAccess.accesses(player).isEmpty(), "all refusals preserve real inventory and create no bank")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun bindingAReplacementMenuRetiresThePreviousManagedHostBeforeTheNextTick(helper: GameTestHelper) {
+        withPlayer(helper) { player ->
+            player.inventory.setItem(9, box(3))
+            val oldMenu = FurnaceMenu(7, player.inventory, SimpleContainer(3), SimpleContainerData(4))
+            player.containerMenu = oldMenu
+            GameTestCarriedAccess.openReadyOnServer(player, 9, 1)
+            val oldHost = CarriedContainerAccess.controller(oldMenu).commandHost!!
+            check(CarriedContainerAccess.ownsInteractions(oldMenu) && CarriedContainerAccess.externalSlots(oldMenu).isNotEmpty(), "old shared host owns a real managed bank")
+            val freshMenu = FurnaceMenu(7, player.inventory, SimpleContainer(3), SimpleContainerData(4))
+            player.containerMenu = freshMenu // A foreign opener replaced the actual Menu before Post tick.
+            val fresh = HostCommands.bind(player, 7, oldHost.attach + 1)
+            check(fresh.host > 0 && fresh.host != oldHost.epoch && !CarriedContainerAccess.ownsInteractions(oldMenu) &&
+                CarriedContainerAccess.externalSlots(oldMenu).isEmpty(), "new binding must not overwrite transientHost and strand old bank/source registrations")
+            check(!CarriedContainerAccess.ownsInteractions(freshMenu) && player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 3,
+                "replacement command-only qualification preserves contents and does not activate a new bank")
+        }
+        helper.succeed()
     }
 
     private fun open(player: ServerPlayer, source: Int): CarriedContainerAccess.Access {

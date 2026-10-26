@@ -6,6 +6,8 @@ import com.nullsora.latticeui.server.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.CarriedKind
 import com.nullsora.latticeui.server.CarriedInteractionPackets
+import com.nullsora.latticeui.server.HostCommands
+import com.nullsora.latticeui.api.commands.HostCommandPort
 import com.nullsora.latticeui.layout.LayoutScope
 import com.nullsora.latticeui.layout.LayoutKind
 import com.mojang.logging.LogUtils
@@ -43,7 +45,7 @@ object CarriedContainerClientState {
     private data class Closing(val grant: CarriedContainerPackets.State?, val owner: Owner?, var sentRestore: Boolean? = null)
     private val closing = mutableMapOf<Long, Closing>()
     private enum class RequestKind { OPEN, SAVED }
-    private data class Pending(val id: Long, var kind: RequestKind, var owner: Owner?, var cancelled: Boolean = false)
+    private data class Pending(val id: Long, var kind: RequestKind, var owner: Owner?, var cancelled: Boolean = false, var sent: Boolean = false)
     private var pending: Pending? = null
     // Abandoned requests have no input barrier. Retain their connection identity for late grants.
     private val abandoned = mutableMapOf<Long, Pending>()
@@ -63,6 +65,16 @@ object CarriedContainerClientState {
         owner?.let { endOwner(it, lifecycle = !it.environmentValid()) }
         owner = Owner(view, ++generation)
     }
+    internal fun commandPort(view: CarriedHostView, moduleType: String, instanceLive: () -> Boolean): HostCommandPort =
+        view.interactions.commandPort(moduleType, view.layoutKind) {
+            owner?.let { it.view === view && it.live() } == true && instanceLive() && view.maySubmitCommand()
+        }
+    internal fun acceptCommandBinding(bound: HostCommands.Bound, connection: Connection) {
+        owner?.takeIf { it.connection === connection && it.live() }?.view?.interactions?.acceptBinding(bound)
+    }
+    internal fun acceptCommandResult(result: HostCommands.Result, connection: Connection) {
+        owner?.takeIf { it.connection === connection && it.live() }?.view?.interactions?.acceptResult(result)
+    }
 
     /** Old Screen.dispose cannot end an InventoryMenu epoch now owned by a new Screen. */
     internal fun detach(view: CarriedHostView) {
@@ -75,10 +87,7 @@ object CarriedContainerClientState {
         original.ended = true
         owner = null // Unbind before any reentrant presentation callback.
         val retiredRequest = pending?.takeIf { it.owner === original }
-        retiredRequest?.let {
-            abandoned[it.id] = it
-            pending = null
-        }
+        retiredRequest?.let { retirePendingRequest(it.id) }
         // Let the host capture committed displays and retain only actually displayed grants
         // before revoking any remaining authority. The owner is already unbound for reentrancy.
         val grants = active.values.filter { grantOwners[it.token] === original }
@@ -114,6 +123,21 @@ object CarriedContainerClientState {
         return true
     }
     fun openResolved(id: Long) { if (pending?.id == id) pending = null }
+    internal fun retirePendingRequest(id: Long) {
+        val request = pending?.takeIf { it.id == id } ?: return
+        pending = null
+        if (request.sent) abandoned[id] = request
+    }
+    internal fun hostRequestSent(view: CarriedHostView?, id: Long): Boolean {
+        val request = pending?.takeIf { it.id == id && it.owner?.view === view && !it.cancelled } ?: return false
+        request.sent = true
+        return true
+    }
+    internal fun hostRequestDenied(view: CarriedHostView, id: Long) {
+        val request = pending?.takeIf { it.id == id && it.owner?.view === view } ?: return
+        pending = null
+        request.owner?.takeIf { it.live() }?.view?.reject(id)
+    }
 
     private data class RestoreGrant(val grant: CarriedContainerPackets.State, val owner: Owner)
     private val restoreQueue = ArrayDeque<RestoreGrant>()
@@ -209,6 +233,7 @@ object CarriedContainerClientState {
         }
     }
     @JvmStatic fun connectionOpened(connection: Connection) {
+        ClientHostCommands.reset()
         owner?.takeIf { it.connection !== connection }?.let { endOwner(it, lifecycle = true) }
         closing.entries.removeIf { it.value.owner?.connection !== connection }
         abandoned.entries.removeIf { it.value.owner?.connection !== connection }
@@ -222,6 +247,7 @@ object CarriedContainerClientState {
         // NeoForge also emits LoggingOut before any connection/player exists. It carries
         // no owner identity, so it must not match null/retired barriers or a live new host.
         if (connection == null) return
+        ClientHostCommands.reset(connection)
         restoreCancellation.connectionClosed(connection)
         // An old connection's delayed logout cannot clear a newly attached host/barrier.
         owner?.takeIf { it.connection === connection }?.let { endOwner(it, lifecycle = true) }

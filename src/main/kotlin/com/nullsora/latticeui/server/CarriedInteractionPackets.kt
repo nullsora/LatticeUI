@@ -68,7 +68,7 @@ object CarriedInteractionPackets {
         val menu = player.containerMenu
         val access = CarriedContainerAccess.controller(menu)
         // Do not observe, broadcast or consume sequence on a different owner/stage.
-        if (!CarriedContainerAccess.acceptsEpoch(player, intent.containerId, intent.epoch) || access.operationDepth != 0)
+        if (!CarriedContainerAccess.acceptsEpoch(player, intent.containerId, intent.epoch) || access.operationDepth != 0 || access.commandHost?.executing == true)
             return rejected(player, intent)
         carriedStockSnapshot(player) // External stock is refreshed before validating its version.
         var status = 4

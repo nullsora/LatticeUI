@@ -19,6 +19,21 @@ import org.junit.jupiter.api.Test
 
 class CarriedContainerClientStateTest {
     @Test
+    fun `retiring before host binding does not await a grant for an Open that never reached the wire`() {
+        CarriedContainerClientState.reset()
+        try {
+            assertTrue(CarriedContainerClientState.openRequested(6200))
+            CarriedContainerClientState.retirePendingRequest(6200)
+            assertFalse(CarriedContainerClientState.awaitingOpen, "unsent Open cannot leave an abandoned server-grant barrier")
+            assertTrue(CarriedContainerClientState.maySendVanillaClick)
+            assertTrue(CarriedContainerClientState.openRequested(6201), "a fresh host is not stuck behind the retired binding")
+            assertTrue(CarriedContainerClientState.hostRequestSent(null, 6201))
+            CarriedContainerClientState.retirePendingRequest(6201)
+            assertTrue(CarriedContainerClientState.awaitingOpen, "an actually sent Open still awaits its exact old grant/denial")
+            assertFalse(CarriedContainerClientState.openRequested(6202), "do not erase the real in-flight authority barrier")
+        } finally { CarriedContainerClientState.reset() }
+    }
+    @Test
     fun `layout cancellations coexist and only matching scope receipt removes its marker without releasing stock`() {
         val layout = LayoutScope.multiplayer("two-layout-cancel.example")
         val identity = CarriedOwnerIdentity(Any(), Any(), Any(), java.util.UUID.randomUUID(), Any(), Any(), 1)

@@ -73,7 +73,10 @@ internal class ManagementTransferContent(
             ignoredTypes = emptyList()
             val result = exportLayout()
             filesLoaded = false
-            if (result is LayoutTransferResult.Exported) lastExportFileName = result.path.fileName.toString()
+            if (result is LayoutTransferResult.Exported) {
+                lastExportFileName = result.path.fileName.toString()
+                ignoredTypes = result.omittedTypeIds
+            }
             showNotice(if (result is LayoutTransferResult.Exported && !openExportDirectory(result.path.parent)) {
                 Component.translatable("screen.latticeui.transfer.exported_open_failed", result.moduleCount, result.path.fileName.toString())
             } else message(result))

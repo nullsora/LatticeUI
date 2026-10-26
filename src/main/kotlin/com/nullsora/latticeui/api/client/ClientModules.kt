@@ -1,0 +1,90 @@
+package com.nullsora.latticeui.api.client
+
+import com.nullsora.latticeui.api.ModuleRegistries
+import com.nullsora.latticeui.api.ModuleRegistry
+import com.nullsora.latticeui.layout.LayoutKind
+import com.nullsora.latticeui.layout.ModuleType
+import net.minecraft.network.chat.Component
+import java.util.Collections
+
+/** Lightweight type availability, readable before creating any instance or querying an index. */
+interface ClientModuleAvailability {
+    /** Core dispatcher calls once per shared client token, even with every instance asleep. Never render. */
+    fun advanceTick(clientTick: Long) {}
+    fun read(kind: LayoutKind): ModuleAvailability
+    /** Publish changes on the client thread; closing detaches the listener. */
+    fun listen(changed: Runnable): AutoCloseable
+
+    companion object {
+        @JvmField val ALWAYS_AVAILABLE: ClientModuleAvailability = object : ClientModuleAvailability {
+            override fun read(kind: LayoutKind): ModuleAvailability = ModuleAvailability.Available
+            override fun listen(changed: Runnable): AutoCloseable = AutoCloseable {}
+        }
+    }
+}
+
+sealed interface ModuleAvailability {
+    data object Available : ModuleAvailability
+    data class Waiting(val reason: Component) : ModuleAvailability
+    data class Unavailable(val reason: Component) : ModuleAvailability
+}
+
+class ClientModuleRegistration internal constructor(
+    val type: ModuleType,
+    val factory: ClientModuleFactory,
+    val availability: ClientModuleAvailability,
+)
+
+enum class ClientModuleRegistrationFailure { DUPLICATE_ID, MISSING_DEFINITION, FROZEN }
+sealed interface ClientModuleRegistrationResult {
+    data class Registered(val registration: ClientModuleRegistration) : ClientModuleRegistrationResult
+    data class Rejected(val reason: ClientModuleRegistrationFailure) : ClientModuleRegistrationResult
+}
+
+/** Frozen factories, not frozen availability. Injected directories do not mutate production. */
+class ClientModuleRegistry private constructor(entries: List<ClientModuleRegistration>) {
+    val entries: List<ClientModuleRegistration> = Collections.unmodifiableList(ArrayList(entries))
+    fun find(typeId: String): ClientModuleRegistration? = entries.firstOrNull { it.type.stableId == typeId }
+
+    class Builder(private val findDefinition: (String) -> ModuleType?) {
+        constructor(registry: ModuleRegistry) : this(registry::find)
+
+        private val entries = mutableListOf<ClientModuleRegistration>()
+        private var frozen: ClientModuleRegistry? = null
+
+        @Synchronized fun register(
+            typeId: String,
+            factory: ClientModuleFactory,
+            availability: ClientModuleAvailability = ClientModuleAvailability.ALWAYS_AVAILABLE,
+        ): ClientModuleRegistrationResult {
+            if (frozen != null) return ClientModuleRegistrationResult.Rejected(ClientModuleRegistrationFailure.FROZEN)
+            if (entries.any { it.type.stableId == typeId }) {
+                return ClientModuleRegistrationResult.Rejected(ClientModuleRegistrationFailure.DUPLICATE_ID)
+            }
+            val type = findDefinition(typeId)
+                ?: return ClientModuleRegistrationResult.Rejected(ClientModuleRegistrationFailure.MISSING_DEFINITION)
+            val entry = ClientModuleRegistration(type, factory, availability)
+            entries += entry
+            return ClientModuleRegistrationResult.Registered(entry)
+        }
+
+        @Synchronized fun freeze(): ClientModuleRegistry = frozen ?: ClientModuleRegistry(entries).also { frozen = it }
+    }
+}
+
+/** Call only from client-side constructor/setup. Registration does not freeze common definitions. */
+object ClientModules {
+    private val production = ClientModuleRegistry.Builder(ModuleRegistries::find)
+
+    @JvmStatic @JvmOverloads fun register(
+        typeId: String,
+        factory: ClientModuleFactory,
+        availability: ClientModuleAvailability = ClientModuleAvailability.ALWAYS_AVAILABLE,
+    ): ClientModuleRegistrationResult = production.register(typeId, factory, availability)
+
+    /** First actual client layout opening freezes both directories after provider setup. */
+    @JvmStatic fun snapshot(): ClientModuleRegistry {
+        ModuleRegistries.snapshot()
+        return production.freeze()
+    }
+}

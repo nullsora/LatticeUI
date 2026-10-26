@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertDoesNotThrow
 import org.junit.jupiter.api.Test
 import net.minecraft.SharedConstants
 import net.minecraft.server.Bootstrap
@@ -13,9 +14,141 @@ import net.minecraft.world.inventory.Slot
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.neoforged.fml.loading.LoadingModList
+import com.nullsora.latticeui.api.commands.*
+import com.nullsora.latticeui.layout.LayoutKind
 
 /** Real shared FIFO, not a replacement inventory/gesture algorithm. */
 class CarriedInteractionSessionTest {
+    @Test
+    fun `typed read model mapping failure rejects only its port after authoritative stock application`() {
+        val actions = HostActionSession({ 1 }, {}, {})
+        actions.fifo.bind(7)
+        actions.receiveStock(CarriedInteractionSession.Receipt(7, 0, 0, 1, 0)) {}
+        val brokenReply = CommandCodecs.boolean.map<String>({ throw AssertionError("failed read model mapping") }, { true })
+        val definition = CommandDefinition("fixture:read_model_failure", "fixture:module", 1,
+            CommandCodecs.boolean, brokenReply, setOf(LayoutKind.BACKPACK))
+        val port = actions.port("fixture:module", { true }, { CommandAvailability.Available })
+        var result: CommandFinal<String>? = null
+        port.submit(definition, true) { result = it }
+        var applied = false
+        assertDoesNotThrow {
+            actions.receiveSemantic(CarriedInteractionSession.Receipt(7, 1, 1, 1, 0), CommandFinal.Completed(byteArrayOf(1))) { applied = true }
+        }
+        assertTrue(applied)
+        assertEquals(CommandFinal.Rejected(CommandRejection.PROTOCOL_MISMATCH, true), result)
+        assertTrue(port.availability(definition) is CommandAvailability.Unavailable)
+        assertFalse(actions.fifo.busy)
+    }
+    @Test
+    fun `retired host and replaced instance never project late replies into a new port`() {
+        val definition = CommandDefinition("fixture:lifetime", "fixture:module", 1,
+            CommandCodecs.boolean, CommandCodecs.boolean, setOf(LayoutKind.BACKPACK))
+        var oldLive = true
+        val old = HostActionSession({ 1 }, {}, {})
+        old.fifo.bind(7)
+        old.receiveStock(CarriedInteractionSession.Receipt(7, 0, 0, 1, 0)) {}
+        val oldResults = mutableListOf<CommandFinal<Boolean>>()
+        val oldPort = old.port("fixture:module", { oldLive }, { CommandAvailability.Available })
+        oldPort.submit(definition, true, oldResults::add)
+        oldLive = false
+        old.close()
+
+        val fresh = HostActionSession({ 1 }, {}, {})
+        fresh.fifo.bind(9)
+        fresh.receiveStock(CarriedInteractionSession.Receipt(9, 0, 0, 1, 0)) {}
+        val results = mutableListOf<CommandFinal<Boolean>>()
+        val freshPort = fresh.port("fixture:module", { true }, { CommandAvailability.Available })
+        freshPort.submit(definition, false, results::add)
+        val reply = CommandFinal.Completed(definition.reply.encode(true))
+        assertFalse(old.receiveSemantic(CarriedInteractionSession.Receipt(7, 1, 1, 1, 0), reply) { error("old stock") })
+        assertTrue(oldResults.isEmpty() && results.isEmpty())
+        assertTrue(oldPort.submit(definition, true) { error("old projection") } is CommandSubmission.LocalRejected)
+        assertTrue(fresh.receiveSemantic(CarriedInteractionSession.Receipt(9, 1, 1, 1, 0), CommandFinal.Completed(definition.reply.encode(false))) {})
+        assertEquals(listOf(CommandFinal.Completed(false)), results)
+
+        var instanceLive = true
+        val instancePort = fresh.port("fixture:module", { instanceLive }, { CommandAvailability.Available })
+        instancePort.submit(definition, true) { error("replaced instance projection") }
+        instanceLive = false
+        assertTrue(fresh.receiveSemantic(CarriedInteractionSession.Receipt(9, 2, 2, 1, 0), reply) {})
+        assertFalse(fresh.fifo.busy)
+    }
+    @Test
+    fun `consumer callback failure cannot replay a command or prevent the next native input`() {
+        val actions = HostActionSession({ 1 }, {}, {})
+        actions.fifo.bind(7)
+        actions.receiveStock(CarriedInteractionSession.Receipt(7, 0, 0, 1, 0)) {}
+        val definition = CommandDefinition("fixture:consumer_failure", "fixture:module", 1,
+            CommandCodecs.boolean, CommandCodecs.boolean, setOf(LayoutKind.BACKPACK))
+        val port = actions.port("fixture:module", { true }, { CommandAvailability.Available })
+        var callbacks = 0
+        port.submit(definition, true) { callbacks++; throw AssertionError("failed consumer") }
+        var laterInput = false
+        actions.fifo.nativeCallback { laterInput = true; true }
+        assertDoesNotThrow {
+            actions.receiveSemantic(CarriedInteractionSession.Receipt(7, 1, 1, 1, 0), CommandFinal.Completed(definition.reply.encode(true))) {}
+        }
+        assertEquals(1, callbacks)
+        assertTrue(laterInput)
+        assertFalse(actions.fifo.busy)
+    }
+    @Test
+    fun `unsolicited stock cannot settle a semantic action and its final applies stock before callback and next input`() {
+        val sent = mutableListOf<CarriedInteractionSession.Command<HostAction>>()
+        val events = mutableListOf<String>()
+        val actions = HostActionSession({ 1 }, { sent += it }, {})
+        actions.fifo.bind(7)
+        actions.receiveStock(CarriedInteractionSession.Receipt(7, 0, 0, 1, 0)) {}
+        val definition = CommandDefinition("fixture:sync", "fixture:module", 1,
+            CommandCodecs.boolean, CommandCodecs.boolean, setOf(LayoutKind.BACKPACK))
+        val port = actions.port("fixture:module", { true }, { CommandAvailability.Available })
+        port.submit(definition, true) { events += "final:$it" }
+        actions.fifo.nativeCallback { events += "later input"; true }
+        val receipt = CarriedInteractionSession.Receipt(7, 1, 1, 1, 0)
+        assertFalse(actions.receiveStock(receipt) { events += "unsolicited sync" })
+        assertTrue(actions.fifo.busy)
+        assertTrue(events.isEmpty())
+        assertTrue(actions.receiveSemantic(receipt, CommandFinal.Completed(definition.reply.encode(true))) { events += "stock" })
+        assertEquals(listOf("stock", "final:Completed(reply=true)", "later input"), events)
+        assertFalse(actions.receiveSemantic(receipt, CommandFinal.Completed(definition.reply.encode(true))) { error("duplicate") })
+        assertEquals(1, sent.size)
+    }
+    @Test
+    fun `authoritative click rejection settles queued commands instead of leaking pending submissions`() {
+        val sent = mutableListOf<CarriedInteractionSession.Command<HostAction>>()
+        val actions = HostActionSession({ 1 }, { sent += it }, {})
+        val fifo = actions.fifo
+        fifo.bind(7)
+        fifo.receive(CarriedInteractionSession.Receipt(7, 0, 0, 1, 0)) {}
+        fifo.submit(HostAction.Click(emptyList(), 0, 0, net.minecraft.world.inventory.ClickType.PICKUP))
+        val definition = CommandDefinition("fixture:rejection", "fixture:module", 1,
+            CommandCodecs.boolean, CommandCodecs.boolean, setOf(LayoutKind.BACKPACK))
+        val port = actions.port("fixture:module", { true }, { CommandAvailability.Available })
+        val results = mutableListOf<CommandFinal<Boolean>>()
+        port.submit(definition, true, results::add)
+        fifo.receive(CarriedInteractionSession.Receipt(7, 1, 1, 1, 4)) {}
+        assertEquals(listOf(CommandFinal.Rejected(CommandRejection.REFRESH_REQUIRED)), results)
+        assertEquals(1, sent.size, "discarded semantic input never executes after rejected gesture")
+        assertTrue(port.submit(definition, false) {} is CommandSubmission.Queued)
+    }
+    @Test
+    fun `geometry retires deferred coordinates but not an already submitted semantic command`() {
+        val sent = mutableListOf<CarriedInteractionSession.Command<HostAction>>()
+        val actions = HostActionSession({ 1 }, { sent += it }, {})
+        val fifo = actions.fifo
+        fifo.bind(7)
+        fifo.receive(CarriedInteractionSession.Receipt(7, 0, 0, 1, 0)) {}
+        fifo.submit(HostAction.Click(emptyList(), 0, 0, net.minecraft.world.inventory.ClickType.PICKUP))
+        fifo.nativeCallback { error("retired coordinate callback must not run") }
+        val definition = CommandDefinition("fixture:geometry", "fixture:module", 1,
+            CommandCodecs.boolean, CommandCodecs.boolean, setOf(LayoutKind.BACKPACK))
+        val port = actions.port("fixture:module", { true }, { CommandAvailability.Available })
+        assertTrue(port.submit(definition, true) {} is CommandSubmission.Queued)
+        fifo.cancelNativeCallbacks()
+        fifo.receive(CarriedInteractionSession.Receipt(7, 1, 1, 1, 0)) {}
+        assertEquals(2, sent.size, "semantic intent survives geometry invalidation")
+        assertTrue(sent.last().intent is HostAction.Semantic)
+    }
     @Test
     fun `callback exception cancels uncommitted intents and releases scope for the next input`() {
         val sent = mutableListOf<CarriedInteractionSession.Command<String>>()

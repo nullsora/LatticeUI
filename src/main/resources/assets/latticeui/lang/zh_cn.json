@@ -1,4 +1,6 @@
 {
+  "screen.latticeui.native_page.return_unavailable": "原容器已不可用，未恢复之前的会话。",
+  "screen.latticeui.module.provider_failed": "提供者不可用，请查看日志了解详情。",
   "latticeui.configuration.title": "%s 配置",
   "latticeui.configuration.section.latticeui.client.toml": "客户端设置",
   "latticeui.configuration.section.latticeui.client.toml.title": "%s 客户端设置",

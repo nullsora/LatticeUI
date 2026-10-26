@@ -5,6 +5,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.JsonPrimitive
+import com.nullsora.latticeui.api.*
 import com.mojang.logging.LogUtils
 import net.minecraft.client.multiplayer.resolver.ServerAddress
 import java.io.ByteArrayOutputStream
@@ -41,7 +42,7 @@ enum class LayoutWarning(val translationKey: String) {
 }
 
 sealed interface LayoutTransferResult {
-    data class Exported(val path: Path, val moduleCount: Int) : LayoutTransferResult
+    data class Exported(val path: Path, val moduleCount: Int, val omittedTypeIds: List<String> = emptyList()) : LayoutTransferResult
     data class Imported(val importedCount: Int, val ignoredCount: Int, val ignoredTypeIds: List<String>) : LayoutTransferResult
     data class Failed(val reason: LayoutTransferFailure) : LayoutTransferResult
 }
@@ -92,16 +93,35 @@ internal data class SavedModule(
     val hidden: Boolean,
     val variantId: String? = null,
     val original: JsonObject? = null,
+    val settings: ModuleSettings? = null,
 )
 
 /** One client-side store, with one loaded session per opened layout. No reads or writes on render/resize. */
-class LayoutStore(private val directory: Path, private val clock: Clock = Clock.systemDefaultZone()) {
+class LayoutStore(
+    private val directory: Path,
+    private val clock: Clock = Clock.systemDefaultZone(),
+    private val registry: ModuleRegistry = ModuleRegistries.snapshot(),
+) {
     private val gson = GsonBuilder().setPrettyPrinting().create()
     private val logger = LogUtils.getLogger()
     private val opened = mutableMapOf<LayoutSession, OpenedLayout>()
     private val presentations = mutableMapOf<LayoutSession, OpenedPresentations>()
 
     fun warning(session: LayoutSession): LayoutWarning? = presentations[session]?.warning ?: opened[session]?.warning
+
+    /** Memory-only directory refresh. Dormant raw records use the same strict decoder on recovery. */
+    internal fun refreshAvailableTypes(session: LayoutSession, types: List<ModuleType>): Boolean {
+        val loaded = opened[session] ?: return false
+        val effective = types.mapNotNull { registry.find(it.definition.id) }.distinct().filter { loaded.kind in it.allowedKinds }
+        val changed = session.refreshAvailableTypes(effective) { record ->
+            try {
+                val bytes = gson.toJson(encode(listOf(record), loaded.kind, session.nextSavedInstanceNumber)).toByteArray(Charsets.UTF_8)
+                decode(bytes, loaded.kind, effective).modules.single()
+            } catch (_: Exception) { null } // Invalid recovery stays dormant; never substitute defaults.
+        }
+        loaded.availableTypes = effective
+        return changed
+    }
 
     fun carriedContainerPresentations(session: LayoutSession): List<CarriedContainerSourcePresentation> =
         presentations[session]?.baseline?.toList() ?: emptyList()
@@ -242,12 +262,13 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
         }
         val baseName = exportFileName().removeSuffix(".json")
         try {
-            val modules = session.savedModules().filter { record ->
-                layout.availableTypes.any { it.stableId == record.typeId }
+            val records = session.savedModules()
+            val modules = records.filter { record ->
+                record.instanceId !in session.dormantModuleTypeIds && layout.availableTypes.any { it.stableId == record.typeId }
             }
             // Re-encode from the whitelisted fields, not any raw record from local loading.
             val clean = modules.map { it.copy(original = null) }
-            val bytes = gson.toJson(encode(clean, layout.kind, session.nextSavedInstanceNumber)).toByteArray(Charsets.UTF_8)
+            val bytes = gson.toJson(encode(clean, layout.kind, session.nextSavedInstanceNumber, sharing = true)).toByteArray(Charsets.UTF_8)
             require(bytes.size <= MAX_FILE_BYTES) { "Transfer output exceeds file limit" }
             decodeTransfer(bytes, layout.kind, layout.availableTypes)
             require(safeTransferPath(exportDirectory)) { "Unsafe transfer path" }
@@ -265,7 +286,8 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
                         val content = ByteBuffer.wrap(bytes)
                         while (content.hasRemaining()) channel.write(content)
                     }
-                    return LayoutTransferResult.Exported(file, clean.size)
+                    return LayoutTransferResult.Exported(file, clean.size,
+                        records.filterNot { it in modules }.map { it.typeId }.distinct())
                 } catch (_: FileAlreadyExistsException) {
                     // Includes a pre-existing symlink: never follow or replace it.
                 } catch (exception: Exception) {
@@ -357,7 +379,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
     fun open(
         scope: LayoutScope,
         kind: LayoutKind,
-        availableTypes: List<ModuleType> = ModuleType.entries,
+        availableTypes: List<ModuleType> = registry.types,
         playerId: UUID? = null,
     ): LayoutSession {
         val effectiveTypes = availableTypes.filter { kind in it.allowedKinds }
@@ -496,9 +518,43 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
      */
     fun saveEdit(session: LayoutSession): Boolean = save(session, force = true, acceptUnchanged = true)
 
-    private fun save(session: LayoutSession, force: Boolean, acceptUnchanged: Boolean = false): Boolean {
+    /** Core-owned commit port, bound to the exact live instance, not its reusable textual ID. */
+    fun settingsPort(session: LayoutSession, instanceId: String): ModuleSettingsPort? {
+        if (session !in opened || session.isClosed) return null
+        val instance = session.instanceById(instanceId) ?: return null
+        val ownerThread = Thread.currentThread()
+        return object : ModuleSettingsPort {
+            override fun snapshot(): ModuleSettingsSnapshot? =
+                if (Thread.currentThread() === ownerThread && !session.isClosed && session.instanceById(instanceId) === instance)
+                    ModuleSettingsSnapshot(instance.settings, instance.settingsRevision) else null
+
+            override fun submit(expectedRevision: Long, schemaVersion: Int, values: Map<String, *>): SettingsCommitResult {
+                fun rejected(reason: SettingsFailure) = SettingsCommitResult.Rejected(SettingsError(reason))
+                if (Thread.currentThread() !== ownerThread) return rejected(SettingsFailure.WRONG_THREAD)
+                if (session.isClosed || session.instanceById(instanceId) !== instance || instance.settingsRevision != expectedRevision ||
+                    instance.settingsRevision == Long.MAX_VALUE) return rejected(SettingsFailure.STALE_INSTANCE)
+                if (opened[session]?.writable != true) return rejected(SettingsFailure.READ_ONLY)
+                val validation = instance.type.definition.settings.validate(schemaVersion, values)
+                if (validation is SettingsValidation.Invalid) return SettingsCommitResult.Rejected(validation.error)
+                val candidate = (validation as SettingsValidation.Valid).settings
+                // Stage the candidate in the writer, never in live rendering/input state.
+                if (!save(session, force = true, acceptUnchanged = true, settingsOverride = instanceId to candidate)) {
+                    return rejected(SettingsFailure.SAVE_FAILED)
+                }
+                if (candidate == instance.settings) return SettingsCommitResult.Unchanged(requireNotNull(snapshot()))
+                instance.settings = candidate
+                instance.settingsRevision++
+                return SettingsCommitResult.Applied(requireNotNull(snapshot()))
+            }
+        }
+    }
+
+    private fun save(session: LayoutSession, force: Boolean, acceptUnchanged: Boolean = false,
+        settingsOverride: Pair<String, ModuleSettings>? = null): Boolean {
         val openedLayout = opened[session] ?: return false
-        val modules = session.savedModules()
+        val modules = session.savedModules().map { record ->
+            if (record.instanceId == settingsOverride?.first) record.copy(settings = settingsOverride.second) else record
+        }
         val shulkerPositionHistory = session.shulkerPositions
         val enderPosition = session.enderPosition
         val unchanged = modules == openedLayout.baseline && session.nextSavedInstanceNumber == openedLayout.baselineNextNumber &&
@@ -511,7 +567,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
             Files.createDirectories(directory)
             val bytes = gson.toJson(encode(modules, openedLayout.kind, session.nextSavedInstanceNumber, shulkerPositionHistory, enderPosition)).toByteArray(Charsets.UTF_8)
             require(bytes.size <= MAX_FILE_BYTES) { "Layout output exceeds file limit" }
-            decode(bytes, openedLayout.kind, openedLayout.availableTypes) // A writer may not produce a file its reader rejects.
+            decode(bytes, openedLayout.kind, openedLayout.availableTypes, session.dormantModuleTypeIds.keys)
 
             // A per-layout OS file lock serializes compare, backup and replacement across clients.
             // Byte comparison alone has a race; it is only the conflict check *under* this lock.
@@ -615,6 +671,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
         modules: List<SavedModule>, kind: LayoutKind, nextInstanceNumber: Int,
         shulkerPositionHistory: List<CarriedContainerPosition>? = null,
         enderPosition: CarriedContainerPosition? = null,
+        sharing: Boolean = false,
     ): JsonObject = JsonObject().apply {
         addProperty("version", VERSION)
         addProperty("kind", kind.fileId)
@@ -631,6 +688,19 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
                 addProperty("height", module.size.height)
                 addProperty("hidden", module.hidden)
                 module.variantId?.let { addProperty("variant", it) }
+                module.settings?.takeIf { it.schema.keys.isNotEmpty() || it.schema.version != 1 }?.let { settings ->
+                    addProperty("schemaVersion", settings.schema.version)
+                    add("settings", JsonObject().apply {
+                        settings.values.forEach { (id, value) ->
+                            if (sharing && settings.schema.keys.single { it.id == id }.sharing != SettingSharing.SHARED_DISPLAY) return@forEach
+                            when (value) {
+                                is String -> addProperty(id, value)
+                                is Boolean -> addProperty(id, value)
+                                is Number -> addProperty(id, value)
+                            }
+                        }
+                    })
+                }
             })
         }
         add("modules", array)
@@ -655,6 +725,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
         bytes: ByteArray,
         kind: LayoutKind,
         availableTypes: List<ModuleType>,
+        dormantInstanceIds: Set<String> = emptySet(),
     ): LoadedLayout {
         // Strict UTF-8 rather than silently replacing invalid bytes in a recoverable file.
         require(bytes.size <= MAX_FILE_BYTES) { "Layout file is too large" }
@@ -679,7 +750,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
             require(offset.x in -MAX_OFFSET..MAX_OFFSET && offset.y in -MAX_OFFSET..MAX_OFFSET) { "Invalid grid offset" }
             val anchor = LayoutAnchor.valueOf(raw.string("anchor"))
             val hidden = raw.boolean("hidden")
-            val type = ModuleType.entries.firstOrNull { it.stableId == typeId }
+            val type = availableTypes.firstOrNull { it.stableId == typeId && id !in dormantInstanceIds }
             // Unavailable definitions are opaque. Preserve their local JSON or skip them on
             // transfer; only modules we can instantiate may constrain a variant's representation.
             var variantId: String? = null
@@ -691,7 +762,8 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
                 require(!type.singleton || singletonTypes.add(typeId)) { "Duplicate singleton module" }
             }
             SavedModule(typeId, id, offset, anchor, size, hidden, variantId,
-                original = if (type !in availableTypes) raw.deepCopy() else null)
+                original = if (type == null) raw.deepCopy() else null,
+                settings = type?.let { decodeSettings(raw, it.definition.settings) })
         }
         val minimum = modules.mapNotNull { it.instanceId.substringAfterLast('-').toIntOrNull()?.takeIf { number -> number > 0 } }
             .maxOrNull()?.let { if (it == Int.MAX_VALUE) Int.MAX_VALUE else it + 1 } ?: 1
@@ -731,9 +803,39 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
             // never instantiated or retained; only installed definitions need settings validation.
             if (availableTypes.any { it.stableId == module.string("type") }) {
                 require(module.keySet().all { it in TRANSFER_MODULE_FIELDS }) { "Unexpected module field" }
+                val schema = availableTypes.single { it.stableId == module.string("type") }.definition.settings
+                module.getAsJsonObject("settings")?.keySet()?.forEach { id ->
+                    require(schema.keys.any { it.id == id && it.sharing == SettingSharing.SHARED_DISPLAY }) {
+                        "Non-shared setting $id in transfer"
+                    }
+                }
             }
         }
         return decoded
+    }
+
+    private fun decodeSettings(raw: JsonObject, schema: SettingsSchema): ModuleSettings {
+        if (!raw.has("settings") && !raw.has("schemaVersion")) {
+            require(schema.keys.isEmpty() && schema.version == 1) { "Missing settings schema" }
+            return schema.defaults
+        }
+        val version = raw.int("schemaVersion")
+        if (version != schema.version) throw UnsupportedLayoutException()
+        val values = raw.getAsJsonObject("settings") ?: error("Missing settings")
+        val decoded = values.entrySet().associate { (id, element) ->
+            val key = schema.keys.firstOrNull { it.id == id } ?: error("Unknown setting $id")
+            val value = element as? JsonPrimitive ?: error("Invalid setting $id")
+            val scalar: Any = when (key) {
+                is StringSetting, is EnumSetting -> { require(value.isString); value.asString }
+                is BooleanSetting -> { require(value.isBoolean); value.asBoolean }
+                is IntSetting -> { require(value.isNumber && value.asString.matches(INTEGER)); value.asString.toInt() }
+                is DecimalSetting -> { require(value.isNumber); value.asDouble }
+            }
+            id to scalar
+        }
+        val result = schema.validate(version, decoded)
+        require(result is SettingsValidation.Valid) { "Invalid module settings: $result" }
+        return result.settings
     }
 
     private fun safeTransferPath(file: Path): Boolean {
@@ -802,7 +904,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
     private data class OpenedLayout(
         val file: Path,
         val kind: LayoutKind,
-        val availableTypes: List<ModuleType>,
+        var availableTypes: List<ModuleType>,
         var baseline: List<SavedModule>,
         var baselineNextNumber: Int,
         var source: ByteArray?,
@@ -832,7 +934,7 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
 
     private companion object {
         const val VERSION = 1
-        const val MAX_MODULES = 1024
+        const val MAX_MODULES = MAX_LAYOUT_MODULES
         const val MAX_FILE_BYTES = 4L * 1024 * 1024
         const val MAX_PRESENTATION_BYTES = 64 * 1024
         const val MAX_DEPTH = 64
@@ -841,11 +943,11 @@ class LayoutStore(private val directory: Path, private val clock: Clock = Clock.
         const val MAX_SIZE = 4096
         const val MAX_OFFSET = 1_000_000
         val INTEGER = Regex("-?(0|[1-9][0-9]*)")
-        val TYPE_ID = Regex("[a-z0-9_.:-]{1,128}")
+        val TYPE_ID = Regex("(?=.{1,128}$)([a-z0-9_.:-]+|[a-z0-9_.-]+:[a-z0-9_./-]+)")
         val INSTANCE_ID = Regex("[A-Za-z0-9_.:-]{1,128}")
         val TRANSFER_ROOT_FIELDS = setOf("version", "kind", "nextInstanceNumber", "modules")
         val POSITION_FIELDS = setOf("anchor", "gridX", "gridY")
-        val TRANSFER_MODULE_FIELDS = setOf("type", "instanceId", "gridX", "gridY", "anchor", "width", "height", "hidden", "variant")
+        val TRANSFER_MODULE_FIELDS = setOf("type", "instanceId", "gridX", "gridY", "anchor", "width", "height", "hidden", "variant", "schemaVersion", "settings")
         val EXPORT_TIMESTAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd_HH-mm-ss-SSS")
     }
 }

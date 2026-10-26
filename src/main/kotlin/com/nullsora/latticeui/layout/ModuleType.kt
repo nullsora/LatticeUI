@@ -1,5 +1,7 @@
 package com.nullsora.latticeui.layout
 
+import com.nullsora.latticeui.api.*
+
 internal const val MODULE_SLOT_SIZE = 18
 
 /** Registration-time footprint in layout-grid units; persisted and rendered sizes remain GUI pixels. */
@@ -40,7 +42,7 @@ data class ModuleSlotOffset(val x: Int, val y: Int)
  * Module definitions are deliberately separate from layout instances. A singleton definition may
  * have at most one instance, while ordinary definitions may be added more than once.
  */
-enum class ModuleType(
+class ModuleType private constructor(
     val stableId: String,
     val titleTranslationKey: String,
     val addTranslationKey: String,
@@ -49,12 +51,17 @@ enum class ModuleType(
     val maxGridSize: ModuleGridSize,
     val stepGridSize: ModuleGridSize,
     val defaultGridSize: ModuleGridSize,
-    val variants: List<ModuleVariant> = emptyList(),
+    variants: List<ModuleVariant> = emptyList(),
     private val nativeSlotCount: Int = 0,
     /** Explicit layout contexts; native player inventory views remain backpack-only. */
-    val allowedKinds: Set<LayoutKind> = setOf(LayoutKind.BACKPACK),
+    allowedKinds: Set<LayoutKind> = setOf(LayoutKind.BACKPACK),
+    private val externalDefinition: ModuleDefinition? = null,
 ) {
-    INVENTORY_MAIN(
+    val variants: List<ModuleVariant> = java.util.Collections.unmodifiableList(ArrayList(variants))
+    val allowedKinds: Set<LayoutKind> = java.util.Collections.unmodifiableSet(LinkedHashSet(allowedKinds))
+
+    companion object {
+    val INVENTORY_MAIN = ModuleType(
         stableId = "inventory_main",
         titleTranslationKey = "screen.latticeui.module.inventory_main",
         addTranslationKey = "screen.latticeui.manage.add_inventory_main",
@@ -63,8 +70,8 @@ enum class ModuleType(
         maxGridSize = ModuleGridSize(18, 6),
         stepGridSize = ModuleGridSize(1, 1),
         defaultGridSize = ModuleGridSize(18, 6),
-    ),
-    INVENTORY_HOTBAR(
+    )
+    val INVENTORY_HOTBAR = ModuleType(
         stableId = "inventory_hotbar",
         titleTranslationKey = "screen.latticeui.module.inventory_hotbar",
         addTranslationKey = "screen.latticeui.manage.add_inventory_hotbar",
@@ -73,8 +80,8 @@ enum class ModuleType(
         maxGridSize = ModuleGridSize(18, 2),
         stepGridSize = ModuleGridSize(1, 1),
         defaultGridSize = ModuleGridSize(18, 2),
-    ),
-    INVENTORY_CONTROLS(
+    )
+    val INVENTORY_CONTROLS = ModuleType(
         stableId = "inventory_controls",
         allowedKinds = setOf(LayoutKind.BACKPACK, LayoutKind.SHARED_OVERLAY),
         titleTranslationKey = "screen.latticeui.module.inventory_controls",
@@ -90,8 +97,8 @@ enum class ModuleType(
             ModuleVariant("compact_horizontal", "screen.latticeui.manage.controls_variant.compact_horizontal", ModuleGridSize(4, 2), 0, emptyList()),
             ModuleVariant("compact_vertical", "screen.latticeui.manage.controls_variant.compact_vertical", ModuleGridSize(2, 4), 0, emptyList()),
         ),
-    ),
-    INVENTORY_EQUIPMENT(
+    )
+    val INVENTORY_EQUIPMENT = ModuleType(
         stableId = "inventory_equipment",
         titleTranslationKey = "screen.latticeui.module.inventory_equipment",
         addTranslationKey = "screen.latticeui.manage.add_inventory_equipment",
@@ -109,8 +116,8 @@ enum class ModuleType(
             ModuleVariant("square", "screen.latticeui.manage.equipment_variant.square", ModuleGridSize(4, 4), 4,
                 listOf(ModuleSlotOffset(0, 0), ModuleSlotOffset(18, 0), ModuleSlotOffset(0, 18), ModuleSlotOffset(18, 18))),
         ),
-    ),
-    INVENTORY_OFFHAND(
+    )
+    val INVENTORY_OFFHAND = ModuleType(
         stableId = "inventory_offhand",
         titleTranslationKey = "screen.latticeui.module.inventory_offhand",
         addTranslationKey = "screen.latticeui.manage.add_inventory_offhand",
@@ -119,8 +126,8 @@ enum class ModuleType(
         maxGridSize = ModuleGridSize(2, 2),
         stepGridSize = ModuleGridSize(1, 1),
         defaultGridSize = ModuleGridSize(2, 2),
-    ),
-    PLAYER_PREVIEW(
+    )
+    val PLAYER_PREVIEW = ModuleType(
         stableId = "player_preview",
         titleTranslationKey = "screen.latticeui.module.player_preview",
         addTranslationKey = "screen.latticeui.manage.add_player_preview",
@@ -129,8 +136,8 @@ enum class ModuleType(
         maxGridSize = ModuleGridSize(6, 8),
         stepGridSize = ModuleGridSize(1, 1),
         defaultGridSize = ModuleGridSize(6, 8),
-    ),
-    INVENTORY_CRAFTING(
+    )
+    val INVENTORY_CRAFTING = ModuleType(
         stableId = "inventory_crafting",
         titleTranslationKey = "screen.latticeui.module.inventory_crafting",
         addTranslationKey = "screen.latticeui.manage.add_inventory_crafting",
@@ -148,8 +155,8 @@ enum class ModuleType(
                 listOf(ModuleSlotOffset(9, 54), ModuleSlotOffset(0, 0), ModuleSlotOffset(18, 0),
                     ModuleSlotOffset(0, 18), ModuleSlotOffset(18, 18))),
         ),
-    ),
-    CARRIED_SHULKER(
+    )
+    val CARRIED_SHULKER = ModuleType(
         stableId = "carried_shulker",
         allowedKinds = setOf(LayoutKind.BACKPACK, LayoutKind.SHARED_OVERLAY),
         titleTranslationKey = "screen.latticeui.module.carried_shulker",
@@ -166,9 +173,9 @@ enum class ModuleType(
             ModuleVariant("untitled", "screen.latticeui.carried_container.untitled", ModuleGridSize(18, 6), 27,
                 (0 until 27).map { ModuleSlotOffset(it % 9 * 18, it / 9 * 18) }),
         ),
-    ),
+    )
 
-    CARRIED_ENDER(
+    val CARRIED_ENDER = ModuleType(
         stableId = "carried_ender",
         allowedKinds = setOf(LayoutKind.BACKPACK, LayoutKind.SHARED_OVERLAY),
         titleTranslationKey = "screen.latticeui.module.carried_ender",
@@ -180,8 +187,43 @@ enum class ModuleType(
         defaultGridSize = ModuleGridSize(18, 7),
         nativeSlotCount = 27,
         variants = CARRIED_SHULKER.variants,
-    ),
-    ;
+    )
+
+    /** Built-ins only, retained for existing inventory implementations; not the registration catalog. */
+    val entries: List<ModuleType> = java.util.Collections.unmodifiableList(listOf(INVENTORY_MAIN, INVENTORY_HOTBAR,
+        INVENTORY_CONTROLS, INVENTORY_EQUIPMENT, INVENTORY_OFFHAND, PLAYER_PREVIEW, INVENTORY_CRAFTING,
+        CARRIED_SHULKER, CARRIED_ENDER))
+
+    internal fun fromDefinition(definition: ModuleDefinition): ModuleType {
+        require(definition.id.matches(Regex("[a-z0-9_.-]+:[a-z0-9_./-]+")) && definition.id.length <= 96)
+        require(definition.titleTranslationKey.length in 1..256 && definition.contexts.isNotEmpty())
+        val variants = (definition.footprint as? FootprintSpec.Variants)?.variants.orEmpty()
+        val range = definition.footprint as? FootprintSpec.Resizable
+        require(range != null || variants.size in 1..64)
+        require(variants.map { it.id }.distinct().size == variants.size)
+        require(variants.all { it.id.matches(Regex("[a-z0-9_.-]{1,64}")) && it.titleTranslationKey.length in 1..256 })
+        val minimum = range?.minimum ?: ModuleGridSize(variants.minOf { it.size.widthUnits }, variants.minOf { it.size.heightUnits })
+        val maximum = range?.maximum ?: ModuleGridSize(variants.maxOf { it.size.widthUnits }, variants.maxOf { it.size.heightUnits })
+        val step = range?.step ?: ModuleGridSize(1, 1)
+        val default = range?.default ?: variants.first().size
+        val sizes = listOf(minimum, maximum, step, default) + variants.map { it.size }
+        require(sizes.all { it.widthUnits in 1..455 && it.heightUnits in 1..455 })
+        require(minimum.widthUnits <= maximum.widthUnits && minimum.heightUnits <= maximum.heightUnits)
+        require(default.widthUnits in minimum.widthUnits..maximum.widthUnits && default.heightUnits in minimum.heightUnits..maximum.heightUnits)
+        require((default.widthUnits - minimum.widthUnits) % step.widthUnits == 0 && (default.heightUnits - minimum.heightUnits) % step.heightUnits == 0)
+        return ModuleType(definition.id, definition.titleTranslationKey, definition.titleTranslationKey,
+            definition.instances == InstancePolicy.SINGLE, minimum, maximum, step, default,
+            variants.map { ModuleVariant(it.id, it.titleTranslationKey, it.size, 0, emptyList()) },
+            allowedKinds = definition.contexts, externalDefinition = definition)
+    }
+    }
+
+    val definition: ModuleDefinition by lazy {
+        externalDefinition ?: ModuleDefinition("latticeui:$stableId", titleTranslationKey, allowedKinds,
+            if (singleton) InstancePolicy.SINGLE else InstancePolicy.MULTIPLE,
+            if (variants.isEmpty()) FootprintSpec.Resizable(minGridSize, maxGridSize, stepGridSize, defaultGridSize)
+            else FootprintSpec.Variants(variants.map { DisplayVariant(it.stableId, it.titleTranslationKey, it.gridSize) }))
+    }
 
     init {
         require(variants.all { it.expectedSlotCount == nativeSlotCount }) {

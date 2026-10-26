@@ -1,5 +1,7 @@
 package com.nullsora.latticeui.layout
 
+import com.nullsora.latticeui.api.ModuleSettings
+
 internal class ModuleInstance(
     val instanceId: String,
     val instanceNumber: Int,
@@ -9,7 +11,12 @@ internal class ModuleInstance(
     var variantId: String? = type.defaultVariantId,
     var anchor: LayoutAnchor = LayoutAnchor.CENTER,
     var hidden: Boolean = false,
-)
+    var settings: ModuleSettings = type.definition.settings.defaults,
+    var settingsRevision: Long = 0,
+) {
+    /** Runtime-only lifetime identity; never restored by an edit/transfer checkpoint. */
+    var visibilityToken: Any = Any()
+}
 
 internal fun createModuleInstance(
     type: ModuleType,

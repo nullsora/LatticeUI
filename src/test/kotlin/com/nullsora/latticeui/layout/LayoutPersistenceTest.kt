@@ -1075,9 +1075,9 @@ class LayoutPersistenceTest {
         val reopened = store.openInventory(scope, LayoutKind.BACKPACK)
         reopened.resize(800, 600)
         reopened.setMode(LayoutMode.EDIT)
-        requireNotNull(reopened.addModule(ModuleType.INVENTORY_HOTBAR))
+        assertNull(reopened.addModule(ModuleType.INVENTORY_HOTBAR), "the session now rejects an edit that cannot fit the persisted record bound")
         assertFalse(store.saveIfChanged(reopened))
-        assertEquals(LayoutWarning.SAVE_FAILED, store.warning(reopened))
+        assertNull(store.warning(reopened))
         assertEquals(atLimit, Files.readString(file))
     }
 

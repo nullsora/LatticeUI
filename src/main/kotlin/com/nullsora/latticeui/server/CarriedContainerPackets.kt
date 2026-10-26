@@ -14,12 +14,12 @@ object CarriedContainerPackets {
     // Wire IDs and the user key ID retain their original names; internal APIs are container-generic.
     private fun id(name: String) = ResourceLocation.fromNamespaceAndPath(LatticeUI.MODID, name)
 
-    data class Open @JvmOverloads constructor(val sourceInventoryIndex: Int, val requestId: Long, val containerId: Int = 0, val epoch: Long = 0) : CustomPacketPayload {
+    data class Open @JvmOverloads constructor(val sourceInventoryIndex: Int, val requestId: Long, val containerId: Int = 0, val epoch: Long = 0, val host: Long = 0) : CustomPacketPayload {
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<Open>(id("shulker_open"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, Open> = StreamCodec.of(
-                { buf, value -> buf.writeVarInt(value.sourceInventoryIndex); buf.writeLong(value.requestId); buf.writeVarInt(value.containerId); buf.writeLong(value.epoch) },
-                { buf -> Open(buf.readVarInt(), buf.readLong(), buf.readVarInt(), buf.readLong()) })
+                { buf, value -> buf.writeVarInt(value.sourceInventoryIndex); buf.writeLong(value.requestId); buf.writeVarInt(value.containerId); buf.writeLong(value.epoch); buf.writeLong(value.host) },
+                { buf -> Open(buf.readVarInt(), buf.readLong(), buf.readVarInt(), buf.readLong(), buf.readLong()) })
         }
         override fun type() = TYPE
     }
@@ -80,7 +80,7 @@ object CarriedContainerPackets {
     /** Same server operation for a network Open and for real-player GameTests; no client inventory input. */
     fun openOnServer(player: ServerPlayer, request: Open): State {
         val menu = player.containerMenu
-        val matchingHost = CarriedContainerAccess.acceptsHostRequest(player, request.containerId, request.epoch)
+        val matchingHost = CarriedContainerAccess.acceptsHostRequest(player, request.containerId, request.epoch, request.host)
         val fresh = matchingHost && CarriedContainerAccess.acceptRequest(player, request.requestId)
         if (fresh && matchingHost) CarriedContainerAccess.cancelRestoreBatch(menu)
         if (fresh && matchingHost) CarriedContainerAccess.supersedeRestoreSource(player, request.sourceInventoryIndex)
@@ -162,12 +162,12 @@ object CarriedContainerPackets {
     }
 
     /** On-demand server catalog: no slots, tokens, stacks or client inventory authority. */
-    data class SavedRestore(val requestId: Long, val containerId: Int = 0, val epoch: Long = 0) : CustomPacketPayload {
+    data class SavedRestore(val requestId: Long, val containerId: Int = 0, val epoch: Long = 0, val host: Long = 0) : CustomPacketPayload {
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<SavedRestore>(id("container_saved_restore"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, SavedRestore> = StreamCodec.of(
-                { buf, value -> require(value.requestId > 0); buf.writeLong(value.requestId); buf.writeVarInt(value.containerId); buf.writeLong(value.epoch) },
-                { buf -> SavedRestore(buf.readLong(), buf.readVarInt(), buf.readLong()).also { require(it.requestId > 0) } })
+                { buf, value -> require(value.requestId > 0); buf.writeLong(value.requestId); buf.writeVarInt(value.containerId); buf.writeLong(value.epoch); buf.writeLong(value.host) },
+                { buf -> SavedRestore(buf.readLong(), buf.readVarInt(), buf.readLong(), buf.readLong()).also { require(it.requestId > 0) } })
         }
         override fun type() = TYPE
     }
@@ -212,7 +212,7 @@ object CarriedContainerPackets {
 
     fun savedRestoreOnServer(player: ServerPlayer, request: SavedRestore): SavedState {
         val menu = player.containerMenu
-        if (!CarriedContainerAccess.acceptsHostRequest(player, request.containerId, request.epoch) ||
+        if (!CarriedContainerAccess.acceptsHostRequest(player, request.containerId, request.epoch, request.host) ||
             !CarriedContainerAccess.acceptRequest(player, request.requestId))
             return SavedState(request.requestId, emptyList(), containerId = request.containerId)
         CarriedContainerAccess.cancelRestoreBatch(menu)
@@ -258,7 +258,8 @@ object CarriedContainerPackets {
     }
 
     @JvmStatic fun register(event: RegisterPayloadHandlersEvent) {
-        val registrar = event.registrar("15")
+        val registrar = event.registrar("16")
+        HostCommandPackets.register(registrar)
         CarriedInteractionPackets.register(registrar)
         registrar.playToServer(Open.TYPE, Open.CODEC) { request, context ->
             val player = context.player() as ServerPlayer
