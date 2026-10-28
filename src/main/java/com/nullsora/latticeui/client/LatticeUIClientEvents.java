@@ -17,6 +17,7 @@ import net.neoforged.bus.api.EventPriority;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ScreenEvent;
+import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.ContainerScreenEvent;
 
@@ -164,6 +165,13 @@ public final class LatticeUIClientEvents {
             && inventory.preModuleKeyRelease(event.getKeyCode(), event.getScanCode(), event.getModifiers())) { event.setCanceled(true); return; }
         var overlay = SharedOverlayHost.find(event.getScreen());
         if (overlay != null && overlay.moduleKeyReleased(event.getKeyCode(), event.getScanCode(), event.getModifiers())) event.setCanceled(true);
+    }
+
+    // KeyboardHandler posts this AFTER unconsumed Screen input (and also without a Screen).
+    // GUI retired releases are still consumed in sharedKeyRelease before native dispatch.
+    @SubscribeEvent
+    public static void rawKey(InputEvent.Key event) {
+        NativeScreenLifecycle.rawKey(event.getKey(), event.getScanCode(), event.getAction());
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)

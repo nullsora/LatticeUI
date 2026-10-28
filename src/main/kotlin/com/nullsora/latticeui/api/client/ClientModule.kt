@@ -46,6 +46,8 @@ data class ModuleClientSnapshot(
      * advance a shared query engine once with this token before reading per-instance results.
      */
     val clientTick: Long,
+    /** The current live instance arrangement, not the definition's default. */
+    val variantId: String?,
 )
 
 enum class ModuleFocus { NONE, KEYBOARD, TEXT }

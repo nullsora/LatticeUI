@@ -23,7 +23,7 @@ class ClientModuleAvailabilityTest {
     fun `failing availability during host opening excludes only that provider and is not reprobed every tick`() {
         val common = ModuleRegistry.Builder(includeBuiltIns = false)
         listOf("bad", "good").forEach { id -> common.register(ModuleDefinition("othermod:$id", "othermod.$id", setOf(LayoutKind.BACKPACK),
-            InstancePolicy.MULTIPLE, FootprintSpec.Variants(listOf(DisplayVariant("fixed", "othermod.fixed", ModuleGridSize(4, 4)))))) }
+            InstancePolicy.MULTIPLE, listOf(DisplayVariant("fixed", "othermod.fixed", FootprintSpec.Fixed(ModuleGridSize(4, 4)))))) }
         val definitions = common.freeze()
         val clients = ClientModuleRegistry.Builder(definitions)
         var reads = 0
@@ -60,7 +60,7 @@ class ClientModuleAvailabilityTest {
     fun `shared environment advances once with no active instances and render never reads or probes availability`() {
         val common = ModuleRegistry.Builder(includeBuiltIns = false)
         common.register(ModuleDefinition("othermod:environment", "othermod.environment", LayoutKind.entries.toSet(), InstancePolicy.MULTIPLE,
-            FootprintSpec.Variants(listOf(DisplayVariant("fixed", "othermod.fixed", ModuleGridSize(4, 4))))))
+            listOf(DisplayVariant("fixed", "othermod.fixed", FootprintSpec.Fixed(ModuleGridSize(4, 4))))))
         val definitions = common.freeze()
         val store = LayoutStore(directory.resolve("layouts"), registry = definitions)
         val scope = LayoutScope.singleplayer(directory.resolve("world"))
@@ -109,7 +109,7 @@ class ClientModuleAvailabilityTest {
         val common = ModuleRegistry.Builder(includeBuiltIns = false)
         listOf("changing", "steady", "factoryless").forEach { id ->
             common.register(ModuleDefinition("othermod:$id", "othermod.$id", setOf(LayoutKind.BACKPACK), InstancePolicy.MULTIPLE,
-                FootprintSpec.Variants(listOf(DisplayVariant("fixed", "othermod.fixed", ModuleGridSize(4, 4)))), SettingsSchema(1, listOf(text))))
+                listOf(DisplayVariant("fixed", "othermod.fixed", FootprintSpec.Fixed(ModuleGridSize(4, 4)))), settings = SettingsSchema(1, listOf(text))))
         }
         val registry = common.freeze()
         val store = LayoutStore(directory.resolve("layouts"), registry = registry)

@@ -18,15 +18,35 @@ data class ModuleGridSize(val widthUnits: Int, val heightUnits: Int) {
 data class ModuleVariant(
     val stableId: String,
     val titleTranslationKey: String,
-    val gridSize: ModuleGridSize,
+    val footprint: FootprintSpec,
     val expectedSlotCount: Int,
     /** Ordered 18x18 slot positions in module-local GUI logical pixels. */
     val slotOffsets: List<ModuleSlotOffset>,
 ) {
+    val gridSize: ModuleGridSize get() = when (val rule = footprint) {
+        is FootprintSpec.Fixed -> rule.size
+        is FootprintSpec.Resizable -> rule.default
+    }
+    val minGridSize: ModuleGridSize get() = when (val rule = footprint) {
+        is FootprintSpec.Fixed -> rule.size
+        is FootprintSpec.Resizable -> rule.minimum
+    }
+    val maxGridSize: ModuleGridSize get() = when (val rule = footprint) {
+        is FootprintSpec.Fixed -> rule.size
+        is FootprintSpec.Resizable -> rule.maximum
+    }
+    val stepGridSize: ModuleGridSize get() = when (val rule = footprint) {
+        is FootprintSpec.Fixed -> ModuleGridSize(1, 1)
+        is FootprintSpec.Resizable -> rule.step
+    }
     val size: ModuleSize = gridSize.toPixels()
+    val minSize: ModuleSize get() = minGridSize.toPixels()
+    val maxSize: ModuleSize get() = maxGridSize.toPixels()
+    val sizeStep: ModuleSize get() = stepGridSize.toPixels()
 
     init {
-        require(expectedSlotCount >= 0 && slotOffsets.size == expectedSlotCount) {
+        require(expectedSlotCount >= 0 && slotOffsets.size == expectedSlotCount &&
+            (expectedSlotCount == 0 || footprint is FootprintSpec.Fixed)) {
             "Variant $stableId needs $expectedSlotCount slot offsets"
         }
         require(slotOffsets.all { it.x >= 0 && it.y >= 0 &&
@@ -47,15 +67,12 @@ class ModuleType private constructor(
     val titleTranslationKey: String,
     val addTranslationKey: String,
     val singleton: Boolean,
-    val minGridSize: ModuleGridSize,
-    val maxGridSize: ModuleGridSize,
-    val stepGridSize: ModuleGridSize,
-    val defaultGridSize: ModuleGridSize,
-    variants: List<ModuleVariant> = emptyList(),
+    variants: List<ModuleVariant>,
     private val nativeSlotCount: Int = 0,
     /** Explicit layout contexts; native player inventory views remain backpack-only. */
     allowedKinds: Set<LayoutKind> = setOf(LayoutKind.BACKPACK),
     private val externalDefinition: ModuleDefinition? = null,
+    val defaultVariantId: String = variants.first().stableId,
 ) {
     val variants: List<ModuleVariant> = java.util.Collections.unmodifiableList(ArrayList(variants))
     val allowedKinds: Set<LayoutKind> = java.util.Collections.unmodifiableSet(LinkedHashSet(allowedKinds))
@@ -66,20 +83,14 @@ class ModuleType private constructor(
         titleTranslationKey = "screen.latticeui.module.inventory_main",
         addTranslationKey = "screen.latticeui.manage.add_inventory_main",
         singleton = true,
-        minGridSize = ModuleGridSize(18, 6),
-        maxGridSize = ModuleGridSize(18, 6),
-        stepGridSize = ModuleGridSize(1, 1),
-        defaultGridSize = ModuleGridSize(18, 6),
+        variants = listOf(ModuleVariant("default", "screen.latticeui.module.inventory_main", FootprintSpec.Fixed(ModuleGridSize(18, 6)), 0, emptyList())),
     )
     val INVENTORY_HOTBAR = ModuleType(
         stableId = "inventory_hotbar",
         titleTranslationKey = "screen.latticeui.module.inventory_hotbar",
         addTranslationKey = "screen.latticeui.manage.add_inventory_hotbar",
         singleton = true,
-        minGridSize = ModuleGridSize(18, 2),
-        maxGridSize = ModuleGridSize(18, 2),
-        stepGridSize = ModuleGridSize(1, 1),
-        defaultGridSize = ModuleGridSize(18, 2),
+        variants = listOf(ModuleVariant("default", "screen.latticeui.module.inventory_hotbar", FootprintSpec.Fixed(ModuleGridSize(18, 2)), 0, emptyList())),
     )
     val INVENTORY_CONTROLS = ModuleType(
         stableId = "inventory_controls",
@@ -87,15 +98,11 @@ class ModuleType private constructor(
         titleTranslationKey = "screen.latticeui.module.inventory_controls",
         addTranslationKey = "screen.latticeui.module.inventory_controls",
         singleton = true,
-        minGridSize = ModuleGridSize(2, 2),
-        maxGridSize = ModuleGridSize(7, 7),
-        stepGridSize = ModuleGridSize(1, 1),
-        defaultGridSize = ModuleGridSize(4, 7),
         variants = listOf(
-            ModuleVariant("standard_vertical", "screen.latticeui.manage.controls_variant.standard_vertical", ModuleGridSize(4, 7), 0, emptyList()),
-            ModuleVariant("standard_horizontal", "screen.latticeui.manage.controls_variant.standard_horizontal", ModuleGridSize(7, 4), 0, emptyList()),
-            ModuleVariant("compact_horizontal", "screen.latticeui.manage.controls_variant.compact_horizontal", ModuleGridSize(4, 2), 0, emptyList()),
-            ModuleVariant("compact_vertical", "screen.latticeui.manage.controls_variant.compact_vertical", ModuleGridSize(2, 4), 0, emptyList()),
+            ModuleVariant("standard_vertical", "screen.latticeui.manage.controls_variant.standard_vertical", FootprintSpec.Fixed(ModuleGridSize(4, 7)), 0, emptyList()),
+            ModuleVariant("standard_horizontal", "screen.latticeui.manage.controls_variant.standard_horizontal", FootprintSpec.Fixed(ModuleGridSize(7, 4)), 0, emptyList()),
+            ModuleVariant("compact_horizontal", "screen.latticeui.manage.controls_variant.compact_horizontal", FootprintSpec.Fixed(ModuleGridSize(4, 2)), 0, emptyList()),
+            ModuleVariant("compact_vertical", "screen.latticeui.manage.controls_variant.compact_vertical", FootprintSpec.Fixed(ModuleGridSize(2, 4)), 0, emptyList()),
         ),
     )
     val INVENTORY_EQUIPMENT = ModuleType(
@@ -103,17 +110,13 @@ class ModuleType private constructor(
         titleTranslationKey = "screen.latticeui.module.inventory_equipment",
         addTranslationKey = "screen.latticeui.manage.add_inventory_equipment",
         singleton = true,
-        minGridSize = ModuleGridSize(2, 2),
-        maxGridSize = ModuleGridSize(8, 8),
-        stepGridSize = ModuleGridSize(1, 1),
-        defaultGridSize = ModuleGridSize(2, 8),
         nativeSlotCount = 4,
         variants = listOf(
-            ModuleVariant("vertical", "screen.latticeui.manage.equipment_variant.vertical", ModuleGridSize(2, 8), 4,
+            ModuleVariant("vertical", "screen.latticeui.manage.equipment_variant.vertical", FootprintSpec.Fixed(ModuleGridSize(2, 8)), 4,
                 listOf(ModuleSlotOffset(0, 0), ModuleSlotOffset(0, 18), ModuleSlotOffset(0, 36), ModuleSlotOffset(0, 54))),
-            ModuleVariant("horizontal", "screen.latticeui.manage.equipment_variant.horizontal", ModuleGridSize(8, 2), 4,
+            ModuleVariant("horizontal", "screen.latticeui.manage.equipment_variant.horizontal", FootprintSpec.Fixed(ModuleGridSize(8, 2)), 4,
                 listOf(ModuleSlotOffset(0, 0), ModuleSlotOffset(18, 0), ModuleSlotOffset(36, 0), ModuleSlotOffset(54, 0))),
-            ModuleVariant("square", "screen.latticeui.manage.equipment_variant.square", ModuleGridSize(4, 4), 4,
+            ModuleVariant("square", "screen.latticeui.manage.equipment_variant.square", FootprintSpec.Fixed(ModuleGridSize(4, 4)), 4,
                 listOf(ModuleSlotOffset(0, 0), ModuleSlotOffset(18, 0), ModuleSlotOffset(0, 18), ModuleSlotOffset(18, 18))),
         ),
     )
@@ -122,36 +125,26 @@ class ModuleType private constructor(
         titleTranslationKey = "screen.latticeui.module.inventory_offhand",
         addTranslationKey = "screen.latticeui.manage.add_inventory_offhand",
         singleton = true,
-        minGridSize = ModuleGridSize(2, 2),
-        maxGridSize = ModuleGridSize(2, 2),
-        stepGridSize = ModuleGridSize(1, 1),
-        defaultGridSize = ModuleGridSize(2, 2),
+        variants = listOf(ModuleVariant("default", "screen.latticeui.module.inventory_offhand", FootprintSpec.Fixed(ModuleGridSize(2, 2)), 0, emptyList())),
     )
     val PLAYER_PREVIEW = ModuleType(
         stableId = "player_preview",
         titleTranslationKey = "screen.latticeui.module.player_preview",
         addTranslationKey = "screen.latticeui.manage.add_player_preview",
         singleton = true,
-        minGridSize = ModuleGridSize(6, 8),
-        maxGridSize = ModuleGridSize(6, 8),
-        stepGridSize = ModuleGridSize(1, 1),
-        defaultGridSize = ModuleGridSize(6, 8),
+        variants = listOf(ModuleVariant("default", "screen.latticeui.module.player_preview", FootprintSpec.Fixed(ModuleGridSize(6, 8)), 0, emptyList())),
     )
     val INVENTORY_CRAFTING = ModuleType(
         stableId = "inventory_crafting",
         titleTranslationKey = "screen.latticeui.module.inventory_crafting",
         addTranslationKey = "screen.latticeui.manage.add_inventory_crafting",
         singleton = true,
-        minGridSize = ModuleGridSize(4, 4),
-        maxGridSize = ModuleGridSize(8, 8),
-        stepGridSize = ModuleGridSize(1, 1),
-        defaultGridSize = ModuleGridSize(8, 4),
         nativeSlotCount = 5,
         variants = listOf(
-            ModuleVariant("horizontal", "screen.latticeui.manage.crafting_variant.horizontal", ModuleGridSize(8, 4), 5,
+            ModuleVariant("horizontal", "screen.latticeui.manage.crafting_variant.horizontal", FootprintSpec.Fixed(ModuleGridSize(8, 4)), 5,
                 listOf(ModuleSlotOffset(54, 9), ModuleSlotOffset(0, 0), ModuleSlotOffset(18, 0),
                     ModuleSlotOffset(0, 18), ModuleSlotOffset(18, 18))),
-            ModuleVariant("vertical", "screen.latticeui.manage.crafting_variant.vertical", ModuleGridSize(4, 8), 5,
+            ModuleVariant("vertical", "screen.latticeui.manage.crafting_variant.vertical", FootprintSpec.Fixed(ModuleGridSize(4, 8)), 5,
                 listOf(ModuleSlotOffset(9, 54), ModuleSlotOffset(0, 0), ModuleSlotOffset(18, 0),
                     ModuleSlotOffset(0, 18), ModuleSlotOffset(18, 18))),
         ),
@@ -162,15 +155,11 @@ class ModuleType private constructor(
         titleTranslationKey = "screen.latticeui.module.carried_shulker",
         addTranslationKey = "screen.latticeui.module.carried_shulker",
         singleton = false,
-        minGridSize = ModuleGridSize(18, 6),
-        maxGridSize = ModuleGridSize(18, 7),
-        stepGridSize = ModuleGridSize(1, 1),
-        defaultGridSize = ModuleGridSize(18, 7),
         nativeSlotCount = 27,
         variants = listOf(
-            ModuleVariant("titled", "screen.latticeui.carried_container.titled", ModuleGridSize(18, 7), 27,
+            ModuleVariant("titled", "screen.latticeui.carried_container.titled", FootprintSpec.Fixed(ModuleGridSize(18, 7)), 27,
                 (0 until 27).map { ModuleSlotOffset(it % 9 * 18, it / 9 * 18 + 9) }),
-            ModuleVariant("untitled", "screen.latticeui.carried_container.untitled", ModuleGridSize(18, 6), 27,
+            ModuleVariant("untitled", "screen.latticeui.carried_container.untitled", FootprintSpec.Fixed(ModuleGridSize(18, 6)), 27,
                 (0 until 27).map { ModuleSlotOffset(it % 9 * 18, it / 9 * 18) }),
         ),
     )
@@ -181,10 +170,6 @@ class ModuleType private constructor(
         titleTranslationKey = "screen.latticeui.module.carried_ender",
         addTranslationKey = "screen.latticeui.module.carried_ender",
         singleton = true,
-        minGridSize = ModuleGridSize(18, 6),
-        maxGridSize = ModuleGridSize(18, 7),
-        stepGridSize = ModuleGridSize(1, 1),
-        defaultGridSize = ModuleGridSize(18, 7),
         nativeSlotCount = 27,
         variants = CARRIED_SHULKER.variants,
     )
@@ -197,32 +182,33 @@ class ModuleType private constructor(
     internal fun fromDefinition(definition: ModuleDefinition): ModuleType {
         require(definition.id.matches(Regex("[a-z0-9_.-]+:[a-z0-9_./-]+")) && definition.id.length <= 96)
         require(definition.titleTranslationKey.length in 1..256 && definition.contexts.isNotEmpty())
-        val variants = (definition.footprint as? FootprintSpec.Variants)?.variants.orEmpty()
-        val range = definition.footprint as? FootprintSpec.Resizable
-        require(range != null || variants.size in 1..64)
+        val variants = definition.variants
+        require(variants.size in 1..64 && variants.any { it.id == definition.defaultVariantId })
         require(variants.map { it.id }.distinct().size == variants.size)
         require(variants.all { it.id.matches(Regex("[a-z0-9_.-]{1,64}")) && it.titleTranslationKey.length in 1..256 })
-        val minimum = range?.minimum ?: ModuleGridSize(variants.minOf { it.size.widthUnits }, variants.minOf { it.size.heightUnits })
-        val maximum = range?.maximum ?: ModuleGridSize(variants.maxOf { it.size.widthUnits }, variants.maxOf { it.size.heightUnits })
-        val step = range?.step ?: ModuleGridSize(1, 1)
-        val default = range?.default ?: variants.first().size
-        val sizes = listOf(minimum, maximum, step, default) + variants.map { it.size }
-        require(sizes.all { it.widthUnits in 1..455 && it.heightUnits in 1..455 })
-        require(minimum.widthUnits <= maximum.widthUnits && minimum.heightUnits <= maximum.heightUnits)
-        require(default.widthUnits in minimum.widthUnits..maximum.widthUnits && default.heightUnits in minimum.heightUnits..maximum.heightUnits)
-        require((default.widthUnits - minimum.widthUnits) % step.widthUnits == 0 && (default.heightUnits - minimum.heightUnits) % step.heightUnits == 0)
+        variants.forEach { variant ->
+            when (val rule = variant.footprint) {
+                is FootprintSpec.Fixed -> require(rule.size.widthUnits in 1..455 && rule.size.heightUnits in 1..455)
+                is FootprintSpec.Resizable -> {
+                    val (minimum, maximum, step, default) = rule
+                    require(listOf(minimum, maximum, step, default).all { it.widthUnits in 1..455 && it.heightUnits in 1..455 })
+                    require(minimum.widthUnits <= maximum.widthUnits && minimum.heightUnits <= maximum.heightUnits)
+                    require(default.widthUnits in minimum.widthUnits..maximum.widthUnits && default.heightUnits in minimum.heightUnits..maximum.heightUnits)
+                    require((default.widthUnits - minimum.widthUnits) % step.widthUnits == 0 && (default.heightUnits - minimum.heightUnits) % step.heightUnits == 0)
+                }
+            }
+        }
         return ModuleType(definition.id, definition.titleTranslationKey, definition.titleTranslationKey,
-            definition.instances == InstancePolicy.SINGLE, minimum, maximum, step, default,
-            variants.map { ModuleVariant(it.id, it.titleTranslationKey, it.size, 0, emptyList()) },
-            allowedKinds = definition.contexts, externalDefinition = definition)
+            definition.instances == InstancePolicy.SINGLE,
+            variants.map { ModuleVariant(it.id, it.titleTranslationKey, it.footprint, 0, emptyList()) },
+            allowedKinds = definition.contexts, externalDefinition = definition, defaultVariantId = definition.defaultVariantId)
     }
     }
 
     val definition: ModuleDefinition by lazy {
         externalDefinition ?: ModuleDefinition("latticeui:$stableId", titleTranslationKey, allowedKinds,
             if (singleton) InstancePolicy.SINGLE else InstancePolicy.MULTIPLE,
-            if (variants.isEmpty()) FootprintSpec.Resizable(minGridSize, maxGridSize, stepGridSize, defaultGridSize)
-            else FootprintSpec.Variants(variants.map { DisplayVariant(it.stableId, it.titleTranslationKey, it.gridSize) }))
+            variants.map { DisplayVariant(it.stableId, it.titleTranslationKey, it.footprint) }, defaultVariantId)
     }
 
     init {
@@ -231,24 +217,35 @@ class ModuleType private constructor(
         }
     }
 
+    val namespace: String get() = definition.namespace
+    val moduleTabTranslationKey: String get() = definition.moduleTabTranslationKey
+    val defaultVariant: ModuleVariant get() = variants.single { it.stableId == defaultVariantId }
+    /** Default-variant summaries only; current-instance constraints live on its selected variant. */
+    val minGridSize: ModuleGridSize get() = defaultVariant.minGridSize
+    val maxGridSize: ModuleGridSize get() = defaultVariant.maxGridSize
+    val stepGridSize: ModuleGridSize get() = defaultVariant.stepGridSize
+    val defaultGridSize: ModuleGridSize get() = defaultVariant.gridSize
     val minSize: ModuleSize = minGridSize.toPixels()
     val maxSize: ModuleSize = maxGridSize.toPixels()
     val sizeStep: ModuleSize = stepGridSize.toPixels()
     val defaultSize: ModuleSize = defaultGridSize.toPixels()
 
-    val defaultVariantId: String?
-        get() = variants.firstOrNull()?.stableId
-
     val isCarried: Boolean get() = this == CARRIED_SHULKER || this == CARRIED_ENDER
 }
 
 internal fun ModuleType.supports(variantId: String?, size: ModuleSize): Boolean =
-    if (variants.isNotEmpty()) variants.any { it.stableId == variantId && it.size == size }
-    else variantId == null && supports(size)
+    variants.any { it.stableId == variantId && it.supports(size) }
 
-internal fun ModuleType.supports(size: ModuleSize): Boolean =
-    (variants.isEmpty() || variants.any { it.size == size }) &&
+internal fun ModuleVariant.supports(size: ModuleSize): Boolean =
         size.width in minSize.width..maxSize.width &&
         size.height in minSize.height..maxSize.height &&
-        (variants.isNotEmpty() || (size.width - minSize.width) % sizeStep.width == 0 &&
-            (size.height - minSize.height) % sizeStep.height == 0)
+        (size.width - minSize.width) % sizeStep.width == 0 &&
+        (size.height - minSize.height) % sizeStep.height == 0
+
+/** Preserve legal sizes; otherwise clamp each axis and snap down from the target minimum. */
+internal fun ModuleVariant.sizeForSwitch(current: ModuleSize): ModuleSize {
+    fun axis(value: Int, minimum: Int, maximum: Int, step: Int): Int =
+        minimum + (value.coerceIn(minimum, maximum) - minimum) / step * step
+    return ModuleSize(axis(current.width, minSize.width, maxSize.width, sizeStep.width),
+        axis(current.height, minSize.height, maxSize.height, sizeStep.height))
+}

@@ -3,6 +3,8 @@ package com.nullsora.latticeui.client.modules
 import com.nullsora.latticeui.api.ModuleRegistry
 import com.nullsora.latticeui.api.client.ClientModuleRegistry
 import com.nullsora.latticeui.api.client.ModuleInvalidation
+import com.nullsora.latticeui.api.client.ModuleAvailability
+import net.minecraft.network.chat.Component
 import com.nullsora.latticeui.api.commands.HostCommandPort
 import com.nullsora.latticeui.client.rendering.UiSurface
 import com.nullsora.latticeui.layout.*
@@ -79,7 +81,7 @@ internal class ClientModuleHostContent(
         if (!enabled() || gesture()) return false
         if (session.mode == LayoutMode.EDIT) { runtime.cancelInput(); return !closeKey }
         if (!runtime.hasFocus && (closeKey || nativeFocus)) return false
-        return runtime.keyPressed(key, scan, mods, x, y)
+        return runtime.keyPressed(key, scan, mods, x, y, closeKey)
     }
     fun character(character: Char, mods: Int, higher: () -> Boolean): Boolean {
         if (higher()) { runtime.cancelInput(); return true }
@@ -91,6 +93,22 @@ internal class ClientModuleHostContent(
         return runtime.keyReleased(key, scan, mods) || blocked() || higher || enabled() && session.mode == LayoutMode.EDIT
     }
     fun ownsPointer(x: Double, y: Double) = enabled() && runtime.ownsPointer(x, y)
+    /** Management metadata only; both directories are already frozen by host opening. */
+    fun availabilitySnapshot(): Map<ModuleType, ModuleAvailability> {
+        val cached = runtime.availabilitySnapshot()
+        val states = linkedMapOf<ModuleType, ModuleAvailability>()
+        definitions.types.filter { kind in it.allowedKinds }.forEach { type ->
+            states[type] = cached[type] ?: when {
+                type in ModuleType.entries -> ModuleAvailability.Available
+                clients.find(type.definition.id) == null -> ModuleAvailability.Unavailable(
+                    Component.translatableWithFallback("screen.latticeui.module.client_missing",
+                        "No client display provider is registered. A client integration must register one before this module can be displayed."))
+                else -> ModuleAvailability.Waiting(
+                    Component.translatableWithFallback("screen.latticeui.module.client_waiting", "Waiting for the client availability cache to be updated."))
+            }
+        }
+        return java.util.Collections.unmodifiableMap(states)
+    }
     /** A real host boundary, even when a top-left module's local bounds will not change. */
     fun geometryChanged() = runtime.cancelInput(ModuleInvalidation.GEOMETRY_CHANGED)
     fun suspend() = runtime.suspendContents()

@@ -27,8 +27,8 @@ class ClientModuleHostContentTest {
             val draft = StringSetting("draft", "saved", 64, SettingSharing.SHARED_DISPLAY)
             val common = ModuleRegistry.Builder(includeBuiltIns = false)
             common.register(ModuleDefinition("independent:unfocused", "independent.unfocused", LayoutKind.entries.toSet(),
-                InstancePolicy.SINGLE, FootprintSpec.Variants(listOf(DisplayVariant("fixed", "independent.fixed", ModuleGridSize(4, 4)))),
-                SettingsSchema(1, listOf(draft))))
+                InstancePolicy.SINGLE, listOf(DisplayVariant("fixed", "independent.fixed", FootprintSpec.Fixed(ModuleGridSize(4, 4)))),
+                settings = SettingsSchema(1, listOf(draft))))
             val definitions = common.freeze()
             val command = CommandDefinition("independent:cancel_probe", "independent:unfocused", 1,
                 CommandCodecs.boolean, CommandCodecs.boolean, LayoutKind.entries.toSet())
@@ -164,7 +164,7 @@ class ClientModuleHostContentTest {
         LayoutKind.entries.map { kind -> DynamicTest.dynamicTest(kind.name) {
             val common = ModuleRegistry.Builder(includeBuiltIns = false)
             common.register(ModuleDefinition("independent:modifiers", "independent.modifiers", LayoutKind.entries.toSet(),
-                InstancePolicy.SINGLE, FootprintSpec.Variants(listOf(DisplayVariant("fixed", "independent.fixed", ModuleGridSize(4, 4))))))
+                InstancePolicy.SINGLE, listOf(DisplayVariant("fixed", "independent.fixed", FootprintSpec.Fixed(ModuleGridSize(4, 4))))))
             val definitions = common.freeze()
             val events = mutableListOf<ModuleInput>()
             val clients = ClientModuleRegistry.Builder(definitions).apply {
@@ -222,7 +222,7 @@ class ClientModuleHostContentTest {
         LayoutKind.entries.map { kind -> DynamicTest.dynamicTest(kind.name) {
             val common = ModuleRegistry.Builder(includeBuiltIns = false)
             common.register(ModuleDefinition("independent:resize", "independent.resize", LayoutKind.entries.toSet(),
-                InstancePolicy.SINGLE, FootprintSpec.Variants(listOf(DisplayVariant("fixed", "independent.fixed", ModuleGridSize(4, 4))))))
+                InstancePolicy.SINGLE, listOf(DisplayVariant("fixed", "independent.fixed", FootprintSpec.Fixed(ModuleGridSize(4, 4))))))
             val definitions = common.freeze()
             var created = 0
             var closed = 0
@@ -298,7 +298,7 @@ class ClientModuleHostContentTest {
             val common = ModuleRegistry.Builder(includeBuiltIns = false)
             listOf("visible", "factoryless").forEach { id -> common.register(ModuleDefinition("independent:$id", "independent.$id",
                 LayoutKind.entries.toSet(), InstancePolicy.MULTIPLE,
-                FootprintSpec.Variants(listOf(DisplayVariant("fixed", "independent.fixed", ModuleGridSize(4, 4)))))) }
+                listOf(DisplayVariant("fixed", "independent.fixed", FootprintSpec.Fixed(ModuleGridSize(4, 4)))))) }
             val definitions = common.freeze()
             val clients = ClientModuleRegistry.Builder(definitions)
             var presses = 0

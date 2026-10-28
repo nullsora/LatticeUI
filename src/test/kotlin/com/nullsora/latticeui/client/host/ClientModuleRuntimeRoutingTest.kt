@@ -381,7 +381,7 @@ class ClientModuleRuntimeRoutingTest {
         factory: (ModuleClientContext) -> ClientModule): InputFixture {
         val common = ModuleRegistry.Builder(includeBuiltIns = false)
         common.register(ModuleDefinition("examplemod:input", "examplemod.input", LayoutKind.entries.toSet(), InstancePolicy.MULTIPLE,
-            FootprintSpec.Variants(listOf(DisplayVariant("fixed", "examplemod.fixed", ModuleGridSize(4, 4))))))
+            listOf(DisplayVariant("fixed", "examplemod.fixed", FootprintSpec.Fixed(ModuleGridSize(4, 4))))))
         val registry = common.freeze()
         val store = LayoutStore(directory, registry = registry)
         val session = store.open(LayoutScope.singleplayer(directory.resolve("world")), LayoutKind.BACKPACK)
@@ -405,7 +405,7 @@ class ClientModuleRuntimeRoutingTest {
         val text = StringSetting("text", "", 32, SettingSharing.SHARED_DISPLAY)
         val common = ModuleRegistry.Builder(includeBuiltIns = false)
         common.register(ModuleDefinition("examplemod:lifetime", "examplemod.lifetime", setOf(LayoutKind.BACKPACK), InstancePolicy.MULTIPLE,
-            FootprintSpec.Variants(listOf(DisplayVariant("fixed", "examplemod.fixed", ModuleGridSize(4, 4)))), SettingsSchema(1, listOf(text))))
+            listOf(DisplayVariant("fixed", "examplemod.fixed", FootprintSpec.Fixed(ModuleGridSize(4, 4)))), settings = SettingsSchema(1, listOf(text))))
         val registry = common.freeze()
         val store = LayoutStore(directory, registry = registry)
         val scope = LayoutScope.singleplayer(directory.resolve("world"))
@@ -459,7 +459,7 @@ class ClientModuleRuntimeRoutingTest {
             val common = ModuleRegistry.Builder(includeBuiltIns = false)
             val definition = ModuleDefinition(
                 "examplemod:player_status", "examplemod.status", LayoutKind.entries.toSet(), InstancePolicy.MULTIPLE,
-                FootprintSpec.Variants(listOf(DisplayVariant("fixed", "examplemod.fixed", ModuleGridSize(4, 4)))),
+                listOf(DisplayVariant("fixed", "examplemod.fixed", FootprintSpec.Fixed(ModuleGridSize(4, 4)))),
             )
             assertTrue(common.register(definition) is ModuleRegistrationResult.Registered)
             val created = mutableListOf<String>()

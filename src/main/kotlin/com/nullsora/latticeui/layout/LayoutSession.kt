@@ -410,7 +410,7 @@ class LayoutSession(
         val instance = instanceById(instanceId) ?: return failedMutation(hadDragPreview)
         val size = ModuleSize(width, height)
         val proposed = instance.toLayoutParticipant().copy(size = size)
-        if (instance.type.variants.isNotEmpty() || instance.size == size || !instance.type.supports(size) ||
+        if (instance.size == size || !instance.type.supports(instance.variantId, size) ||
             (!instance.hidden && !evaluatePlacement { canResize(instance, proposed) })
         ) {
             return failedMutation(hadDragPreview)
@@ -431,7 +431,7 @@ class LayoutSession(
         val variant = instance.type.variants.firstOrNull { it.stableId == variantId }
             ?: return failedMutation(hadDragPreview)
         if (instance.variantId == variantId) return failedMutation(hadDragPreview)
-        val size = variant.size
+        val size = variant.sizeForSwitch(instance.size)
         val proposed = instance.toLayoutParticipant().copy(size = size)
         if (!instance.hidden && !evaluatePlacement { isStablePlacement(instance, proposed) }) {
             return failedMutation(hadDragPreview)

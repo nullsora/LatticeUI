@@ -47,6 +47,7 @@ internal class ManagementPanel(
     private val saveLayoutEdit: (String) -> Boolean = { true },
     private val inputFont: () -> Font? = { Minecraft.getInstance()?.font },
     private val moduleAvailability: () -> Map<ModuleType, ModuleAvailability> = { emptyMap() },
+    private val knownModuleTypes: () -> List<ModuleType> = { session.moduleTypes },
     private val saveModuleAction: (ModuleView) -> Boolean = { true },
 ) {
     private val surface = ManagementSurface()
@@ -58,10 +59,10 @@ internal class ManagementPanel(
     val page get() = ui.page
     private val list = ManagementListContent(ui, surface, ::showNotice, ::openAdd, ::openTransfer, requestRebuild,
         if (protection == null) null else ::openProtection, protection, ::setProtectionEnabled, protectionTextHeight,
-        hasRegisteredTypes = { moduleAvailability().isNotEmpty() })
+        hasRegisteredTypes = { knownModuleTypes().isNotEmpty() || moduleAvailability().isNotEmpty() })
     private val add = ManagementAddContent(session, surface, ::showNotice, requestRebuild, moduleAvailability,
         textHeight = { text, width -> inputFont()?.let { font -> font.split(text, width.coerceAtLeast(1)).size * font.lineHeight }
-            ?: PANEL_NOTICE_HEIGHT })
+            ?: PANEL_NOTICE_HEIGHT }, knownModuleTypes = knownModuleTypes)
     private val transfer = ManagementTransferContent(surface, ::showNotice,
         exportFileName, listTransferFiles, exportLayout, importLayout, openExportDirectory, requestRebuild)
     private val showingProtection get() = ui.page == ManagementPage.PROTECTION
@@ -214,7 +215,7 @@ internal class ManagementPanel(
             requestRebuild()
             return true
         }
-        if (page != ManagementPage.MAIN) {
+        if (page != ManagementPage.MAIN && (isOpen || isProtectionOpen)) {
             backToList()
             return true
         }
@@ -370,7 +371,7 @@ internal class ManagementPanel(
             else -> list
         }
         selected.prepare()
-        surface.bind(selected.height, addWidget)
+        surface.bind(selected.height, addWidget, selected.headerHeight)
         content = selected
         selected.build()
         if (panel.width >= 64 && panel.height >= HEADER_HEIGHT + FOOTER_HEIGHT) {
@@ -468,6 +469,7 @@ internal class ManagementPanel(
         ui.navigate(ManagementPage.ADD)
         notice = null
         surface.resetScroll()
+        add.restoreScroll()
         requestRebuild()
     }
 
@@ -483,6 +485,7 @@ internal class ManagementPanel(
     }
 
     private fun backToList() {
+        if (page == ManagementPage.ADD) add.rememberScroll()
         resetConfirmationUntil = 0L
         clearNativeInput()
         inPlace.clear()

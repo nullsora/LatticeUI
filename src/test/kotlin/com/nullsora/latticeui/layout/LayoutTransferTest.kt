@@ -235,7 +235,7 @@ class LayoutTransferTest {
         assertTrue(root.getAsJsonArray("modules").map { it.asJsonObject }
             .filter { it.get("type").asString !in setOf(ModuleType.INVENTORY_EQUIPMENT.stableId,
                 ModuleType.INVENTORY_CRAFTING.stableId, ModuleType.INVENTORY_CONTROLS.stableId) }
-            .none { it.has("variant") })
+            .all { it.get("variant").asString == "default" })
         val control = root.getAsJsonArray("modules").map { it.asJsonObject }
             .single { it.get("type").asString == ModuleType.INVENTORY_CONTROLS.stableId }
         assertEquals("standard_vertical", control.get("variant").asString)
@@ -433,8 +433,8 @@ class LayoutTransferTest {
         val scope = LayoutScope.singleplayer(directory.resolve("target"))
         val saved = Files.readString(store.path(scope, LayoutKind.BACKPACK))
         val original = session.moduleViews.map { listOf(it.instanceId, it.gridOffset, it.isVisible) }
-        val good = """{"version":1,"kind":"backpack","modules":[{"type":"inventory_main","instanceId":"main-1","gridX":0,"gridY":0,"anchor":"CENTER","width":162,"height":54,"hidden":false}]}"""
-        val duplicate = """{"type":"inventory_main","instanceId":"main-2","gridX":0,"gridY":0,"anchor":"CENTER","width":162,"height":54,"hidden":false}"""
+        val good = """{"version":1,"kind":"backpack","modules":[{"type":"inventory_main","instanceId":"main-1","gridX":0,"gridY":0,"anchor":"CENTER","width":162,"height":54,"hidden":false,"variant":"default"}]}"""
+        val duplicate = """{"type":"inventory_main","instanceId":"main-2","gridX":0,"gridY":0,"anchor":"CENTER","width":162,"height":54,"hidden":false,"variant":"default"}"""
         val cases = listOf(
             "not json" to LayoutTransferFailure.INVALID_DATA,
             good.replace("\"version\":1", "\"version\":2") to LayoutTransferFailure.UNSUPPORTED_FORMAT,

@@ -10,18 +10,16 @@ import net.minecraft.network.chat.Component
 import net.minecraft.world.inventory.AbstractContainerMenu
 import org.lwjgl.glfw.GLFW
 import com.nullsora.latticeui.client.modules.ClientModuleInputRetirement
-import java.lang.ref.WeakReference
 
 /** Fixed-version native adapter. No recipe-provider classes, saved handles or Menu recreation. */
 internal object NativeScreenLifecycle {
     private val lifecycle = NativePageLifecycle<Screen> { Minecraft.getInstance().screen }
-    private var installedScreen: WeakReference<Screen>? = null
-    private val mousePresses = mutableMapOf<Int, WeakReference<Screen>>()
-    private val keyPresses = mutableMapOf<Pair<Int, Int>, WeakReference<Screen>>()
-    @JvmStatic fun observeMousePress(screen: Screen, button: Int) { mousePresses[button] = WeakReference(screen) }
-    @JvmStatic fun observeMouseRelease(button: Int) { mousePresses.remove(button) }
-    @JvmStatic fun observeKeyPress(screen: Screen, key: Int, scan: Int) { keyPresses.putIfAbsent(key to scan, WeakReference(screen)) }
-    @JvmStatic fun observeKeyRelease(key: Int, scan: Int) { keyPresses.remove(key to scan) }
+    private val input = ScreenInputRetirement<Screen>(lifecycle::tracks)
+    @JvmStatic fun observeMousePress(screen: Screen, button: Int) = input.mousePressed(screen, button)
+    @JvmStatic fun observeMouseRelease(button: Int) = input.mouseReleased(button)
+    @JvmStatic fun observeKeyPress(screen: Screen, key: Int, scan: Int) = input.keyPressed(screen, key, scan)
+    @JvmStatic fun observeKeyRelease(key: Int, scan: Int) = input.keyReleased(key, scan)
+    @JvmStatic fun rawKey(key: Int, scan: Int, action: Int) = input.rawKey(key, scan, action)
 
     private class Environment(private val menu: AbstractContainerMenu) {
         private val client = Minecraft.getInstance()
@@ -77,16 +75,7 @@ internal object NativeScreenLifecycle {
     @JvmStatic fun installed() {
         val client = Minecraft.getInstance()
         val screen = client.screen
-        val previous = installedScreen?.get()
-        if (previous !== screen && (previous?.let(lifecycle::tracks) == true || screen?.let(lifecycle::tracks) == true)) {
-            mousePresses.filterValues { it.get() === previous }.keys.toList().forEach { button ->
-                ClientModuleInputRetirement.retireMousePress(button); mousePresses.remove(button)
-            }
-            keyPresses.filterValues { it.get() === previous }.keys.toList().forEach { (key, scan) ->
-                ClientModuleInputRetirement.retireKey(key, scan); keyPresses.remove(key to scan)
-            }
-        }
-        installedScreen = screen?.let(::WeakReference)
+        input.installed(screen)
         if (screen == null) return
         if (screen is LatticeInventoryScreen && screen.retiredNativeHost) { rejectReturn(screen); return }
         if (!lifecycle.mayAttach(screen) || !lifecycle.installed(screen)) { rejectReturn(screen); return }
@@ -115,7 +104,7 @@ internal object NativeScreenLifecycle {
         if (lifecycle.blocksInput(screen) && !lifecycle.mayAttach(screen)) rejectReturn(screen)
     }
     @JvmStatic fun invalidateAll() {
-        mousePresses.clear(); keyPresses.clear(); installedScreen = null
+        input.clear()
         lifecycle.invalidateAll()
     }
 }

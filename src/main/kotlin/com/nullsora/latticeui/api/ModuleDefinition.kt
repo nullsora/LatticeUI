@@ -14,21 +14,23 @@ sealed interface FootprintSpec {
         val default: ModuleGridSize,
     ) : FootprintSpec
 
-    class Variants(variants: List<DisplayVariant>) : FootprintSpec {
-        val variants: List<DisplayVariant> = Collections.unmodifiableList(ArrayList(variants))
-    }
+    data class Fixed(val size: ModuleGridSize) : FootprintSpec
 }
 
 /** Display variants deliberately have no native slot count or source-access capabilities. */
-data class DisplayVariant(val id: String, val titleTranslationKey: String, val size: ModuleGridSize)
+data class DisplayVariant(val id: String, val titleTranslationKey: String, val footprint: FootprintSpec)
 
 class ModuleDefinition(
     val id: String,
     val titleTranslationKey: String,
     contexts: Set<LayoutKind>,
     val instances: InstancePolicy,
-    val footprint: FootprintSpec,
+    variants: List<DisplayVariant>,
+    val defaultVariantId: String = variants.firstOrNull()?.id.orEmpty(),
     val settings: SettingsSchema = SettingsSchema.EMPTY,
 ) {
     val contexts: Set<LayoutKind> = Collections.unmodifiableSet(LinkedHashSet(contexts))
+    val variants: List<DisplayVariant> = Collections.unmodifiableList(ArrayList(variants))
+    val namespace: String get() = id.substringBefore(':')
+    val moduleTabTranslationKey: String get() = "screen.$namespace.module_tab"
 }

@@ -2,6 +2,9 @@ package com.nullsora.latticeui.client.host
 
 import com.nullsora.latticeui.api.ModuleRegistries
 import com.nullsora.latticeui.api.client.ClientModules
+import com.nullsora.latticeui.api.client.ClientHostGeometry
+import com.nullsora.latticeui.api.client.HostGeometryPublisher
+import com.nullsora.latticeui.client.rendering.HostAreaProjection
 import com.nullsora.latticeui.client.modules.ClientModuleHostContent
 
 import com.nullsora.latticeui.client.CarriedContainerClientConfig
@@ -72,6 +75,7 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
     private val moduleDefinitions = ModuleRegistries.snapshot()
     private val moduleFactories = ClientModules.snapshot()
     private var moduleContent: ClientModuleHostContent? = null
+    private var areaPublisher: HostGeometryPublisher? = null
     private var nativeReturnPending = returningFromNativePage
     private var nativeReturnRequested = false
     internal val retiredNativeHost: Boolean get() = removedOnce || closeRequested
@@ -177,7 +181,8 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
         protectionEditAllowed = { !carriedInputBlocked && !interactions.busy && menu.carried.isEmpty &&
             inventoryDragButton == null && !nativeBridge.`latticeui$sharedGestureActive`() },
         saveLayoutEdit = editPersistence::saveTarget,
-        moduleAvailability = { moduleContent?.runtime?.availabilitySnapshot() ?: emptyMap() },
+        moduleAvailability = { moduleContent?.availabilitySnapshot() ?: emptyMap() },
+        knownModuleTypes = { moduleDefinitions.types.filter { LayoutKind.BACKPACK in it.allowedKinds } },
         saveModuleAction = editPersistence::saveModuleAction,
     ) }
 
@@ -242,6 +247,11 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
             { inventoryDragButton != null || nativeBridge.`latticeui$sharedGestureActive`() || !menu.carried.isEmpty }, ::pointerSurface,
             { NativeScreenLifecycle.open(this, it) })
             NativeScreenLifecycle.registerInventory(this)
+            areaPublisher = ClientHostGeometry.attach(this) {
+                val client = minecraft
+                !removedOnce && !closeRequested && client != null && !hasLifecycleLoss() && client.level != null &&
+                    client.player?.containerMenu === menu && client.player?.isSpectator == false && client.gameMode?.hasInfiniteItems() == false
+            }
         }
         session.collapsedCarriedContainerIds.toList().forEach { endCarriedContainer(it, true) }
         refreshDisplay()
@@ -508,7 +518,7 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
     }
 
     fun externalSlots(): List<Slot> = CarriedContainerAccess.externalSlots(menu)
-    fun beginScreenFrame() { stockSurfaceVisible = false; hoveredSlot = null; renderFrame.begin(false); tooltips.clear(); moduleContent?.runtime?.beginFrame() }
+    fun beginScreenFrame() { stockSurfaceVisible = false; hoveredSlot = null; renderFrame.begin(false); tooltips.clear(); moduleContent?.runtime?.beginFrame(); publishGeometry() }
     fun deferNativeCursor(): Boolean = stockSurfaceVisible && !removedOnce && !closeRequested && minecraft?.screen === this
     fun cursorFraction(x: Boolean, integerMouse: Int): Float = ((if (x) pointerX else pointerY) - integerMouse).toFloat()
     fun finishUiFrame(gui: GuiGraphics, mouseX: Int, mouseY: Int) {
@@ -1084,6 +1094,7 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
             editPersistence.savePresentations(carriedBindings.mapValues { it.value.sourceInventoryIndex }, retained)
         }
         closeRequested = true
+        areaPublisher?.close(); areaPublisher = null
         moduleContent?.close(); moduleContent = null
         // Closing mid-restore preserves only modules actually active now, never queued/pending ones.
         if (!lifecycleLoss) CarriedContainerClientState.discardRestoreIntents()
@@ -1107,6 +1118,7 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
     override fun removed() {
         if (removedOnce) return
         removedOnce = true
+        areaPublisher?.close(); areaPublisher = null
         NativeScreenLifecycle.removed(this)
         moduleContent?.close(); moduleContent = null
         val lifecycleLoss = hasLifecycleLoss()
@@ -1150,6 +1162,7 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
     }
 
     internal fun revokeForLifecycle() {
+        areaPublisher?.close(); areaPublisher = null
         moduleContent?.close(); moduleContent = null
         lifecycleRevoked = true
         if (!this::session.isInitialized) return
@@ -1227,6 +1240,15 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
         panel.rebuild(width, height, warningInset, controlsBounds) { button ->
             addWidget(button).also(panelButtons::add)
         }
+        publishGeometry()
+    }
+
+    private fun publishGeometry() {
+        val publisher = areaPublisher ?: return
+        if (removedOnce || closeRequested || !this::session.isInitialized) return
+        val modules = session.visibleModuleViews
+        publisher.publish(HostAreaProjection.project(width, height, modules,
+            drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, modules), panel.surfaceHits.map { it.bounds }, controlsBounds))
     }
 
     private fun clearNativeWidgetInput() {

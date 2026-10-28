@@ -21,29 +21,36 @@ internal class ManagementSurface {
     private var addWidget: ((Button) -> Button)? = null
     private val widgets = mutableListOf<Button>()
     private val navigationWidgets = mutableSetOf<Button>()
+    private val fixedWidgets = mutableSetOf<Button>()
+    private var headerHeight = 0
 
     val left: Int get() = viewport.left.toInt()
     val right: Int get() = viewport.right.toInt()
     val width: Int get() = (right - left).coerceAtLeast(0)
     val maxScroll: Int get() = (contentHeight - viewport.height.roundToInt()).coerceAtLeast(0)
+    val scrollOffset: Int get() = scroll
 
     fun clearWidgets() {
         widgets.forEach { it.visible = false; it.setFocused(false); it.setTooltip(null) }
         widgets.clear()
         navigationWidgets.clear()
+        fixedWidgets.clear()
         addWidget = null
     }
 
     fun prepare(bounds: UiRect) { viewport = bounds }
 
-    fun bind(height: Int, register: (Button) -> Button) {
+    fun bind(height: Int, register: (Button) -> Button, fixedHeaderHeight: Int = 0) {
         contentHeight = height
+        headerHeight = fixedHeaderHeight.coerceIn(0, viewport.height.roundToInt().coerceAtLeast(0))
         scroll = scroll.coerceIn(0, maxScroll)
         clearWidgets()
         addWidget = register
     }
 
     fun resetScroll() { scroll = 0 }
+    /** Bind clamps against the newly selected content, not the previous tab's height. */
+    fun restoreScroll(value: Int) { scroll = value.coerceAtLeast(0) }
 
     fun y(relative: Int): Int = viewport.top.toInt() + relative - scroll
 
@@ -73,9 +80,10 @@ internal class ManagementSurface {
         message: Component,
         tooltip: Tooltip? = null,
         confirmDraft: Boolean = true,
+        fixed: Boolean = false,
         onPress: () -> Unit,
     ): Button {
-        val top = y(relativeTop)
+        val top = if (fixed) viewport.top.toInt() + relativeTop else y(relativeTop)
         val builder = Button.builder(message) { onPress() }.bounds(left, top, width.coerceAtLeast(1), PANEL_CONTROL_HEIGHT)
         builder.tooltip(tooltip)
         val register = checkNotNull(addWidget) { "ManagementSurface must be bound before adding widgets" }
@@ -83,10 +91,11 @@ internal class ManagementSurface {
         // AbstractWidget checks visible in click, hover, and focus navigation. Scissor alone
         // only affects rendering; a partially clipped button must not still activate by keyboard.
         widget.visible = viewport.width > 0 && viewport.height > 0 &&
-            left >= viewport.left && top >= viewport.top &&
-            left + widget.width <= viewport.right && top + PANEL_CONTROL_HEIGHT <= viewport.bottom
+            left >= viewport.left && top >= viewport.top + (if (fixed) 0 else headerHeight) &&
+            left + widget.width <= viewport.right && top + PANEL_CONTROL_HEIGHT <= (if (fixed) viewport.top + headerHeight else viewport.bottom)
         widgets += widget
         if (!confirmDraft) navigationWidgets += widget
+        if (fixed) fixedWidgets += widget
         return widget
     }
 
@@ -96,8 +105,17 @@ internal class ManagementSurface {
         gui.flush()
         gui.enableScissor(region.left.toInt(), region.top.toInt(), region.right.toInt(), region.bottom.toInt())
         try {
-            drawContent()
-            widgets.forEach { it.render(gui, mouseX, mouseY, partialTick) }
+            if (headerHeight > 0) {
+                gui.enableScissor(region.left.toInt(), region.top.toInt() + headerHeight, region.right.toInt(), region.bottom.toInt())
+                try {
+                    drawContent()
+                    widgets.filterNot { it in fixedWidgets }.forEach { it.render(gui, mouseX, mouseY, partialTick) }
+                } finally { try { gui.flush() } finally { gui.disableScissor() } }
+                fixedWidgets.forEach { it.render(gui, mouseX, mouseY, partialTick) }
+            } else {
+                drawContent()
+                widgets.forEach { it.render(gui, mouseX, mouseY, partialTick) }
+            }
         } finally {
             try { gui.flush() } finally { gui.disableScissor() }
         }
@@ -108,6 +126,7 @@ internal interface ManagementContent {
     val header: Component
     val height: Int
     val noticeTop: Int
+    val headerHeight: Int get() = 0
     val selectedModule: ModuleView? get() = null
     fun prepare()
     fun build()

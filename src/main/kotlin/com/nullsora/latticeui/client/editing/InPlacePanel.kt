@@ -6,6 +6,7 @@ import com.nullsora.latticeui.client.rendering.UiLayers
 import com.nullsora.latticeui.client.rendering.UiSurface
 import com.nullsora.latticeui.layout.LayoutAnchor
 import com.nullsora.latticeui.layout.UiRect
+import com.nullsora.latticeui.api.FootprintSpec
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
@@ -24,6 +25,7 @@ internal class InPlacePanel(
     private data class NumberRow(val key: String, val box: NumericEditBox)
     private data class ChoiceRow(val key: String, val dropdown: InPlaceDropdown)
     private var identity: Any? = null
+    private var variantPolicy: Pair<String?, FootprintSpec>? = null
     private val numbers = mutableListOf<NumberRow>()
     private val choices = mutableListOf<ChoiceRow>()
     private val actions = mutableListOf<ModuleAction>()
@@ -71,7 +73,11 @@ internal class InPlacePanel(
         }
         val token = ui.editTargetIdentity
         if (token == null || identity != null && !ui.ownsEditTarget(requireNotNull(identity))) clear()
-        if (token != null && identity == null) { identity = token; createRows(token) }
+        val policy = if (ui.protectionEditable) null else ui.selectedModule?.let { module ->
+            module.variantId to module.type.variants.single { it.stableId == module.variantId }.footprint
+        }
+        if (identity != null && variantPolicy != policy) clear() // Same target, different constraints: retire drafts/widgets.
+        if (token != null && identity == null) { identity = token; variantPolicy = policy; createRows(token) }
         if (!ui.inPlaceVisible) { hide(); placement = null; return }
         numbers.forEach { it.box.refreshBaseline() }
         val target = ui.targetBounds ?: run { hide(); placement = null; return }
@@ -124,16 +130,18 @@ internal class InPlacePanel(
         } else {
             val module = ui.selectedModule ?: return
             val type = module.type
-            if (type.variants.isNotEmpty()) {
+            if (type.variants.size > 1) {
                 choice("variant", type.variants.map { it.stableId to Component.translatable(it.titleTranslationKey) },
                     { ui.selectedModule?.variantId.orEmpty() }) { value -> moduleEdit { id -> ui.layout.setVariant(id, value) } }
-            } else {
-                if (type.minSize.width != type.maxSize.width) number("width",
-                    NumericSpec(type.minSize.width.toDouble(), type.maxSize.width.toDouble(), type.sizeStep.width.toDouble(), true),
+            }
+            val variant = type.variants.single { it.stableId == module.variantId }
+            if (variant.footprint is FootprintSpec.Resizable) {
+                if (variant.minSize.width != variant.maxSize.width) number("width",
+                    NumericSpec(variant.minSize.width.toDouble(), variant.maxSize.width.toDouble(), variant.sizeStep.width.toDouble(), true),
                     { requireNotNull(ui.selectedModule).size.width.toDouble() }) { value -> moduleEdit { id ->
                         ui.layout.resizeModule(id, value.toInt(), requireNotNull(ui.selectedModule).size.height) } }
-                if (type.minSize.height != type.maxSize.height) number("height",
-                    NumericSpec(type.minSize.height.toDouble(), type.maxSize.height.toDouble(), type.sizeStep.height.toDouble(), true),
+                if (variant.minSize.height != variant.maxSize.height) number("height",
+                    NumericSpec(variant.minSize.height.toDouble(), variant.maxSize.height.toDouble(), variant.sizeStep.height.toDouble(), true),
                     { requireNotNull(ui.selectedModule).size.height.toDouble() }) { value -> moduleEdit { id ->
                         ui.layout.resizeModule(id, requireNotNull(ui.selectedModule).size.width, value.toInt()) } }
             }
@@ -235,7 +243,7 @@ internal class InPlacePanel(
         controls.forEach { it.visible = false; it.setFocused(false); it.setTooltip(null) }
         choices.forEach { it.dropdown.hide() }
     }
-    fun clear() { hide(); numbers.clear(); choices.clear(); actions.clear(); controls.clear(); tips.clear(); steps.clear(); rowLayouts.clear(); identity = null; placement = null; scroll = 0; failure = null }
+    fun clear() { hide(); numbers.clear(); choices.clear(); actions.clear(); controls.clear(); tips.clear(); steps.clear(); rowLayouts.clear(); identity = null; variantPolicy = null; placement = null; scroll = 0; failure = null }
 
     fun click(x: Double, y: Double, button: Int): Boolean {
         if (popup?.click(x, y, button) == true) return true

@@ -6,11 +6,55 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.objectweb.asm.Opcodes
+import org.objectweb.asm.Handle
 import org.objectweb.asm.tree.AnnotationNode
+import org.objectweb.asm.tree.InvokeDynamicInsnNode
 import org.objectweb.asm.tree.MethodInsnNode
 
 /** Pinned 1.21.1 descriptors and injection sites only, not woven Screen or GPU behavior. */
 class NativeScreenContractTest {
+    @Test fun `physical release cleanup is wired to the raw event after GUI release ownership rather than preempting native dispatch`() {
+        val native = readCompiledClass("net/minecraft/client/KeyboardHandler")
+        val keyPress = native.methods.single { it.name == "keyPress" }
+        val calls = keyPress.instructions.filterIsInstance<MethodInsnNode>()
+        val releaseHandler = native.methods.single { method -> method.instructions.filterIsInstance<MethodInsnNode>().any { it.name == "onScreenKeyReleasedPre" } }
+        assertTrue(keyPress.instructions.filterIsInstance<InvokeDynamicInsnNode>().any { invocation ->
+            invocation.bsmArgs.filterIsInstance<Handle>().any { it.owner == native.name && it.name == releaseHandler.name }
+        }, "The actual GUI callback is referenced by keyPress's native lambda, not a detached test adapter")
+        val guiRelease = calls.indexOfFirst { it.name == "wrapScreenError" }
+        val rawInput = calls.indexOfFirst { it.name == "onKeyInput" }
+        assertTrue(guiRelease >= 0 && rawInput > guiRelease, "Pinned raw input publication follows the GUI handler, which may return early")
+        val events = readCompiledClass("com/nullsora/latticeui/client/LatticeUIClientEvents")
+        val raw = events.methods.single { it.name == "rawKey" }
+        assertEquals("(Lnet/neoforged/neoforge/client/event/InputEvent\$Key;)V", raw.desc)
+        val forwards = raw.instructions.filterIsInstance<MethodInsnNode>()
+        assertTrue(forwards.any { it.name == "getAction" && it.desc == "()I" })
+        assertTrue(forwards.any { it.name == "getKey" && it.desc == "()I" })
+        assertTrue(forwards.any { it.name == "getScanCode" && it.desc == "()I" })
+        assertTrue(forwards.any { it.owner == "com/nullsora/latticeui/client/host/NativeScreenLifecycle" && it.name == "rawKey" && it.desc == "(III)V" })
+        val release = events.methods.single { it.name == "sharedKeyRelease" }.instructions.filterIsInstance<MethodInsnNode>()
+        assertTrue(release.any { it.name == "consumeKeyRelease" }, "GUI matching releases remain consumed before reaching their native handler")
+    }
+
+    @Test fun `public geometry accessor is backed by both real hosts publishing and revoking the shared projection`() {
+        val prefix = "com/nullsora/latticeui/"
+        val accessor = readCompiledClass(prefix + "api/client/ClientHostGeometry")
+        assertTrue(accessor.methods.any { it.name == "occupiedAreas" && it.desc == "(Lnet/minecraft/client/gui/screens/Screen;)Ljava/util/List;" })
+        for ((host, attach, close) in listOf(Triple("LatticeInventoryScreen", "init", "removed"), Triple("SharedOverlayHost", "attachModuleContent", "dispose"))) {
+            val node = readCompiledClass(prefix + "client/host/$host")
+            assertTrue(node.methods.single { it.name == attach }.instructions.filterIsInstance<MethodInsnNode>().any {
+                it.owner == accessor.name && it.name.startsWith("attach")
+            })
+            val projection = node.methods.single { it.name == "publishGeometry" }.instructions.filterIsInstance<MethodInsnNode>()
+            assertTrue(projection.any { it.owner == prefix + "client/rendering/HostAreaProjection" && it.name in setOf("project", "project\$default") })
+            assertTrue(projection.any { it.owner == prefix + "api/client/HostGeometryPublisher" && it.name == "publish" })
+            assertTrue(node.methods.single { it.name == "beginScreenFrame" }.instructions.filterIsInstance<MethodInsnNode>().any { it.name == "publishGeometry" })
+            assertTrue(node.methods.single { it.name == close }.instructions.filterIsInstance<MethodInsnNode>().any {
+                it.owner == prefix + "api/client/HostGeometryPublisher" && it.name == "close"
+            })
+        }
+    }
+
     @Test
     fun `module cancellation hooks cover actual native init resize and both host geometry entries before layout changes`() {
         val native = readCompiledClass("net/minecraft/client/gui/screens/Screen")

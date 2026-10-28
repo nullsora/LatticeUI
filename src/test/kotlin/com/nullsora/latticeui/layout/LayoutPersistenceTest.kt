@@ -943,7 +943,7 @@ class LayoutPersistenceTest {
     @Test
     fun `invalid inventory records recover on edit while unsupported versions and wrong kind stay protected`() {
         val store = LayoutStore(directory)
-        val valid = """{"version":1,"kind":"backpack","modules":[{"type":"inventory_main","instanceId":"main-1","gridX":0,"gridY":0,"anchor":"CENTER","width":162,"height":54,"hidden":false}]}"""
+        val valid = """{"version":1,"kind":"backpack","modules":[{"type":"inventory_main","instanceId":"main-1","gridX":0,"gridY":0,"anchor":"CENTER","width":162,"height":54,"hidden":false,"variant":"default"}]}"""
         val cases = listOf(
             "not json" to LayoutWarning.CORRUPT_DEFAULTS,
             valid.replace("\"version\":1", "\"version\":2") to LayoutWarning.READ_ONLY,

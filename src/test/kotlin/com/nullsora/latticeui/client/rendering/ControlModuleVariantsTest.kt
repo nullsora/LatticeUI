@@ -29,7 +29,14 @@ class ControlModuleVariantsTest {
         assertEquals(ModuleSize(36, 63), type.defaultSize)
         assertEquals("standard_vertical", type.defaultVariantId)
         assertTrue(type.variants.all { it.expectedSlotCount == 0 && it.slotOffsets.isEmpty() })
-        assertTrue(ModuleType.entries.filter { it != type }.flatMap { it.variants }.all { it.expectedSlotCount > 0 })
+        for ((native, count) in mapOf(ModuleType.INVENTORY_EQUIPMENT to 4, ModuleType.INVENTORY_CRAFTING to 5,
+            ModuleType.CARRIED_SHULKER to 27, ModuleType.CARRIED_ENDER to 27)) {
+            assertTrue(native.variants.all { it.expectedSlotCount == count && it.slotOffsets.size == count &&
+                it.footprint is com.nullsora.latticeui.api.FootprintSpec.Fixed })
+            assertTrue(native.variants.all { variant -> variant.slotOffsets.all {
+                it.x >= 0 && it.y >= 0 && it.x + 18 <= variant.size.width && it.y + 18 <= variant.size.height
+            } })
+        }
         val store = LayoutStore(root.resolve("layouts"))
         val scope = LayoutScope.singleplayer(root.resolve("world"))
         for (kind in listOf(LayoutKind.BACKPACK, LayoutKind.SHARED_OVERLAY)) {

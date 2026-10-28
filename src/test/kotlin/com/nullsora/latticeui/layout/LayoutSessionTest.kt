@@ -93,7 +93,7 @@ class LayoutSessionTest {
     @Test
     fun `variant definitions require the native slot count and complete cells inside their footprint`() {
         fun define(grid: ModuleGridSize, offsets: List<ModuleSlotOffset>) =
-            ModuleVariant("example", "example", grid, 4, offsets)
+            ModuleVariant("example", "example", com.nullsora.latticeui.api.FootprintSpec.Fixed(grid), 4, offsets)
         val horizontal = listOf(ModuleSlotOffset(0, 0), ModuleSlotOffset(18, 0),
             ModuleSlotOffset(36, 0), ModuleSlotOffset(54, 0))
         assertEquals(horizontal, define(ModuleGridSize(8, 2), horizontal).slotOffsets)
@@ -109,10 +109,10 @@ class LayoutSessionTest {
         val crafting = ModuleType.INVENTORY_CRAFTING.variants.single { it.stableId == "horizontal" }
         assertEquals(5, crafting.slotOffsets.size)
         assertThrows(IllegalArgumentException::class.java) {
-            ModuleVariant("missing-result", "example", crafting.gridSize, 5, crafting.slotOffsets.drop(1))
+            ModuleVariant("missing-result", "example", crafting.footprint, 5, crafting.slotOffsets.drop(1))
         }
         assertThrows(IllegalArgumentException::class.java) {
-            ModuleVariant("outside-result", "example", crafting.gridSize, 5,
+            ModuleVariant("outside-result", "example", crafting.footprint, 5,
                 listOf(ModuleSlotOffset(55, 9)) + crafting.slotOffsets.drop(1))
         }
     }
@@ -128,7 +128,7 @@ class LayoutSessionTest {
         for (anchor in LayoutAnchor.entries) {
             val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_MAIN)).also { it.resize(801, 601) }
             layout.loadSaved(listOf(SavedModule(ModuleType.INVENTORY_MAIN.stableId, "main-1",
-                GridOffset(0, 0), anchor, ModuleType.INVENTORY_MAIN.defaultSize, false)))
+                GridOffset(0, 0), anchor, ModuleType.INVENTORY_MAIN.defaultSize, false, variantId = "default")))
             assertEquals(UiRect(left.getValue(anchor.horizontalFactor), top.getValue(anchor.verticalFactor), 162.0, 54.0),
                 layout.visibleModuleViews.single().displayBounds, "$anchor attached edge")
         }
@@ -168,8 +168,8 @@ class LayoutSessionTest {
             assertEquals(gridSize.toPixels(), type.defaultSize)
             assertEquals(ModuleGridSize(1, 1), type.stepGridSize)
         }
-        assertEquals(ModuleGridSize(2, 2), ModuleType.INVENTORY_EQUIPMENT.minGridSize)
-        assertEquals(ModuleGridSize(8, 8), ModuleType.INVENTORY_EQUIPMENT.maxGridSize)
+        assertEquals(ModuleGridSize(2, 8), ModuleType.INVENTORY_EQUIPMENT.defaultVariant.minGridSize)
+        assertEquals(ModuleGridSize(2, 8), ModuleType.INVENTORY_EQUIPMENT.defaultVariant.maxGridSize)
         assertEquals(listOf(ModuleGridSize(2, 8), ModuleGridSize(8, 2), ModuleGridSize(4, 4)),
             ModuleType.INVENTORY_EQUIPMENT.variants.map { it.gridSize })
         assertEquals(ModuleSize(27, 27), ModuleGridSize(3, 3).toPixels())
@@ -184,7 +184,7 @@ class LayoutSessionTest {
                 LayoutAnchor.CENTER, ModuleType.INVENTORY_CONTROLS.defaultSize, false,
                 variantId = ModuleType.INVENTORY_CONTROLS.defaultVariantId),
             SavedModule(ModuleType.INVENTORY_MAIN.stableId, "main-2", GridOffset(-9, -3),
-                LayoutAnchor.CENTER, ModuleType.INVENTORY_MAIN.defaultSize, false),
+                LayoutAnchor.CENTER, ModuleType.INVENTORY_MAIN.defaultSize, false, variantId = "default"),
         ))
         val control = layout.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }
         val main = layout.moduleViews.single { it.type == ModuleType.INVENTORY_MAIN }

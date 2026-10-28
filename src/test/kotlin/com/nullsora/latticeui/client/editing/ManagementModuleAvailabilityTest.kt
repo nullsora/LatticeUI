@@ -24,7 +24,7 @@ class ManagementModuleAvailabilityTest {
         val common = ModuleRegistry.Builder(includeBuiltIns = false)
         listOf("available", "waiting", "disabled").forEach { id ->
             assertTrue(common.register(ModuleDefinition("examplemod:$id", "examplemod.$id.title", setOf(LayoutKind.BACKPACK),
-                InstancePolicy.MULTIPLE, FootprintSpec.Variants(listOf(DisplayVariant("fixed", "examplemod.fixed", ModuleGridSize(4, 4))))))
+                InstancePolicy.MULTIPLE, listOf(DisplayVariant("fixed", "examplemod.fixed", FootprintSpec.Fixed(ModuleGridSize(4, 4))))))
                 is ModuleRegistrationResult.Registered)
         }
         val definitions = common.freeze()

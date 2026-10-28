@@ -2,6 +2,9 @@ package com.nullsora.latticeui.client.host
 
 import com.nullsora.latticeui.api.ModuleRegistries
 import com.nullsora.latticeui.api.client.ClientModules
+import com.nullsora.latticeui.api.client.ClientHostGeometry
+import com.nullsora.latticeui.api.client.HostGeometryPublisher
+import com.nullsora.latticeui.client.rendering.HostAreaProjection
 import com.nullsora.latticeui.client.modules.ClientModuleHostContent
 
 import com.nullsora.latticeui.client.CarriedContainerClientConfig
@@ -81,6 +84,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         LayoutKind.SHARED_OVERLAY, player.uuid,
         ClientModuleHostContent.availableTypes(moduleDefinitions, moduleFactories, LayoutKind.SHARED_OVERLAY)).also { exiting.forEach { it.showExitWarning() } }
     private var moduleContent: ClientModuleHostContent? = null
+    private var areaPublisher: HostGeometryPublisher? = null
     private var nativeReturnPending = NativeScreenLifecycle.isReturning(screen)
     private var nativeReturnRequested = false
     private fun attachModuleContent() {
@@ -91,6 +95,8 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             { nativeGestureActive() || !menu.carried.isEmpty }, ::pointerSurface,
             { NativeScreenLifecycle.open(screen, it) })
         NativeScreenLifecycle.registerShared(screen) { dispose(!lifecycleLost()) }
+        areaPublisher = ClientHostGeometry.attach(screen, ::live)
+        publishGeometry()
     }
     private fun nativePageInstalled() {
         if (!nativeReturnPending || nativeReturnRequested || disposed) return
@@ -201,7 +207,8 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         protectionChanged = ::protectionChanged,
         protectionTextHeight = { text, width -> if (width > 0) client.font.split(text, width).size * 9 else 0 },
         saveLayoutEdit = editPersistence::saveTarget,
-        moduleAvailability = { moduleContent?.runtime?.availabilitySnapshot() ?: emptyMap() },
+        moduleAvailability = { moduleContent?.availabilitySnapshot() ?: emptyMap() },
+        knownModuleTypes = { moduleDefinitions.types.filter { LayoutKind.SHARED_OVERLAY in it.allowedKinds } },
         saveModuleAction = editPersistence::saveModuleAction,
     )
     private val routing = SharedOverlayHostRouting(::routingContext, ::relinquishHost)
@@ -944,7 +951,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         refreshDisplay(); updatePointer(); this.partialTick = partialTick; rendering = true
         return true
     }
-    fun beginScreenFrame(partialTick: Float) { renderFrame.begin(false); tooltips.clear(); moduleContent?.runtime?.beginFrame(); this.partialTick = partialTick; updatePointer() }
+    fun beginScreenFrame(partialTick: Float) { renderFrame.begin(false); tooltips.clear(); moduleContent?.runtime?.beginFrame(); this.partialTick = partialTick; updatePointer(); publishGeometry() }
     fun nativeSurfaceRendered() { renderFrame.nativeSurface() }
     fun recipeSurfaceRendered() { renderFrame.recipeSurface() }
     fun endRender() { rendering = false }
@@ -1144,6 +1151,15 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             bridge.`latticeui$addSharedWidget`(button)
             button.also(panelButtons::add)
         }
+        publishGeometry()
+    }
+
+    private fun publishGeometry() {
+        val publisher = areaPublisher ?: return
+        if (disposed) return
+        val modules = panel.sharedDisplayModules()
+        publisher.publish(HostAreaProjection.project(screen.width, screen.height, modules,
+            drawingPlan.forLayout(session.layoutMetrics.calculationCount, modules), panel.surfaceHits.map { it.bounds }, controlsBounds, protection.enabled))
     }
 
     private enum class ExitSave { IMMEDIATE, NEXT_TICK }
@@ -1160,6 +1176,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     }
 
     private fun dispose(notifyServer: Boolean, preserveRestore: Boolean = true, saveBoundary: ExitSave = ExitSave.IMMEDIATE) {
+        areaPublisher?.close(); areaPublisher = null
         moduleContent?.close(); moduleContent = null
         if (disposed) return
         val unconfirmedBatch = pendingSavedRestore

@@ -21,7 +21,7 @@ class ExtensionLayoutTest {
         val text = StringSetting("text", "original", 16, SettingSharing.SHARED_DISPLAY)
         val builder = ModuleRegistry.Builder(includeBuiltIns = false)
         builder.register(ModuleDefinition("provider:thread_bound", "provider.thread_bound", setOf(LayoutKind.BACKPACK), InstancePolicy.MULTIPLE,
-            FootprintSpec.Variants(listOf(DisplayVariant("fixed", "provider.fixed", ModuleGridSize(2, 2)))), SettingsSchema(1, listOf(text))))
+            listOf(DisplayVariant("fixed", "provider.fixed", FootprintSpec.Fixed(ModuleGridSize(2, 2)))), settings = SettingsSchema(1, listOf(text))))
         val registry = builder.freeze()
         val store = LayoutStore(directory, registry = registry)
         val scope = LayoutScope.singleplayer(directory.resolve("world"))
@@ -60,7 +60,7 @@ class ExtensionLayoutTest {
         val text = StringSetting("text", "", 16, SettingSharing.SHARED_DISPLAY)
         val builder = ModuleRegistry.Builder(includeBuiltIns = false)
         builder.register(ModuleDefinition("provider:panels/status", "provider.status", setOf(LayoutKind.BACKPACK), InstancePolicy.MULTIPLE,
-            FootprintSpec.Variants(listOf(DisplayVariant("fixed", "provider.fixed", ModuleGridSize(2, 2)))), SettingsSchema(1, listOf(text))))
+            listOf(DisplayVariant("fixed", "provider.fixed", FootprintSpec.Fixed(ModuleGridSize(2, 2)))), settings = SettingsSchema(1, listOf(text))))
         val registry = builder.freeze()
         val store = LayoutStore(directory, registry = registry)
         val scope = LayoutScope.singleplayer(directory.resolve("world"))
@@ -83,7 +83,7 @@ class ExtensionLayoutTest {
     fun `external instances and dormant records share the bounded layout capacity`() {
         val builder = ModuleRegistry.Builder(includeBuiltIns = false)
         builder.register(ModuleDefinition("thirdparty:tiny", "thirdparty.tiny", setOf(LayoutKind.BACKPACK), InstancePolicy.MULTIPLE,
-            FootprintSpec.Variants(listOf(DisplayVariant("fixed", "thirdparty.fixed", ModuleGridSize(2, 2))))))
+            listOf(DisplayVariant("fixed", "thirdparty.fixed", FootprintSpec.Fixed(ModuleGridSize(2, 2))))))
         val registry = builder.freeze()
         val type = requireNotNull(registry.find("thirdparty:tiny"))
         val store = LayoutStore(directory, registry = registry)
@@ -110,7 +110,7 @@ class ExtensionLayoutTest {
         val query = StringSetting("query", "", 8, SettingSharing.SHARED_DISPLAY)
         val builder = ModuleRegistry.Builder(includeBuiltIns = false)
         builder.register(ModuleDefinition("custom:query", "custom.query", setOf(LayoutKind.BACKPACK), InstancePolicy.MULTIPLE,
-            FootprintSpec.Variants(listOf(DisplayVariant("fixed", "custom.fixed", ModuleGridSize(2, 2)))), SettingsSchema(1, listOf(query))))
+            listOf(DisplayVariant("fixed", "custom.fixed", FootprintSpec.Fixed(ModuleGridSize(2, 2)))), settings = SettingsSchema(1, listOf(query))))
         val registry = builder.freeze()
         val store = LayoutStore(directory.resolve("layouts"), registry = registry)
         val source = store.open(LayoutScope.singleplayer(directory.resolve("source")), LayoutKind.BACKPACK)
@@ -146,17 +146,17 @@ class ExtensionLayoutTest {
     @Test
     fun `registered definitions freeze and enforce context variants and singleton limits without native privileges`() {
         val contexts = mutableSetOf(LayoutKind.SHARED_OVERLAY)
-        val variants = mutableListOf(DisplayVariant("small", "author.small", ModuleGridSize(2, 2)),
-            DisplayVariant("wide", "author.wide", ModuleGridSize(4, 2)))
-        val definition = ModuleDefinition("author:single", "author.single", contexts, InstancePolicy.SINGLE, FootprintSpec.Variants(variants))
+        val variants = mutableListOf(DisplayVariant("small", "author.small", FootprintSpec.Fixed(ModuleGridSize(2, 2))),
+            DisplayVariant("wide", "author.wide", FootprintSpec.Fixed(ModuleGridSize(4, 2))))
+        val definition = ModuleDefinition("author:single", "author.single", contexts, InstancePolicy.SINGLE, variants)
         val builder = ModuleRegistry.Builder()
         val result = builder.register(definition) as ModuleRegistrationResult.Registered
         assertEquals(ModuleRegistrationResult.Rejected(ModuleRegistrationFailure.DUPLICATE_ID), builder.register(definition))
         assertEquals(ModuleRegistrationResult.Rejected(ModuleRegistrationFailure.INVALID_DEFINITION), builder.register(
-            ModuleDefinition("not_namespaced", "author.bad", contexts, InstancePolicy.MULTIPLE, definition.footprint)))
+            ModuleDefinition("not_namespaced", "author.bad", contexts, InstancePolicy.MULTIPLE, definition.variants)))
         assertEquals(ModuleRegistrationResult.Rejected(ModuleRegistrationFailure.INVALID_DEFINITION), builder.register(
             ModuleDefinition("author:oversized", "author.bad", contexts, InstancePolicy.MULTIPLE,
-                FootprintSpec.Resizable(ModuleGridSize(1, 1), ModuleGridSize(Int.MAX_VALUE, 2), ModuleGridSize(1, 1), ModuleGridSize(1, 1)))))
+                listOf(DisplayVariant("default", "author.bad", FootprintSpec.Resizable(ModuleGridSize(1, 1), ModuleGridSize(Int.MAX_VALUE, 2), ModuleGridSize(1, 1), ModuleGridSize(1, 1)))))))
         val registry = builder.freeze()
         assertSame(registry, builder.freeze())
         assertEquals(ModuleRegistrationResult.Rejected(ModuleRegistrationFailure.FROZEN), builder.register(definition))
@@ -190,7 +190,7 @@ class ExtensionLayoutTest {
         val text = StringSetting("text", "", 32, SettingSharing.SHARED_DISPLAY)
         val builder = ModuleRegistry.Builder(includeBuiltIns = false)
         builder.register(ModuleDefinition("outsider:panel", "outsider.panel", setOf(LayoutKind.BACKPACK), InstancePolicy.SINGLE,
-            FootprintSpec.Variants(listOf(DisplayVariant("tiny", "outsider.tiny", ModuleGridSize(2, 2)))), SettingsSchema(7, listOf(text))))
+            listOf(DisplayVariant("tiny", "outsider.tiny", FootprintSpec.Fixed(ModuleGridSize(2, 2)))), settings = SettingsSchema(7, listOf(text))))
         val registry = builder.freeze()
         val scope = LayoutScope.singleplayer(directory.resolve("source"))
         val store = LayoutStore(directory.resolve("layouts"), registry = registry)
@@ -233,8 +233,8 @@ class ExtensionLayoutTest {
         val order = EnumSetting("order", "name", setOf("name", "amount"), SettingSharing.SHARED_DISPLAY)
         val builder = ModuleRegistry.Builder(includeBuiltIns = false)
         builder.register(ModuleDefinition("independent:status", "independent.status", setOf(LayoutKind.BACKPACK),
-            InstancePolicy.MULTIPLE, FootprintSpec.Variants(listOf(DisplayVariant("small", "independent.small", ModuleGridSize(2, 2)))),
-            SettingsSchema(2, listOf(text, count, enabled, scale, order))))
+            InstancePolicy.MULTIPLE, listOf(DisplayVariant("small", "independent.small", FootprintSpec.Fixed(ModuleGridSize(2, 2)))),
+            settings = SettingsSchema(2, listOf(text, count, enabled, scale, order))))
         val registry = builder.freeze()
         val scope = LayoutScope.singleplayer(directory.resolve("world"))
         val store = LayoutStore(directory.resolve("layouts"), registry = registry)
@@ -291,8 +291,8 @@ class ExtensionLayoutTest {
         val local = StringSetting("local_preference", "unbound", 128, SettingSharing.LOCAL_DISPLAY)
         val builder = ModuleRegistry.Builder(includeBuiltIns = false)
         builder.register(ModuleDefinition("anotherauthor:catalog", "anotherauthor.catalog", setOf(LayoutKind.BACKPACK),
-            InstancePolicy.MULTIPLE, FootprintSpec.Resizable(ModuleGridSize(2, 2), ModuleGridSize(2, 2),
-                ModuleGridSize(1, 1), ModuleGridSize(2, 2)), SettingsSchema(3, listOf(query, local))))
+            InstancePolicy.MULTIPLE, listOf(DisplayVariant("default", "anotherauthor.catalog", FootprintSpec.Resizable(ModuleGridSize(2, 2), ModuleGridSize(2, 2),
+                ModuleGridSize(1, 1), ModuleGridSize(2, 2)))), settings = SettingsSchema(3, listOf(query, local))))
         val registry = builder.freeze()
         val store = LayoutStore(directory.resolve("layouts"), registry = registry)
         val sourceScope = LayoutScope.singleplayer(directory.resolve("source"))
@@ -329,8 +329,8 @@ class ExtensionLayoutTest {
             titleTranslationKey = "examplemod.status",
             contexts = setOf(LayoutKind.BACKPACK, LayoutKind.SHARED_OVERLAY),
             instances = InstancePolicy.MULTIPLE,
-            footprint = FootprintSpec.Resizable(ModuleGridSize(2, 2), ModuleGridSize(8, 8),
-                ModuleGridSize(1, 1), ModuleGridSize(4, 4)),
+            variants = listOf(DisplayVariant("default", "examplemod.status", FootprintSpec.Resizable(ModuleGridSize(2, 2), ModuleGridSize(8, 8),
+                ModuleGridSize(1, 1), ModuleGridSize(4, 4)))),
             settings = SettingsSchema(1, listOf(query)),
         )
         val builder = ModuleRegistry.Builder(includeBuiltIns = false)

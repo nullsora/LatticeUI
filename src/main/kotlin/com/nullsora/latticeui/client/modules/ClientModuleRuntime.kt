@@ -167,8 +167,9 @@ internal class ClientModuleRuntime(
         var geometryChanged = false
         entries.values.toList().filter { it.valid() }.forEach { entry ->
             val bounds = session.visibleModuleViews.firstOrNull { it.instanceId == entry.instanceId }?.displayBounds
-            if (bounds != null && bounds != entry.bounds) {
+            if (bounds != null && (bounds != entry.bounds || entry.variantId != entry.instance.variantId)) {
                 entry.bounds = bounds
+                entry.variantId = entry.instance.variantId
                 geometryChanged = true
             }
         }
@@ -210,6 +211,7 @@ internal class ClientModuleRuntime(
         lateinit var client: ClientModule
         var contentRevision = 0L
         var bounds = requireNotNull(session.visibleModuleViews.first { it.instanceId == instanceId }.displayBounds)
+        var variantId = instance.variantId
         fun valid() = active && live() && instance.visibilityToken === visibilityToken &&
             availabilityTokens[typeId] === availabilityToken && availabilityStates[typeId] == ModuleAvailability.Available &&
             session.instanceById(instanceId) === instance &&
@@ -257,7 +259,7 @@ internal class ClientModuleRuntime(
             if (!valid()) return null
             val settings = settings.snapshot() ?: ModuleSettingsSnapshot(instance.settings, instance.settingsRevision)
             return ModuleClientSnapshot(instance.size.width, instance.size.height, session.mode, settings,
-                contentRevision, if (focused === this) focus else ModuleFocus.NONE, clientTick)
+                contentRevision, if (focused === this) focus else ModuleFocus.NONE, clientTick, instance.variantId)
         }
         override fun invalidateContent(): Boolean {
             if (!valid() || cancellingInput) return false
@@ -344,7 +346,7 @@ internal class ClientModuleRuntime(
                                 val revision = entry.contentRevision
                                 pendingTooltip = {
                                     if (live() && frame == frameNumber && entry.valid() && entry.contentRevision == revision &&
-                                        session.mode == LayoutMode.USE && targetAt(mouseX, mouseY) === entry &&
+                                        session.mode == LayoutMode.USE && entry.instance.variantId == state.variantId && targetAt(mouseX, mouseY) === entry &&
                                         session.visibleModuleViews.firstOrNull { it.instanceId == entry.instanceId }?.displayBounds == bounds) {
                                         provider(entry, Unit) { target.tooltip { tooltip.render(it()) } }
                                     }
@@ -357,11 +359,14 @@ internal class ClientModuleRuntime(
         } finally { rendering = false }
     }
     fun renderTooltips() {
-        val draw = pendingTooltip
-        pendingTooltip = null
-        if (!live()) return
+        if (!live()) { pendingTooltip = null; return }
         rendering = true
-        try { draw?.invoke() } finally { rendering = false }
+        try {
+            synchronizeMode()
+            val draw = pendingTooltip
+            pendingTooltip = null
+            draw?.invoke()
+        } finally { rendering = false }
     }
     fun beginFrame() { pendingTooltip = null; frameNumber++ }
 
@@ -417,7 +422,8 @@ internal class ClientModuleRuntime(
         return true
     }
 
-    fun keyPressed(keyCode: Int, scanCode: Int, modifiers: Int, mouseX: Double = Double.NaN, mouseY: Double = Double.NaN): Boolean {
+    fun keyPressed(keyCode: Int, scanCode: Int, modifiers: Int, mouseX: Double = Double.NaN, mouseY: Double = Double.NaN,
+        nativeClose: Boolean = false): Boolean {
         if (!onThread()) return false
         synchronizeMode()
         if (ClientModuleInputRetirement.isRetiredKey(keyCode, scanCode)) return true
@@ -427,6 +433,11 @@ internal class ClientModuleRuntime(
         val text = focused === entry && focus == ModuleFocus.TEXT
         val pointer = if (targetAt(mouseX, mouseY) === entry) ModulePointer(mouseX - entry.bounds.left, mouseY - entry.bounds.top) else null
         val reply = dispatch(entry, ModuleInput.KeyPressed(keyCode, scanCode, modifiers, pointer))
+        if (nativeClose && !text && !reply.consumed && reply.focus == ModuleFocusRequest.KEEP) {
+            keys.remove(keyCode to scanCode)
+            cancelInput()
+            return false
+        }
         if (text && keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE && !reply.consumed) {
             retirePresses(entry)
             setFocus(null, ModuleFocus.NONE, ModuleFocusChange.CANCELLED)
