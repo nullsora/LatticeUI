@@ -74,6 +74,8 @@ class LayoutSession(
     internal val nextSavedInstanceNumber: Int
         get() = nextInstanceNumber
     private var inputCapture: InputCapture? = null
+    /** Installed only by an opt-in client recording; observes outcomes without changing layout policy. */
+    internal var editDiagnostic: ((Boolean) -> Unit)? = null
     private var consumedEditButton: Int? = null
     private var lastEditedInstanceId: String? = null
     private val layoutCache = LayoutResolutionCache()
@@ -636,6 +638,7 @@ class LayoutSession(
         when (capture) {
             is InputCapture.Edit -> {
                 if (button == PRIMARY_BUTTON) {
+                    editDiagnostic?.invoke(true)
                     updateDragPreview(capture, screenX, screenY)
                     if (capture.instance.gridOffset != capture.lastValidOffset) layoutRevision++
                     capture.instance.gridOffset = capture.lastValidOffset
@@ -779,6 +782,7 @@ class LayoutSession(
 
     private fun clearInput(): Boolean {
         val hadDragPreview = inputCapture is InputCapture.Edit
+        if (hadDragPreview) editDiagnostic?.invoke(false)
         inputCapture = null
         consumedEditButton = null
         return hadDragPreview

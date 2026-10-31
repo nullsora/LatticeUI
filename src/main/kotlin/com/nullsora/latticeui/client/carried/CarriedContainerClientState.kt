@@ -2,6 +2,8 @@ package com.nullsora.latticeui.client.carried
 
 import com.nullsora.latticeui.client.host.LatticeInventoryScreen
 import com.nullsora.latticeui.client.host.SharedOverlayHost
+import com.nullsora.latticeui.client.host.UiDiagnosticEvent
+import com.nullsora.latticeui.api.client.ClientUiDiagnostics
 import com.nullsora.latticeui.server.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.CarriedKind
@@ -115,6 +117,7 @@ object CarriedContainerClientState {
         val original = owner ?: return false
         if (original.view !== view || cancellationPending(original) || !requestStarted(id, RequestKind.SAVED)) return false
         restoreQueue.removeAll { it.owner.view.layoutKind == view.layoutKind }
+        ClientUiDiagnostics.event(view.screen, UiDiagnosticEvent.RESTORE_REQUEST)
         return true
     }
     private fun requestStarted(id: Long, kind: RequestKind): Boolean {
@@ -131,6 +134,7 @@ object CarriedContainerClientState {
     internal fun hostRequestSent(view: CarriedHostView?, id: Long): Boolean {
         val request = pending?.takeIf { it.id == id && it.owner?.view === view && !it.cancelled } ?: return false
         request.sent = true
+        if (request.kind == RequestKind.SAVED) request.owner?.view?.screen?.let { ClientUiDiagnostics.event(it, UiDiagnosticEvent.RESTORE_SENT) }
         return true
     }
     internal fun hostRequestDenied(view: CarriedHostView, id: Long) {
@@ -313,7 +317,11 @@ object CarriedContainerClientState {
             CarriedContainerAccess.confirmClientHost(original.menu, grant.epoch)
             view.interactions.bind(grant.epoch)
             CarriedContainerAccess.setClientBank(original.menu, grant.bankId, grant.kind, grant.token)
-            if (!CarriedContainerAccess.ensureSlots(original.menu) || !prepared.commit()) return false
+            if (!CarriedContainerAccess.ensureSlots(original.menu)) return false
+            val diagnostic = if (restoring) ClientUiDiagnostics.begin(ClientUiDiagnostics.Stage.RESTORE_GRANT, view.screen) else null
+            val activated = try { prepared.commit() } finally { diagnostic?.close() }
+            if (!activated) return false
+            if (restoring) ClientUiDiagnostics.event(view.screen, UiDiagnosticEvent.RESTORE_GRANT_COMMITTED)
             if (request.cancelled || owner !== original || !original.live() || !prepared.visible() ||
                 !CarriedContainerAccess.hasNativeShape(original.menu)) return false
             opened(grant)
@@ -376,6 +384,8 @@ object CarriedContainerClientState {
         val expected = pending?.takeIf { it.id == state.requestId } ?: abandoned[state.requestId]
         if (expected?.kind != RequestKind.SAVED) return
         if (expected.owner?.let { connection != null && it.connection !== connection || state.containerId != it.menu.containerId } == true) return
+        val diagnostic = expected.owner?.view?.screen?.let { ClientUiDiagnostics.begin(ClientUiDiagnostics.Stage.RESTORE_REPLY, it) }
+        try {
         val request = takeRequest(state.requestId)
         val original = request?.owner
         val accepted = mutableListOf<CarriedContainerPackets.State>()
@@ -398,12 +408,15 @@ object CarriedContainerClientState {
         }
         if (valid && !request.cancelled && owner === original && original.live() && original.view.mayAccept(state.requestId, true)) {
             original.view.resolvedRestore(accepted)
+            ClientUiDiagnostics.event(original.view.screen, UiDiagnosticEvent.RESTORE_COMPLETE)
             if (state.epoch > 0) PacketDistributor.sendToServer(CarriedContainerPackets.BatchReady(state.requestId, accepted.map { it.token }, original.menu.containerId, state.epoch))
         } else {
+            original?.view?.screen?.let { ClientUiDiagnostics.event(it, UiDiagnosticEvent.RESTORE_REJECTED) }
             original?.view?.reject(state.requestId)
             grants.forEach { rejectGrant(it, request) } // Vanished owner: only exact old grants.
         }
         openResolved(state.requestId)
+        } finally { diagnostic?.close() }
     }
     private fun validSavedReply(state: CarriedContainerPackets.SavedState): Boolean {
         val results = state.results

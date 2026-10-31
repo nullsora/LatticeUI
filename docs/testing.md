@@ -41,3 +41,11 @@ GameTest 与共享 fixture 只放在 `gameTest` 源码集。该 Kotlin compilati
 - JUnit：`build/reports/tests/test/index.html`、`build/test-results/test/`；摘要：`build/reports/verification/`。GameTest 原始日志：`run/gameTestServer/logs/latest.log`。非零退出时后续摘要可能不会生成，以原始失败日志为准。
 - 发布文件仅取完整验证成功后本次 `jar` 任务生成的 `build/libs/latticeui-<mod_version>.jar`，不用旧版本或其他目录中的 jar。默认 jar 只来自 main；`verifyReleaseJar` 读取实际 jar，拒绝 GameTest 包及 JUnit／GameTest 编译输出（含 fixture），不靠打包时静默排除掩盖污染。
 - CI 即使失败也保存报告和服务端日志；测试报告、fixture、运行目录不作为 mod 发布。建立新基线前用 `clean fullCheck` 重新验证，先归档中间失败证据再清理；历史记录不等于本轮验证。
+
+## 客户端 F8 诊断
+
+背包与公共叠加层共用F8录制，按phase／stage输出帧前占用发布、绘制计划、拖放输入和控件重建等计时。请复制同次录制的全部`LatticeUI UI measurement`行；父子stage有包含关系，不可相加，也不是GPU时间或FPS。采样步骤、字段及证据边界见[F8分段诊断](verification/f8-diagnostics-20261028.md)。工具回归不等于性能问题已经定位或修复。
+
+两宿主占用发布缓存、拖动期间保留已提交区域及其真实布局／公开快照回归见[占用区域缓存试修](verification/occupied-area-cache-20261028.md)。客户端仍需对照拖动与放下的长尖峰，不能只以缓存命中作为性能验收。
+
+开屏前F8预备、随身恢复／放下关联帧及附属自身extra-areas适配计时见[F8事件关联诊断](verification/f8-event-diagnostics-20261029.md)。2026-10-30已按用户要求移除注入JEI内部的性能探针；保留本模组自身计时，不替代实际客户端性能验收。

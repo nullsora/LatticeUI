@@ -3,8 +3,6 @@ package com.nullsora.latticeui.client.host
 import com.nullsora.latticeui.api.ModuleRegistries
 import com.nullsora.latticeui.api.client.ClientModules
 import com.nullsora.latticeui.api.client.ClientHostGeometry
-import com.nullsora.latticeui.api.client.HostGeometryPublisher
-import com.nullsora.latticeui.client.rendering.HostAreaProjection
 import com.nullsora.latticeui.client.modules.ClientModuleHostContent
 
 import com.nullsora.latticeui.client.CarriedContainerClientConfig
@@ -21,7 +19,6 @@ import com.nullsora.latticeui.client.rendering.ClientText
 import com.nullsora.latticeui.client.rendering.ControlModuleGeometry
 import com.nullsora.latticeui.client.rendering.InventorySlotDisplay
 import com.nullsora.latticeui.client.rendering.LatticeModuleRenderer
-import com.nullsora.latticeui.client.rendering.ModuleDrawingPlanCache
 import com.nullsora.latticeui.client.rendering.NativeUiPath
 import com.nullsora.latticeui.client.rendering.UiLayers
 import com.nullsora.latticeui.client.rendering.UiSurface
@@ -75,7 +72,7 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
     private val moduleDefinitions = ModuleRegistries.snapshot()
     private val moduleFactories = ClientModules.snapshot()
     private var moduleContent: ClientModuleHostContent? = null
-    private var areaPublisher: HostGeometryPublisher? = null
+    private var areaPublisher: HostAreaPublication? = null
     private var nativeReturnPending = returningFromNativePage
     private var nativeReturnRequested = false
     internal val retiredNativeHost: Boolean get() = removedOnce || closeRequested
@@ -133,13 +130,12 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
     private var bindingRevision = 0L
     private var displayBindingRevision = -1L
     private val performance = UiPerformanceMeasurement()
-    private var performanceToggleHeld = false
     private var pointerX = 0.0
     private var pointerY = 0.0
     private var display = InventorySlotDisplay(emptyList())
     private var displayRevision = -1L
     private var displayMode: LayoutMode? = null
-    private val drawingPlanCache = ModuleDrawingPlanCache()
+    private val drawingPlanCache = performance.drawingPlanCache()
     private val nativeBridge: CarriedScreenAccess get() {
         val nativeScreen: AbstractContainerScreen<*> = this
         return nativeScreen as CarriedScreenAccess // Implemented on the native base by Mixin.
@@ -199,6 +195,7 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
 
     override fun init() {
         if (retiredNativeHost || !NativeScreenLifecycle.mayAttach(this)) return
+        UiPerformanceRecording.attach(this, performance)
         moduleGeometryChanged()
         super.init()
         // Creative's picker replaces the client's active menu. Returning to survival must
@@ -228,6 +225,7 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
                 savedRestoreQueried = true // No durable display scope: manual opens still work.
             }
         }
+        performance.watchSession(session)
         if (!removedOnce && !closeRequested) {
             CarriedContainerClientState.attach(carriedView)
             if (CarriedContainerClientState.awaitingRestoreCancellation(layoutScope, openedPlayer.uuid, LayoutKind.BACKPACK))
@@ -247,11 +245,11 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
             { inventoryDragButton != null || nativeBridge.`latticeui$sharedGestureActive`() || !menu.carried.isEmpty }, ::pointerSurface,
             { NativeScreenLifecycle.open(this, it) })
             NativeScreenLifecycle.registerInventory(this)
-            areaPublisher = ClientHostGeometry.attach(this) {
+            areaPublisher = HostAreaPublication(ClientHostGeometry.attach(this) {
                 val client = minecraft
                 !removedOnce && !closeRequested && client != null && !hasLifecycleLoss() && client.level != null &&
                     client.player?.containerMenu === menu && client.player?.isSpectator == false && client.gameMode?.hasInfiniteItems() == false
-            }
+            }, performance)
         }
         session.collapsedCarriedContainerIds.toList().forEach { endCarriedContainer(it, true) }
         refreshDisplay()
@@ -309,9 +307,14 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
     }
 
     override fun render(gui: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
+        updateMeasurementPhase()
+        try { performance.measure(UiMeasurementStage.HOST_RENDER) { renderHostContent(gui, mouseX, mouseY, partialTick) } }
+        finally { if (performance.isRecording) recordInventoryMeasurement() }
+    }
+
+    private fun renderHostContent(gui: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
         stockSurfaceVisible = true // Actual native frame, not just Screen.Render.Post.
         renderFrame.nativeSurface()
-        val drawStartedAt = if (performance.isRecording) System.nanoTime() else 0L
         renderPartialTick = partialTick
         val window = minecraft!!.window
         pointerX = minecraft!!.mouseHandler.xpos() * window.guiScaledWidth.toDouble() / window.screenWidth.coerceAtLeast(1)
@@ -332,22 +335,21 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
                     !interactions.busy && menu.carried.isEmpty && !isOverlayAt(pointerX, pointerY) }, Runnable { gui.renderTooltip(font, text, mouseX, mouseY) }) }
             }
         }
-        if (drawStartedAt != 0L) {
-            val drawNanos = System.nanoTime() - drawStartedAt
-            // Only recording scans the visible real slots, once per frame. Cursor is not
-            // included in the non-empty inventory stack count or the measured draw interval.
-            var visibleSlots = 0
-            var nonEmptyStacks = 0
-            display.visibleSlotIndices.forEach { index ->
-                CarriedContainerAccess.interactionSlot(menu, index)?.let { slot ->
-                    visibleSlots++
-                    if (!slot.item.isEmpty) nonEmptyStacks++
-                }
+    }
+
+    private fun recordInventoryMeasurement() {
+        // Only recording scans the visible real slots, once per native render. Cursor is not
+        // included in the non-empty inventory stack count or the measured draw interval.
+        var visibleSlots = 0
+        var nonEmptyStacks = 0
+        display.visibleSlotIndices.forEach { index ->
+            CarriedContainerAccess.interactionSlot(menu, index)?.let { slot ->
+                visibleSlots++
+                if (!slot.item.isEmpty) nonEmptyStacks++
             }
-            performance.recordInventory(visibleSlots, nonEmptyStacks, if (menu.carried.isEmpty) 0 else 1,
-                session.visibleModuleViews.count { it.instanceId in carriedBindings })
-            performance.recordFrame(drawNanos, measurementDimensions(), session.visibleModuleViews.size, session.mode)
         }
+        performance.recordInventory(visibleSlots, nonEmptyStacks, if (menu.carried.isEmpty) 0 else 1,
+            session.visibleModuleViews.count { it.instanceId in carriedBindings })
     }
 
     override fun renderBg(gui: GuiGraphics, partialTick: Float, mouseX: Int, mouseY: Int) {
@@ -518,18 +520,29 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
     }
 
     fun externalSlots(): List<Slot> = CarriedContainerAccess.externalSlots(menu)
-    fun beginScreenFrame() { stockSurfaceVisible = false; hoveredSlot = null; renderFrame.begin(false); tooltips.clear(); moduleContent?.runtime?.beginFrame(); publishGeometry() }
+    fun beginScreenFrame() {
+        if (performance.isRecording) performance.beginFrame(measurementDimensions(), session.visibleModuleViews.size, session.mode, measurementPhase())
+        performance.measure(UiMeasurementStage.SCREEN_PRE) {
+            stockSurfaceVisible = false; hoveredSlot = null; renderFrame.begin(false); tooltips.clear()
+            moduleContent?.runtime?.beginFrame()
+            publishGeometry()
+        }
+    }
     fun deferNativeCursor(): Boolean = stockSurfaceVisible && !removedOnce && !closeRequested && minecraft?.screen === this
     fun cursorFraction(x: Boolean, integerMouse: Int): Float = ((if (x) pointerX else pointerY) - integerMouse).toFloat()
     fun finishUiFrame(gui: GuiGraphics, mouseX: Int, mouseY: Int) {
-        if (!deferNativeCursor()) { tooltips.clear(); return }
-        if (pointerSurface(pointerX, pointerY) == UiSurface.IN_PLACE) panel.inPlaceTooltip(pointerX, pointerY)?.let { hint ->
-            tooltips.enqueue(listOf(hint), { pointerSurface(pointerX, pointerY) == UiSurface.IN_PLACE &&
-                panel.inPlaceTooltip(pointerX, pointerY) == hint }, Runnable { gui.renderTooltip(font, hint, mouseX, mouseY) })
-        }
-        tooltips.render(gui)
-        moduleContent?.runtime?.renderTooltips()
-        if (renderFrame.claimCursor()) nativeBridge.`latticeui$renderUiCursor`(gui, mouseX, mouseY)
+        try {
+            performance.measure(UiMeasurementStage.SCREEN_TAIL) {
+                if (!deferNativeCursor()) { tooltips.clear(); return }
+                if (pointerSurface(pointerX, pointerY) == UiSurface.IN_PLACE) panel.inPlaceTooltip(pointerX, pointerY)?.let { hint ->
+                    tooltips.enqueue(listOf(hint), { pointerSurface(pointerX, pointerY) == UiSurface.IN_PLACE &&
+                        panel.inPlaceTooltip(pointerX, pointerY) == hint }, Runnable { gui.renderTooltip(font, hint, mouseX, mouseY) })
+                }
+                tooltips.render(gui)
+                moduleContent?.runtime?.renderTooltips()
+                if (renderFrame.claimCursor()) nativeBridge.`latticeui$renderUiCursor`(gui, mouseX, mouseY)
+            }
+        } finally { performance.endFrame() }
     }
     fun queueSlotTooltip(render: Runnable) {
         tooltips.enqueue({ session.mode == LayoutMode.USE && !carriedInputBlocked && menu.carried.isEmpty && !isOverlayAt(pointerX, pointerY) }, render)
@@ -625,28 +638,41 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
     }
     /** Pre-only adapters never invoke a native fallback; an unclaimed event keeps its original path. */
     fun preModulePress(x: Double, y: Double, button: Int): Boolean {
-        panel.syncGeometry(width, height)
-        val consumed = moduleContent?.press(x, y, button) {
-            val surface = pointerSurface(x, y)
-            when {
-                panel.popupPointerBounds != null || surface != null && surface != UiSurface.MODULE -> mouseClicked(x, y, button)
-                session.mode == LayoutMode.EDIT -> { if (session.hasVisibleModuleAt(x, y)) mouseClicked(x, y, button); true }
-                else -> false
-            }
-        } == true
-        if (consumed) clearNativeWidgetInput()
-        return consumed
+        updateMeasurementPhase()
+        return performance.measure(UiMeasurementStage.INPUT_PRESS) {
+            panel.syncGeometry(width, height)
+            val consumed = moduleContent?.press(x, y, button) {
+                val surface = pointerSurface(x, y)
+                when {
+                    panel.popupPointerBounds != null || surface != null && surface != UiSurface.MODULE -> mouseClicked(x, y, button)
+                    session.mode == LayoutMode.EDIT -> { if (session.hasVisibleModuleAt(x, y)) mouseClicked(x, y, button); true }
+                    else -> false
+                }
+            } == true
+            if (consumed) clearNativeWidgetInput()
+            consumed
+        }
     }
-    fun preModuleRelease(x: Double, y: Double, button: Int): Boolean = moduleContent?.release(x, y, button,
-        panel.hasPointerCapture || panel.awaitingRelease(button) || overlayCapturedButton != null || panel.popupPointerBounds != null) {
-        if (panel.hasPointerCapture || panel.awaitingRelease(button) || overlayCapturedButton != null ||
-            cancelledInventoryDragButton == button || carriedInputBlocked || session.mode == LayoutMode.EDIT) mouseReleased(x, y, button)
-        else false
-    } == true
-    fun preModuleDrag(x: Double, y: Double, button: Int, dx: Double, dy: Double): Boolean = moduleContent?.drag(x, y, button, dx, dy) {
-        if (panel.hasPointerCapture || carriedInputBlocked || session.mode == LayoutMode.EDIT || overlayCapturedButton != null)
-            mouseDragged(x, y, button, dx, dy) else false
-    } == true
+    fun preModuleRelease(x: Double, y: Double, button: Int): Boolean {
+        updateMeasurementPhase()
+        return performance.measure(UiMeasurementStage.INPUT_RELEASE) {
+            moduleContent?.release(x, y, button,
+                panel.hasPointerCapture || panel.awaitingRelease(button) || overlayCapturedButton != null || panel.popupPointerBounds != null) {
+                if (panel.hasPointerCapture || panel.awaitingRelease(button) || overlayCapturedButton != null ||
+                    cancelledInventoryDragButton == button || carriedInputBlocked || session.mode == LayoutMode.EDIT) mouseReleased(x, y, button)
+                else false
+            } == true
+        }
+    }
+    fun preModuleDrag(x: Double, y: Double, button: Int, dx: Double, dy: Double): Boolean {
+        updateMeasurementPhase()
+        return performance.measure(UiMeasurementStage.INPUT_DRAG) {
+            moduleContent?.drag(x, y, button, dx, dy) {
+                if (panel.hasPointerCapture || carriedInputBlocked || session.mode == LayoutMode.EDIT || overlayCapturedButton != null)
+                    mouseDragged(x, y, button, dx, dy) else false
+            } == true
+        }
+    }
     fun preModuleScroll(x: Double, y: Double, sx: Double, sy: Double): Boolean = moduleContent?.scroll(x, y, sx, sy) {
         val surface = pointerSurface(x, y)
         if (panel.popupPointerBounds != null || surface != null && surface != UiSurface.MODULE || session.mode == LayoutMode.EDIT)
@@ -666,6 +692,11 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
         panel.popupPointerBounds != null || panel.hasPointerCapture) == true
 
     override fun mouseClicked(mouseX: Double, mouseY: Double, button: Int): Boolean {
+        updateMeasurementPhase()
+        return performance.measure(UiMeasurementStage.INPUT_PRESS) { mouseClickedContent(mouseX, mouseY, button) }
+    }
+
+    private fun mouseClickedContent(mouseX: Double, mouseY: Double, button: Int): Boolean {
         panel.syncGeometry(width, height)
         if (carriedInputBlocked) { panel.cancelInput(); return true }
         if (panel.hasPointerCapture || panel.awaitingRelease(button) || overlayCapturedButton != null) return true
@@ -715,6 +746,11 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
     }
 
     override fun mouseDragged(mouseX: Double, mouseY: Double, button: Int, dragX: Double, dragY: Double): Boolean {
+        updateMeasurementPhase()
+        return performance.measure(UiMeasurementStage.INPUT_DRAG) { mouseDraggedContent(mouseX, mouseY, button, dragX, dragY) }
+    }
+
+    private fun mouseDraggedContent(mouseX: Double, mouseY: Double, button: Int, dragX: Double, dragY: Double): Boolean {
         panel.syncGeometry(width, height)
         if (carriedInputBlocked) panel.cancelInput()
         if (panel.mouseDragged(mouseX, mouseY, button)) {
@@ -751,6 +787,11 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
     }
 
     override fun mouseReleased(mouseX: Double, mouseY: Double, button: Int): Boolean {
+        updateMeasurementPhase()
+        return performance.measure(UiMeasurementStage.INPUT_RELEASE) { mouseReleasedContent(mouseX, mouseY, button) }
+    }
+
+    private fun mouseReleasedContent(mouseX: Double, mouseY: Double, button: Int): Boolean {
         panel.syncGeometry(width, height)
         if (carriedInputBlocked) panel.cancelInput()
         // Always dispatch: cancellation clears hasPointerCapture but still owns this release.
@@ -822,17 +863,7 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
         panel.syncGeometry(width, height)
         if (panel.keyPressed(keyCode, scanCode, modifiers)) return true
         if (closeKey) return super.keyPressed(keyCode, scanCode, modifiers)
-        if (keyCode == GLFW.GLFW_KEY_F8) {
-            if (!performanceToggleHeld) {
-                performanceToggleHeld = true
-                if (performance.isRecording) stopPerformance("F8")
-                else {
-                    performance.start(measurementDimensions(), session.layoutMetrics, session.visibleModuleViews.size, session.mode)
-                    panel.showNotice(Component.translatable("screen.latticeui.performance.started"))
-                }
-            }
-            return true
-        }
+        if (performanceKey(keyCode)) return true
         if (CarriedContainerKeyMappings.OPEN_KEY.isActiveAndMatches(InputConstants.getKey(keyCode, scanCode))) {
             if (carriedInputBlocked) showCarriedContainerNotice(if (CarriedContainerClientState.awaitingClose)
                 "screen.latticeui.carried_container.closing" else "screen.latticeui.carried_container.pending")
@@ -1066,11 +1097,36 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
     }
 
     override fun keyReleased(keyCode: Int, scanCode: Int, modifiers: Int): Boolean {
-        if (keyCode == GLFW.GLFW_KEY_F8) {
-            performanceToggleHeld = false
-            return true
-        }
+        if (performanceKeyReleased(keyCode)) return true
         return if (carriedInputBlocked) true else super.keyReleased(keyCode, scanCode, modifiers)
+    }
+
+    /** Diagnostic key routing is independent of module text focus and never performs inventory work. */
+    fun performanceKey(keyCode: Int): Boolean {
+        if (keyCode != GLFW.GLFW_KEY_F8 || !this::session.isInitialized || !diagnosticEligible() || minecraft?.screen !== this || !NativeScreenLifecycle.mayAttach(this)) return false
+        when (UiPerformanceRecording.toggle(this, performance, measurementDimensions(), session.layoutMetrics, session.visibleModuleViews.size, session.mode)) {
+            UiMeasurementToggle.STARTED -> panel.showNotice(Component.translatable("screen.latticeui.performance.started"))
+            UiMeasurementToggle.STOPPED -> panel.showNotice(Component.translatable("screen.latticeui.performance.stopped"))
+            UiMeasurementToggle.HELD -> Unit
+        }
+        updateMeasurementPhase()
+        performance.watchSession(session)
+        return true
+    }
+
+    fun performanceKeyReleased(keyCode: Int): Boolean {
+        if (keyCode != GLFW.GLFW_KEY_F8) return false
+        performance.releaseToggle()
+        UiPerformanceRecording.release()
+        return true
+    }
+
+    private fun measurementPhase() = UiMeasurementPhase.from(session.mode, session.hasInputCapture, panel.ui.regionPreview != null)
+    internal fun preparationRecorder() = performance
+    internal fun diagnosticEligible() = !removedOnce && !closeRequested && !retiredNativeHost
+    internal fun diagnosticInitialized() = diagnosticEligible() && this::session.isInitialized && moduleContent != null
+    private fun updateMeasurementPhase() {
+        if (performance.isRecording) performance.setPhase(measurementPhase())
     }
 
     private fun measurementDimensions(): UiMeasurementDimensions {
@@ -1082,6 +1138,9 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
         if (performance.stop(reason, measurementDimensions(), session.layoutMetrics, session.visibleModuleViews.size, session.mode)) {
             panel.showNotice(Component.translatable("screen.latticeui.performance.stopped"))
         }
+    }
+    internal fun finishDiagnosticRecording(reason: String) {
+        if (this::session.isInitialized && performance.isRecording) stopPerformance(reason)
     }
 
     override fun onClose() {
@@ -1195,6 +1254,11 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
     }
 
     private fun rebuildInventoryWidgets() {
+        updateMeasurementPhase()
+        performance.measure(UiMeasurementStage.WIDGET_REBUILD) { rebuildInventoryWidgetsContent() }
+    }
+
+    private fun rebuildInventoryWidgetsContent() {
         // Property/drag edits have already saved through their single transactional destination.
         // Widget reconstruction must never capture/persist a candidate or retry a failed edit.
         // Rebuild only LatticeUI widgets; the real menu and slots remain untouched.
@@ -1246,9 +1310,8 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
     private fun publishGeometry() {
         val publisher = areaPublisher ?: return
         if (removedOnce || closeRequested || !this::session.isInitialized) return
-        val modules = session.visibleModuleViews
-        publisher.publish(HostAreaProjection.project(width, height, modules,
-            drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, modules), panel.surfaceHits.map { it.bounds }, controlsBounds))
+        updateMeasurementPhase()
+        publisher.publish(width, height, session.visibleModuleViews, panel.surfaceHits.map { it.bounds }, controlsBounds)
     }
 
     private fun clearNativeWidgetInput() {

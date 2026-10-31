@@ -40,17 +40,20 @@ class NativeScreenContractTest {
         val prefix = "com/nullsora/latticeui/"
         val accessor = readCompiledClass(prefix + "api/client/ClientHostGeometry")
         assertTrue(accessor.methods.any { it.name == "occupiedAreas" && it.desc == "(Lnet/minecraft/client/gui/screens/Screen;)Ljava/util/List;" })
+        val publication = readCompiledClass(prefix + "client/host/HostAreaPublication")
+        val projected = publication.methods.single { it.name == "publish" }.instructions.filterIsInstance<MethodInsnNode>()
+        assertTrue(projected.any { it.owner == prefix + "client/rendering/HostAreaProjection" && it.name == "project" })
+        assertTrue(projected.any { it.owner == prefix + "api/client/HostGeometryPublisher" && it.name == "publish" })
         for ((host, attach, close) in listOf(Triple("LatticeInventoryScreen", "init", "removed"), Triple("SharedOverlayHost", "attachModuleContent", "dispose"))) {
             val node = readCompiledClass(prefix + "client/host/$host")
             assertTrue(node.methods.single { it.name == attach }.instructions.filterIsInstance<MethodInsnNode>().any {
                 it.owner == accessor.name && it.name.startsWith("attach")
             })
             val projection = node.methods.single { it.name == "publishGeometry" }.instructions.filterIsInstance<MethodInsnNode>()
-            assertTrue(projection.any { it.owner == prefix + "client/rendering/HostAreaProjection" && it.name in setOf("project", "project\$default") })
-            assertTrue(projection.any { it.owner == prefix + "api/client/HostGeometryPublisher" && it.name == "publish" })
+            assertTrue(projection.any { it.owner == publication.name && it.name in setOf("publish", "publish\$default") })
             assertTrue(node.methods.single { it.name == "beginScreenFrame" }.instructions.filterIsInstance<MethodInsnNode>().any { it.name == "publishGeometry" })
             assertTrue(node.methods.single { it.name == close }.instructions.filterIsInstance<MethodInsnNode>().any {
-                it.owner == prefix + "api/client/HostGeometryPublisher" && it.name == "close"
+                it.owner == publication.name && it.name == "close"
             })
         }
     }

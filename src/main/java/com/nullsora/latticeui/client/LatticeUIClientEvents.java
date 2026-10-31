@@ -4,6 +4,7 @@ import com.nullsora.latticeui.client.carried.CarriedContainerClientState;
 import com.nullsora.latticeui.client.host.LatticeInventoryScreen;
 import com.nullsora.latticeui.client.host.SharedOverlayHost;
 import com.nullsora.latticeui.client.host.NativeScreenLifecycle;
+import com.nullsora.latticeui.client.host.UiPerformanceRecording;
 import com.nullsora.latticeui.client.modules.ClientModuleDispatcher;
 import com.nullsora.latticeui.client.modules.ClientModuleInputRetirement;
 import com.nullsora.latticeui.LatticeUI;
@@ -20,6 +21,7 @@ import net.neoforged.neoforge.client.event.ScreenEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.ContainerScreenEvent;
+import org.lwjgl.glfw.GLFW;
 
 @EventBusSubscriber(modid = LatticeUI.MODID, value = Dist.CLIENT)
 public final class LatticeUIClientEvents {
@@ -34,6 +36,7 @@ public final class LatticeUIClientEvents {
 
     @SubscribeEvent
     public static void loggedOut(ClientPlayerNetworkEvent.LoggingOut event) {
+        UiPerformanceRecording.reset();
         ClientTransferLayoutScope.loggedOut(event.getConnection());
         CarriedContainerClientState.connectionClosed(event.getConnection());
         NativeScreenLifecycle.invalidateAll();
@@ -42,6 +45,7 @@ public final class LatticeUIClientEvents {
 
     @SubscribeEvent
     public static void tick(ClientTickEvent.Post event) {
+        UiPerformanceRecording.tick();
         NativeScreenLifecycle.tick();
         CarriedContainerClientState.checkLifecycle();
         SharedOverlayHost.tick();
@@ -59,9 +63,19 @@ public final class LatticeUIClientEvents {
         }
     }
 
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void measurementInitPre(ScreenEvent.Init.Pre event) {
+        UiPerformanceRecording.initPre(event.getScreen());
+    }
+
     @SubscribeEvent
     public static void sharedInitialized(ScreenEvent.Init.Post event) {
         SharedOverlayHost.initialized(event.getScreen());
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void measurementInitPost(ScreenEvent.Init.Post event) {
+        UiPerformanceRecording.initPost(event.getScreen());
     }
 
     @SubscribeEvent
@@ -106,6 +120,13 @@ public final class LatticeUIClientEvents {
         NativeScreenLifecycle.observeKeyPress(event.getScreen(), event.getKeyCode(), event.getScanCode());
         if (NativeScreenLifecycle.blockedKey(event.getScreen(), event.getKeyCode(), event.getScanCode())) {
             ClientModuleInputRetirement.INSTANCE.retireKey(event.getKeyCode(), event.getScanCode()); event.setCanceled(true); return;
+        }
+        // F8 belongs to the host recorder, including while a module text editor has focus.
+        if (event.getKeyCode() == GLFW.GLFW_KEY_F8) {
+            if (event.getScreen() instanceof LatticeInventoryScreen measuredInventory
+                && measuredInventory.performanceKey(event.getKeyCode())) { event.setCanceled(true); return; }
+            var measuredOverlay = SharedOverlayHost.find(event.getScreen());
+            if (measuredOverlay != null && measuredOverlay.performanceKey(event.getKeyCode())) { event.setCanceled(true); return; }
         }
         if (event.getScreen() instanceof LatticeInventoryScreen inventory
             && inventory.preModuleKey(event.getKeyCode(), event.getScanCode(), event.getModifiers())) { event.setCanceled(true); return; }
@@ -159,7 +180,14 @@ public final class LatticeUIClientEvents {
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void sharedKeyRelease(ScreenEvent.KeyReleased.Pre event) {
         NativeScreenLifecycle.observeKeyRelease(event.getKeyCode(), event.getScanCode());
-        if (ClientModuleInputRetirement.consumeKeyRelease(event.getKeyCode(), event.getScanCode())) { event.setCanceled(true); return; }
+        boolean diagnostic = false;
+        if (event.getKeyCode() == GLFW.GLFW_KEY_F8) {
+            diagnostic = event.getScreen() instanceof LatticeInventoryScreen measuredInventory
+                && measuredInventory.performanceKeyReleased(event.getKeyCode());
+            var measuredOverlay = SharedOverlayHost.find(event.getScreen());
+            if (measuredOverlay != null) diagnostic |= measuredOverlay.performanceKeyReleased(event.getKeyCode());
+        }
+        if (ClientModuleInputRetirement.consumeKeyRelease(event.getKeyCode(), event.getScanCode()) || diagnostic) { event.setCanceled(true); return; }
         if (NativeScreenLifecycle.blocksInput(event.getScreen())) { event.setCanceled(true); return; }
         if (event.getScreen() instanceof LatticeInventoryScreen inventory
             && inventory.preModuleKeyRelease(event.getKeyCode(), event.getScanCode(), event.getModifiers())) { event.setCanceled(true); return; }
@@ -172,6 +200,7 @@ public final class LatticeUIClientEvents {
     @SubscribeEvent
     public static void rawKey(InputEvent.Key event) {
         NativeScreenLifecycle.rawKey(event.getKey(), event.getScanCode(), event.getAction());
+        UiPerformanceRecording.rawKey(event.getKey(), event.getAction());
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
@@ -200,10 +229,12 @@ public final class LatticeUIClientEvents {
     @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = false)
     public static void nativeParentOpening(ScreenEvent.Opening event) {
         event.setNewScreen(NativeScreenLifecycle.opening(event.getNewScreen()));
+        UiPerformanceRecording.opening(event.getNewScreen());
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void nativeParentClosing(ScreenEvent.Closing event) {
+        UiPerformanceRecording.closing(event.getScreen());
         NativeScreenLifecycle.closing(event.getScreen());
     }
 }

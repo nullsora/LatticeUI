@@ -12,7 +12,7 @@ import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.TestFactory
 
 class ClientHostGeometryTest {
-    @TestFactory fun `existing host publishes exact visible drawing geometry and transient UI through a passive identity qualified accessor`() =
+    @TestFactory fun `existing host publishes exact committed drawing geometry and transient UI through a passive identity qualified accessor`() =
         LayoutKind.entries.map { kind -> DynamicTest.dynamicTest(kind.name) {
             val definitions = ModuleRegistry.Builder(includeBuiltIns = false).apply {
                 register(ModuleDefinition("test:areas", "test.areas", LayoutKind.entries.toSet(), InstancePolicy.MULTIPLE,
@@ -25,14 +25,11 @@ class ClientHostGeometryTest {
             val screen = Any()
             var current: Any? = screen
             var live = true
-            var projections = 0
             val directory = HostGeometryDirectory { current }
-            val publisher = directory.attach(screen) { live }
+            val publisher = HostAreaPublication(directory.attach(screen) { live }, UiPerformanceMeasurement(kind))
             fun publish(enabled: Boolean = true, controls: UiRect? = null) {
-                projections++
-                val modules = session.visibleModuleViews
-                publisher.publish(HostAreaProjection.project(1000, 700, modules, ModuleDrawingPlan.create(modules),
-                    panel.surfaceHits.map { it.bounds }, controls, enabled))
+                val modules = if (kind == LayoutKind.SHARED_OVERLAY) panel.sharedDisplayModules() else session.visibleModuleViews
+                publisher.publish(1000, 700, modules, panel.surfaceHits.map { it.bounds }, controls, enabled)
             }
             fun covers(areas: List<HostGuiRect>, x: Double, y: Double) = areas.any { x >= it.x && y >= it.y && x < it.x + it.width && y < it.y + it.height }
             try {
@@ -44,10 +41,9 @@ class ClientHostGeometryTest {
                 val plan = ModuleDrawingPlan.create(session.visibleModuleViews)
                 for (y in (bounds.top.toInt() - 10)..(bounds.bottom.toInt() + 10)) for (x in (bounds.left.toInt() - 10)..(bounds.right.toInt() + 10))
                     assertEquals(plan.containsSurface(x + .25, y + .25), covers(areas, x + .25, y + .25), "Projection must match the drawing plan's clipped edges/corners")
-                val before = projections
                 val calculations = session.layoutMetrics.calculationCount
                 repeat(5) { assertSame(areas, directory.snapshot(screen)) }
-                assertEquals(before, projections); assertEquals(calculations, session.layoutMetrics.calculationCount)
+                assertEquals(calculations, session.layoutMetrics.calculationCount)
                 assertThrows(UnsupportedOperationException::class.java) { (areas as MutableList<HostGuiRect>).clear() }
                 java.util.concurrent.Executors.newSingleThreadExecutor().use { worker ->
                     assertTrue(worker.submit(java.util.concurrent.Callable { directory.snapshot(screen).isEmpty() }).get())
@@ -70,11 +66,14 @@ class ClientHostGeometryTest {
                 assertFalse(directory.snapshot(screen).contains(HostGuiRect(popup.left, popup.top, popup.width, popup.height)))
                 panel.close()
                 session.setMode(LayoutMode.EDIT)
+                publish()
+                val committed = directory.snapshot(screen)
                 assertTrue(session.mouseClicked(bounds.left + 2, bounds.top + 2, 0))
                 assertTrue(session.mouseDragged(bounds.left + 110, bounds.top + 110, 0))
                 publish()
                 val preview = requireNotNull(session.visibleModuleViews.single { it.instanceId == module.instanceId }.displayBounds)
-                assertTrue(covers(directory.snapshot(screen), preview.right - 2, preview.bottom - 2), "The currently painted drag preview is published")
+                assertNotEquals(bounds, preview, "The actual layout still exposes the moving preview to rendering")
+                assertSame(committed, directory.snapshot(screen), "Public exclusions retain the committed geometry until drop or cancel")
                 session.cancelInput()
                 session.setMode(LayoutMode.USE)
                 val carried = requireNotNull(session.activateCarriedContainer(requireNotNull(session.planCarriedContainerOpen(true))))

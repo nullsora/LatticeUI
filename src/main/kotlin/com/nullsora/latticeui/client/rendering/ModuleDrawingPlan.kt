@@ -14,13 +14,15 @@ internal enum class EdgeSide { TOP, BOTTOM, LEFT, RIGHT }
 internal data class DecorativeEdge(val moduleId: String, val side: EdgeSide, val rect: UiRect)
 
 /** Scoped to a single screen: normal frames only reread already-resolved views, not tile geometry. */
-internal class ModuleDrawingPlanCache {
+internal class ModuleDrawingPlanCache(
+    private val create: (List<ModuleView>) -> ModuleDrawingPlan = ModuleDrawingPlan::create,
+) {
     private var revision = -1L
     private var plan: ModuleDrawingPlan? = null
 
     fun forLayout(calculationCount: Long, modules: List<ModuleView>): ModuleDrawingPlan {
         if (revision != calculationCount || plan == null) {
-            plan = ModuleDrawingPlan.create(modules)
+            plan = create(modules)
             revision = calculationCount
         }
         return requireNotNull(plan)

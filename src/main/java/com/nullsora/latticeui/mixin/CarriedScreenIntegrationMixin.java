@@ -309,6 +309,15 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
     private void latticeui$render(GuiGraphics gui, int x, int y, float partialTick, Operation<Void> original) {
         var overlay = SharedOverlayHost.find((Screen)(Object)this);
         if (overlay == null) { original.call(gui, x, y, partialTick); return; }
+        if (!overlay.isPerformanceRecording()) {
+            latticeui$renderWithOverlay(overlay, gui, x, y, partialTick, original);
+            return;
+        }
+        overlay.measureNativeRender(() -> latticeui$renderWithOverlay(overlay, gui, x, y, partialTick, original));
+    }
+
+    @Unique
+    private void latticeui$renderWithOverlay(SharedOverlayHost overlay, GuiGraphics gui, int x, int y, float partialTick, Operation<Void> original) {
         overlay.nativeSurfaceRendered();
         if (!overlay.beginRender(partialTick)) { original.call(gui, x, y, partialTick); return; }
         try { original.call(gui, x, y, partialTick); }

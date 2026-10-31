@@ -1,6 +1,6 @@
 # 独立模组作者接入指南（开发候选）
 
-**开发候选，2026-10-28完整自动化、原样作者示例编译及独立复审已通过，真实客户端未验。** 本文同步当前变体／尺寸声明，本轮修复、验证与限制见[UI改进记录](verification/issue-20-ui-polish.md)，不沿用旧候选结果。不是已发布SDK、二进制稳定承诺或旧布局格式迁移保证。下文例子不进入发布源码或fixture，不替代JEI／Curios的真实接入门槛，代理不启动游戏代验。
+**开发期接口；Issue 20于2026-10-31按用户决定结案。** 本文同步当前变体／尺寸声明，完整自动化、原样作者示例编译、复审及客户端证据边界见[统一记录](verification/issue-20.md)。任务结案不代表所有平台／组合逐项实测，不是已发布SDK、二进制稳定承诺或旧布局格式迁移保证。下文例子不进入发布源码或fixture，不替代JEI／Curios的真实接入，代理不启动游戏代验。
 
 任意独立模组都可使用自己的 namespace，仅依赖 LatticeUI 接入；不要求依赖官方 Compat、使用其 package，或获得 friend compilation、反射本体私有对象的权限。本文中的 `examplemod` 是作者自己的模组，不是本体白名单。
 
@@ -222,7 +222,7 @@ execute(context, parameters):
 - 两宿主的工厂生命周期、availability→休眠、共享clientTick、输入／绘制包围与原生页面生命周期已有候选接线及自动化。已修复原始pointer修饰键与resize取消，包括无焦点捕获者的失效通知；GPU恢复、真实第三方绘制／输入、页面网络往返与命令端到端仍需验收。
 - 此例不替代JEI独立查询、typed显示／输入和Curios真实目标／命令门槛；也不表示本体20或库存21完成。真实GUI、缩放、改键及双客户端由用户走查，文档示例仅独立编译、未在游戏内运行。
 
-上一候选独立编译证据：`D:\Temp\latticeui-issue20-author-example\compile-final.log`，退出0，针对当时原样示例与本体jar `f0c2930b813be66594572779d9889ac762424e966572b21ca1bfa27c0053a275`。编译器仅使用发行jar及平台依赖jar，不读取本体源码／class目录、不设置friend paths；旧完整验证见[记录](verification/issue-20-extension-display-actions.md)。该次成功不替代本轮依新jar的重新编译，新结果如下。
+上一候选独立编译证据：`D:\Temp\latticeui-issue20-author-example\compile-final.log`，退出0，针对当时原样示例与本体jar `f0c2930b813be66594572779d9889ac762424e966572b21ca1bfa27c0053a275`。编译器仅使用发行jar及平台依赖jar，不读取本体源码／class目录、不设置friend paths；各阶段完整验证见[统一记录](verification/issue-20.md)。该次成功不替代后续依新jar的重新编译，后续结果如下。
 
 本轮已重新编译：`D:\Temp\latticeui-issue20-author-example\compile-ui-polish.log`退出0，`AUTHOR_EXAMPLE_COMPILED_NON_FRIEND`确认两段源与当前指南逐字一致；输入本体jar SHA-256为`9819c0daa9ee9ffef6bc605c33d3a4a0d71890b3ce1df0f4d1ca2f9906085138`，`probe-inputs-used.txt`记录仅jar classpath及`friendPaths=NONE`。这不证明示例已在游戏内运行。
 

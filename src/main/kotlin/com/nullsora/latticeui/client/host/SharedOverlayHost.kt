@@ -3,8 +3,6 @@ package com.nullsora.latticeui.client.host
 import com.nullsora.latticeui.api.ModuleRegistries
 import com.nullsora.latticeui.api.client.ClientModules
 import com.nullsora.latticeui.api.client.ClientHostGeometry
-import com.nullsora.latticeui.api.client.HostGeometryPublisher
-import com.nullsora.latticeui.client.rendering.HostAreaProjection
 import com.nullsora.latticeui.client.modules.ClientModuleHostContent
 
 import com.nullsora.latticeui.client.CarriedContainerClientConfig
@@ -22,7 +20,6 @@ import com.nullsora.latticeui.client.rendering.ClientText
 import com.nullsora.latticeui.client.rendering.ControlModuleGeometry
 import com.nullsora.latticeui.client.rendering.InventorySlotDisplay
 import com.nullsora.latticeui.client.rendering.LatticeModuleRenderer
-import com.nullsora.latticeui.client.rendering.ModuleDrawingPlanCache
 import com.nullsora.latticeui.client.rendering.NativeUiPath
 import com.nullsora.latticeui.client.rendering.UiLayers
 import com.nullsora.latticeui.client.rendering.UiSurface
@@ -70,6 +67,7 @@ import kotlin.math.round
 
 /** Additional layout only. The exact native Screen/menu still own slots, widgets and the sole cursor. */
 class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<*>, exiting: List<SharedOverlayHost> = emptyList()) {
+    private val performance = UiPerformanceRecording.attach(screen, UiPerformanceMeasurement(LayoutKind.SHARED_OVERLAY))
     private val client = Minecraft.getInstance()
     private val player = requireNotNull(client.player)
     private val connection = client.connection?.connection
@@ -82,9 +80,12 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     private val store = scope?.let { LayoutStore(client.gameDirectory.toPath().resolve("config/latticeui/layouts"), registry = moduleDefinitions) }
     private val session: LayoutSession = LayoutEditPersistence.openAfterExits(exiting.map { it.editPersistence }, store, scope,
         LayoutKind.SHARED_OVERLAY, player.uuid,
-        ClientModuleHostContent.availableTypes(moduleDefinitions, moduleFactories, LayoutKind.SHARED_OVERLAY)).also { exiting.forEach { it.showExitWarning() } }
+        ClientModuleHostContent.availableTypes(moduleDefinitions, moduleFactories, LayoutKind.SHARED_OVERLAY)).also {
+            performance.watchSession(it)
+            exiting.forEach { it.showExitWarning() }
+        }
     private var moduleContent: ClientModuleHostContent? = null
-    private var areaPublisher: HostGeometryPublisher? = null
+    private var areaPublisher: HostAreaPublication? = null
     private var nativeReturnPending = NativeScreenLifecycle.isReturning(screen)
     private var nativeReturnRequested = false
     private fun attachModuleContent() {
@@ -95,7 +96,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             { nativeGestureActive() || !menu.carried.isEmpty }, ::pointerSurface,
             { NativeScreenLifecycle.open(screen, it) })
         NativeScreenLifecycle.registerShared(screen) { dispose(!lifecycleLost()) }
-        areaPublisher = ClientHostGeometry.attach(screen, ::live)
+        areaPublisher = HostAreaPublication(ClientHostGeometry.attach(screen, ::live), performance)
         publishGeometry()
     }
     private fun nativePageInstalled() {
@@ -110,7 +111,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     private val protectionKey = ScreenProtectionKey(screen.javaClass.name, menu.javaClass.name)
     private val protection = ScreenProtectionStore(client.gameDirectory.toPath().resolve("config/latticeui/protection"))
         .open(scope, protectionKey)
-    private val drawingPlan = ModuleDrawingPlanCache()
+    private val drawingPlan = performance.drawingPlanCache()
     private data class Pending(val requestId: Long, val source: Int, val stack: ItemStack,
         val kind: CarriedKind, val placement: CarriedContainerPlacement)
     private var pending: Pending? = null
@@ -405,6 +406,63 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         if (rebuild) rebuildWidgets()
     }
 
+    fun performanceKey(keyCode: Int): Boolean {
+        if (keyCode != GLFW.GLFW_KEY_F8 || disposed || !NativeScreenLifecycle.mayAttach(screen) || client.screen !== screen) return false
+        when (UiPerformanceRecording.toggle(screen, performance, measurementDimensions(), session.layoutMetrics, session.visibleModuleViews.size, session.mode)) {
+            UiMeasurementToggle.STARTED -> panel.showNotice(Component.translatable("screen.latticeui.performance.started"))
+            UiMeasurementToggle.STOPPED -> panel.showNotice(Component.translatable("screen.latticeui.performance.stopped"))
+            UiMeasurementToggle.HELD -> Unit
+        }
+        updateMeasurementPhase()
+        performance.watchSession(session)
+        return true
+    }
+
+    fun performanceKeyReleased(keyCode: Int): Boolean {
+        if (keyCode != GLFW.GLFW_KEY_F8) return false
+        performance.releaseToggle()
+        UiPerformanceRecording.release()
+        return true
+    }
+
+    private fun measurementDimensions(): UiMeasurementDimensions {
+        val window = client.window
+        return UiMeasurementDimensions(screen.width, screen.height, window.screenWidth, window.screenHeight, window.guiScale)
+    }
+    private fun measurementPhase() = UiMeasurementPhase.from(session.mode, session.hasInputCapture, panel.ui.regionPreview != null)
+    private fun updateMeasurementPhase() {
+        if (performance.isRecording) performance.setPhase(measurementPhase())
+    }
+
+    /** Used only by the existing native render wrapper; no extra Runnable is allocated while off. */
+    fun isPerformanceRecording(): Boolean = performance.isRecording
+    internal fun finishDiagnosticRecording(reason: String) {
+        if (performance.isRecording) performance.stop(reason, measurementDimensions(), session.layoutMetrics, session.visibleModuleViews.size, session.mode)
+    }
+    fun measureNativeRender(render: Runnable) {
+        updateMeasurementPhase()
+        try { performance.measure(UiMeasurementStage.HOST_RENDER) { render.run() } }
+        finally {
+            if (performance.isRecording) {
+                val nativeVisible = renderFrame.nativeStockVisible && !nativeBodyHidden()
+                val nativeCount = firstSlot
+                var slots = 0
+                var stacks = 0
+                fun observe(index: Int) {
+                    val slot = menu.slots.getOrNull(index) ?: return
+                    if (slot.isActive) { slots++; if (!slot.item.isEmpty) stacks++ }
+                }
+                if (nativeVisible) for (index in 0 until nativeCount) observe(index)
+                if (protection.enabled && nativeShapeValid) {
+                    // Do not scan every allocated, hidden bank just to collect diagnostic counts.
+                    for (index in display.visibleSlotIndices) if (index >= nativeCount) observe(index)
+                }
+                performance.recordInventory(slots, stacks, if (menu.carried.isEmpty) 0 else 1,
+                    session.visibleModuleViews.count { it.instanceId in bindings })
+            }
+        }
+    }
+
     fun keyPressed(keyCode: Int, scanCode: Int, modifiers: Int): Boolean = routing.preInput(
         allowBlocked = nativeCloseKey(keyCode, scanCode),
     ) { keyPressedAttached(keyCode, scanCode, modifiers) }
@@ -484,14 +542,19 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         else { updatePointer(); inputBlocked() || session.mode == LayoutMode.EDIT || panel.hasPointerCapture || overlayAt(pointerX, pointerY) }
     }
 
-    fun mousePressed(x: Double, y: Double, button: Int): Boolean = routing.preInput {
-        if (!synchronizeGeometry()) false else {
-            val consumed = moduleContent?.press(x, y, button) {
-                val owner = pointerSurface(x, y)
-                if (panel.popupPointerBounds != null || owner != null && owner != UiSurface.MODULE || session.mode == LayoutMode.EDIT)
-                    mousePressedAttached(x, y, button) else false
-            } == true
-            if (consumed) { clearNativeFocus(); true } else mousePressedAttached(x, y, button)
+    fun mousePressed(x: Double, y: Double, button: Int): Boolean {
+        updateMeasurementPhase()
+        return performance.measure(UiMeasurementStage.INPUT_PRESS) {
+            routing.preInput {
+                if (!synchronizeGeometry()) false else {
+                    val consumed = moduleContent?.press(x, y, button) {
+                        val owner = pointerSurface(x, y)
+                        if (panel.popupPointerBounds != null || owner != null && owner != UiSurface.MODULE || session.mode == LayoutMode.EDIT)
+                            mousePressedAttached(x, y, button) else false
+                    } == true
+                    if (consumed) { clearNativeFocus(); true } else mousePressedAttached(x, y, button)
+                }
+            }
         }
     }
 
@@ -558,11 +621,16 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         return false // In particular: original furnace widgets/recipe-book input remain original.
     }
 
-    @JvmOverloads fun mouseDragged(x: Double, y: Double, button: Int, dx: Double = 0.0, dy: Double = 0.0): Boolean = routing.preInput {
-        if (moduleContent?.drag(x, y, button, dx, dy) {
-            if (panel.hasPointerCapture || panel.popupPointerBounds != null || capturedButton != null || session.mode == LayoutMode.EDIT)
-                mouseDraggedAttached(x, y, button) else false
-        } == true) true else mouseDraggedAttached(x, y, button)
+    @JvmOverloads fun mouseDragged(x: Double, y: Double, button: Int, dx: Double = 0.0, dy: Double = 0.0): Boolean {
+        updateMeasurementPhase()
+        return performance.measure(UiMeasurementStage.INPUT_DRAG) {
+            routing.preInput {
+                if (moduleContent?.drag(x, y, button, dx, dy) {
+                    if (panel.hasPointerCapture || panel.popupPointerBounds != null || capturedButton != null || session.mode == LayoutMode.EDIT)
+                        mouseDraggedAttached(x, y, button) else false
+                } == true) true else mouseDraggedAttached(x, y, button)
+            }
+        }
     }
 
     private fun mouseDraggedAttached(x: Double, y: Double, button: Int): Boolean {
@@ -587,10 +655,15 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         return moduleOwnsPointer(x, y) && !display.visibleSlotIndices.any { display.hits(it, x, y) }
     }
 
-    fun mouseReleased(x: Double, y: Double, button: Int): Boolean = routing.preInput(allowBlocked = true) {
-        moduleContent?.release(x, y, button, panel.hasPointerCapture || panel.awaitingRelease(button) || capturedButton != null || panel.popupPointerBounds != null) {
-            mouseReleasedAttached(x, y, button)
-        } ?: mouseReleasedAttached(x, y, button)
+    fun mouseReleased(x: Double, y: Double, button: Int): Boolean {
+        updateMeasurementPhase()
+        return performance.measure(UiMeasurementStage.INPUT_RELEASE) {
+            routing.preInput(allowBlocked = true) {
+                moduleContent?.release(x, y, button, panel.hasPointerCapture || panel.awaitingRelease(button) || capturedButton != null || panel.popupPointerBounds != null) {
+                    mouseReleasedAttached(x, y, button)
+                } ?: mouseReleasedAttached(x, y, button)
+            }
+        }
     }
 
     private fun mouseReleasedAttached(x: Double, y: Double, button: Int): Boolean {
@@ -883,6 +956,10 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     /** Screen.Post always exists even when a narrow recipe book skips the base render.
      * One final overlay pass owns our bank/widgets and the deferred native cursor. */
     private fun renderOverlay(gui: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
+        performance.measure(UiMeasurementStage.OVERLAY_RENDER) { renderOverlayContent(gui, mouseX, mouseY, partialTick) }
+    }
+
+    private fun renderOverlayContent(gui: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
         if (!beginRender(partialTick)) return
         if (!renderFrame.paintOverlay()) { endRender(); return }
         gui.flush()
@@ -902,11 +979,14 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         controlsBounds?.let { add(UiSurfaceHit(UiSurface.CONTROLS, it)) }
         panel.ui.protectionOverlays.forEach { add(UiSurfaceHit(UiSurface.PROTECTION, it.bounds)) }
         addAll(panel.surfaceHits)
+        if (performance.isRecording) add(UiSurfaceHit(UiSurface.BANNER, recordingBounds()))
         if (protection.enabled && warningKey() != null) add(UiSurfaceHit(UiSurface.BANNER, warningBounds()))
         if (protection.enabled && Util.getMillis() < noticeUntil) add(UiSurfaceHit(UiSurface.BANNER, noticeBounds()))
     })
-    private fun bannerAt(x: Double, y: Double): Boolean = protection.enabled && (warningKey() != null && warningBounds().contains(x, y) ||
-        Util.getMillis() < noticeUntil && noticeBounds().contains(x, y))
+    private fun recordingBounds() = UiRect(4.0, (screen.height - 17).toDouble(), 18.0, 14.0)
+    private fun bannerAt(x: Double, y: Double): Boolean = performance.isRecording && recordingBounds().contains(x, y) ||
+        protection.enabled && (warningKey() != null && warningBounds().contains(x, y) ||
+            Util.getMillis() < noticeUntil && noticeBounds().contains(x, y))
     private fun warningBounds() = UiRect(0.0, (screen.height - 19).coerceAtLeast(0).toDouble(), screen.width.toDouble(), 19.0)
     private fun noticeBounds() = UiRect(0.0, (screen.height - 38).coerceAtLeast(0).toDouble(), screen.width.toDouble(), 19.0)
 
@@ -951,7 +1031,13 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         refreshDisplay(); updatePointer(); this.partialTick = partialTick; rendering = true
         return true
     }
-    fun beginScreenFrame(partialTick: Float) { renderFrame.begin(false); tooltips.clear(); moduleContent?.runtime?.beginFrame(); this.partialTick = partialTick; updatePointer(); publishGeometry() }
+    fun beginScreenFrame(partialTick: Float) {
+        if (performance.isRecording) performance.beginFrame(measurementDimensions(), session.visibleModuleViews.size, session.mode, measurementPhase())
+        performance.measure(UiMeasurementStage.SCREEN_PRE) {
+            renderFrame.begin(false); tooltips.clear(); moduleContent?.runtime?.beginFrame()
+            this.partialTick = partialTick; updatePointer(); publishGeometry()
+        }
+    }
     fun nativeSurfaceRendered() { renderFrame.nativeSurface() }
     fun recipeSurfaceRendered() { renderFrame.recipeSurface() }
     fun endRender() { rendering = false }
@@ -1035,6 +1121,10 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
                 if (owner == UiSurface.MANAGEMENT) mouseY else Int.MIN_VALUE, partialTick)
             UiLayers.render(gui, UiSurface.BANNER, NativeUiPath.NONE) {
                 gui.flush() // Covered widget text/decorations must not be batched after the banners.
+                if (performance.isRecording) {
+                    gui.fill(4, screen.height - 17, 22, screen.height - 3, 0xD0802424.toInt())
+                    gui.drawString(client.font, "REC", 5, screen.height - 15, -1)
+                }
                 fun banner(rect: UiRect, text: Component) {
                     gui.fill(rect.left.toInt(), rect.top.toInt(), rect.right.toInt(), rect.bottom.toInt(), 0xE0982929.toInt())
                     ClientText.draw(gui, client.font, text, 6, rect.top.toInt() + 4, (screen.width - 12).coerceAtLeast(0), -1)
@@ -1064,14 +1154,18 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     }
 
     fun finishUiFrame(gui: GuiGraphics, mouseX: Int, mouseY: Int) {
-        if (!live()) { tooltips.clear(); return }
-        if (pointerSurface(pointerX, pointerY) == UiSurface.IN_PLACE) panel.inPlaceTooltip(pointerX, pointerY)?.let { hint ->
-            tooltips.enqueue(listOf(hint), { !disposed && pointerSurface(pointerX, pointerY) == UiSurface.IN_PLACE &&
-                panel.inPlaceTooltip(pointerX, pointerY) == hint }, Runnable { gui.renderTooltip(client.font, hint, mouseX, mouseY) })
-        }
-        tooltips.render(gui)
-        moduleContent?.runtime?.renderTooltips()
-        if (renderFrame.claimCursor()) bridge.`latticeui$renderUiCursor`(gui, mouseX, mouseY)
+        try {
+            performance.measure(UiMeasurementStage.SCREEN_TAIL) {
+                if (!live()) { tooltips.clear(); return }
+                if (pointerSurface(pointerX, pointerY) == UiSurface.IN_PLACE) panel.inPlaceTooltip(pointerX, pointerY)?.let { hint ->
+                    tooltips.enqueue(listOf(hint), { !disposed && pointerSurface(pointerX, pointerY) == UiSurface.IN_PLACE &&
+                        panel.inPlaceTooltip(pointerX, pointerY) == hint }, Runnable { gui.renderTooltip(client.font, hint, mouseX, mouseY) })
+                }
+                tooltips.render(gui)
+                moduleContent?.runtime?.renderTooltips()
+                if (renderFrame.claimCursor()) bridge.`latticeui$renderUiCursor`(gui, mouseX, mouseY)
+            }
+        } finally { performance.endFrame() }
     }
 
     /** Called only for an actual native page/ghost tooltip submission, after vanilla's
@@ -1111,6 +1205,11 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
 
     private fun rebuildWidgets() {
         if (disposed) return
+        updateMeasurementPhase()
+        performance.measure(UiMeasurementStage.WIDGET_REBUILD) { rebuildWidgetsContent() }
+    }
+
+    private fun rebuildWidgetsContent() {
         clearNativeFocus()
         refreshDisplay()
         controlButtons.forEach { bridge.`latticeui$removeSharedWidget`(it) }
@@ -1157,9 +1256,8 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     private fun publishGeometry() {
         val publisher = areaPublisher ?: return
         if (disposed) return
-        val modules = panel.sharedDisplayModules()
-        publisher.publish(HostAreaProjection.project(screen.width, screen.height, modules,
-            drawingPlan.forLayout(session.layoutMetrics.calculationCount, modules), panel.surfaceHits.map { it.bounds }, controlsBounds, protection.enabled))
+        updateMeasurementPhase()
+        publisher.publish(screen.width, screen.height, panel.sharedDisplayModules(), panel.surfaceHits.map { it.bounds }, controlsBounds, protection.enabled)
     }
 
     private enum class ExitSave { IMMEDIATE, NEXT_TICK }
@@ -1179,6 +1277,8 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         areaPublisher?.close(); areaPublisher = null
         moduleContent?.close(); moduleContent = null
         if (disposed) return
+        if (performance.isRecording)
+            performance.stop("shared overlay disposed", measurementDimensions(), session.layoutMetrics, session.visibleModuleViews.size, session.mode)
         val unconfirmedBatch = pendingSavedRestore
         val retained = if (notifyServer && (pendingSavedRestore != 0L || !savedRestoreQueried)) {
             // Pending grants have never become visible; keep only the committed live subset.
@@ -1251,8 +1351,12 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
                     UiRect(screen.guiLeft.toDouble(), screen.guiTop.toDouble(), screen.xSize.toDouble(), screen.ySize.toDouble()))
         }
         private var pendingInitialization: PendingInitialization? = null
+        @JvmStatic fun hasPendingInitialization(screen: Screen): Boolean = pendingInitialization?.screen === screen
 
         private fun createHost(screen: AbstractContainerScreen<*>, exiting: List<SharedOverlayHost> = emptyList()) {
+            val diagnostic = UiPerformanceRecording.beginHostAttach(screen)
+            var attached = false
+            try {
             current = SharedOverlayHost(screen, exiting)
             CarriedContainerClientState.enterLayoutScope(current!!.scope)
             CarriedContainerClientState.attach(current!!.carriedView)
@@ -1260,6 +1364,8 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             current!!.synchronizeGeometry(force = true)
             current!!.attachModuleContent()
             current!!.nativePageInstalled()
+            attached = true
+            } finally { UiPerformanceRecording.endHostAttach(screen, diagnostic, attached) }
         }
 
         @JvmStatic fun find(screen: Screen): SharedOverlayHost? = current?.takeIf { !it.disposed && it.screen === screen }
