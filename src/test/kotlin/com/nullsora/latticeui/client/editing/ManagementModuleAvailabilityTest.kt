@@ -1,10 +1,14 @@
 package com.nullsora.latticeui.client.editing
+import com.nullsora.latticeui.client.extensions.ClientModuleContent
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
+import com.nullsora.latticeui.shared.catalog.ModuleType
 
 import com.nullsora.latticeui.api.*
 import com.nullsora.latticeui.api.client.*
-import com.nullsora.latticeui.client.modules.ClientModuleDispatcher
-import com.nullsora.latticeui.client.modules.ClientModuleHostContent
-import com.nullsora.latticeui.client.rendering.UiSurface
+import com.nullsora.latticeui.client.extensions.ClientModuleDispatcher
+import com.nullsora.latticeui.client.interaction.ClientModuleHostContent
+import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.nullsora.latticeui.layout.*
 import net.minecraft.ChatFormatting
@@ -31,7 +35,7 @@ class ManagementModuleAvailabilityTest {
         val waiting = requireNotNull(definitions.find("examplemod:waiting"))
         val disabled = requireNotNull(definitions.find("examplemod:disabled"))
         val store = LayoutStore(directory.resolve("layouts"), registry = definitions)
-        val scope = LayoutScope.singleplayer(directory.resolve("world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("world"))
         val seed = store.open(scope, LayoutKind.BACKPACK).also { it.resize(1200, 800); it.setMode(LayoutMode.EDIT) }
         definitions.types.forEach { requireNotNull(seed.addModule(it)) }
         assertTrue(store.saveEdit(seed))
@@ -69,7 +73,7 @@ class ManagementModuleAvailabilityTest {
         clients.register(disabled.definition.id, factory, source(ModuleAvailability.Unavailable(unavailableReason)))
         val factories = clients.freeze()
         val session = store.open(scope, LayoutKind.BACKPACK,
-            ClientModuleHostContent.availableTypes(definitions, factories, LayoutKind.BACKPACK)).also { it.resize(1200, 800) }
+            ClientModuleContent.availableTypes(definitions, factories, LayoutKind.BACKPACK)).also { it.resize(1200, 800) }
         val host = ClientModuleHostContent(session, LayoutKind.BACKPACK, definitions, factories, store,
             { _, _ -> commandPorts++; error("display availability must not acquire command authority") },
             { true }, { true }, { true }, { false }, { _, _ -> UiSurface.MODULE })

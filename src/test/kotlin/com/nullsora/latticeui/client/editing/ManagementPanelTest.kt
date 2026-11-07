@@ -1,14 +1,16 @@
 package com.nullsora.latticeui.client.editing
+import com.nullsora.latticeui.client.session.importLayout
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
 
 import com.nullsora.latticeui.client.support.chooseInPlace
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.nullsora.latticeui.layout.LayoutMode
-import com.nullsora.latticeui.layout.LayoutKind
+import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.layout.LayoutSession
-import com.nullsora.latticeui.layout.LayoutScope
-import com.nullsora.latticeui.layout.LayoutStore
-import com.nullsora.latticeui.layout.LayoutTransferResult
-import com.nullsora.latticeui.layout.ModuleType
+import com.nullsora.latticeui.shared.layout.LayoutScope
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
+import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.layout.UiRect
 import net.minecraft.client.gui.components.Button
 import net.minecraft.network.chat.Component
@@ -83,7 +85,7 @@ class ManagementPanelTest {
     fun `invalidated settings retire their old native widgets immediately and cannot edit a replacement with the same saved id`() {
         for ((replaceSameId, boundary) in listOf(true to 0, false to 1, false to 2)) {
             val store = LayoutStore(root.resolve("layout-$replaceSameId-$boundary"))
-            val layout = store.open(LayoutScope.singleplayer(root.resolve("world")), LayoutKind.BACKPACK,
+            val layout = store.open(LayoutEnvironment.singleplayer(root.resolve("world")), LayoutKind.BACKPACK,
                 listOf(ModuleType.INVENTORY_CRAFTING)).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
             val exported = store.exportLayout(layout)
             require(exported is LayoutTransferResult.Exported)

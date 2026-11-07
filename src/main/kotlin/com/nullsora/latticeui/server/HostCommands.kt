@@ -1,8 +1,16 @@
 package com.nullsora.latticeui.server
 
+import com.nullsora.latticeui.api.server.commands.ServerCommands
+import com.nullsora.latticeui.api.server.commands.ServerCommandContext
+
 import com.nullsora.latticeui.LatticeUI
 import com.nullsora.latticeui.api.commands.*
-import com.nullsora.latticeui.layout.LayoutKind
+import com.nullsora.latticeui.api.LayoutKind
+import com.nullsora.latticeui.shared.actions.HostCommandModel.Bound
+import com.nullsora.latticeui.shared.actions.HostCommandModel.Request
+import com.nullsora.latticeui.shared.actions.HostCommandModel.Result
+import com.nullsora.latticeui.server.actions.HostInventoryActions
+import com.nullsora.latticeui.server.actions.HostActionBinding
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.inventory.InventoryMenu
@@ -11,16 +19,6 @@ import java.util.concurrent.atomic.AtomicLong
 /** Qualification only. No bank, Slot or second execution queue is allocated here. */
 internal object HostCommands {
     private val epochs = AtomicLong()
-    class Binding(val epoch: Long, val attach: Long, val player: ServerPlayer, val menu: AbstractContainerMenu) {
-        val connection = player.connection
-        var executing = false
-    }
-    data class Bound(val attach: Long, val host: Long, val sequence: Long)
-    data class Request(val containerId: Int, val host: Long, val epoch: Long, val revision: Long,
-                       val sequence: Long, val nativeStateId: Int, val id: String, val schema: Int, val parameters: ByteArray)
-    data class Result(val host: Long, val sequence: Long, val result: CommandFinal<ByteArray>,
-                      val stock: CarriedInteractionPackets.Snapshot?)
-
     private fun live(player: ServerPlayer, menu: AbstractContainerMenu): Boolean {
         val lifecycle = CarriedContainerAccess.controller(player.inventoryMenu).restoreIntents
         return lifecycle?.let { !it.loading && !it.retired } != false &&
@@ -41,6 +39,9 @@ internal object HostCommands {
             CarriedContainerAccess.controller(menu).operationDepth == 0 && live(player, menu)
     }
 
+    fun acceptsHostRequest(player: ServerPlayer, containerId: Int, epoch: Long, host: Long): Boolean =
+        matches(player, containerId, host) && CarriedContainerAccess.acceptsAccessRequest(player, containerId, epoch)
+
     fun bind(player: ServerPlayer, containerId: Int, attach: Long): Bound {
         val menu = player.containerMenu
         if (attach <= 0 || menu.containerId != containerId) return Bound(attach, 0, 0)
@@ -56,7 +57,7 @@ internal object HostCommands {
         }
         if (attach <= owner.lastHostAttach) return Bound(attach, 0, 0)
         owner.lastHostAttach = attach
-        val binding = Binding(epochs.incrementAndGet(), attach, player, menu)
+        val binding = HostActionBinding(epochs.incrementAndGet(), attach, player, menu, access.actions)
         access.commandHost = binding
         if (menu !is InventoryMenu) owner.transientHost = menu
         return Bound(attach, binding.epoch, access.lastIntentSequence)
@@ -82,10 +83,7 @@ internal object HostCommands {
             return reject(CommandRejection.HOST_RETIRED)
         if (binding.executing || access.operationDepth != 0) return reject(CommandRejection.HOST_BUSY)
         if (!supportsCommands(menu)) return reject(CommandRejection.UNAUTHORIZED)
-        if (request.sequence <= 0 || request.sequence != access.lastIntentSequence + 1) return reject(CommandRejection.OUT_OF_ORDER)
-        access.lastIntentSequence = request.sequence // Never retry a callback with unknown side effects.
-        binding.executing = true
-        try {
+        return access.actions.dispatch(player, menu, request.sequence, { reject(CommandRejection.OUT_OF_ORDER) }) { completion ->
             var result: CommandFinal<ByteArray> = try {
                 val stock = if (access.epoch > 0) carriedStockSnapshot(player) else null
                 if (request.epoch != access.epoch || stock != null &&
@@ -96,13 +94,16 @@ internal object HostCommands {
                     if (menu is InventoryMenu) LayoutKind.BACKPACK else LayoutKind.SHARED_OVERLAY), request.parameters)
             } catch (failure: Throwable) { failed(request, failure) }
             val associated = try {
-                if (player.containerMenu === menu && access.commandHost === binding && live(player, menu)) {
-                    if (access.epoch > 0) CarriedInteractionPackets.synchronizeOnServer(player)
-                    else { menu.broadcastFullState(); null }
-                } else null
+                completion.associate {
+                    if (!live(player, menu)) null
+                    else {
+                        if (access.epoch > 0) HostInventoryActions.synchronizeOnServer(player)
+                        else { CarriedContainerAccess.nativeInventory.fullState(menu); null }
+                    }
+                }
             } catch (failure: Throwable) { result = failed(request, failure); null }
-            return Result(request.host, request.sequence, result, associated)
-        } finally { binding.executing = false }
+            Result(request.host, request.sequence, result, associated)
+        } ?: reject(CommandRejection.HOST_BUSY)
     }
 
     private fun failed(request: Request, failure: Throwable): CommandFinal.Rejected {

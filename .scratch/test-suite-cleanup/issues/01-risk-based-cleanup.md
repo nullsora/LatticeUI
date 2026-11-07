@@ -14,7 +14,7 @@ Status: ready-for-human
 
 JUnit 345→305、GameTest 176→122；测试源码净减 3,852 行（20.5%），不是仅搬目录。GameTest 独立开发源码集，发布 jar 不含测试类；旧恢复 wire 退役，现行恢复语义保留，协议升级为 14。
 
-本地 quickCheck／fullCheck 与 CI 同入口已接通。干净完整回归 JUnit 301 通过／4 个既有权限 skip、122/122 GameTest，发布 jar 守卫及四项负面拒绝验证通过；完整入口配置缓存复用再次验证成功。一次独立广度复审无 BLOCKER／FOLLOW_UP。全部映射、真实命令、失败历史、复审引用、产物和证据粒度见[验证记录](../../../docs/verification/test-suite-cleanup.md)。
+本地 quickCheck／fullCheck 与 CI 同入口已接通。干净完整回归 JUnit 301 通过／4 个既有权限 skip、122/122 GameTest，发布 jar 守卫及四项负面拒绝验证通过；完整入口配置缓存复用再次验证成功。一次独立广度复审无 BLOCKER／FOLLOW_UP。全部映射、真实命令、失败历史、复审引用、产物和证据粒度见[验证记录](../../../../docs/verification/test-suite-cleanup.md)。
 
 主代理接受代码／自动化候选，转 ready-for-human；尚无用户最终验收，不填写完成字段，未提交／推送。不宣称远端 CI 或真实 Minecraft 客户端已经运行。
 

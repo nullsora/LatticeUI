@@ -1,9 +1,21 @@
 package com.nullsora.latticeui.client.editing
+import com.nullsora.latticeui.client.interaction.UiSurfaceOrder
+import com.nullsora.latticeui.client.session.LayoutPresentationPersistence
+import com.nullsora.latticeui.client.session.importLayout
+import com.nullsora.latticeui.client.session.resetLayout
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferFailure
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
+import com.nullsora.latticeui.client.storage.layout.LayoutWarning
+import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.client.interaction.*
+import com.nullsora.latticeui.api.LayoutKind
 
 import com.nullsora.latticeui.client.rendering.ControlModuleGeometry
 import com.nullsora.latticeui.client.rendering.UiLayers
-import com.nullsora.latticeui.client.rendering.UiSurface
-import com.nullsora.latticeui.client.rendering.UiSurfaceHit
+import com.nullsora.latticeui.shared.geometry.UiSurface
+import com.nullsora.latticeui.shared.geometry.UiSurfaceHit
 import com.nullsora.latticeui.client.support.chooseInPlace
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.nullsora.latticeui.layout.*
@@ -23,7 +35,7 @@ import java.util.UUID
  * inventory authorization, native window, GPU rendering or network execution is claimed. */
 class HostInPlaceEditingTest {
     @TempDir lateinit var root: Path
-    private val scope = LayoutScope.multiplayer("host-edit.example")
+    private val scope = LayoutEnvironment.multiplayer("host-edit.example")
     private val player = UUID.fromString("00000000-0000-0000-0000-000000000025")
 
     @Test fun `replacement failure never calls activity cleanup before the joint local commit`() {
@@ -37,17 +49,21 @@ class HostInPlaceEditingTest {
             val otherKind = LayoutKind.entries.single { it != kind }
             val otherLayout = store.open(scope, otherKind, playerId = player)
             assertTrue(store.saveCarriedContainerPresentationsEdit(otherLayout, records))
-            val otherPersistence = LayoutEditPersistence(otherLayout, { store }, { null })
+            val otherPersistence = LayoutPresentationPersistence(otherLayout, { store }, { null })
             assertEquals(records, otherPersistence.presentations)
             assertTrue(otherLayout.moduleViews.none { it.type.isCarried }, "loading display records grants no activity")
             val exported = store.exportLayout(layout) as LayoutTransferResult.Exported
             layout.setMode(LayoutMode.EDIT)
             var cleanups = 0
-            val persistence = LayoutEditPersistence(layout, { store }, { null }, replaceActivities = {
+            val persistence = LayoutPresentationPersistence(layout, { store }, { null }, replaceActivities = {
                     cleanups++
                     assertTrue(store.carriedContainerPresentations(layout).isEmpty())
                 })
             val before = layout.moduleViews
+            val identities = before.associate { it.instanceId to layout.instanceById(it.instanceId) }
+            val controls = before.single { it.type == ModuleType.INVENTORY_CONTROLS }.instanceId
+            val panel = ManagementPanel(layout, {}, {})
+            select(panel, layout, controls)
             val file = store.path(scope, kind)
             FileChannel.open(file.resolveSibling("${file.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->
                 channel.lock().use {
@@ -55,12 +71,17 @@ class HostInPlaceEditingTest {
                     else assertEquals(LayoutTransferResult.Failed(LayoutTransferFailure.SAVE_FAILED), persistence.importLayout(exported.path.fileName.toString()))
                     assertEquals(0, cleanups)
                     assertEquals(before, layout.moduleViews)
+                    identities.forEach { (id, instance) -> assertSame(instance, layout.instanceById(id)) }
+                    panel.validation()
+                    assertEquals(controls, panel.gridReferenceInstanceId, "failed replacement retains the exact selected instance")
                     assertEquals(records, persistence.presentations)
                 }
             }
             if (operation == "reset") assertTrue(persistence.resetLayout())
             else assertTrue(persistence.importLayout(exported.path.fileName.toString()) is LayoutTransferResult.Imported)
             assertEquals(1, cleanups)
+            panel.validation()
+            assertNull(panel.gridReferenceInstanceId, "successful same-ID replacement cannot adopt the old editing target")
             assertEquals(records, otherPersistence.presentations)
             assertEquals(records, store.carriedContainerPresentations(otherLayout))
             val reopened = LayoutStore(root.resolve("joint-$kind-$operation"))
@@ -87,7 +108,7 @@ class HostInPlaceEditingTest {
             val other = store.open(scope, LayoutKind.entries.single { it != kind }, playerId = player)
             assertTrue(store.saveCarriedContainerPresentationsEdit(other, records))
             var cleanups = 0
-            val persistence = LayoutEditPersistence(layout, { store }, { null }, replaceActivities = {
+            val persistence = LayoutPresentationPersistence(layout, { store }, { null }, replaceActivities = {
                 assertTrue(store.carriedContainerPresentations(layout).isEmpty())
                 cleanups++
             })
@@ -139,7 +160,7 @@ class HostInPlaceEditingTest {
         val files = store.listTransferFiles()
         assertEquals(7, files.size)
         val chosen = files[5]
-        val persistence = LayoutEditPersistence(layout, { store }, { null })
+        val persistence = LayoutPresentationPersistence(layout, { store }, { null })
         var imports = 0
         var listings = 0
         val buttons = mutableListOf<Button>()
@@ -237,7 +258,7 @@ class HostInPlaceEditingTest {
         assertTrue(layout.setVariant(layout.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }.instanceId, "standard_horizontal"))
         layout.setMode(LayoutMode.USE)
         assertTrue(store.saveEdit(layout))
-        val persistence = LayoutEditPersistence(layout, { store }, { null })
+        val persistence = LayoutPresentationPersistence(layout, { store }, { null })
         var result: Boolean? = null
         val buttons = mutableListOf<Button>()
         lateinit var panel: ManagementPanel
@@ -278,7 +299,7 @@ class HostInPlaceEditingTest {
             layout.setMode(LayoutMode.EDIT)
             assertTrue(layout.setVariant(layout.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }.instanceId, "standard_horizontal"))
             assertTrue(store.saveEdit(layout))
-            val persistence = LayoutEditPersistence(layout, { store }, { null })
+            val persistence = LayoutPresentationPersistence(layout, { store }, { null })
             val buttons = mutableListOf<Button>()
             lateinit var panel: ManagementPanel
             fun rebuild() {
@@ -341,7 +362,7 @@ class HostInPlaceEditingTest {
             val layout = store.open(scope, LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CRAFTING), player)
                 .also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
             assertTrue(store.saveEdit(layout))
-            val persistence = LayoutEditPersistence(layout, { store }, { null })
+            val persistence = LayoutPresentationPersistence(layout, { store }, { null })
             val panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = persistence::saveTarget,
                 saveModuleAction = persistence::saveModuleAction)
             val original = layout.moduleViews.single()
@@ -400,7 +421,7 @@ class HostInPlaceEditingTest {
         else layout.setProtectedBounds(requireNotNull(crafting.committedBounds))
         assertTrue(store.saveEdit(layout))
         layout.setMode(LayoutMode.USE)
-        val persistence = LayoutEditPersistence(layout, { store }, { null })
+        val persistence = LayoutPresentationPersistence(layout, { store }, { null })
         val panel = ManagementPanel(layout, {}, {}, saveModuleAction = persistence::saveModuleAction)
         val buttons = mutableListOf<Button>()
         fun rebuild() { buttons.clear(); panel.rebuild(801, 601) { it.also(buttons::add) } }
@@ -460,7 +481,7 @@ class HostInPlaceEditingTest {
                 val types = listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)
                 val layout = store.open(scope, kind, types, player).also { it.resize(801, 601) }
                 assertTrue(store.saveEdit(layout))
-                val persistence = LayoutEditPersistence(layout, { store }, { null })
+                val persistence = LayoutPresentationPersistence(layout, { store }, { null })
                 val target = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true, type)!!)!!
                 val oldActivationRollback = persistence.recordActivation(target.instanceId, 20)
                 val siblingType = types.single { it != type }
@@ -535,7 +556,7 @@ class HostInPlaceEditingTest {
             val layout = store.open(scope, kind, listOf(ModuleType.INVENTORY_CONTROLS), player).also {
                 it.resize(801, 601); it.setMode(LayoutMode.EDIT)
             }
-            val persistence = LayoutEditPersistence(layout, { store }, { null })
+            val persistence = LayoutPresentationPersistence(layout, { store }, { null })
             val panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = persistence::saveTarget)
             val id = layout.visibleModuleViews.single().instanceId
             select(panel, layout, id)
@@ -552,7 +573,7 @@ class HostInPlaceEditingTest {
             assertFalse(persistence.savePending(), "already committed edits need no tick/rebuild write")
 
             val noScope = LayoutSession(kind, listOf(ModuleType.INVENTORY_CONTROLS)).also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
-            val absent = LayoutEditPersistence(noScope, { null }, { null })
+            val absent = LayoutPresentationPersistence(noScope, { null }, { null })
             val noScopePanel = ManagementPanel(noScope, {}, {}, saveLayoutEdit = absent::saveTarget)
             val before = noScope.moduleViews.single()
             select(noScopePanel, noScope, before.instanceId)
@@ -565,12 +586,12 @@ class HostInPlaceEditingTest {
 
     @Test fun `a failed ordinary file save rolls back the drag and revision while explicit retry succeeds without a stale passive candidate`() {
         val store = LayoutStore(root.resolve("ordinary-failure"))
-        val layout = store.open(scope, LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CONTROLS), player).also {
+        var layout = store.open(scope, LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CONTROLS), player).also {
             it.resize(801, 601); it.setMode(LayoutMode.EDIT)
         }
         assertTrue(store.saveEdit(layout))
-        val persistence = LayoutEditPersistence(layout, { store }, { null })
-        val panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = persistence::saveTarget)
+        var persistence = LayoutPresentationPersistence(layout, { store }, { null })
+        var panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = persistence::saveTarget)
         panel.syncGeometry(801, 601)
         val before = layout.moduleViews.single()
         val rect = requireNotNull(before.displayBounds)
@@ -592,6 +613,16 @@ class HostInPlaceEditingTest {
         layout.close()
         store.saveIfChanged(layout)
         assertArrayEquals(bytes, Files.readAllBytes(file))
+        drag()
+        assertEquals(before, layout.moduleViews.single(), "retired layouts cannot accept a new gesture")
+        assertArrayEquals(bytes, Files.readAllBytes(file))
+        // Retry belongs to a newly opened host, never the retired layout above.
+        layout = store.open(scope, LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CONTROLS), player).also {
+            it.resize(801, 601); it.setMode(LayoutMode.EDIT)
+        }
+        persistence = LayoutPresentationPersistence(layout, { store }, { null })
+        panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = persistence::saveTarget)
+        panel.syncGeometry(801, 601)
         // A failed first drag preserves the original collapsed property-panel state.
         drag()
         assertEquals(GridOffset(before.gridOffset.x + 2, before.gridOffset.y + 1), layout.moduleViews.single().gridOffset)
@@ -615,7 +646,7 @@ class HostInPlaceEditingTest {
         val restoreBytes = Files.readAllBytes(restoreFile)
         layout.setMode(LayoutMode.EDIT)
         var liveBinding = true
-        val persistence = LayoutEditPersistence(layout, { store }, { id ->
+        val persistence = LayoutPresentationPersistence(layout, { store }, { id ->
             if (liveBinding && id == first.instanceId) 1 else null
         })
         val panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = persistence::saveTarget)
@@ -664,7 +695,7 @@ class HostInPlaceEditingTest {
         val box = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(true))))
         assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(CarriedContainerSourcePresentation(1, requireNotNull(layout.captureCarriedContainerPresentation(box.instanceId))))))
         assertTrue(store.saveEdit(layout))
-        val persistence = LayoutEditPersistence(layout, { store }, { if (it == box.instanceId) 1 else null })
+        val persistence = LayoutPresentationPersistence(layout, { store }, { if (it == box.instanceId) 1 else null })
         val panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = persistence::saveTarget)
         layout.setMode(LayoutMode.EDIT)
         val controls = layout.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }
@@ -684,7 +715,7 @@ class HostInPlaceEditingTest {
             val layout = store.open(scope, kind, ModuleType.entries, player).also { it.resize(1000, 800) }
             val first = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true)!!)!!
             val second = layout.activateCarriedContainer(layout.planCarriedContainerOpen(false)!!)!!
-            val persistence = LayoutEditPersistence(layout, { store }, { null })
+            val persistence = LayoutPresentationPersistence(layout, { store }, { null })
             val bindings = linkedMapOf(first.instanceId to 4, second.instanceId to 23)
             assertTrue(persistence.savePresentations(bindings))
             assertTrue(persistence.savePresentations(bindings, retainSources = setOf(4)))
@@ -706,7 +737,7 @@ class HostInPlaceEditingTest {
             val oldBox = layout.captureCarriedContainerPresentation(box.instanceId)!!
             val initial = listOf(CarriedContainerSourcePresentation(12, oldEnder), CarriedContainerSourcePresentation(20, oldBox))
             assertTrue(store.saveCarriedContainerPresentationsEdit(layout, initial))
-            val persistence = LayoutEditPersistence(layout, { store }, { null })
+            val persistence = LayoutPresentationPersistence(layout, { store }, { null })
             val rollback = persistence.recordActivation(ender.instanceId, 4)
             assertNull(persistence.presentation(12))
             val laterBox = layout.activateCarriedContainer(layout.planCarriedContainerOpen(false)!!)!!
@@ -733,7 +764,7 @@ class HostInPlaceEditingTest {
             assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(CarriedContainerSourcePresentation(12, oldPresentation))))
             assertTrue(store.saveEdit(layout))
             val exported = store.exportLayout(layout) as LayoutTransferResult.Exported
-            val persistence = LayoutEditPersistence(layout, { store }, { null })
+            val persistence = LayoutPresentationPersistence(layout, { store }, { null })
             val rollback = persistence.recordActivation(oldBox.instanceId, 4)
             if (operation == "reset") assertTrue(persistence.resetLayout())
             else {
@@ -771,7 +802,7 @@ class HostInPlaceEditingTest {
             val records = listOf(CarriedContainerSourcePresentation(4, layout.captureCarriedContainerPresentation(box.instanceId)!!))
             assertTrue(store.saveCarriedContainerPresentationsEdit(layout, records))
             assertTrue(store.saveEdit(layout))
-            val persistence = LayoutEditPersistence(layout, { store }, { null })
+            val persistence = LayoutPresentationPersistence(layout, { store }, { null })
             layout.setMode(LayoutMode.EDIT)
             assertTrue(layout.setVariant(box.instanceId, "untitled"))
             layout.setMode(LayoutMode.USE)
@@ -826,7 +857,7 @@ class HostInPlaceEditingTest {
             val oldStore = LayoutStore(directory)
             val oldLayout = oldStore.open(scope, kind, types, player).also { it.resize(1000, 800) }
             val oldBox = oldLayout.activateCarriedContainer(oldLayout.planCarriedContainerOpen(true)!!)!!
-            val oldPersistence = LayoutEditPersistence(oldLayout, { oldStore }, { null })
+            val oldPersistence = LayoutPresentationPersistence(oldLayout, { oldStore }, { null })
             assertTrue(oldPersistence.savePresentations(mapOf(oldBox.instanceId to 4)))
             assertTrue(oldStore.saveEdit(oldLayout))
             oldLayout.resize(45, 45)
@@ -835,7 +866,7 @@ class HostInPlaceEditingTest {
             oldLayout.close()
 
             val newStore = LayoutStore(directory)
-            fun openReplacement() = LayoutEditPersistence.openAfterExits(listOf(oldPersistence), newStore, scope, kind, player, types)
+            fun openReplacement() = LayoutPresentationPersistence.openAfterExits(listOf(oldPersistence), newStore, scope, kind, player, types)
             val newLayout = if (blockedExit == null) openReplacement() else {
                 val locked = if (blockedExit == "base") oldStore.path(scope, kind) else oldStore.presentationPath(scope, player, kind)
                 FileChannel.open(locked.resolveSibling("${locked.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->
@@ -843,7 +874,7 @@ class HostInPlaceEditingTest {
                 }.also { assertEquals(LayoutWarning.SAVE_FAILED, oldStore.warning(oldLayout)) }
             }
             newLayout.resize(1000, 800)
-            val newPersistence = LayoutEditPersistence(newLayout, { newStore }, { null })
+            val newPersistence = LayoutPresentationPersistence(newLayout, { newStore }, { null })
             assertEquals(if (blockedExit == "display") listOf(4) else emptyList<Int>(),
                 newPersistence.presentations.map { it.sourceInventoryIndex })
             if (blockedExit == "base") assertTrue(newLayout.shulkerPositions.isEmpty())
@@ -899,7 +930,7 @@ class HostInPlaceEditingTest {
             assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(CarriedContainerSourcePresentation(4, original))))
             assertTrue(store.saveEdit(layout))
             // Capture is not an explicit property edit: the host's live-edit source is gone.
-            val persistence = LayoutEditPersistence(layout, { store }, { null })
+            val persistence = LayoutPresentationPersistence(layout, { store }, { null })
             layout.setMode(LayoutMode.EDIT)
             assertTrue(layout.setVariant(box.instanceId, "untitled"))
             val committed = layout.captureCarriedContainerPresentation(box.instanceId)!!
@@ -943,7 +974,7 @@ class HostInPlaceEditingTest {
             val old = listOf(CarriedContainerSourcePresentation(12, presentation))
             assertTrue(store.saveCarriedContainerPresentationsEdit(layout, old))
             assertTrue(store.saveEdit(layout))
-            val persistence = LayoutEditPersistence(layout, { store }, { null })
+            val persistence = LayoutPresentationPersistence(layout, { store }, { null })
             val before = layout.moduleViews
             val revision = layout.layoutRevision
             val file = store.presentationPath(scope, player, kind)
@@ -981,7 +1012,7 @@ class HostInPlaceEditingTest {
             CarriedContainerPosition(LayoutAnchor.BOTTOM_RIGHT, GridOffset(-30, -20)), "untitled")))
         assertTrue(store.saveCarriedContainerPresentationsEdit(layout, old))
         assertTrue(store.saveEdit(layout))
-        val persistence = LayoutEditPersistence(layout, { store }, { null })
+        val persistence = LayoutPresentationPersistence(layout, { store }, { null })
         val file = store.presentationPath(scope, player)
         val bytes = Files.readAllBytes(file)
         layout.resetToDefaultLayout()
@@ -1004,7 +1035,7 @@ class HostInPlaceEditingTest {
             CarriedContainerPosition(LayoutAnchor.BOTTOM_RIGHT, GridOffset(-30, -20)), "titled")))
         assertTrue(store.saveCarriedContainerPresentationsEdit(layout, old))
         assertTrue(store.saveEdit(layout))
-        val persistence = LayoutEditPersistence(layout, { store }, { null })
+        val persistence = LayoutPresentationPersistence(layout, { store }, { null })
         layout.resetToDefaultLayout()
         val file = store.presentationPath(scope, player)
         val original = Files.readAllBytes(file)
@@ -1034,7 +1065,7 @@ class HostInPlaceEditingTest {
         val bytes = Files.readAllBytes(store.path(scope, LayoutKind.SHARED_OVERLAY))
         layout.setMode(LayoutMode.EDIT)
         var liveBinding = true
-        val persistence = LayoutEditPersistence(layout, { store }, { if (liveBinding && it == box.instanceId) 4 else null })
+        val persistence = LayoutPresentationPersistence(layout, { store }, { if (liveBinding && it == box.instanceId) 4 else null })
         val panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = persistence::saveTarget)
         select(panel, layout, box.instanceId)
         val file = store.presentationPath(scope, player, LayoutKind.SHARED_OVERLAY)
@@ -1079,7 +1110,7 @@ class HostInPlaceEditingTest {
         select(panel, layout, control.instanceId, 175, 58)
         val geometry = ControlModuleGeometry(requireNotNull(control.displayBounds))
         val gear = geometry.visibleButton(1)
-        fun owner(x: Double, y: Double) = UiLayers.pointerOwner(x, y,
+        fun owner(x: Double, y: Double) = UiSurfaceOrder.pointerOwner(x, y,
             listOf(UiSurfaceHit(UiSurface.CONTROLS, geometry.bounds)) + panel.surfaceHits)
         assertEquals(UiSurface.IN_PLACE, owner(gear.left + 2, gear.top + 2))
         val field = panel.inPlaceWidgets.filterIsInstance<Button>().single { it.visible }

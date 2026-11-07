@@ -1,4 +1,5 @@
 package com.nullsora.latticeui.layout
+import com.nullsora.latticeui.shared.catalog.ModuleType
 
 import com.nullsora.latticeui.api.ModuleSettings
 
@@ -75,13 +76,15 @@ data class ModuleSize(
  * Committed-resolution work (calculationCount/totalNanos/lastNanos) is separate from edit-intent
  * placement validation and searching (placementEvaluationCount/placementEvaluationNanos).
  * Each search counts once, including all candidate checks; render-frame view reads count neither.
+ * Counters include unmeasured work. Cumulative times are null until first collected and retain
+ * only collected work; lastNanos is null when the latest resolution was unmeasured.
  */
 data class LayoutMetrics(
     val calculationCount: Long,
-    val totalNanos: Long,
-    val lastNanos: Long,
+    val totalNanos: Long?,
+    val lastNanos: Long?,
     val placementEvaluationCount: Long = 0L,
-    val placementEvaluationNanos: Long = 0L,
+    val placementEvaluationNanos: Long? = null,
 )
 
 /** The resolved session view consumed by rendering, hit testing, and module management. */

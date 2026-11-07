@@ -2,12 +2,8 @@ package com.nullsora.latticeui.server
 
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.item.ItemStack
-import java.util.UUID
-
-/** Independent server stock, never part of the host's vanilla remote slot table. */
-data class CarriedStockSnapshot(val epoch: Long, val revision: Long, val cursor: ItemStack,
-    val banks: List<CarriedBankSnapshot>, val playerInventory: List<ItemStack>, val owner: UUID)
-data class CarriedBankSnapshot(val token: Long, val bankId: Int, val items: List<ItemStack>)
+import com.nullsora.latticeui.shared.actions.CarriedStockSnapshot
+import com.nullsora.latticeui.shared.actions.CarriedBankSnapshot
 
 fun carriedStockSnapshot(player: ServerPlayer): CarriedStockSnapshot {
     CarriedContainerAccess.check(player)

@@ -1,0 +1,540 @@
+package com.nullsora.latticeui.client.extensions
+import com.nullsora.latticeui.api.client.commands.CommandSubmission
+import com.nullsora.latticeui.api.client.commands.HostCommandPort
+import com.nullsora.latticeui.shared.catalog.ModuleType
+
+import com.nullsora.latticeui.api.*
+import com.nullsora.latticeui.api.client.*
+import com.nullsora.latticeui.api.commands.*
+import com.nullsora.latticeui.shared.geometry.UiSurface
+import com.nullsora.latticeui.layout.*
+import net.minecraft.client.gui.GuiGraphics
+import com.mojang.logging.LogUtils
+import net.minecraft.network.chat.Component
+import java.util.IdentityHashMap
+
+/**
+ * Shared production runtime seam. Hosts own native fallbacks and higher surfaces; this runtime
+ * owns only expanded external contents; both real hosts use the same runtime.
+ */
+@Suppress("UNUSED_PARAMETER")
+internal class ClientModuleRuntime(
+    private val session: LayoutSession,
+    private val kind: LayoutKind,
+    private val registry: ClientModuleRegistry,
+    private val settingsPort: (String) -> ModuleSettingsPort?,
+    private val commandPort: (String, () -> Boolean) -> HostCommandPort,
+    private val hostLive: () -> Boolean,
+    private val pointerOwner: (Double, Double) -> UiSurface?,
+    private val updateAvailableTypes: (Set<String>) -> Unit = {},
+    private val inputAllowed: () -> Boolean = { true },
+    private val nativePage: (Runnable) -> PageOpenResult = { PageOpenResult.Rejected(PageOpenRejection.HOST_BUSY) },
+) : AutoCloseable {
+    private val ownerThread = Thread.currentThread()
+    private val entries = linkedMapOf<String, Entry>()
+    // The identity can be restored synchronously by a failed layout transaction. Weak keys
+    // retain its failure in that lifetime, without retaining every retired layout instance.
+    private val failedInstances = java.util.WeakHashMap<ModuleInstance, Pair<Any, Any>>()
+    private val logger = LogUtils.getLogger()
+    private val presses = mutableMapOf<Int, Entry>()
+    private var capture: Pair<Int, Entry>? = null
+    private val keys = mutableMapOf<Pair<Int, Int>, Entry>()
+    private var focused: Entry? = null
+    private var focus = ModuleFocus.NONE
+    private var inputMode = session.mode
+    private var closed = false
+    private var clientTick = 0L
+    private var nextGeneration = 0L
+    private var inputWindow: Entry? = null
+    private var rendering = false
+    private var cancellingInput = false
+    private var transitioning = false
+    private var frameNumber = 0L
+    private var pendingTooltip: (() -> Unit)? = null
+    private val availabilityStates = mutableMapOf<String, ModuleAvailability>()
+    private val availabilityTokens = registry.entries.associate { it.type.definition.id to Any() }.toMutableMap()
+    private var availableIds: Set<String>? = null
+    private val subscriptions = mutableListOf<AutoCloseable>()
+    private val failedSources = java.util.Collections.newSetFromMap(IdentityHashMap<ClientModuleAvailability, Boolean>())
+
+    init {
+        registry.entries.forEach { registration ->
+            try { subscriptions += registration.availability.listen(Runnable {
+                check(onThread()) { "Module availability changes must be published on the client thread" }
+                failedSources.remove(registration.availability)
+                if (!closed) synchronizeAvailability()
+            }) } catch (failure: Exception) { disableSource(registration.availability, failure) }
+        }
+    }
+
+    private fun onThread() = Thread.currentThread() === ownerThread
+    private fun live() = onThread() && !closed && !transitioning && !session.isClosed && hostLive()
+    private fun disableSource(source: ClientModuleAvailability, failure: Throwable) {
+        if (failedSources.add(source)) logger.warn("LatticeUI disabled a failing module availability source until its next notification", failure)
+    }
+    internal fun advanceAvailability(token: Long, shared: MutableMap<ClientModuleAvailability, Boolean>) {
+        registry.entries.map { it.availability }.forEach { source ->
+            if (!shared.containsKey(source)) {
+                var success = source !in failedSources
+                if (success) try { source.advanceTick(token) }
+                catch (failure: Throwable) {
+                    if (failure is VirtualMachineError || failure is ThreadDeath) throw failure
+                    disableSource(source, failure); success = false
+                }
+                shared[source] = success
+            }
+            if (shared[source] == false) failedSources.add(source)
+        }
+    }
+    private fun <T> provider(entry: Entry, fallback: T, action: () -> T): T {
+        if (!entry.active) return fallback
+        return try { action() } catch (failure: Throwable) {
+            if (failure is VirtualMachineError || failure is ThreadDeath || failure is ModuleRenderRestoreFailure) throw failure
+            failedInstances[entry.instance] = entry.instance.visibilityToken to availabilityTokens.getValue(entry.typeId)
+            logger.warn("LatticeUI disabled module {} in its current lifetime", entry.typeId, failure)
+            entry.retire()
+            fallback
+        }
+    }
+    private fun cleanup(action: () -> Unit) {
+        try { action() } catch (failure: Throwable) {
+            if (failure is VirtualMachineError || failure is ThreadDeath) throw failure
+            logger.warn("LatticeUI module cleanup failed after capability revocation", failure)
+        }
+    }
+    private fun synchronizeAvailability() {
+        registry.entries.forEach { registration ->
+            val id = registration.type.definition.id
+            val source = registration.availability
+            val state = if (source in failedSources) ModuleAvailability.Unavailable(Component.translatable("screen.latticeui.module.provider_failed"))
+            else try { source.read(kind) } catch (failure: Throwable) {
+                if (failure is VirtualMachineError || failure is ThreadDeath) throw failure
+                disableSource(source, failure)
+                ModuleAvailability.Unavailable(Component.translatable("screen.latticeui.module.provider_failed"))
+            }
+            if (availabilityStates[id] != state) availabilityTokens[id] = Any()
+            availabilityStates[id] = state
+        }
+        val available = availabilityStates.filterValues { it == ModuleAvailability.Available }.keys.toSet()
+        if (availableIds != available) {
+            availableIds = available
+            updateAvailableTypes(available)
+        }
+        entries.values.filterNot { it.valid() }.toList().forEach { it.retire(); entries.remove(it.instanceId) }
+    }
+
+    /** Read-only display metadata from the last non-render update; never reads/probes a source. */
+    fun availabilitySnapshot(): Map<ModuleType, ModuleAvailability> {
+        if (!onThread() || closed) return emptyMap()
+        val snapshot = linkedMapOf<ModuleType, ModuleAvailability>()
+        registry.entries.filter { kind in it.type.allowedKinds }.forEach { entry ->
+            val state = availabilityStates[entry.type.definition.id] ?: return@forEach
+            snapshot[entry.type] = when (state) {
+                ModuleAvailability.Available -> state
+                is ModuleAvailability.Waiting -> ModuleAvailability.Waiting(state.reason.copy())
+                is ModuleAvailability.Unavailable -> ModuleAvailability.Unavailable(state.reason.copy())
+            }
+        }
+        return java.util.Collections.unmodifiableMap(snapshot)
+    }
+    private fun retirePresses(entry: Entry) {
+        if (inputWindow === entry) inputWindow = null
+        if (capture?.second === entry) capture = null
+        presses.filterValues { it === entry }.keys.toList().forEach { button ->
+            ClientModuleInputRetirement.retireMousePress(button)
+            presses.remove(button)
+        }
+        keys.filterValues { it === entry }.keys.toList().forEach { key ->
+            ClientModuleInputRetirement.retireKey(key.first, key.second)
+            keys.remove(key)
+        }
+    }
+
+    private fun setFocus(entry: Entry?, requested: ModuleFocus, reason: ModuleFocusChange) {
+        if (focused === entry && focus == requested) return
+        val previous = focused
+        focused = null
+        focus = ModuleFocus.NONE
+        previous?.let { provider(it, Unit) { it.client.input(ModuleInput.FocusChanged(ModuleFocus.NONE, reason)); Unit } }
+        if (entry?.valid() == true && requested != ModuleFocus.NONE) {
+            focused = entry
+            focus = requested
+            provider(entry, Unit) { entry.client.input(ModuleInput.FocusChanged(requested, reason)); Unit }
+        }
+    }
+
+    private fun synchronizeMode() {
+        if (inputMode != session.mode) {
+            inputMode = session.mode
+            cancelInput()
+            entries.values.toList().filter { it.valid() }.forEach { entry -> provider(entry, Unit) { entry.client.invalidated(ModuleInvalidation.MODE_CHANGED) } }
+        }
+        var geometryChanged = false
+        entries.values.toList().filter { it.valid() }.forEach { entry ->
+            val bounds = session.visibleModuleViews.firstOrNull { it.instanceId == entry.instanceId }?.displayBounds
+            if (bounds != null && (bounds != entry.bounds || entry.variantId != entry.instance.variantId)) {
+                entry.bounds = bounds
+                entry.variantId = entry.instance.variantId
+                geometryChanged = true
+            }
+        }
+        if (geometryChanged) cancelInput(ModuleInvalidation.GEOMETRY_CHANGED)
+    }
+
+    private fun dispatch(entry: Entry, event: ModuleInput): ModuleInputReply {
+        inputWindow = entry
+        var acceptsRequests = false
+        val reply = try {
+            provider(entry, ModuleInputReply(consumed = true)) { entry.client.input(event) }.also { acceptsRequests = inputWindow === entry }
+        } finally { inputWindow = null }
+        if (!acceptsRequests || !entry.valid()) return ModuleInputReply(consumed = true)
+        if (entry.valid() && reply.capturePointer && event is ModuleInput.PointerPressed) capture = event.button to entry
+        when (reply.focus) {
+            ModuleFocusRequest.KEEP -> Unit
+            ModuleFocusRequest.CLEAR -> setFocus(null, ModuleFocus.NONE, ModuleFocusChange.ORDINARY)
+            ModuleFocusRequest.KEYBOARD -> setFocus(entry, ModuleFocus.KEYBOARD, ModuleFocusChange.ORDINARY)
+            ModuleFocusRequest.TEXT -> setFocus(entry, ModuleFocus.TEXT, ModuleFocusChange.ORDINARY)
+        }
+        return reply
+    }
+
+    private fun targetAt(x: Double, y: Double): Entry? {
+        if (cancellingInput || !inputAllowed()) return null
+        if (pointerOwner(x, y) != UiSurface.MODULE) return null
+        val view = session.visibleModuleViews.asReversed().firstOrNull { it.displayBounds?.contains(x, y) == true } ?: return null
+        return entries[view.instanceId]?.takeIf { it.valid() }
+    }
+
+    private inner class Entry(val instance: ModuleInstance) : ModuleClientContext {
+        private val visibilityToken = instance.visibilityToken
+        private val availabilityToken = availabilityTokens.getValue(instance.type.definition.id)
+        override val instanceId = instance.instanceId
+        override val typeId = instance.type.definition.id
+        override val kind get() = this@ClientModuleRuntime.kind
+        override val generation = ++nextGeneration
+        var active = true
+        lateinit var client: ClientModule
+        var contentRevision = 0L
+        var bounds = requireNotNull(session.visibleModuleViews.first { it.instanceId == instanceId }.displayBounds)
+        var variantId = instance.variantId
+        fun valid() = active && live() && instance.visibilityToken === visibilityToken &&
+            availabilityTokens[typeId] === availabilityToken && availabilityStates[typeId] == ModuleAvailability.Available &&
+            session.instanceById(instanceId) === instance &&
+            session.visibleModuleViews.any { it.instanceId == instanceId }
+
+        private val underlyingSettings = settingsPort(instanceId)
+        override val settings = object : ModuleSettingsPort {
+            override fun snapshot(): ModuleSettingsSnapshot? = if (valid()) underlyingSettings?.snapshot() else null
+            override fun submit(expectedRevision: Long, schemaVersion: Int, values: Map<String, *>): SettingsCommitResult {
+                val failure = when {
+                    !onThread() -> SettingsFailure.WRONG_THREAD
+                    !valid() -> SettingsFailure.STALE_INSTANCE
+                    session.mode != LayoutMode.USE || rendering || cancellingInput || !inputAllowed() -> SettingsFailure.READ_ONLY
+                    else -> null
+                }
+                if (failure != null) return SettingsCommitResult.Rejected(SettingsError(failure))
+                return underlyingSettings?.submit(expectedRevision, schemaVersion, values)
+                    ?: SettingsCommitResult.Rejected(SettingsError(SettingsFailure.READ_ONLY))
+            }
+        }
+        private val underlyingCommands by lazy { commandPort(typeId, ::valid) }
+        private val commandAvailability = linkedMapOf<CommandDefinition<*, *>, CommandAvailability>()
+        private val requestedCommands = linkedSetOf<CommandDefinition<*, *>>()
+        fun warmCommands() {
+            requestedCommands.toList().forEach { command -> commandAvailability[command] = underlyingCommands.availability(command) }
+        }
+        override val commands = object : HostCommandPort {
+            override fun <P : Any, R : Any> availability(command: CommandDefinition<P, R>): CommandAvailability {
+                if (!valid() || command.moduleType != typeId) return CommandAvailability.Unavailable(CommandRejection.HOST_RETIRED)
+                if (!rendering && !cancellingInput && requestedCommands.size < 128) requestedCommands += command
+                return commandAvailability[command] ?: CommandAvailability.Unavailable(CommandRejection.UNAVAILABLE)
+            }
+
+            override fun <P : Any, R : Any> submit(command: CommandDefinition<P, R>, parameters: P,
+                result: (CommandFinal<R>) -> Unit): CommandSubmission {
+                if (!valid()) return CommandSubmission.LocalRejected(CommandRejection.HOST_RETIRED)
+                if (rendering || cancellingInput || !inputAllowed() || inputWindow !== this@Entry || session.mode != LayoutMode.USE || command.moduleType != typeId) {
+                    return CommandSubmission.LocalRejected(CommandRejection.UNAUTHORIZED)
+                }
+                return underlyingCommands.submit(command, parameters) { reply -> if (valid()) provider(this@Entry, Unit) { result(reply) } }
+            }
+        }
+
+        override fun snapshot(): ModuleClientSnapshot? {
+            if (!valid()) return null
+            val settings = settings.snapshot() ?: ModuleSettingsSnapshot(instance.settings, instance.settingsRevision)
+            return ModuleClientSnapshot(instance.size.width, instance.size.height, session.mode, settings,
+                contentRevision, if (focused === this) focus else ModuleFocus.NONE, clientTick, instance.variantId)
+        }
+        override fun invalidateContent(): Boolean {
+            if (!valid() || cancellingInput) return false
+            contentRevision++
+            pendingTooltip = null
+            retirePresses(this)
+            if (this::client.isInitialized) provider(this, Unit) { client.invalidated(ModuleInvalidation.CONTENT_CHANGED) }
+            return true
+        }
+        override fun openNativePage(open: Runnable): PageOpenResult {
+            val rejection = when {
+                !onThread() -> PageOpenRejection.WRONG_THREAD
+                !valid() -> PageOpenRejection.STALE_CONTEXT
+                session.mode != LayoutMode.USE -> PageOpenRejection.EDIT
+                rendering || cancellingInput || inputWindow !== this -> PageOpenRejection.NOT_USER_INPUT
+                !inputAllowed() -> PageOpenRejection.HOST_BUSY
+                else -> null
+            }
+            if (rejection != null) return PageOpenResult.Rejected(rejection)
+            cancelInput()
+            transitioning = true
+            try { return nativePage(open) } finally { transitioning = false }
+        }
+
+        fun retire() {
+            if (!active) return
+            active = false
+            pendingTooltip = null
+            retirePresses(this)
+            if (focused === this) { focused = null; focus = ModuleFocus.NONE }
+            if (this::client.isInitialized) {
+                cleanup { client.invalidated(ModuleInvalidation.RETIRED) }
+                cleanup { client.close() }
+            }
+        }
+    }
+
+    /** Token comes from the shared core dispatcher, never a per-screen or gameplay clock. */
+    fun tick(clientTick: Long) {
+        if (!live()) { suspendContents(); return }
+        if (!inputAllowed()) cancelInput()
+        synchronizeAvailability()
+        synchronizeMode()
+        this.clientTick = clientTick
+        // A synchronous layout rollback has settled before this safe tick. Keep failures
+        // for the exact still-live lifetime, not retired instances or superseded tokens.
+        failedInstances.entries.removeIf { (instance, tokens) ->
+            session.instanceById(instance.instanceId) !== instance || instance.visibilityToken !== tokens.first ||
+                availabilityTokens[instance.type.definition.id] !== tokens.second
+        }
+        entries.values.filterNot { it.valid() }.toList().forEach { it.retire(); entries.remove(it.instanceId) }
+        session.visibleModuleViews.forEach { view ->
+            val registration = registry.find(view.type.definition.id) ?: return@forEach
+            if (availabilityStates[registration.type.definition.id] != ModuleAvailability.Available) return@forEach
+            val instance = requireNotNull(session.instanceById(view.instanceId))
+            val failed = failedInstances[instance]
+            if (failed != null && failed.first === instance.visibilityToken && failed.second === availabilityTokens[view.type.definition.id]) return@forEach
+            if (view.instanceId !in entries) {
+                val entry = Entry(instance)
+                entries[view.instanceId] = entry
+                provider(entry, Unit) { entry.client = registration.factory.create(entry) }
+            }
+        }
+        entries.values.toList().forEach { entry -> entry.snapshot()?.let { state -> provider(entry, Unit) {
+            entry.warmCommands(); entry.client.tick(state); if (entry.valid()) entry.warmCommands()
+        } } }
+    }
+
+    internal fun render(target: ModuleRenderTarget, mouseX: Double, mouseY: Double, partialTick: Float) {
+        pendingTooltip = null
+        val frame = ++frameNumber
+        if (!live()) return
+        rendering = true
+        try {
+            synchronizeMode()
+            entries.values.toList().forEach { entry ->
+                val state = entry.snapshot() ?: return@forEach
+                val bounds = entry.bounds
+                val hovered = session.mode == LayoutMode.USE && targetAt(mouseX, mouseY) === entry
+                provider(entry, Unit) { target.content(bounds) { graphics ->
+                    var submitted = false
+                    entry.client.render(ModuleRenderFrame(graphics, state, mouseX - bounds.left, mouseY - bounds.top,
+                        partialTick, hovered, { tooltip ->
+                            if (!rendering || submitted || frame != frameNumber || !entry.valid() || !hovered) false
+                            else {
+                                submitted = true
+                                val revision = entry.contentRevision
+                                pendingTooltip = {
+                                    if (live() && frame == frameNumber && entry.valid() && entry.contentRevision == revision &&
+                                        session.mode == LayoutMode.USE && entry.instance.variantId == state.variantId && targetAt(mouseX, mouseY) === entry &&
+                                        session.visibleModuleViews.firstOrNull { it.instanceId == entry.instanceId }?.displayBounds == bounds) {
+                                        provider(entry, Unit) { target.tooltip { tooltip.render(it()) } }
+                                    }
+                                }
+                                true
+                            }
+                        }, mouseX, mouseY))
+                } }
+            }
+        } finally { rendering = false }
+    }
+    fun renderTooltips() {
+        if (!live()) { pendingTooltip = null; return }
+        rendering = true
+        try {
+            synchronizeMode()
+            val draw = pendingTooltip
+            pendingTooltip = null
+            draw?.invoke()
+        } finally { rendering = false }
+    }
+    fun beginFrame() { pendingTooltip = null; frameNumber++ }
+
+    /** Screen coordinates at the host seam; providers eventually receive local coordinates. */
+    fun mousePressed(x: Double, y: Double, button: Int, modifiers: Int = 0): Boolean {
+        if (!live()) return false
+        synchronizeMode()
+        ClientModuleInputRetirement.newMousePress(button)
+        if (session.mode != LayoutMode.USE) return false
+        if (capture != null || presses.containsKey(button)) return true
+        val entry = targetAt(x, y)
+        if (focused !== entry) setFocus(null, ModuleFocus.NONE, ModuleFocusChange.ORDINARY)
+        if (entry == null) {
+            val covered = pointerOwner(x, y) == UiSurface.MODULE && session.visibleModuleViews.any {
+                registry.find(it.type.definition.id) != null && it.displayBounds?.contains(x, y) == true
+            }
+            if (covered) ClientModuleInputRetirement.retireMousePress(button)
+            return covered
+        }
+        val view = session.visibleModuleViews.single { it.instanceId == entry.instanceId }
+        val bounds = requireNotNull(view.displayBounds)
+        presses[button] = entry
+        dispatch(entry, ModuleInput.PointerPressed(x - bounds.left, y - bounds.top, button, modifiers))
+        return true // NotHandled still owns the complete module footprint.
+    }
+    fun mouseReleased(x: Double, y: Double, button: Int, modifiers: Int = 0): Boolean {
+        if (!onThread()) return false
+        synchronizeMode()
+        if (ClientModuleInputRetirement.consumeMouseRelease(button)) return true
+        val entry = presses.remove(button) ?: return false
+        if (capture?.first == button) capture = null
+        if (entry.valid() && session.mode == LayoutMode.USE) {
+            val bounds = session.visibleModuleViews.firstOrNull { it.instanceId == entry.instanceId }?.displayBounds
+            if (bounds != null) dispatch(entry, ModuleInput.PointerReleased(x - bounds.left, y - bounds.top, button, modifiers))
+        }
+        return true
+    }
+
+    fun mouseDragged(x: Double, y: Double, button: Int, dragX: Double, dragY: Double, modifiers: Int = 0): Boolean {
+        if (!live()) return false
+        synchronizeMode()
+        val entry = capture?.takeIf { it.first == button }?.second ?: return false
+        if (!entry.valid() || session.mode != LayoutMode.USE) { retirePresses(entry); return true }
+        dispatch(entry, ModuleInput.PointerDragged(x - entry.bounds.left, y - entry.bounds.top, button, dragX, dragY, modifiers))
+        return true
+    }
+    fun mouseScrolled(x: Double, y: Double, scrollX: Double, scrollY: Double, modifiers: Int = 0): Boolean {
+        if (!live()) return false
+        synchronizeMode()
+        if (session.mode != LayoutMode.USE) return false
+        val entry = targetAt(x, y) ?: return false
+        dispatch(entry, ModuleInput.Scrolled(x - entry.bounds.left, y - entry.bounds.top, scrollX, scrollY, modifiers))
+        return true
+    }
+
+    fun keyPressed(keyCode: Int, scanCode: Int, modifiers: Int, mouseX: Double = Double.NaN, mouseY: Double = Double.NaN,
+        nativeClose: Boolean = false): Boolean {
+        if (!onThread()) return false
+        synchronizeMode()
+        if (ClientModuleInputRetirement.isRetiredKey(keyCode, scanCode)) return true
+        if (!live() || session.mode != LayoutMode.USE) return false
+        val entry = focused?.takeIf { it.valid() } ?: targetAt(mouseX, mouseY) ?: return false
+        keys[keyCode to scanCode] = entry
+        val text = focused === entry && focus == ModuleFocus.TEXT
+        val pointer = if (targetAt(mouseX, mouseY) === entry) ModulePointer(mouseX - entry.bounds.left, mouseY - entry.bounds.top) else null
+        val reply = dispatch(entry, ModuleInput.KeyPressed(keyCode, scanCode, modifiers, pointer))
+        if (nativeClose && !text && !reply.consumed && reply.focus == ModuleFocusRequest.KEEP) {
+            keys.remove(keyCode to scanCode)
+            cancelInput()
+            return false
+        }
+        if (text && keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE && !reply.consumed) {
+            retirePresses(entry)
+            setFocus(null, ModuleFocus.NONE, ModuleFocusChange.CANCELLED)
+        }
+        return true
+    }
+    fun keyReleased(keyCode: Int, scanCode: Int, modifiers: Int): Boolean {
+        if (!onThread()) return false
+        synchronizeMode()
+        if (ClientModuleInputRetirement.consumeKeyRelease(keyCode, scanCode)) return true
+        val entry = keys.remove(keyCode to scanCode) ?: return false
+        if (entry.valid() && session.mode == LayoutMode.USE) dispatch(entry, ModuleInput.KeyReleased(keyCode, scanCode, modifiers))
+        return true
+    }
+    fun charTyped(character: Char, modifiers: Int): Boolean {
+        if (!live()) return false
+        synchronizeMode()
+        val entry = focused?.takeIf { it.valid() && session.mode == LayoutMode.USE } ?: return false
+        dispatch(entry, ModuleInput.CharacterTyped(character, modifiers))
+        return true
+    }
+
+    fun cancelInput(invalidation: ModuleInvalidation? = null) {
+        if (!onThread() || cancellingInput) return
+        cancellingInput = true
+        try {
+            val current = entries.values.toList()
+            inputWindow = null
+            current.forEach(::retirePresses)
+            pendingTooltip = null
+            setFocus(null, ModuleFocus.NONE, ModuleFocusChange.CANCELLED)
+            // Explicit geometry boundaries also notify captures that never requested focus.
+            // This is not sent by ordinary frame/wait cancellation, which must not churn queries.
+            if (invalidation != null) current.filter { it.valid() }.forEach { entry ->
+                provider(entry, Unit) { entry.client.invalidated(invalidation) }
+            }
+        } finally { cancellingInput = false }
+    }
+    val hasFocus: Boolean get() = focused?.valid() == true && focus != ModuleFocus.NONE
+    fun blurOrdinary() { if (live()) setFocus(null, ModuleFocus.NONE, ModuleFocusChange.ORDINARY) }
+    fun ownsPointer(x: Double, y: Double): Boolean = live() && session.visibleModuleViews.any {
+        registry.find(it.type.definition.id) != null && it.displayBounds?.contains(x, y) == true
+    }
+    fun suspendContents() {
+        if (!onThread()) return
+        cancelInput()
+        entries.values.toList().forEach { it.retire() }
+        entries.clear()
+    }
+    override fun close() {
+        if (!onThread() || closed) return
+        closed = true
+        subscriptions.forEach { cleanup { it.close() } }
+        subscriptions.clear()
+        entries.values.toList().forEach { it.retire() }
+        entries.clear()
+        failedInstances.clear()
+    }
+}
+
+/** Observed consumed presses only, retained across runtime/Screen replacement until release. */
+internal object ClientModuleInputRetirement {
+    private val mouseButtons = mutableSetOf<Int>()
+    private val keys = mutableSetOf<Pair<Int, Int>>()
+    fun retireMousePress(button: Int) { mouseButtons += button }
+    @JvmStatic fun newMousePress(button: Int) { mouseButtons -= button }
+    @JvmStatic fun consumeMouseRelease(button: Int): Boolean = mouseButtons.remove(button)
+    fun retireKey(keyCode: Int, scanCode: Int) { keys += keyCode to scanCode }
+    @JvmStatic fun isRetiredKey(keyCode: Int, scanCode: Int): Boolean = keyCode to scanCode in keys
+    @JvmStatic fun consumeKeyRelease(keyCode: Int, scanCode: Int): Boolean = keys.remove(keyCode to scanCode)
+    @JvmStatic fun clear() { mouseButtons.clear(); keys.clear() }
+}
+
+/**
+ * ClientTickEvent.Post invokes this once even while paused or with no expanded modules;
+ * every runtime and availability source receives the same token.
+ */
+internal object ClientModuleDispatcher {
+    private var clientTick = 0L
+    private val attached = linkedSetOf<ClientModuleRuntime>()
+    fun attach(runtime: ClientModuleRuntime) { attached += runtime }
+    fun detach(runtime: ClientModuleRuntime) { attached -= runtime }
+    @JvmStatic fun tick() = tick(attached.toList())
+
+    fun tick(runtimes: Collection<ClientModuleRuntime>) {
+        check(clientTick < Long.MAX_VALUE) { "Client module tick token exhausted" }
+        val token = ++clientTick
+        val sources = IdentityHashMap<ClientModuleAvailability, Boolean>()
+        runtimes.forEach { it.advanceAvailability(token, sources) }
+        runtimes.forEach { it.tick(token) }
+    }
+}

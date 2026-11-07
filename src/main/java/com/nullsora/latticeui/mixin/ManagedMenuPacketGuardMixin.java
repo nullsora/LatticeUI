@@ -1,7 +1,7 @@
 package com.nullsora.latticeui.mixin;
 
 import com.nullsora.latticeui.server.CarriedContainerAccess;
-import com.nullsora.latticeui.server.CarriedInteractionPackets;
+import com.nullsora.latticeui.server.actions.HostInventoryActions;
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
@@ -25,7 +25,7 @@ public abstract class ManagedMenuPacketGuardMixin {
         if (CarriedContainerAccess.ownsInteractions(menu)) {
             CarriedContainerAccess.check(player);
             if (packet.getContainerId() == menu.containerId && !CarriedContainerAccess.authorizedOperationActive(menu)) {
-                CarriedInteractionPackets.INSTANCE.sendSnapshot(player, false);
+                HostInventoryActions.INSTANCE.sendSnapshot(player, false);
             }
             ci.cancel(); // Also skip setRemoteSlot/setRemoteCarried from this untrusted vanilla packet.
         }

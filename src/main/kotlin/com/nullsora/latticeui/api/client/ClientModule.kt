@@ -2,8 +2,8 @@ package com.nullsora.latticeui.api.client
 
 import com.nullsora.latticeui.api.ModuleSettingsPort
 import com.nullsora.latticeui.api.ModuleSettingsSnapshot
-import com.nullsora.latticeui.api.commands.HostCommandPort
-import com.nullsora.latticeui.layout.LayoutKind
+import com.nullsora.latticeui.api.client.commands.HostCommandPort
+import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.layout.LayoutMode
 import net.minecraft.client.gui.GuiGraphics
 

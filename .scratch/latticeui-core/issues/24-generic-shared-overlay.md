@@ -6,7 +6,7 @@ Completion: completed
 Completed: 2026-10-08
 Phase: P4
 
-依据：[本体规格](../spec.md)、[Core 23 反例](23-dynamic-shared-slots-prototype.md)、[验证记录](../../../docs/verification/core-23-dynamic-shared-slots-prototype.md)。
+依据：[本体规格](../spec.md)、[Core 23 反例](23-dynamic-shared-slots-prototype.md)、[验证记录](../../../../docs/verification/core-23-dynamic-shared-slots-prototype.md)。
 
 ## 目标与范围
 
@@ -38,7 +38,7 @@ Phase: P4
 
 - 通用 GUI 接入、独立槽位、串行协议 9 与标准混合交互已实现；首轮 151/151 GameTest、JUnit 203 通过／3 既有跳过。
 - 一次独立广度复审发现五项有效阻塞：网络虚派发前门禁、未展示玩家槽同步、配方书绘制路径、权威 cursor 双击状态与排队 Ctrl 修饰键。主代理全部接受为 `BLOCKER`，尚不交人工验收。
-- 发现历史及裁定见[验证记录](../../../docs/verification/issue-24-generic-shared-overlay.md)，批量修复后复用同一代理定向核验。
+- 发现历史及裁定见[验证记录](../../../../docs/verification/issue-24-generic-shared-overlay.md)，批量修复后复用同一代理定向核验。
 
 ### 2026-10-07：两轮修复后交人工验收
 
@@ -49,5 +49,5 @@ Phase: P4
 ### 2026-10-08：用户确认无问题，结案
 
 - 用户反馈“无问题”，并明确选择结案 15、23、24。按用户整体验收接受补齐 GUI 验收项并写完成字段；代理没有操作 Minecraft 客户端，不补造模组列表、延迟测量或逐场景记录。
-- 完成依据：实现 `d4ea459`、既有最终构建／153 项 GameTest／JUnit 及五项阻塞收敛证据，加本次用户接受；详细记录见[验证报告](../../../docs/verification/issue-24-generic-shared-overlay.md)，本次仅更新文档，不重跑构建。
+- 完成依据：实现 `d4ea459`、既有最终构建／153 项 GameTest／JUnit 及五项阻塞收敛证据，加本次用户接受；详细记录见[验证报告](../../../../docs/verification/issue-24-generic-shared-overlay.md)，本次仅更新文档，不重跑构建。
 - 继续保留未知 clicked 覆写混合批量操作的明确安全拒绝与未知自绘路径边界，不将用户接受泛化为任意机器兼容。Issue 16～22 保持未完成，P4 不据本票单独宣告完成。

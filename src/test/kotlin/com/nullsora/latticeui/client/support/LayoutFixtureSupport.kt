@@ -1,4 +1,5 @@
 package com.nullsora.latticeui.client.support
+import com.nullsora.latticeui.client.interaction.*
 
 import com.nullsora.latticeui.layout.LayoutAnchor
 import com.nullsora.latticeui.layout.LayoutMode

@@ -1,6 +1,8 @@
 package com.nullsora.latticeui.client
 
-import com.nullsora.latticeui.layout.LayoutScope
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.session.scope.TransferLayoutEndpoints
+import com.nullsora.latticeui.shared.layout.LayoutScope
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotSame
@@ -47,8 +49,8 @@ class TransferLayoutEndpointsTest {
         assertEquals("b.example:25566", endpoints.endpointFor(b, "a.example:25565"))
         assertEquals("a.example:25565", endpoints.endpointFor(a, "a.example:25565"))
         assertNotEquals(
-            LayoutScope.multiplayer(requireNotNull(endpoints.endpointFor(a, "a.example:25565"))),
-            LayoutScope.multiplayer(requireNotNull(endpoints.endpointFor(b, "a.example:25565"))),
+            LayoutEnvironment.multiplayer(requireNotNull(endpoints.endpointFor(a, "a.example:25565"))),
+            LayoutEnvironment.multiplayer(requireNotNull(endpoints.endpointFor(b, "a.example:25565"))),
         )
         assertNull(endpoints.endpointFor(null, "a.example:25565"))
         // Dimension changes do not create a new connection or endpoint.

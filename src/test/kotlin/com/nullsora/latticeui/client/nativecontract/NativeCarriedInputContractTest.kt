@@ -51,7 +51,7 @@ class NativeCarriedInputContractTest {
         }
         assertTrue(calls.any { it.name == "clearDraggingState" })
         assertTrue(calls.any { it.name == "setReturnValue" }, "skip the obsolete immediate cursor branch")
-        val interaction = readCompiledClass("com/nullsora/latticeui/client/carried/ClientCarriedInteraction")
+        val interaction = readCompiledClass("com/nullsora/latticeui/client/actions/ClientHostInteraction")
         assertTrue(interaction.methods.single { it.name == "deferTouchscreenRelease" }
             .instructions.filterIsInstance<MethodInsnNode>().any { it.name == "finishTouchscreenRelease" })
     }
@@ -86,7 +86,7 @@ class NativeCarriedInputContractTest {
         for ((host, method) in listOf("LatticeInventoryScreen" to "slotClicked", "SharedOverlayHost" to "slotClickedAttached")) {
             val click = readCompiledClass(client + "host/" + host).methods.single { it.name == method }
                 .instructions.filterIsInstance<MethodInsnNode>()
-            assertTrue(click.any { it.owner == client + "carried/ClientCarriedInteraction" && it.name == "submit" })
+            assertTrue(click.any { it.owner == client + "actions/ClientHostInteraction" && it.name == "submit" })
             assertFalse(click.any { it.name == "clicked" && it.owner.startsWith("net/minecraft/world/inventory/") })
         }
         val mixin = readCompiledClass("com/nullsora/latticeui/mixin/CarriedScreenIntegrationMixin")

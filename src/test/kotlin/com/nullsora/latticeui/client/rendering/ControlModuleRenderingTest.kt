@@ -1,16 +1,21 @@
 package com.nullsora.latticeui.client.rendering
+import com.nullsora.latticeui.client.interaction.UiSurfaceOrder
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.shared.geometry.UiSurface
+import com.nullsora.latticeui.shared.geometry.UiSurfaceHit
+import com.nullsora.latticeui.client.interaction.*
 
 import com.nullsora.latticeui.client.editing.ManagementPanel
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.nullsora.latticeui.layout.LayoutMode
-import com.nullsora.latticeui.layout.LayoutKind
+import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.layout.LayoutSession
-import com.nullsora.latticeui.layout.ModuleType
+import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.layout.LayoutAnchor
-import com.nullsora.latticeui.layout.LayoutScope
-import com.nullsora.latticeui.layout.LayoutStore
+import com.nullsora.latticeui.shared.layout.LayoutScope
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.renderer.MultiBufferSource
@@ -31,7 +36,7 @@ class ControlModuleRenderingTest {
     @Test
     fun `fallback control gap visibly covers an overlapping active bank without moving or saving either module`() = withNativeWidgetAudio {
         val store = LayoutStore(root.resolve("overlap-layouts"))
-        val scope = LayoutScope.singleplayer(root.resolve("world"))
+        val scope = LayoutEnvironment.singleplayer(root.resolve("world"))
         val session = store.open(scope, LayoutKind.SHARED_OVERLAY, listOf(ModuleType.INVENTORY_CONTROLS, ModuleType.CARRIED_SHULKER))
             .also { it.resize(360, 240); it.setMode(LayoutMode.EDIT) }
         val controlId = session.moduleViews.single().instanceId
@@ -69,7 +74,7 @@ class ControlModuleRenderingTest {
         val slotIndex = display.visibleSlotIndices.single { display.hits(it, x, y) }
         val item = requireNotNull(display.rect(slotIndex))
         assertTrue(plan.slots.any { it.rect.contains(x, y) }, "the real overlapping bank has ordinary slot geometry")
-        assertEquals(UiSurface.CONTROLS, UiLayers.pointerOwner(x, y, listOf(
+        assertEquals(UiSurface.CONTROLS, UiSurfaceOrder.pointerOwner(x, y, listOf(
             UiSurfaceHit(UiSurface.CONTROLS, fallback),
             UiSurfaceHit(UiSurface.MODULE, requireNotNull(session.visibleModuleViews.single { it.instanceId == bankId }.displayBounds)),
         )))

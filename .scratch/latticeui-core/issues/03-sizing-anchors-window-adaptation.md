@@ -8,7 +8,7 @@ Completion: completed
 Completed: 2026-09-23
 Phase: P1
 
-依据：[本体规格](../spec.md)、[GUI 技术设计](../../../docs/gui-technical-design.md)。覆盖用户故事 4、7、9；验证 L1、L2。
+依据：[本体规格](../spec.md)、[GUI 技术设计](../../../../docs/gui-technical-design.md)。覆盖用户故事 4、7、9；验证 L1、L2。
 
 - [x] 至少一个示例模块可按约束调整尺寸，另一个可固定尺寸；内部内容不被随意拉伸。（代码与会话测试通过，用户最终确认客户端验收。）
 - [x] 所有模块默认以屏幕中心为锚点；玩家需要时才选择其他九宫格锚点，不把屏幕分成限制摆放的九个区域。
@@ -29,14 +29,14 @@ Phase: P1
 - 按用户要求将布局几何／缓存／实例与宿主／管理列表／设置／绘制／性能采样按职责拆分，测试入口仍为 `LayoutSession`，未增加对内部类的测试耦合。
 - Windows `build test --rerun --no-daemon --console=plain` 成功；39 项会话行为测试，失败／错误／跳过均为 0。两轴审查发现的问题已修正并复核，窗口改变前后真实会话点击覆盖已补齐。
 - 半像素网格仍为 4.5 逻辑像素。客户端清晰度、原生管理输入及真实性能样本未执行，最后两项保留未勾选；F8 采样入口已就绪，不能把它当作已有性能数据。
-- 操作清单、测试／构建证据及性能步骤见 [Issue 03 验收文档](../../../docs/verification/issue-03-sizing-anchors-window-adaptation.md)，实现几何和职责见 [技术设计第 11 节](../../../docs/gui-technical-design.md#11-issue-03-尺寸锚点与窗口适配实现)。Issue 04 跨关闭持久化可按其自身任务依赖分别推进。
+- 操作清单、测试／构建证据及性能步骤见 [Issue 03 验收文档](../../../../docs/verification/issue-03-sizing-anchors-window-adaptation.md)，实现几何和职责见 [技术设计第 11 节](../../../../docs/gui-technical-design.md#11-issue-03-尺寸锚点与窗口适配实现)。Issue 04 跨关闭持久化可按其自身任务依赖分别推进。
 
 ### 2026-09-23：客户端验收反馈与修正，待复验
 
 - 用户反馈性能影响极小且可接受，尚无按 F8 场景拆分的日志数值；不据此编造或勾选性能样本。截图发现模块文字越过管理面板；已将原生工具栏／管理面板绘制提高到独立深度，并将面板背景改为不透明，仍待客户端确认修复。
 - 用户明确把吸附单位从 4.5 改为 9 GUI 逻辑像素（半槽位）。共享网格常量与会话行为测试已更新；奇数视口仍可能产生半像素原点，需要按验收文档检查绘制／命中。
 - 修正后 Windows `build test --rerun --no-daemon --console=plain` 通过；40 项会话测试失败／错误／跳过均为 0。绘制层级暂无可运行的无客户端自动化像素测试，以真实客户端复验为准。
-- 本任务继续保持 `ready-for-human`、不写 `Completion: completed`；Issue 04 实际只依赖已结案的 Issue 02，本轮不启动。详见 [验收记录](../../../docs/verification/issue-03-sizing-anchors-window-adaptation.md)。
+- 本任务继续保持 `ready-for-human`、不写 `Completion: completed`；Issue 04 实际只依赖已结案的 Issue 02，本轮不启动。详见 [验收记录](../../../../docs/verification/issue-03-sizing-anchors-window-adaptation.md)。
 
 ### 2026-09-23：中间一行锚点的编辑网格偏差，待复验
 
@@ -44,10 +44,10 @@ Phase: P1
 - 会话回归确认默认 100 像素高计数器顶部为 `Y=250`，原网格却以屏幕中心 `Y=300` 起算；已改为按当前操作模块的零偏移左上角渲染网格线，屏幕锚点粗线保持原位。拖动、设置选中、上次编辑、首个展开依次决定网格参照；模块不同尺寸时使用各自网格相位。
 - Windows `build test --rerun --no-daemon --console=plain` 通过；43 项会话测试失败／错误／跳过均为 0。回归覆盖三种中间锚点、卡片与计数器不同尺寸、窗口尺寸变化、拖动预览及无展开实例。画面结果仍待用户复验。
 - 审查后取消编辑静止帧重复计算模块矩形，改用缓存占位反解网格原点，并补充拖动提交后的落点断言；再次完整构建通过，仍为 43 项全部成功。
-- Issue 03 仍为 `ready-for-human`；当前网格修复需用户再次在客户端验证。自动化记录和操作步骤见[验收文档](../../../docs/verification/issue-03-sizing-anchors-window-adaptation.md)。
+- Issue 03 仍为 `ready-for-human`；当前网格修复需用户再次在客户端验证。自动化记录和操作步骤见[验收文档](../../../../docs/verification/issue-03-sizing-anchors-window-adaptation.md)。
 
 ### 2026-09-23：用户确认复验通过，任务结案
 
 - 用户在中间一行锚点网格修复后明确反馈“没有问题，可以收工了”；本任务按用户实际客户端验收结案，记录 `Completion: completed` 和完成日期。`Status: ready-for-human` 保留最后的 triage 角色，不表示结案后仍待处理。
-- 面板遮挡修复此前已有用户截图复验，网格修复及其他当前表现由最终确认覆盖；没有逐项 GUI scale、窗口尺寸或 C1～C13 的执行记录，不补造。Windows 最新 `build test --rerun --no-daemon --console=plain` 成功，43 项会话测试失败／错误／跳过均为 0；两轴独立复核已无遗留问题，细节见[验收文档](../../../docs/verification/issue-03-sizing-anchors-window-adaptation.md)。
+- 面板遮挡修复此前已有用户截图复验，网格修复及其他当前表现由最终确认覆盖；没有逐项 GUI scale、窗口尺寸或 C1～C13 的执行记录，不补造。Windows 最新 `build test --rerun --no-daemon --console=plain` 成功，43 项会话测试失败／错误／跳过均为 0；两轴独立复核已无遗留问题，细节见[验收文档](../../../../docs/verification/issue-03-sizing-anchors-window-adaptation.md)。
 - 性能反馈为“影响极小且可接受”，没有 F8 分场景日志数值，因此相应测量项保持未勾选；用户在知悉现状后明确结束 Issue 03 验收。Issue 04 只依赖已结案的 Issue 02，可另行推进；本次结案不表示 Issue 04 或整个 P1 已完成。

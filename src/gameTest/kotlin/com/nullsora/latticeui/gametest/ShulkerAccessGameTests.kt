@@ -2,6 +2,9 @@ package com.nullsora.latticeui.gametest
 
 import com.nullsora.latticeui.gametest.GameTestCarriedAccess.box
 import com.nullsora.latticeui.server.CarriedContainerAccess
+import com.nullsora.latticeui.shared.menu.NativeMenuAccess
+import com.nullsora.latticeui.shared.carried.CarriedKind
+import com.nullsora.latticeui.client.actions.carried.ClientBankMirror
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.component.DataComponents
@@ -57,19 +60,61 @@ object ShulkerAccessGameTests {
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun clientMirrorEpochCannotBecomeServerAuthority(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        val player = fixture.create()
+        val menu = player.inventoryMenu
+        ClientBankMirror.confirmClientHost(menu, 19)
+        try {
+            check(NativeMenuAccess.ownsInteractions(menu), "confirmed projection owns only client interaction presentation")
+            check(!CarriedContainerAccess.ownsInteractions(menu), "mirror epoch must not create a server managed stage")
+            check(CarriedContainerAccess.accesses(player).isEmpty(), "mirror never creates a server grant")
+        } finally { ClientBankMirror.endClientHost(menu) }
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun serverLifecycleCannotReadOrRetireClientMirrorBanks(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        val player = fixture.create()
+        val menu = player.inventoryMenu
+        ClientBankMirror.confirmClientHost(menu, 19)
+        ClientBankMirror.setClientBank(menu, 0, CarriedKind.SHULKER, 20)
+        val cell = requireNotNull(NativeMenuAccess.interactionSlot(menu, 46))
+        try {
+            check(CarriedContainerAccess.accesses(player).isEmpty(), "server authority does not enumerate projection banks")
+            CarriedContainerAccess.clearPlayer(player)
+            check(NativeMenuAccess.interactionSlot(menu, 46) === cell && NativeMenuAccess.ownsInteractions(menu),
+                "server teardown cannot retire another owner's mirror")
+        } finally { ClientBankMirror.endClientHost(menu) }
+        cell.set(ItemStack(Items.DIAMOND))
+        check(cell.item.isEmpty && !cell.mayPickup(player) && !cell.mayPlace(ItemStack(Items.APPLE)),
+            "only mirror teardown retires its old Slot references")
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
     fun nativeInitializeContentsLeavesConfirmedIndependentClientBanksUnchanged(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
         // Real server-side Menu mirror, not a running client or transport handshake.
         val menu = fixture.create().inventoryMenu
-        CarriedContainerAccess.confirmClientHost(menu, 19)
-        for (bank in listOf(0, 1, 35)) CarriedContainerAccess.setClientBank(menu, bank, com.nullsora.latticeui.server.CarriedKind.SHULKER, bank.toLong() + 1)
-        check(CarriedContainerAccess.ensureSlots(menu), "accepted grants allocate mirror Slots through production activation")
-        val cells = listOf(46, 73, 1017).map { requireNotNull(CarriedContainerAccess.interactionSlot(menu, it)) }
+        ClientBankMirror.confirmClientHost(menu, 19)
+        for (bank in listOf(0, 1, 35)) ClientBankMirror.setClientBank(menu, bank, CarriedKind.SHULKER, bank.toLong() + 1)
+        check(ClientBankMirror.ensureSlots(menu), "accepted grants allocate mirror Slots through production activation")
+        val cells = listOf(46, 73, 1017).map { requireNotNull(NativeMenuAccess.interactionSlot(menu, it)) }
         cells[0].set(ItemStack(Items.APPLE, 2)); cells[1].set(ItemStack(Items.DIAMOND, 4)); cells[2].set(ItemStack(Items.EMERALD, 5))
         menu.initializeContents(1, MutableList(46) { ItemStack.EMPTY }, ItemStack(Items.CARROT, 3))
-        check(menu.slots.size == 46 && CarriedContainerAccess.externalSlots(menu).size == 81 &&
-            listOf(46, 73, 1017).map { GameTestCarriedAccess.item(menu, it).count } == listOf(2, 4, 5) && menu.carried.count == 3 &&
-            cells.indices.all { CarriedContainerAccess.interactionSlot(menu, listOf(46, 73, 1017)[it]) === cells[it] },
+        check(menu.slots.size == 46 && NativeMenuAccess.externalSlots(menu).size == 81 &&
+            cells.map { it.item.count } == listOf(2, 4, 5) && menu.carried.count == 3 &&
+            cells.indices.all { NativeMenuAccess.interactionSlot(menu, listOf(46, 73, 1017)[it]) === cells[it] },
             "native correction never indexes logical addresses or recreates independent mirror Slots")
+        ClientBankMirror.endClientHost(menu)
+        check(cells.all { it.item.isEmpty && !it.mayPlace(ItemStack(Items.APPLE)) }, "closed mirror retires every old Slot")
+        ClientBankMirror.confirmClientHost(menu, 21)
+        ClientBankMirror.setClientBank(menu, 0, CarriedKind.SHULKER, 22)
+        try {
+            val replacement = requireNotNull(NativeMenuAccess.interactionSlot(menu, 46))
+            check(replacement !== cells[0], "new epoch materializes new Slot identity")
+            replacement.set(ItemStack(Items.DIAMOND, 6))
+            cells[0].set(ItemStack(Items.APPLE, 9))
+            check(cells[0].item.isEmpty && replacement.item.`is`(Items.DIAMOND) && replacement.item.count == 6,
+                "old references cannot write into a replacement mirror")
+        } finally { ClientBankMirror.endClientHost(menu) }
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")

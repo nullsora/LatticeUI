@@ -1,5 +1,6 @@
 package com.nullsora.latticeui.gametest
 
+
 import com.nullsora.latticeui.gametest.GameTestCarriedAccess.box
 import com.nullsora.latticeui.gametest.GameTestCarriedAccess.item
 import com.nullsora.latticeui.gametest.GameTestPlayers.Companion.withPlayer
@@ -7,7 +8,9 @@ import com.nullsora.latticeui.gametest.GameTestPlayers.Companion.withFurnace
 import com.nullsora.latticeui.gametest.GameTestPlayers.Companion.withRealFurnace
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.CarriedContainerConfig
-import com.nullsora.latticeui.server.CarriedContainerPackets
+import com.nullsora.latticeui.protocol.carried.CarriedContainerPackets
+import com.nullsora.latticeui.server.actions.CarriedRequests
+import com.nullsora.latticeui.shared.carried.RestoreScope
 import io.netty.buffer.Unpooled
 import net.minecraft.core.NonNullList
 import net.minecraft.core.component.DataComponents
@@ -90,7 +93,7 @@ object SharedOverlayContainerGameTests {
             val native = menu.slots.toList()
             val source = player.inventory.getItem(9)
             val capture = Capture(); menu.setSynchronizer(capture); capture.snapshots.clear()
-            val ack = CarriedContainerPackets.cancelRestoreOnServer(player, CarriedContainerPackets.CancelRestore(6, CarriedContainerAccess.RestoreScope.SHARED_OVERLAY))
+            val ack = GameTestCarriedAccess.cancelRestoreOnServer(player, CarriedContainerPackets.CancelRestore(6, RestoreScope.SHARED_OVERLAY))
             check(ack.requestId == 6L && ack.accepted, "host-independent cancellation confirms that shared retained intent and loaded catalog were removed")
             check(player.containerMenu === menu && native.indices.all { menu.slots[it] === native[it] } && capture.snapshots.isEmpty() &&
                 CarriedContainerAccess.accesses(player).map { it.token } == desktop.results.map { it.token } &&
@@ -138,7 +141,7 @@ object SharedOverlayContainerGameTests {
             val native = furnace.slots.toList()
             val source = player.inventory.getItem(9)
             val capture = Capture(); furnace.setSynchronizer(capture); capture.snapshots.clear()
-            val ack = CarriedContainerPackets.cancelRestoreOnServer(player, CarriedContainerPackets.CancelRestore(9, CarriedContainerAccess.RestoreScope.SHARED_OVERLAY))
+            val ack = GameTestCarriedAccess.cancelRestoreOnServer(player, CarriedContainerPackets.CancelRestore(9, RestoreScope.SHARED_OVERLAY))
             check(ack.accepted && CarriedContainerAccess.accesses(player).isEmpty() && CarriedContainerAccess.externalSlots(furnace).isEmpty(),
                 "independent cancellation revokes all shared Ready/manual-pending/batch-pending authority without waiting for any old inventory receipt")
             check(player.containerMenu === furnace && native.indices.all { furnace.slots[it] === native[it] } &&

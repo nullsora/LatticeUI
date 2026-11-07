@@ -1,13 +1,17 @@
 package com.nullsora.latticeui.client.editing
 
+import com.nullsora.latticeui.client.interaction.mouseClicked
+import com.nullsora.latticeui.client.interaction.mouseDragged
+import com.nullsora.latticeui.client.interaction.mouseReleased
+
 import com.nullsora.latticeui.client.rendering.ControlModuleGeometry
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.LayoutMode
-import com.nullsora.latticeui.layout.ModuleType
+import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.layout.ModuleView
-import com.nullsora.latticeui.layout.ScreenProtectionSession
-import com.nullsora.latticeui.layout.ScreenProtectionRegion
-import com.nullsora.latticeui.layout.ScreenProtectionLimits
+import com.nullsora.latticeui.protection.ScreenProtectionSession
+import com.nullsora.latticeui.protection.ScreenProtectionRegion
+import com.nullsora.latticeui.protection.ScreenProtectionLimits
 import com.nullsora.latticeui.layout.UiRect
 import kotlin.math.round
 
@@ -109,9 +113,8 @@ internal class LayoutUiSession(
         this.page = page
     }
 
-    // The existing layout transaction snapshot retains actual live instances, unlike a display
-    // view or saved ID. A successful import may reuse IDs but must not revive an old UI target.
-    private fun liveModuleIdentity(id: String): Any? = layout.checkpoint().instances.firstOrNull { it.instanceId == id }
+    // Identity belongs to the layout, not the representation of its rollback checkpoint.
+    private fun liveModuleIdentity(id: String): Any? = layout.instanceById(id)
 
     private fun selectModule(id: String?) {
         moduleTarget = id

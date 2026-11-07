@@ -23,7 +23,7 @@ Completed: 2026-09-29
 
 ### 2026-09-29：代码候选，待人工验收
 
-资源、绘制计划、合批与原菜单回归已实现；Windows `build` 的 JUnit 118 项中失败 0、错误 0、跳过 2（既有符号链接权限测试），`runGameTestServer` 的真实菜单 GameTest 20/20 通过。独立双轴复审的两项代码阻塞已修复并经原审查者定向核验；记录、非阻塞后续项与未完成的 F8 对照／客户端实操清单见 [验证记录](../../../docs/verification/tile-02-backpack-module-texture-rendering.md)。客户端尚未由玩家验收，旧／新同条件 F8 数据也尚未提供，故保持 `ready-for-human`、不记 `Completion: completed`。Issue 09 不因本候选改写依赖或自动开始。
+资源、绘制计划、合批与原菜单回归已实现；Windows `build` 的 JUnit 118 项中失败 0、错误 0、跳过 2（既有符号链接权限测试），`runGameTestServer` 的真实菜单 GameTest 20/20 通过。独立双轴复审的两项代码阻塞已修复并经原审查者定向核验；记录、非阻塞后续项与未完成的 F8 对照／客户端实操清单见 [验证记录](../../../../docs/verification/tile-02-backpack-module-texture-rendering.md)。客户端尚未由玩家验收，旧／新同条件 F8 数据也尚未提供，故保持 `ready-for-human`、不记 `Completion: completed`。Issue 09 不因本候选改写依赖或自动开始。
 
 ### 2026-09-29：玩家发现装饰边与内角重影
 
@@ -31,4 +31,4 @@ Completed: 2026-09-29
 
 ### 2026-09-29：玩家复验与结案
 
-玩家提供新版 F8 样本并反馈“实际主观感受无明显影响，其余验证项无问题，可以完成”，据此接受内角重影修复后的客户端总体验收并按其明确意见结案；未提供逐变体、角点、半像素等各项的独立实测记录，不代为声称逐项有单独证据。F8 样本含 `USE,EDIT` 两种模式，只有新版一段，没有旧版同条件样本或分别的稳定／持续编辑样本；故上面的对照条目保持未勾选，不计算性能提升／退化。样本原值和已复跑的自动化、复审结论见[验证记录](../../../docs/verification/tile-02-backpack-module-texture-rendering.md)。`Status: ready-for-human` 保留最后 triage 角色，`Completion: completed` 表示任务已结案。S02 图集生成流程为非阻塞后续项；本体 Issue 09 依原规划独立启动，不因本票结案而自动开展。
+玩家提供新版 F8 样本并反馈“实际主观感受无明显影响，其余验证项无问题，可以完成”，据此接受内角重影修复后的客户端总体验收并按其明确意见结案；未提供逐变体、角点、半像素等各项的独立实测记录，不代为声称逐项有单独证据。F8 样本含 `USE,EDIT` 两种模式，只有新版一段，没有旧版同条件样本或分别的稳定／持续编辑样本；故上面的对照条目保持未勾选，不计算性能提升／退化。样本原值和已复跑的自动化、复审结论见[验证记录](../../../../docs/verification/tile-02-backpack-module-texture-rendering.md)。`Status: ready-for-human` 保留最后 triage 角色，`Completion: completed` 表示任务已结案。S02 图集生成流程为非阻塞后续项；本体 Issue 09 依原规划独立启动，不因本票结案而自动开展。

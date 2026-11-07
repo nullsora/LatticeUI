@@ -1,17 +1,22 @@
 package com.nullsora.latticeui.client.host
+import com.nullsora.latticeui.client.diagnostics.UiMeasurementStage
+import com.nullsora.latticeui.client.diagnostics.UiPerformanceMeasurement
 
 import com.nullsora.latticeui.api.client.HostGeometryPublisher
 import com.nullsora.latticeui.api.client.HostGuiRect
 import com.nullsora.latticeui.client.rendering.HostAreaProjection
 import com.nullsora.latticeui.client.rendering.ModuleDrawingPlan
+import com.nullsora.latticeui.client.rendering.ModuleAppearanceSnapshot
+import com.nullsora.latticeui.client.rendering.ModuleAppearances
 import com.nullsora.latticeui.layout.ModuleView
-import com.nullsora.latticeui.layout.ModuleType
+import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.layout.UiRect
 
 /** Caches committed exclusion geometry per screen. Rendering and input keep their live preview. */
 internal class HostAreaPublication(
     private val publisher: HostGeometryPublisher,
     private val performance: UiPerformanceMeasurement,
+    private val appearances: () -> ModuleAppearanceSnapshot = { ModuleAppearances.snapshot },
 ) : AutoCloseable {
     private val ownerThread = Thread.currentThread()
     // Only fields consumed by the projection/drawing plan belong in the key. Preview offsets,
@@ -19,7 +24,8 @@ internal class HostAreaPublication(
     private data class ModuleGeometry(val id: String, val type: ModuleType, val variant: String?,
         val bounds: UiRect?, val visible: Boolean, val collapsed: Boolean)
     private data class Projection(val width: Int, val height: Int, val modules: List<ModuleGeometry>,
-        val surfaces: List<UiRect>, val controls: UiRect?, val modulesVisible: Boolean)
+        val surfaces: List<UiRect>, val controls: UiRect?, val modulesVisible: Boolean,
+        val appearanceRevision: Long, val protectedRegions: List<UiRect>)
     private var previous: Projection? = null
     private var previousModules: List<ModuleGeometry>? = null
     private var drawingPlan: ModuleDrawingPlan? = null
@@ -27,7 +33,7 @@ internal class HostAreaPublication(
     private var closed = false
 
     fun publish(width: Int, height: Int, modules: List<ModuleView>, surfaces: List<UiRect>,
-        controls: UiRect?, modulesVisible: Boolean = true) {
+        controls: UiRect?, modulesVisible: Boolean = true, protectedRegions: List<UiRect> = emptyList()) {
         if (closed || Thread.currentThread() !== ownerThread) return
         performance.measure(UiMeasurementStage.GEOMETRY_PUBLISH) {
             val geometry = modules.map { module -> ModuleGeometry(module.instanceId, module.type, module.variantId,
@@ -40,7 +46,9 @@ internal class HostAreaPublication(
                 controlModule.isDragging -> controlModule.committedBounds
                 else -> controlModule.displayBounds
             }
-            val next = Projection(width, height, geometry, surfaces.toList(), committedControls, modulesVisible)
+            val appearance = appearances()
+            val next = Projection(width, height, geometry, surfaces.toList(), committedControls, modulesVisible,
+                appearance.revision, protectedRegions.toList())
             if (previous == next) {
                 recordGeometry()
                 return@measure
@@ -49,8 +57,9 @@ internal class HostAreaPublication(
                 if (module.isDragging) module.copy(displayBounds = module.committedBounds, isDragging = false,
                     isDragPreviewValid = true, dragPreviewOffset = null) else module
             }
-            val plan = if (previousModules == geometry) requireNotNull(drawingPlan) else
-                performance.measure(UiMeasurementStage.DRAWING_PLAN_BUILD) { ModuleDrawingPlan.create(committed) }
+            val plan = if (previousModules == geometry && previous?.appearanceRevision == appearance.revision &&
+                previous?.protectedRegions == protectedRegions) requireNotNull(drawingPlan) else
+                performance.measure(UiMeasurementStage.DRAWING_PLAN_BUILD) { ModuleDrawingPlan.create(committed, appearance, protectedRegions) }
             val projected = performance.measure(UiMeasurementStage.GEOMETRY_PROJECT) {
                 HostAreaProjection.project(width, height, committed, plan, surfaces, committedControls, modulesVisible)
             }

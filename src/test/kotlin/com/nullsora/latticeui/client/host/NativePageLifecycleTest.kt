@@ -1,12 +1,129 @@
 package com.nullsora.latticeui.client.host
+import com.nullsora.latticeui.client.session.NativePageLifecycle
 
 import com.nullsora.latticeui.api.client.PageOpenResult
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.TestFactory
 import org.junit.jupiter.api.Test
+import com.nullsora.latticeui.client.interaction.ScreenInputRetirement
+import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
+import com.nullsora.latticeui.client.extensions.geometry.HostGeometryDirectory
+import com.nullsora.latticeui.client.diagnostics.UiRecordingController
+import com.nullsora.latticeui.client.diagnostics.UiPerformanceMeasurement
+import com.nullsora.latticeui.api.LayoutKind
+import com.nullsora.latticeui.api.client.HostGeometryPublisher
+import com.nullsora.latticeui.api.client.HostGuiRect
 
 class NativePageLifecycleTest {
+    @TestFactory fun `accept rechecks exact return ownership after reentrant validity callbacks`() =
+        listOf("host target", "qualification").flatMap { callback ->
+            listOf(true, false).flatMap { successor ->
+                listOf(true, false).map { validResult ->
+                    DynamicTest.dynamicTest("$callback validity returns $validResult after ${if (successor) "same Screen successor" else "retirement only"}") {
+                        val parent = Any(); val page = Any(); var current: Any? = parent
+                        val lifecycle = NativePageLifecycle { current }
+                        val successes = mutableListOf<() -> Boolean>()
+                        val failures = mutableListOf<() -> Unit>()
+                        var rejected = 0
+                        var reenter: (() -> Boolean)? = null
+                        fun valid(from: String): Boolean {
+                            if (from != callback) return true
+                            val action = reenter ?: return true
+                            // One synchronous transition; closing/installed also read target validity.
+                            reenter = null
+                            return action()
+                        }
+                        lateinit var target: NativePageLifecycle.ReturnTarget<Any>
+                        target = NativePageLifecycle.ReturnTarget({ valid("host target") }, { it }, { screen ->
+                            lifecycle.register(screen, target) {}
+                            lifecycle.qualify(screen, { valid("qualification") }, { accept, reject ->
+                                successes += accept; failures += reject
+                            }, { rejected++ })
+                        })
+                        lifecycle.register(parent, target) {}
+                        fun leave() { lifecycle.closing(parent); current = page }
+                        fun installReturn() {
+                            val returned = (lifecycle.prepareReturn(parent) as NativePageLifecycle.ReturnDecision.Replace).screen
+                            assertSame(parent, returned, "this regression reuses the same actual seam key")
+                            current = returned
+                            assertTrue(lifecycle.installed(returned))
+                        }
+                        lifecycle.open(parent, Runnable { leave() }); installReturn()
+                        assertEquals(1, successes.size); assertTrue(lifecycle.blocksInput(parent))
+                        val oldSuccess = successes.single(); val oldFailure = failures.single()
+                        reenter = {
+                            leave()
+                            if (successor) installReturn()
+                            validResult
+                        }
+                        val oldAccepted = oldSuccess()
+                        oldFailure()
+                        if (successor) {
+                            val successorBlocked = lifecycle.blocksInput(parent)
+                            val successorLive = lifecycle.mayAttach(parent)
+                            val successorAccepted = successes.last().invoke()
+                            assertAll(
+                                { assertFalse(oldAccepted, "old success lost ownership inside $callback validity") },
+                                { assertEquals(2, successes.size, "reentry installs and qualifies a separate successor") },
+                                { assertTrue(successorBlocked, "old success/failure cannot remove the successor shield") },
+                                { assertTrue(successorLive, "old rejection cannot retire the successor group") },
+                                { assertEquals(0, rejected, "stale false validity/old failure must not reject the new host") },
+                                { assertTrue(successorAccepted, "only the successor's own success may unblock it") },
+                                { assertFalse(lifecycle.blocksInput(parent)) },
+                            )
+                        } else {
+                            assertAll(
+                                { assertFalse(oldAccepted, "retirement inside $callback validity cannot count as acceptance") },
+                                { assertEquals(1, successes.size) },
+                                { assertEquals(0, rejected, "stale completion cannot reject after retirement") },
+                                { assertSame(page, current) },
+                                { assertFalse(lifecycle.blocksInput(parent)) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+    @Test fun `return qualification composes with physical retirement fresh publisher and held F8 without merging their lifetimes`() {
+        for (replace in listOf(false, true)) {
+            val parent = Any(); val page = Any(); var current: Any? = parent
+            val lifecycle = NativePageLifecycle { current }
+            val input = ScreenInputRetirement(lifecycle::tracks)
+            val geometry = HostGeometryDirectory { current }
+            val f8 = UiRecordingController<Any>(enabled = { true }) { UiPerformanceMeasurement(it, {}, enabled = { true }) { 0 } }
+            val publishers = mutableListOf<HostGeometryPublisher>()
+            val acceptances = mutableListOf<() -> Boolean>()
+            lateinit var target: NativePageLifecycle.ReturnTarget<Any>
+            target = NativePageLifecycle.ReturnTarget({ true }, { if (replace) Any() else it }, { screen ->
+                lifecycle.register(screen, target) {}
+                publishers += geometry.attach(screen) { current === screen }
+                lifecycle.qualify(screen, { true }, { accept, _ -> acceptances += accept }, { fail<Unit>("unexpected rejection") })
+            })
+            lifecycle.register(parent, target) {}
+            val old = geometry.attach(parent) { current === parent }
+            try {
+                input.installed(parent); input.mousePressed(parent, 0); input.keyPressed(parent, 65, 30)
+                assertTrue(f8.arm(true)); f8.opening(parent, LayoutKind.BACKPACK)
+                lifecycle.open(parent, Runnable { lifecycle.closing(parent); current = page; input.installed(page); f8.poll(page, true, false) })
+                assertTrue(ClientModuleInputRetirement.isRetiredKey(65, 30))
+                val returned = (lifecycle.prepareReturn(parent) as NativePageLifecycle.ReturnDecision.Replace).screen
+                current = returned; input.installed(returned); lifecycle.installed(returned)
+                assertTrue(lifecycle.blocksInput(returned))
+                val fresh = publishers.single()
+                val areas = listOf(HostGuiRect(5.0, 6.0, 20.0, 30.0))
+                fresh.publish(areas)
+                old.close(); old.publish(emptyList())
+                assertEquals(areas, geometry.snapshot(returned), "old publisher cannot revoke a successor on a reused Screen")
+                assertTrue(acceptances.single()()); assertFalse(lifecycle.blocksInput(returned))
+                assertTrue(ClientModuleInputRetirement.consumeMouseRelease(0)); assertFalse(ClientModuleInputRetirement.consumeMouseRelease(0))
+                assertTrue(ClientModuleInputRetirement.consumeKeyRelease(65, 30)); assertFalse(ClientModuleInputRetirement.consumeKeyRelease(65, 30))
+                assertFalse(f8.press(), "new host qualification does not manufacture a physical F8 release")
+                f8.release(); assertTrue(f8.press())
+            } finally { old.close(); publishers.forEach { it.close() }; f8.reset(); input.clear(); ClientModuleInputRetirement.clear() }
+        }
+    }
     @Test fun `a native page that also hosts modules keeps parent ancestry without inheriting its host lifetime`() {
         val parent = Any()
         val page = Any()
@@ -30,7 +147,9 @@ class NativePageLifecycleTest {
         lifecycle.installed(requireNotNull(current))
         assertEquals(2, retirements)
         assertTrue(lifecycle.blocksInput(parent), "the parent still needs its own fresh binding")
-        assertTrue(lifecycle.qualificationAccepted(parent))
+        var accepted = false
+        lifecycle.qualify(parent, { true }, { accept, _ -> accepted = accept() }, { fail<Unit>("unexpected rejection") })
+        assertTrue(accepted)
         assertFalse(lifecycle.blocksInput(parent))
     }
     @Test fun `callback failure after replacement never revives old host and clears the bracket for the successor`() {
@@ -65,8 +184,10 @@ class NativePageLifecycleTest {
         lateinit var target: NativePageLifecycle.ReturnTarget<Any>
         target = NativePageLifecycle.ReturnTarget({ currentMenu === originalMenu && playerAlive }, { Any() }, { returned ->
             lifecycle.register(returned, target) {}
-            bindingRequests++
-            completions += { lifecycle.qualificationAccepted(returned) }
+            lifecycle.qualify(returned, { playerAlive }, { accept, _ ->
+                bindingRequests++
+                completions += accept
+            }, {})
         })
         lifecycle.register(original, target) {}
         lifecycle.open(original, Runnable { lifecycle.closing(original); current = page; lifecycle.installed(page) })
@@ -74,7 +195,8 @@ class NativePageLifecycleTest {
         current = first; lifecycle.installed(first)
         assertEquals(1, bindingRequests)
         assertTrue(lifecycle.blocksInput(first), "installed is not a server qualification")
-        assertFalse(lifecycle.qualificationAccepted(original), "a retired Screen cannot unblock its successor")
+        lifecycle.qualify(original, { true }, { _, _ -> fail<Unit>("retired Screen cannot request a binding") }, {})
+        assertTrue(lifecycle.blocksInput(first), "a retired Screen cannot unblock its successor")
         assertTrue(completions.single().invoke(), "the new normal host binding must release its own input shield")
         assertFalse(lifecycle.blocksInput(first))
         lifecycle.closing(first); current = page
@@ -92,6 +214,76 @@ class NativePageLifecycleTest {
         assertEquals(NativePageLifecycle.ReturnDecision.Reject, lifecycle.prepareReturn(first))
         playerAlive = false
         assertFalse(lifecycle.mayAttach(second))
+    }
+    @Test fun `same Screen repeated returns scope both success and failure to exact installed host attempt`() {
+        for (replace in listOf(false, true)) {
+            val parent = Any(); val page = Any()
+            var current: Any? = parent
+            var valid = true
+            var failures = 0
+            val successes = mutableListOf<() -> Boolean>()
+            val rejections = mutableListOf<() -> Unit>()
+            val lifecycle = NativePageLifecycle { current }
+            lateinit var target: NativePageLifecycle.ReturnTarget<Any>
+            fun request(screen: Any) = lifecycle.qualify(screen, { valid }, { accept, reject ->
+                successes += accept; rejections += reject
+            }, { failures++ })
+            target = NativePageLifecycle.ReturnTarget({ valid }, { if (replace) Any() else it }, { screen ->
+                lifecycle.register(screen, target) {}; request(screen)
+            })
+            lifecycle.register(parent, target) {}
+            fun leave(screen: Any) { lifecycle.open(screen, Runnable { lifecycle.closing(screen); current = page }) }
+            leave(parent)
+            val first = (lifecycle.prepareReturn(parent) as NativePageLifecycle.ReturnDecision.Replace).screen
+            request(first); lifecycle.installed(first)
+            assertEquals(0, successes.size, "Opening canceled or not yet actually installed")
+            current = first; lifecycle.installed(first)
+            repeat(3) { lifecycle.installed(first); request(first) }
+            assertEquals(1, successes.size, "Init/resize cannot request twice")
+            assertTrue(lifecycle.blocksInput(first))
+            // Leave while the first binding is still waiting, then return to the same Screen.
+            leave(first)
+            val second = (lifecycle.prepareReturn(first) as NativePageLifecycle.ReturnDecision.Replace).screen
+            current = second; lifecycle.installed(second)
+            assertEquals(2, successes.size)
+            assertFalse(successes[0](), "old success cannot unlock successor even with same Screen/group")
+            rejections[0]()
+            assertEquals(0, failures, "old failure must not close successor")
+            assertTrue(lifecycle.blocksInput(second))
+            assertTrue(successes[1]())
+            rejections[1]()
+            assertEquals(0, failures, "failure after settlement is inert")
+            assertFalse(lifecycle.blocksInput(second))
+            leave(second)
+            val third = (lifecycle.prepareReturn(second) as NativePageLifecycle.ReturnDecision.Replace).screen
+            current = third; lifecycle.installed(third)
+            valid = false // Menu/player/connection facts are adapter supplied and reread on completion.
+            assertFalse(successes[2]()); assertEquals(1, failures)
+            assertFalse(lifecycle.mayAttach(third))
+            rejections[2](); assertEquals(1, failures)
+        }
+    }
+
+    @Test fun `closing or invalidation while binding is pending makes both callbacks inert`() {
+        for (invalidate in listOf(false, true)) {
+            val parent = Any(); var current: Any? = parent
+            val lifecycle = NativePageLifecycle { current }
+            var accepted: (() -> Boolean)? = null
+            var rejected: (() -> Unit)? = null
+            var failures = 0
+            lateinit var target: NativePageLifecycle.ReturnTarget<Any>
+            target = NativePageLifecycle.ReturnTarget({ true }, { it }, { screen ->
+                lifecycle.register(screen, target) {}
+                lifecycle.qualify(screen, { true }, { a, r -> accepted = a; rejected = r }, { failures++ })
+            })
+            lifecycle.register(parent, target) {}
+            lifecycle.open(parent, Runnable { lifecycle.closing(parent); current = Any() })
+            lifecycle.prepareReturn(parent); current = parent; lifecycle.installed(parent)
+            if (invalidate) lifecycle.invalidateAll() else lifecycle.explicitlyClosed(parent)
+            assertFalse(requireNotNull(accepted)()); requireNotNull(rejected)()
+            assertEquals(0, failures)
+            assertFalse(lifecycle.mayAttach(parent))
+        }
     }
     @TestFactory fun `installed return creates a fresh host even for initialized parent and config reopening never resumes an old generation`() =
         listOf(false, true).map { replaceScreen -> DynamicTest.dynamicTest(if (replaceScreen) "backpack replaces retired Screen" else "shared initialized Screen keeps native identity") {

@@ -1,4 +1,9 @@
 package com.nullsora.latticeui.layout
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
+import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.client.interaction.*
+import com.nullsora.latticeui.api.LayoutKind
 
 import java.nio.file.Path
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -233,7 +238,7 @@ class InventoryLayoutTest {
     @Test
     fun `equipment arrangement changes reject arbitrary sizes and survive persistence`() {
         val store = LayoutStore(directory)
-        val scope = LayoutScope.singleplayer(directory.resolve("equipment-variant"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("equipment-variant"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
         val equipment = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
         assertFalse(session.setVariant(equipment.instanceId, "horizontal")) // Use mode cannot edit.
@@ -401,7 +406,7 @@ class InventoryLayoutTest {
     @Test
     fun `saved inventory positions and hidden state reopen unchanged and reset restores defaults`() {
         val store = LayoutStore(directory)
-        val scope = LayoutScope.singleplayer(directory.resolve("inventory-test"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("inventory-test"))
         val session = store.open(scope, LayoutKind.BACKPACK, inventoryTypes)
         session.resize(800, 600)
         session.setMode(LayoutMode.EDIT)
@@ -426,7 +431,7 @@ class InventoryLayoutTest {
 
     @Test
     fun `an intentionally removed hotbar stays removed on reopening`() {
-        val scope = LayoutScope.singleplayer(directory.resolve("without-hotbar"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("without-hotbar"))
         val store = LayoutStore(directory)
         val inventory = store.open(scope, LayoutKind.BACKPACK, inventoryTypes)
         inventory.resize(800, 600)
@@ -467,7 +472,7 @@ class InventoryLayoutTest {
     @Test
     fun `control module can be moved saved and recovered when a smaller window leaves it out of view`() {
         val store = LayoutStore(directory)
-        val scope = LayoutScope.singleplayer(directory.resolve("control-module"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("control-module"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
         session.setMode(LayoutMode.EDIT)
         val controls = session.moduleViews.first()

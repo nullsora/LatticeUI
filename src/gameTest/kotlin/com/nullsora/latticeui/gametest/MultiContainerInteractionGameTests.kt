@@ -1,5 +1,9 @@
 package com.nullsora.latticeui.gametest
 
+
+import com.nullsora.latticeui.api.server.commands.ServerCommands
+import com.nullsora.latticeui.api.client.commands.CommandSubmission
+
 import com.nullsora.latticeui.gametest.GameTestCarriedAccess.box
 import com.nullsora.latticeui.gametest.GameTestCarriedAccess.item
 import com.nullsora.latticeui.gametest.GameTestPlayers.Companion.withPlayer
@@ -34,14 +38,275 @@ import net.neoforged.neoforge.event.entity.player.PlayerEvent
 import java.util.UUID
 import java.util.function.Consumer
 import com.nullsora.latticeui.api.commands.*
-import com.nullsora.latticeui.layout.LayoutKind
+import com.nullsora.latticeui.api.LayoutKind
+import com.nullsora.latticeui.shared.actions.HostCommandModel
+import com.nullsora.latticeui.server.actions.HostInventoryActions
+import com.nullsora.latticeui.server.actions.CarriedRequests
 import com.nullsora.latticeui.server.HostCommands
+import com.nullsora.latticeui.server.carriedStockSnapshot
+import com.nullsora.latticeui.shared.actions.HostInventoryIntent
+import com.nullsora.latticeui.shared.actions.HostStockReceipt
+import com.nullsora.latticeui.server.carried.ServerReplyPort
 
 @GameTestHolder("latticeui")
 @PrefixGameTestTemplate(false)
 object MultiContainerInteractionGameTests {
     private fun check(condition: Boolean, message: String) {
         if (!condition) throw GameTestAssertException(message)
+    }
+
+    private class ActionCapture(private val full: () -> Unit = {}) : ContainerSynchronizer {
+        val trace = mutableListOf<String>()
+        override fun sendInitialData(menu: AbstractContainerMenu, items: NonNullList<ItemStack>, carried: ItemStack, data: IntArray) { trace += "full"; full() }
+        override fun sendSlotChange(menu: AbstractContainerMenu, slot: Int, stack: ItemStack) {}
+        override fun sendCarriedChange(menu: AbstractContainerMenu, stack: ItemStack) {}
+        override fun sendDataChange(menu: AbstractContainerMenu, index: Int, value: Int) {}
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun afRejectionConsumptionAndCorrectionMatrix(helper: GameTestHelper) {
+        withPlayer(helper) { player ->
+            player.inventory.setItem(9, box(3))
+            val bank = GameTestCarriedAccess.openReadyOnServer(player, 9, 1)
+            val menu = player.containerMenu
+            val access = CarriedContainerAccess.controller(menu)
+            val host = requireNotNull(access.commandHost)
+            val capture = ActionCapture(); menu.setSynchronizer(capture); capture.trace.clear()
+            val command = CommandDefinition("fixture:af_matrix", "latticeui:inventory_controls", 1,
+                CommandCodecs.boolean, CommandCodecs.boolean, setOf(LayoutKind.BACKPACK))
+            var calls = 0
+            ServerCommands.register(command) { _, value -> calls++; CommandFinal.Completed(value) }
+            fun command(sequence: Long, h: Long = host.epoch) : HostCommandModel.Request {
+                val stock = carriedStockSnapshot(player)
+                return HostCommandModel.Request(menu.containerId, h, stock.epoch, stock.revision, sequence, menu.stateId,
+                    command.id, 1, command.parameters.encode(true))
+            }
+            val stock = carriedStockSnapshot(player)
+            val intent = HostInventoryIntent(menu.containerId, stock.epoch, stock.revision, 1, listOf(bank.token), -999, 0, ClickType.THROW, menu.stateId)
+            val first = command(1)
+            val source = player.inventory.getItem(9).copy()
+            val revision = access.revision
+            player.inventory.setItem(12, ItemStack(Items.EMERALD, 2))
+            check(HostCommands.execute(player, first.copy(host = 0)).result == CommandFinal.Rejected(CommandRejection.HOST_RETIRED) &&
+                HostInventoryActions.intentOnServer(player, intent.copy(epoch = stock.epoch + 1)).nativeStateId == -1,
+                "wrong H/epoch refuses both paths before consumption or correction")
+            check(access.lastIntentSequence == 0L && access.revision == revision && capture.trace.isEmpty() && calls == 0,
+                "unqualified requests neither observe changed stock nor send full")
+            check(HostCommands.execute(player, first.copy(sequence = 2)).result == CommandFinal.Rejected(CommandRejection.OUT_OF_ORDER) &&
+                access.lastIntentSequence == 0L && access.revision == revision && capture.trace.isEmpty(),
+                "command jump rejects before observing stock")
+            val correction = HostInventoryActions.intentOnServer(player, intent.copy(sequence = 2))
+            check(correction.status == 4 && correction.nativeStateId >= 0 && correction.stock.revision > revision &&
+                access.lastIntentSequence == 0L && capture.trace == listOf("full"),
+                "qualified Intent jump observes stock and corrects without consuming")
+            capture.trace.clear()
+            val stale = HostCommands.execute(player, first)
+            check(stale.result == CommandFinal.Rejected(CommandRejection.REFRESH_REQUIRED) && stale.stock != null &&
+                access.lastIntentSequence == 1L && calls == 0 && capture.trace == listOf("full"),
+                "command consumes the next sequence before stale stock refusal")
+            capture.trace.clear()
+            check(HostCommands.execute(player, first).result == CommandFinal.Rejected(CommandRejection.OUT_OF_ORDER) && capture.trace.isEmpty() && calls == 0,
+                "duplicate command cannot replay or correct")
+            val malformed = HostCommands.execute(player, command(2).copy(parameters = byteArrayOf(2)))
+            check(malformed.result == CommandFinal.Rejected(CommandRejection.INVALID_PARAMETERS) && access.lastIntentSequence == 2L && calls == 0,
+                "malformed command consumes at the same point without calling handler")
+            capture.trace.clear()
+            access.operationDepth++
+            try {
+                check(HostCommands.execute(player, command(3)).result == CommandFinal.Rejected(CommandRejection.HOST_BUSY) &&
+                    HostInventoryActions.intentOnServer(player, intent.copy(sequence = 3)).nativeStateId == -1,
+                    "native depth is a distinct no-consumption guard")
+                check(access.lastIntentSequence == 2L && capture.trace.isEmpty(), "busy paths send no full")
+            } finally { access.operationDepth-- }
+            val now = carriedStockSnapshot(player)
+            val invalid = HostInventoryActions.intentOnServer(player, intent.copy(sequence = 3, revision = now.revision, nativeStateId = menu.stateId, tokens = emptyList()))
+            check(invalid.status == 4 && access.lastIntentSequence == 3L && capture.trace == listOf("full") && !access.intentDispatch && !host.executing,
+                "invalid inventory token consumes then corrects and resets both distinct execution guards")
+            check(HostCommands.execute(player, command(4)).result is CommandFinal.Completed && calls == 1 && access.lastIntentSequence == 4L,
+                "next command joins the same sequence after inventory refusal")
+            check(ItemStack.matches(source, player.inventory.getItem(9)) && menu.carried.isEmpty && player.inventory.getItem(12).count == 2,
+                "all refusals preserve the actual source, external stock and sole cursor")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun afCrossEntryReentrancyAndSameIdCompletionOwnership(helper: GameTestHelper) {
+        GameTestPlayers.withFurnace(helper) { player, menu, furnace ->
+            player.inventory.setItem(9, box(3)); val bank = GameTestCarriedAccess.openReadyOnServer(player, 9, 1)
+            furnace.setItem(0, ItemStack(Items.IRON_ORE, 2))
+            val access = CarriedContainerAccess.controller(menu); val host = requireNotNull(access.commandHost)
+            val capture = ActionCapture(); menu.setSynchronizer(capture); capture.trace.clear()
+            val command = CommandDefinition("fixture:af_reenter", "latticeui:inventory_controls", 1,
+                CommandCodecs.boolean, CommandCodecs.boolean, setOf(LayoutKind.SHARED_OVERLAY))
+            fun intent(sequence: Long): HostInventoryIntent {
+                val stock = carriedStockSnapshot(player)
+                return HostInventoryIntent(menu.containerId, stock.epoch, stock.revision, sequence, listOf(bank.token), 0, 0, ClickType.PICKUP, menu.stateId)
+            }
+            fun request(sequence: Long): HostCommandModel.Request {
+                val stock = carriedStockSnapshot(player)
+                return HostCommandModel.Request(menu.containerId, host.epoch, stock.epoch, stock.revision, sequence, menu.stateId,
+                    command.id, 1, command.parameters.encode(true))
+            }
+            var calls = 0
+            var switchTo: AbstractContainerMenu? = null
+            ServerCommands.register(command) { _, _ ->
+                calls++
+                if (switchTo != null) player.containerMenu = requireNotNull(switchTo)
+                else check(HostInventoryActions.intentOnServer(player, intent(access.lastIntentSequence + 1)).nativeStateId == -1,
+                    "inventory reentry from command dispatch is unassociated and does not consume")
+                CommandFinal.Completed(true)
+            }
+            check(HostCommands.execute(player, request(1)).result is CommandFinal.Completed && calls == 1 && access.lastIntentSequence == 1L && !host.executing,
+                "outer command settles once and releases its execution guard")
+            var nested = false
+            furnace.addListener {
+                if (!nested) {
+                    nested = true
+                    check(HostCommands.execute(player, request(access.lastIntentSequence + 1)).result == CommandFinal.Rejected(CommandRejection.HOST_BUSY),
+                        "command reentry from a real native slot callback cannot consume")
+                }
+            }
+            check(HostInventoryActions.intentOnServer(player, intent(2)).status == 0 && nested && calls == 1 && access.lastIntentSequence == 2L &&
+                !access.intentDispatch && !host.executing && menu.carried.count == 2 && furnace.getItem(0).isEmpty,
+                "outer inventory callback is the only real mutation and resets its guard")
+            val replacement = FurnaceMenu(menu.containerId, player.inventory, SimpleContainer(3), SimpleContainerData(4))
+            switchTo = replacement
+            capture.trace.clear()
+            val result = HostCommands.execute(player, request(3))
+            check(result.stock == null && capture.trace.isEmpty() && calls == 2 && !host.executing && replacement.carried.isEmpty,
+                "callback replacing Menu with same ID never associates old command with replacement stock")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun afIntentExceptionCorrectsBeforeReplyWithoutReplayOrLeakedGuards(helper: GameTestHelper) {
+        withPlayer(helper) { player ->
+            val furnace = SimpleContainer(3)
+            var callbacks = 0; var thrown = false
+            val menu = object : FurnaceMenu(7, player.inventory, furnace, SimpleContainerData(4)) {
+                override fun clicked(slot: Int, button: Int, action: ClickType, sender: net.minecraft.world.entity.player.Player) {
+                    super.clicked(slot, button, action, sender)
+                    callbacks++
+                    if (!thrown) { thrown = true; error("AF native click already applied before failure") }
+                }
+            }
+            player.containerMenu = menu
+            player.inventory.setItem(9, box(3)); val bank = GameTestCarriedAccess.openReadyOnServer(player, 9, 1)
+            furnace.setItem(0, ItemStack(Items.IRON_ORE, 2))
+            val access = CarriedContainerAccess.controller(menu)
+            val stock = carriedStockSnapshot(player)
+            val intent = HostInventoryIntent(menu.containerId, stock.epoch, stock.revision, 1, listOf(bank.token), 0, 0, ClickType.PICKUP, menu.stateId)
+            val capture = ActionCapture(); menu.setSynchronizer(capture); capture.trace.clear()
+            val replies = mutableListOf<HostStockReceipt>()
+            val unsupported = HostCommands.execute(player, HostCommandModel.Request(menu.containerId,
+                requireNotNull(access.commandHost).epoch, stock.epoch, stock.revision, 1, menu.stateId,
+                "fixture:not_supported_here", 1, byteArrayOf()))
+            check(unsupported.result == CommandFinal.Rejected(CommandRejection.UNAUTHORIZED) && access.lastIntentSequence == 0L &&
+                callbacks == 0 && capture.trace.isEmpty() && !access.actions.executing,
+                "custom native click policy rejects commands before consumption, execution or full")
+            val sending = ServerReplyPort.current
+            ServerReplyPort.current = object : ServerReplyPort {
+                override fun send(sender: ServerPlayer, reply: com.nullsora.latticeui.shared.actions.ActionReply) {
+                    if (sender === player && reply is HostStockReceipt && reply.sequence == 1L) {
+                        capture.trace += "receipt"; replies += reply
+                    }
+                    sending.send(sender, reply)
+                }
+            }
+            try {
+                var failure: Throwable? = null
+                try { HostInventoryActions.intentOnServer(player, intent) } catch (caught: Throwable) { failure = caught }
+                check(failure != null && thrown && access.lastIntentSequence == 1L && !access.intentDispatch &&
+                    !access.actions.executing && access.operationDepth == 0 && !access.authorized,
+                    "native exception is rethrown after exactly consuming S and resetting distinct guards")
+                check(capture.trace == listOf("full", "receipt") && replies.size == 1 && replies.single().nativeStateId >= 0,
+                    "exception correction sends original Menu full before its one associated custom receipt")
+                val beforeReplay = callbacks
+                val refused = HostInventoryActions.intentOnServer(player, intent)
+                check(refused.status == 4 && callbacks == beforeReplay && access.lastIntentSequence == 1L,
+                    "unknown native effect cannot be replayed by repeating its sequence")
+                val now = carriedStockSnapshot(player)
+                val next = HostInventoryActions.intentOnServer(player, intent.copy(sequence = 2, revision = now.revision,
+                    nativeStateId = menu.stateId, slot = -999, action = ClickType.THROW))
+                check(next.status == 0 && access.lastIntentSequence == 2L && !access.actions.executing,
+                    "a subsequent action is possible after exception cleanup without retrying the failed click")
+                val oreCount = furnace.getItem(0).count + if (menu.carried.`is`(Items.IRON_ORE)) menu.carried.count else 0
+                check(oreCount == 2 && player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 3,
+                    "native failure and correction preserve real ore, source contents and unique cursor")
+            } finally { ServerReplyPort.current = sending }
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun afOriginalOwnerIsCheckedAfterNativeClickAndAfterFullSynchronizerCallback(helper: GameTestHelper) {
+        for (inFull in listOf(false, true)) GameTestPlayers.withFurnace(helper) { player, menu, furnace ->
+            player.inventory.setItem(9, box(3)); val bank = GameTestCarriedAccess.openReadyOnServer(player, 9, 1)
+            furnace.setItem(0, ItemStack(Items.IRON_ORE, 2))
+            val access = CarriedContainerAccess.controller(menu); val host = requireNotNull(access.commandHost)
+            val replacement = FurnaceMenu(menu.containerId, player.inventory, SimpleContainer(3), SimpleContainerData(4))
+            var switched = false
+            var armed = false
+            fun switch() { if (armed && !switched) { switched = true; player.containerMenu = replacement } }
+            val capture = ActionCapture { if (inFull) switch() }
+            menu.setSynchronizer(capture); capture.trace.clear()
+            val stock = carriedStockSnapshot(player)
+            armed = true
+            if (inFull) {
+                val command = CommandDefinition("fixture:af_full_switch", "latticeui:inventory_controls", 1,
+                    CommandCodecs.boolean, CommandCodecs.boolean, setOf(LayoutKind.SHARED_OVERLAY))
+                var calls = 0
+                ServerCommands.register(command) { _, value -> calls++; CommandFinal.Completed(value) }
+                val result = HostCommands.execute(player, HostCommandModel.Request(menu.containerId, host.epoch, stock.epoch,
+                    stock.revision, 1, menu.stateId, command.id, 1, command.parameters.encode(true)))
+                check(result.stock == null && capture.trace == listOf("full") && calls == 1 && switched,
+                    "native full callback cannot attach its old command receipt to a same-ID replacement Menu")
+            } else {
+                furnace.addListener { switch() }
+                val result = HostInventoryActions.intentOnServer(player, HostInventoryIntent(menu.containerId, stock.epoch,
+                    stock.revision, 1, listOf(bank.token), 0, 0, ClickType.PICKUP, menu.stateId))
+                check(result.nativeStateId == -1 && result.status == 4 && capture.trace.isEmpty() && switched,
+                    "real native click replacing Menu cannot produce an associated full/stock for the old Intent")
+            }
+            check(player.containerMenu === replacement && replacement.carried.isEmpty && !access.actions.executing &&
+                !access.intentDispatch && access.operationDepth == 0,
+                "replacement cursor is untouched and original guards settle after either completion path")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun afCompletionCannotBorrowFreshHostOrRetiredEpochOnTheSameMenu(helper: GameTestHelper) {
+        GameTestPlayers.withFurnace(helper) { player, menu, _ ->
+            player.inventory.setItem(9, box(3)); GameTestCarriedAccess.openReadyOnServer(player, 9, 1)
+            val access = CarriedContainerAccess.controller(menu); val old = requireNotNull(access.commandHost)
+            val stock = carriedStockSnapshot(player)
+            val command = CommandDefinition("fixture:af_same_menu_rebind", "latticeui:inventory_controls", 1,
+                CommandCodecs.boolean, CommandCodecs.boolean, setOf(LayoutKind.SHARED_OVERLAY))
+            var calls = 0; var fresh = 0L
+            ServerCommands.register(command) { _, value ->
+                calls++
+                if (calls == 1) {
+                    HostCommands.retire(player, old.attach, old.epoch)
+                    fresh = HostCommands.bind(player, menu.containerId, old.attach + 1).host
+                    check(fresh > 0 && fresh != old.epoch && access.epoch == 0L && player.containerMenu === menu,
+                        "callback really retires E and replaces H without replacing the native Menu")
+                }
+                CommandFinal.Completed(value)
+            }
+            val request = HostCommandModel.Request(menu.containerId, old.epoch, stock.epoch, stock.revision, 1,
+                menu.stateId, command.id, 1, command.parameters.encode(true))
+            val retired = HostCommands.execute(player, request)
+            check(retired.stock == null && calls == 1 && !access.actions.executing && access.lastIntentSequence == 0L,
+                "old completion cannot associate the same Menu's new H or retired E; reset does not leak its guard")
+            check(HostCommands.execute(player, request.copy(host = fresh, epoch = 0, revision = 0, nativeStateId = menu.stateId)).result is CommandFinal.Completed &&
+                calls == 2 && access.lastIntentSequence == 1L && menu.carried.isEmpty &&
+                player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 3,
+                "fresh host starts its own order after the old completion with real source/cursor preserved")
+        }
+        helper.succeed()
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
@@ -133,7 +398,7 @@ object MultiContainerInteractionGameTests {
                 CommandFinal.Completed(name)
             }
             val old = HostCommands.bind(player, menu.containerId, 11)
-            fun request(host: Long, sequence: Long) = HostCommands.Request(menu.containerId, host, 0, 0, sequence, menu.stateId,
+            fun request(host: Long, sequence: Long) = HostCommandModel.Request(menu.containerId, host, 0, 0, sequence, menu.stateId,
                 command.id, command.schemaVersion, command.parameters.encode("authorized"))
             check(old.host > 0 && HostCommands.execute(player, request(0, 1)).result is CommandFinal.Rejected,
                 "epoch zero is never a command qualification")
@@ -169,7 +434,7 @@ object MultiContainerInteractionGameTests {
             }
             val old = HostCommands.bind(player, menu.containerId, 1)
             check(old.host > 0, "original shared host is actually qualified")
-            val stale = HostCommands.Request(menu.containerId, old.host, 0, 0, 1, menu.stateId,
+            val stale = HostCommandModel.Request(menu.containerId, old.host, 0, 0, 1, menu.stateId,
                 command.id, command.schemaVersion, command.parameters.encode("stale"))
             HostCommands.retire(player, old.attach, old.host)
             check(player.containerMenu === menu && menu.stillValid(player), "client host retirement leaves the actual native menu current and valid")
@@ -199,7 +464,7 @@ object MultiContainerInteractionGameTests {
             val picked = GameTestCarriedAccess.receipt(player, listOf(oldBank.token), oldBank.firstSlot, 1, ClickType.PICKUP, menu.containerId)
             check(picked.status == 0 && menu.carried.count == 3 && item(menu, oldBank.firstSlot).count == 2,
                 "real shared-host pickup splits five apples into bank two and the sole native cursor three")
-            val staleClick = com.nullsora.latticeui.server.CarriedInteractionPackets.Intent(menu.containerId, picked.stock.epoch,
+            val staleClick = com.nullsora.latticeui.protocol.interaction.CarriedInteractionPackets.Intent(menu.containerId, picked.stock.epoch,
                 picked.stock.revision, picked.sequence + 1, listOf(oldBank.token), oldBank.firstSlot, 0, ClickType.PICKUP, menu.stateId)
             HostCommands.retire(player, oldHost.attach, oldHost.epoch)
             check(player.containerMenu === menu && menu.stillValid(player) && !CarriedContainerAccess.ownsInteractions(menu) &&
@@ -208,7 +473,7 @@ object MultiContainerInteractionGameTests {
             check(menu.carried.`is`(Items.APPLE) && menu.carried.count == 3 && player.inventoryMenu.carried.isEmpty &&
                 player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 2,
                 "only vanilla native close can dispose of the cursor; retirement preserves committed source contents")
-            check(com.nullsora.latticeui.server.CarriedInteractionPackets.intentOnServer(player, staleClick).status != 0 &&
+            check(GameTestCarriedAccess.inventoryIntent(player, staleClick).status != 0 &&
                 !GameTestCarriedAccess.readyOnServer(player, oldBank.token, menu.containerId, picked.stock.epoch),
                 "retired epoch, token and click cannot revive the old bank")
             val fresh = HostCommands.bind(player, menu.containerId, oldHost.attach + 1)
@@ -283,7 +548,7 @@ object MultiContainerInteractionGameTests {
             HostCommands.retire(player, old.attach, old.host)
             val fresh = HostCommands.bind(player, 7, 2)
             check(fresh.host > 0, "original player returns with fresh H")
-            fun request(host: Long) = HostCommands.Request(7, host, 0, 0, 1, menu.stateId, command.id, 1, command.parameters.encode("isolated"))
+            fun request(host: Long) = HostCommandModel.Request(7, host, 0, 0, 1, menu.stateId, command.id, 1, command.parameters.encode("isolated"))
             check(HostCommands.execute(foreign, request(fresh.host)).result is CommandFinal.Rejected && calls == 0,
                 "same container ID never lets a different sender borrow returning host authority")
             HostCommands.retire(foreign, old.attach, old.host)
@@ -332,8 +597,8 @@ object MultiContainerInteractionGameTests {
             player.doCloseContainer()
             val fresh = HostCommands.bind(player, menu.containerId, 22)
             check(fresh.host > 0 && fresh.host != old.host, "reused menu has a new command-only host")
-            val denied = com.nullsora.latticeui.server.CarriedContainerPackets.openOnServer(player,
-                com.nullsora.latticeui.server.CarriedContainerPackets.Open(9, 1, menu.containerId, 0))
+            val denied = GameTestCarriedAccess.openOnServer(player,
+                com.nullsora.latticeui.protocol.carried.CarriedContainerPackets.Open(9, 1, menu.containerId, 0))
             check(denied.status != 0 && CarriedContainerAccess.accesses(player).isEmpty() && !CarriedContainerAccess.ownsInteractions(menu),
                 "epoch-zero Open cannot enter the replacement host without its H")
         }
@@ -395,8 +660,16 @@ object MultiContainerInteractionGameTests {
             }
             val host = GameTestCarriedAccess.host(player)
             var sequence = 0L
-            fun send(bytes: ByteArray, id: String = command.id, schema: Int = 1): HostCommands.Result = HostCommands.execute(player,
-                HostCommands.Request(0, host, 0, 0, ++sequence, player.containerMenu.stateId, id, schema, bytes))
+            val capture = ActionCapture(); player.containerMenu.setSynchronizer(capture); capture.trace.clear()
+            fun send(bytes: ByteArray, id: String = command.id, schema: Int = 1): HostCommandModel.Result {
+                capture.trace.clear()
+                val result = HostCommands.execute(player,
+                    HostCommandModel.Request(0, host, 0, 0, ++sequence, player.containerMenu.stateId, id, schema, bytes))
+                val access = CarriedContainerAccess.controller(player.containerMenu)
+                check(access.lastIntentSequence == sequence && !access.actions.executing && !access.intentDispatch && capture.trace == listOf("full"),
+                    "each qualified parameter/target/schema/handler result consumes exactly once, resets guards and sends one original native full")
+                return result
+            }
             val valid = command.parameters.encode(12 to (1L to true))
             val malformed = valid.copyOf().also { it[it.lastIndex] = 2 }
             check(send(malformed).result == CommandFinal.Rejected(CommandRejection.INVALID_PARAMETERS) && mutations == 0,

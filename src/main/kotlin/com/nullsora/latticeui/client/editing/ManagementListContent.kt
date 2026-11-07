@@ -2,7 +2,7 @@ package com.nullsora.latticeui.client.editing
 
 import com.nullsora.latticeui.client.rendering.ClientText
 import com.nullsora.latticeui.layout.ModuleView
-import com.nullsora.latticeui.layout.ScreenProtectionSession
+import com.nullsora.latticeui.protection.ScreenProtectionSession
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.Tooltip

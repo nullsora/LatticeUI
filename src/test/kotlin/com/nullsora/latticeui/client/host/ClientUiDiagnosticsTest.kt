@@ -1,4 +1,9 @@
 package com.nullsora.latticeui.client.host
+import com.nullsora.latticeui.client.diagnostics.UiMeasurementDimensions
+import com.nullsora.latticeui.client.diagnostics.UiMeasurementPhase
+import com.nullsora.latticeui.client.diagnostics.UiPerformanceMeasurement
+import com.nullsora.latticeui.api.client.UiDiagnosticEvent
+import com.nullsora.latticeui.api.LayoutKind
 
 import com.nullsora.latticeui.api.client.ClientUiDiagnostics
 import com.nullsora.latticeui.layout.*
@@ -14,7 +19,7 @@ class ClientUiDiagnosticsTest {
         var now = 0L
         var calls = 0
         val owner = Any()
-        val measurement = UiPerformanceMeasurement(LayoutKind.SHARED_OVERLAY, lines::add) { now }
+        val measurement = UiPerformanceMeasurement(LayoutKind.SHARED_OVERLAY, lines::add, enabled = { true }) { now }
         ClientUiDiagnostics.support(ClientUiDiagnostics.Stage.JEI_EXTRA_AREAS)
         ClientUiDiagnostics.support(ClientUiDiagnostics.Stage.RESTORE_REPLY)
         measurement.start(dimensions, metrics, 7, LayoutMode.USE)
@@ -47,7 +52,7 @@ class ClientUiDiagnosticsTest {
         val lines = mutableListOf<String>()
         var reads = 0
         val owner = Any()
-        val measurement = UiPerformanceMeasurement(LayoutKind.BACKPACK, lines::add) { reads++.toLong() }
+        val measurement = UiPerformanceMeasurement(LayoutKind.BACKPACK, lines::add, enabled = { true }) { reads++.toLong() }
         measurement.start(dimensions, metrics, 7, LayoutMode.USE)
         ClientUiDiagnostics.attach(owner, measurement) { true }
         val old = requireNotNull(ClientUiDiagnostics.begin(ClientUiDiagnostics.Stage.JEI_EXTRA_AREAS, owner))
@@ -71,7 +76,7 @@ class ClientUiDiagnosticsTest {
         val lines = mutableListOf<String>()
         var now = 0L
         val owner = Any()
-        val measurement = UiPerformanceMeasurement(LayoutKind.BACKPACK, lines::add) { now }
+        val measurement = UiPerformanceMeasurement(LayoutKind.BACKPACK, lines::add, enabled = { true }) { now }
         measurement.start(dimensions, metrics, 7, LayoutMode.USE)
         ClientUiDiagnostics.attach(owner, measurement) { true }
         measurement.event(UiDiagnosticEvent.RESTORE_SENT)
@@ -97,7 +102,7 @@ class ClientUiDiagnosticsTest {
         val owner = Any()
         var reads = 0
         var live = true
-        val measurement = UiPerformanceMeasurement(LayoutKind.BACKPACK, {}) { reads++; reads.toLong() }
+        val measurement = UiPerformanceMeasurement(LayoutKind.BACKPACK, {}, enabled = { true }) { reads++; reads.toLong() }
         assertNull(ClientUiDiagnostics.begin(ClientUiDiagnostics.Stage.JEI_EXTRA_AREAS))
         ClientUiDiagnostics.attach(owner, measurement) { live }
         assertNull(ClientUiDiagnostics.begin(ClientUiDiagnostics.Stage.JEI_EXTRA_AREAS))

@@ -1,4 +1,8 @@
 package com.nullsora.latticeui.client.host
+import com.nullsora.latticeui.client.diagnostics.UiPerformanceMeasurement
+import com.nullsora.latticeui.client.extensions.geometry.HostGeometryDirectory
+import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.client.interaction.*
 
 import com.nullsora.latticeui.api.*
 import com.nullsora.latticeui.api.client.*

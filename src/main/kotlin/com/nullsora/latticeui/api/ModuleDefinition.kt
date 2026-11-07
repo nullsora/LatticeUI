@@ -1,7 +1,5 @@
 package com.nullsora.latticeui.api
 
-import com.nullsora.latticeui.layout.LayoutKind
-import com.nullsora.latticeui.layout.ModuleGridSize
 import java.util.Collections
 
 enum class InstancePolicy { SINGLE, MULTIPLE }

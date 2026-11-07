@@ -1,9 +1,11 @@
 package com.nullsora.latticeui.gametest
 
+
 import com.nullsora.latticeui.gametest.GameTestPlayers.Companion.withPlayer
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.carriedStockSnapshot
-import com.nullsora.latticeui.server.CarriedInteractionPackets
+import com.nullsora.latticeui.protocol.interaction.CarriedInteractionPackets
+import com.nullsora.latticeui.server.actions.HostInventoryActions
 import io.netty.buffer.Unpooled
 import net.minecraft.core.NonNullList
 import net.minecraft.core.component.DataComponents
@@ -115,7 +117,7 @@ object GenericOverlayGameTests {
             packet()
             check(calls == 1 && menu.carried.isEmpty && menu.stock.getItem(0).count == 5, "Ready does not authorize unversioned packets")
             val stock = carriedStockSnapshot(player); reenter = true
-            val receipt = CarriedInteractionPackets.intentOnServer(player, CarriedInteractionPackets.Intent(7, stock.epoch, stock.revision, 1,
+            val receipt = GameTestCarriedAccess.inventoryIntent(player, CarriedInteractionPackets.Intent(7, stock.epoch, stock.revision, 1,
                 listOf(grant.token), 0, 0, ClickType.PICKUP, menu.stateId))
             check(receipt.status == 0 && calls == 2 && menu.carried.count == 5 && menu.stock.isEmpty,
                 "serial native event preserves override once; reentrant unversioned listener packet remains blocked")
@@ -126,7 +128,7 @@ object GenericOverlayGameTests {
             val sourceGrant = GameTestCarriedAccess.openOnServer(player, 10, 2, 7)
             check(GameTestCarriedAccess.readyOnServer(player, sourceGrant.token), "native source grant Ready")
             val beforeSource = carriedStockSnapshot(player)
-            val sourceReceipt = CarriedInteractionPackets.intentOnServer(player, CarriedInteractionPackets.Intent(7, beforeSource.epoch, beforeSource.revision, 2,
+            val sourceReceipt = GameTestCarriedAccess.inventoryIntent(player, CarriedInteractionPackets.Intent(7, beforeSource.epoch, beforeSource.revision, 2,
                 listOf(grant.token, sourceGrant.token), 2, 0, ClickType.PICKUP, menu.stateId))
             check(sourceReceipt.status == 0 && calls == 3 && sourceReceipt.stock.cursor.`is`(Items.SHULKER_BOX) &&
                 sourceReceipt.stock.playerInventory[10].isEmpty() && sourceReceipt.stock.banks.single().token == grant.token,
@@ -143,7 +145,7 @@ object GenericOverlayGameTests {
             var sequence = 0L
             fun intent(type: ClickType, button: Int): CarriedInteractionPackets.Snapshot {
                 val before = carriedStockSnapshot(player)
-                return CarriedInteractionPackets.intentOnServer(player, CarriedInteractionPackets.Intent(7, before.epoch, before.revision, ++sequence,
+                return GameTestCarriedAccess.inventoryIntent(player, CarriedInteractionPackets.Intent(7, before.epoch, before.revision, ++sequence,
                     listOf(grant.token), 3, button, type, menu.stateId))
             }
             val swapped = intent(ClickType.SWAP, 40)
@@ -169,7 +171,7 @@ object GenericOverlayGameTests {
             foreign.inventory.setItem(9, box(11))
             val otherGrant = GameTestCarriedAccess.openOnServer(foreign, 9, 1, 7)
             check(GameTestCarriedAccess.readyOnServer(foreign, otherGrant.token), "foreign correction Ready")
-            val denied = CarriedInteractionPackets.intentOnServer(foreign, CarriedInteractionPackets.Intent(7, shifted.stock.epoch, shifted.stock.revision,
+            val denied = GameTestCarriedAccess.inventoryIntent(foreign, CarriedInteractionPackets.Intent(7, shifted.stock.epoch, shifted.stock.revision,
                 sequence + 1, listOf(grant.token), 3, 40, ClickType.SWAP, otherMenu.stateId))
             check(denied.status != 0 && denied.stock.owner == foreign.uuid && denied.stock.playerInventory[40].isEmpty() && foreign.inventory.getItem(40).isEmpty() && player.inventory.getItem(40).count == 8,
                 "other connection cannot use this host epoch to alter or obtain its real player stock")
@@ -264,23 +266,23 @@ object GenericOverlayGameTests {
             }; player.containerMenu = menu
             player.inventory.setItem(9, ItemStack(Items.ENDER_CHEST)); player.enderChestInventory.setItem(0, ItemStack(Items.DIAMOND, 5))
             val grant = GameTestCarriedAccess.openOnServer(player, 9, 1, 7)
-            check(CarriedInteractionPackets.synchronizeOnServer(player) == null && carriedStockSnapshot(player).banks.isEmpty() && CarriedContainerAccess.externalSlots(menu).isEmpty(),
+            check(HostInventoryActions.synchronizeOnServer(player) == null && carriedStockSnapshot(player).banks.isEmpty() && CarriedContainerAccess.externalSlots(menu).isEmpty(),
                 "pending Open never emits independent stock or registers real public Slots")
             check(GameTestCarriedAccess.readyOnServer(player, grant.token), "Ready snapshot")
-            val ready = requireNotNull(CarriedInteractionPackets.synchronizeOnServer(player))
+            val ready = requireNotNull(HostInventoryActions.synchronizeOnServer(player))
             val buffer = RegistryFriendlyByteBuf(Unpooled.buffer(), player.registryAccess())
             try {
-                CarriedInteractionPackets.Snapshot.CODEC.encode(buffer, ready)
+                CarriedInteractionPackets.Snapshot.CODEC.encode(buffer, CarriedInteractionPackets.Snapshot(ready))
                 val decoded = CarriedInteractionPackets.Snapshot.CODEC.decode(buffer)
                 check(decoded.containerId == 7 && decoded.stock.epoch == ready.stock.epoch && decoded.nativeStateId == menu.stateId &&
                     decoded.stock.banks.single().token == grant.token && decoded.stock.banks.single().items[0].count == 5 && decoded.stock.cursor.isEmpty,
                     "actual independent snapshot codec retains host/epoch/revision/token/native state and nonempty stock")
             } finally { buffer.release() }
-            check(CarriedInteractionPackets.synchronizeOnServer(player, true) == null, "unchanged ticks do not emit duplicate stock")
+            check(HostInventoryActions.synchronizeOnServer(player, true) == null, "unchanged ticks do not emit duplicate stock")
             player.enderChestInventory.setItem(0, ItemStack(Items.DIAMOND, 8))
-            val changed = requireNotNull(CarriedInteractionPackets.synchronizeOnServer(player, true))
+            val changed = requireNotNull(HostInventoryActions.synchronizeOnServer(player, true))
             check(changed.stock.revision > ready.stock.revision && changed.stock.banks.single().items[0].count == 8 &&
-                CarriedInteractionPackets.synchronizeOnServer(player, true) == null, "proactive external ender correction emitted once without intent or recursive send")
+                HostInventoryActions.synchronizeOnServer(player, true) == null, "proactive external ender correction emitted once without intent or recursive send")
             menu.stock.setItem(0, ItemStack(Items.DIAMOND, 3)); menu.carried = ItemStack(Items.DIAMOND)
             val before = carriedStockSnapshot(player)
             val request = CarriedInteractionPackets.Intent(7, before.epoch, before.revision, 1, listOf(grant.token), 4, 0, ClickType.PICKUP_ALL, menu.stateId)
@@ -289,13 +291,13 @@ object GenericOverlayGameTests {
                 finally { intentBuffer.release() }
             check(decodedRequest == request, "intent codec preserves full serial/native association without stock authority")
             var threw = false
-            try { CarriedInteractionPackets.intentOnServer(player, decodedRequest) }
+            try { GameTestCarriedAccess.inventoryIntent(player, decodedRequest) }
             catch (expected: IllegalStateException) { threw = expected.message == "intent fixture callback" }
             check(threw && menu.carried.count == 1 && menu.stock.getItem(0).count == 3, "real callback exception occurs before take")
             menu.clicked(0, 0, ClickType.PICKUP, player)
             check(menu.stock.getItem(0).count == 3 && menu.carried.count == 1, "exception did not leak authorization into unversioned native clicks")
             val current = carriedStockSnapshot(player)
-            val next = CarriedInteractionPackets.intentOnServer(player, request.copy(sequence = 2, revision = current.revision, nativeStateId = menu.stateId))
+            val next = GameTestCarriedAccess.inventoryIntent(player, request.copy(sequence = 2, revision = current.revision, nativeStateId = menu.stateId))
             check(next.status == 0 && menu.stock.getItem(0).isEmpty && menu.carried.count == 12 && next.stock.banks.single().items[0].isEmpty,
                 "finally cleans candidate/depth scope, consumed intent cannot replay, next authorized native algorithm works")
         }; helper.succeed()
@@ -307,11 +309,11 @@ object GenericOverlayGameTests {
             player.inventory.setItem(9, box(5))
             val grant = GameTestCarriedAccess.openOnServer(player, 9, 1, 7)
             val pending = carriedStockSnapshot(player)
-            check(CarriedInteractionPackets.synchronizeOnServer(player) == null &&
+            check(HostInventoryActions.synchronizeOnServer(player) == null &&
                 !GameTestCarriedAccess.intent(player, emptyList(), 0, 0, ClickType.PICKUP, 7), "pending host denies even forged empty Ready set")
             player.inventory.setItem(9, box(13))
             check(!GameTestCarriedAccess.readyOnServer(player, grant.token), "old pending Ready remains refused")
-            val correction = requireNotNull(CarriedInteractionPackets.synchronizeOnServer(player))
+            val correction = requireNotNull(HostInventoryActions.synchronizeOnServer(player))
             check(correction.stock.epoch == pending.epoch && correction.stock.revision > pending.revision && correction.stock.banks.isEmpty() &&
                 menu.slots.size == 3 && CarriedContainerAccess.externalSlots(menu).isEmpty(), "first pending revocation emits empty associated correction, not an eternal client Ready barrier")
             menu.stock.setItem(0, ItemStack(Items.APPLE, 2))
@@ -340,13 +342,13 @@ object GenericOverlayGameTests {
             menu.carried = ItemStack(Items.DIAMOND)
             var state = carriedStockSnapshot(player)
             val native = CarriedInteractionPackets.Intent(7, state.epoch, state.revision, 1, listOf(grant.token), 0, 0, ClickType.PICKUP)
-            val first = CarriedInteractionPackets.intentOnServer(player, native)
+            val first = GameTestCarriedAccess.inventoryIntent(player, native)
             check(first.status == 0 && menu.denials == 1 && menu.stock.getItem(0).count == 5 && menu.carried.count == 1, "native entry actually dispatches the permission override")
             state = first.stock
-            val rejected = CarriedInteractionPackets.intentOnServer(player, native.copy(sequence = 2, revision = state.revision, slot = 3, action = ClickType.PICKUP_ALL))
+            val rejected = GameTestCarriedAccess.inventoryIntent(player, native.copy(sequence = 2, revision = state.revision, slot = 3, action = ClickType.PICKUP_ALL))
             check(rejected.status == 8 && menu.denials == 1 && menu.stock.getItem(0).count == 5 && menu.carried.count == 1 && menu.takes == 0,
                 "real production policy explicitly rejects mixed bank collection without probing/bypassing clicked-only permission")
-            val rejectedDrag = CarriedInteractionPackets.intentOnServer(player, native.copy(sequence = 3, revision = rejected.stock.revision, slot = 3,
+            val rejectedDrag = GameTestCarriedAccess.inventoryIntent(player, native.copy(sequence = 3, revision = rejected.stock.revision, slot = 3,
                 action = ClickType.QUICK_CRAFT, button = AbstractContainerMenu.getQuickcraftMask(1, 0)))
             check(rejectedDrag.status == 8 && menu.stock.getItem(0).count == 5 && menu.carried.count == 1 && menu.takes == 0 && menu.denials == 1,
                 "unknown-policy mixed drag is an explicit rejection, not silent partial commitment")
@@ -375,26 +377,26 @@ object GenericOverlayGameTests {
             val grant = GameTestCarriedAccess.openOnServer(player, 9, 1, 7)
             val pending = carriedStockSnapshot(player)
             val firstIntent = CarriedInteractionPackets.Intent(7, pending.epoch, pending.revision, 1, listOf(grant.token), 3, 0, ClickType.PICKUP)
-            check(CarriedInteractionPackets.intentOnServer(player, firstIntent).status != 0 && menu.carried.isEmpty, "pending packet cannot touch stock")
+            check(GameTestCarriedAccess.inventoryIntent(player, firstIntent).status != 0 && menu.carried.isEmpty, "pending packet cannot touch stock")
             check(GameTestCarriedAccess.readyOnServer(player, grant.token), "ender Ready")
             val beforeExternal = carriedStockSnapshot(player)
             player.enderChestInventory.setItem(0, ItemStack(Items.APPLE, 8))
-            val stale = CarriedInteractionPackets.intentOnServer(player, firstIntent.copy(sequence = 2, revision = beforeExternal.revision))
+            val stale = GameTestCarriedAccess.inventoryIntent(player, firstIntent.copy(sequence = 2, revision = beforeExternal.revision))
             check(stale.status != 0 && menu.carried.isEmpty && player.enderChestInventory.getItem(0).count == 8 && stale.stock.revision > beforeExternal.revision,
                 "external ender stock advances bank revision before stale intent validation")
             val current = firstIntent.copy(sequence = 3, revision = stale.stock.revision)
-            val receipt = CarriedInteractionPackets.intentOnServer(player, current)
+            val receipt = GameTestCarriedAccess.inventoryIntent(player, current)
             check(receipt.status == 0 && receipt.stock.cursor.count == 8 && receipt.stock.banks.single().items[0].isEmpty && menu.carried.count == 8,
                 "authoritative wire receipt includes sole real cursor and independent changed bank")
-            check(CarriedInteractionPackets.intentOnServer(player, current).status != 0 && menu.carried.count == 8 && player.enderChestInventory.getItem(0).isEmpty,
+            check(GameTestCarriedAccess.inventoryIntent(player, current).status != 0 && menu.carried.count == 8 && player.enderChestInventory.getItem(0).isEmpty,
                 "duplicate cannot replay pickup into stock")
             GameTestCarriedAccess.closeOnServer(player, grant.token)
             val reopened = GameTestCarriedAccess.openOnServer(player, 9, 2, 7)
             check(reopened.bankId == grant.bankId && reopened.token != grant.token && GameTestCarriedAccess.readyOnServer(player, reopened.token), "stable bank address new token")
-            check(CarriedInteractionPackets.intentOnServer(player, current.copy(sequence = 4, revision = carriedStockSnapshot(player).revision)).status != 0 && menu.carried.count == 8,
+            check(GameTestCarriedAccess.inventoryIntent(player, current.copy(sequence = 4, revision = carriedStockSnapshot(player).revision)).status != 0 && menu.carried.count == 8,
                 "late old token cannot target reused bank")
             val replacement = StandardMachine(player); player.containerMenu = replacement
-            check(CarriedInteractionPackets.intentOnServer(player, current.copy(sequence = 5)).status != 0 && replacement.carried.isEmpty,
+            check(GameTestCarriedAccess.inventoryIntent(player, current.copy(sequence = 5)).status != 0 && replacement.carried.isEmpty,
                 "same numeric host id replacement still rejects old epoch")
         }; helper.succeed()
     }

@@ -8,7 +8,7 @@ Completion: completed
 Completed: 2026-09-22
 Phase: P1
 
-依据：[本体规格](../spec.md)、[GUI 技术设计](../../../docs/gui-technical-design.md)。覆盖用户故事 5、9；验证 L3 的示例模块部分。
+依据：[本体规格](../spec.md)、[GUI 技术设计](../../../../docs/gui-technical-design.md)。覆盖用户故事 5、9；验证 L3 的示例模块部分。
 
 - [x] 使用原生 Screen 和 GuiGraphics 绘制；模块行为以 Kotlin 定义，模块实例和状态在正常渲染帧间保留。
 - [x] 游戏内有可重复使用的打开与关闭入口，示例模块至少包含一个可观察状态变化的操作。
@@ -30,11 +30,11 @@ Phase: P1
 - 修正原有构建配套：Kotlin JVM 插件对齐至 2.4.0；KFF 5.12.0 改用 `kotlinforforge-neoforge` 构件，语言加载器范围为 `[5.12,)`。依赖元数据和 SPI 已核对，编译通过；旧服务器日志来自错误的 Forge 构件，不能作为修复后的运行结果。
 - 最终完整构建通过，11 项布局会话测试实际执行且全部通过。产物为 `build/libs/latticeui-1.0.0.jar`；规范轴及规格轴独立审查发现的问题已修复并复核通过。
 - 上方勾选表示代码实现及自动化/静态验证完成，不替代真实客户端结果。按用户要求，客户端交互、专用服务端启动和测量条件记录由用户执行，相关验收项保持未勾选。
-- 人工操作步骤、预期结果及回填模板见[issue1 验收清单](../../../docs/verification/issue-01-example-module-screen.md)。当前没有空界面测量开关或性能数据，未宣称性能收益。
+- 人工操作步骤、预期结果及回填模板见[issue1 验收清单](../../../../docs/verification/issue-01-example-module-screen.md)。当前没有空界面测量开关或性能数据，未宣称性能收益。
 
 ### 2026-09-22：用户确认验收，任务结案
 
 - 用户反馈“如果按你的验收标准，那么没有问题”，随后在确认原物品栏入口与公共叠加层的后续任务归属后，明确要求“宣告 issue1 结束”。据此将本任务记为 `Completion: completed`；上段“等待人工运行验收”为历史记录。
 - 验收结论来自用户确认；没有新增代理运行记录、逐项截图或修复后的服务端启动日志，不把旧失败日志当作新结果。
-- 通用技术细节已整理至 [GUI 技术设计第 9 节](../../../docs/gui-technical-design.md#9-issue-01-实现中可复用的技术细节)。[issue06](06-inventory-hotbar-slot-mapping.md)已明确原物品栏按键接入；issue01 的 K 键入口不承担最终背包替换职责。
+- 通用技术细节已整理至 [GUI 技术设计第 9 节](../../../../docs/gui-technical-design.md#9-issue-01-实现中可复用的技术细节)。[issue06](06-inventory-hotbar-slot-mapping.md)已明确原物品栏按键接入；issue01 的 K 键入口不承担最终背包替换职责。
 - 性能条件和样本保持如实未测状态，后续 P1 继续补齐；本次结案只代表 issue01，不表示整个 P1 完成。issue02 对 issue01 的依赖解除。

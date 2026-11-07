@@ -1,0 +1,103 @@
+package com.nullsora.latticeui.client.interaction
+import com.nullsora.latticeui.client.extensions.ClientModuleContent
+import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
+import com.nullsora.latticeui.client.extensions.ModuleRenderTarget
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
+import com.nullsora.latticeui.shared.catalog.ModuleType
+
+import com.nullsora.latticeui.api.ModuleRegistry
+import com.nullsora.latticeui.api.LayoutKind
+import com.nullsora.latticeui.api.client.ClientModuleRegistry
+import com.nullsora.latticeui.api.client.ModuleInvalidation
+import com.nullsora.latticeui.api.client.ModuleAvailability
+import net.minecraft.network.chat.Component
+import com.nullsora.latticeui.api.client.commands.HostCommandPort
+import com.nullsora.latticeui.shared.geometry.UiSurface
+import com.nullsora.latticeui.layout.*
+import net.minecraft.client.gui.GuiGraphics
+
+/** Shared player-side extension input gates. Each host still owns its native fallback. */
+internal class ClientModuleHostContent(
+    private val session: LayoutSession,
+    private val kind: LayoutKind,
+    private val definitions: ModuleRegistry,
+    private val clients: ClientModuleRegistry,
+    private val store: LayoutStore?,
+    private val commandPort: (String, () -> Boolean) -> HostCommandPort,
+    private val live: () -> Boolean,
+    private val enabled: () -> Boolean,
+    private val usable: () -> Boolean,
+    private val gesture: () -> Boolean,
+    private val owner: (Double, Double) -> UiSurface?,
+    private val nativePage: (Runnable) -> com.nullsora.latticeui.api.client.PageOpenResult = {
+        com.nullsora.latticeui.api.client.PageOpenResult.Rejected(com.nullsora.latticeui.api.client.PageOpenRejection.HOST_BUSY)
+    },
+    private val pointerModifiers: () -> Int = ClientPointerModifiers::current,
+) : AutoCloseable {
+    private val content = ClientModuleContent(session, kind, definitions, clients, store, commandPort,
+        { live() && enabled() }, { x, y -> if (enabled() && usable() && !gesture()) owner(x, y) else null },
+        { enabled() && usable() && !gesture() }, nativePage)
+    val runtime get() = content.runtime
+
+    private fun blocked() = !usable()
+    fun press(x: Double, y: Double, button: Int, higher: () -> Boolean): Boolean {
+        val modifiers = pointerModifiers()
+        if (owner(x, y) != UiSurface.MODULE) runtime.blurOrdinary()
+        if (higher()) { runtime.cancelInput(); return true }
+        if (blocked()) { runtime.cancelInput(); return true }
+        if (!enabled() || gesture()) return false
+        return runtime.mousePressed(x, y, button, modifiers)
+    }
+    fun release(x: Double, y: Double, button: Int, higherCapture: Boolean = false, higher: () -> Boolean): Boolean {
+        val modifiers = pointerModifiers()
+        val surface = owner(x, y)
+        if (higherCapture || !gesture() && surface != null && surface != UiSurface.MODULE) runtime.cancelInput()
+        if (blocked()) runtime.cancelInput()
+        if (runtime.mouseReleased(x, y, button, modifiers)) return true
+        if (higher()) { runtime.cancelInput(); return true }
+        return blocked()
+    }
+    fun drag(x: Double, y: Double, button: Int, dx: Double, dy: Double, higher: () -> Boolean): Boolean {
+        val modifiers = pointerModifiers()
+        if (higher()) { runtime.cancelInput(); return true }
+        if (blocked()) { runtime.cancelInput(); return true }
+        return enabled() && !gesture() && runtime.mouseDragged(x, y, button, dx, dy, modifiers)
+    }
+    fun scroll(x: Double, y: Double, sx: Double, sy: Double, higher: () -> Boolean): Boolean {
+        val modifiers = pointerModifiers()
+        if (higher()) { runtime.cancelInput(); return true }
+        if (blocked()) { runtime.cancelInput(); return true }
+        return enabled() && !gesture() && runtime.mouseScrolled(x, y, sx, sy, modifiers)
+    }
+    fun key(key: Int, scan: Int, mods: Int, x: Double, y: Double, closeKey: Boolean, close: () -> Unit,
+        nativeFocus: Boolean, higher: () -> Boolean): Boolean {
+        if (closeKey && blocked()) { runtime.cancelInput(); close(); return true }
+        if (ClientModuleInputRetirement.isRetiredKey(key, scan)) return true
+        if (higher()) { runtime.cancelInput(); return true }
+        if (blocked()) { runtime.cancelInput(); return true }
+        if (!enabled() || gesture()) return false
+        if (session.mode == LayoutMode.EDIT) { runtime.cancelInput(); return !closeKey }
+        if (!runtime.hasFocus && (closeKey || nativeFocus)) return false
+        return runtime.keyPressed(key, scan, mods, x, y, closeKey)
+    }
+    fun character(character: Char, mods: Int, higher: () -> Boolean): Boolean {
+        if (higher()) { runtime.cancelInput(); return true }
+        if (blocked()) { runtime.cancelInput(); return true }
+        return enabled() && (session.mode == LayoutMode.EDIT || runtime.charTyped(character, mods))
+    }
+    fun keyRelease(key: Int, scan: Int, mods: Int, higher: Boolean = false): Boolean {
+        if (blocked() || higher) runtime.cancelInput()
+        return runtime.keyReleased(key, scan, mods) || blocked() || higher || enabled() && session.mode == LayoutMode.EDIT
+    }
+    fun ownsPointer(x: Double, y: Double) = enabled() && runtime.ownsPointer(x, y)
+    /** Management metadata only; both directories are already frozen by host opening. */
+    fun availabilitySnapshot(): Map<ModuleType, ModuleAvailability> = content.availabilitySnapshot()
+    /** A real host boundary, even when a top-left module's local bounds will not change. */
+    fun geometryChanged() = runtime.cancelInput(ModuleInvalidation.GEOMETRY_CHANGED)
+    fun suspend() = runtime.suspendContents()
+    internal fun render(target: ModuleRenderTarget, x: Double, y: Double, partialTick: Float) {
+        if (blocked()) runtime.cancelInput()
+        if (enabled()) runtime.render(target, x, y, partialTick) else runtime.suspendContents()
+    }
+    override fun close() = content.close()
+}

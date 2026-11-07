@@ -1,10 +1,11 @@
 package com.nullsora.latticeui.client.rendering
+import com.nullsora.latticeui.client.interaction.*
 
 import com.nullsora.latticeui.client.support.placeVariantTestModule
 import com.nullsora.latticeui.client.support.setVariantWithoutMovingSiblings
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.LayoutMode
-import com.nullsora.latticeui.layout.ModuleType
+import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.layout.ModuleView
 import java.awt.image.BufferedImage

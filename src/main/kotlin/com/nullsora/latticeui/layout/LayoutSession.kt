@@ -1,7 +1,11 @@
 package com.nullsora.latticeui.layout
+import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.shared.catalog.sizeForSwitch
+import com.nullsora.latticeui.shared.catalog.supports
 
 import com.nullsora.latticeui.api.ModuleRegistries
 import com.nullsora.latticeui.api.ModuleRegistry
+import com.nullsora.latticeui.api.LayoutKind
 
 internal const val SHULKER_POSITION_HISTORY_CAPACITY = 16
 
@@ -29,29 +33,19 @@ class CarriedContainerPlacement internal constructor(
 )
 
 /**
- * Owns module instances, editing operations, resolved display state, and input capture. Geometry
+ * Owns module instances, editing transactions and resolved display state. Geometry
  * is calculated by [LayoutGeometry] so the session can retain one cached committed resolution.
  */
 class LayoutSession(
     private val kind: LayoutKind = LayoutKind.BACKPACK,
     availableTypes: List<ModuleType> = ModuleRegistries.snapshot().types,
+    private val measurement: LayoutMeasurementPolicy = LayoutMeasurementPolicy.NONE,
+    private val defaults: ModuleDefaults = ModuleDefaults.AUTHOR,
 ) {
     constructor(kind: LayoutKind = LayoutKind.BACKPACK, registry: ModuleRegistry) : this(kind, registry.types)
     private var availableTypes = availableTypes.toList()
-    private sealed class InputCapture(
-        open val instance: ModuleInstance,
-        open val button: Int,
-    ) {
-        data class Edit(
-            override val instance: ModuleInstance,
-            override val button: Int,
-            val grabOffsetX: Double,
-            val grabOffsetY: Double,
-            var previewOffset: GridOffset,
-            var lastValidOffset: GridOffset,
-            var isPreviewValid: Boolean,
-        ) : InputCapture(instance, button)
-    }
+    private data class EditPreview(val instance: ModuleInstance, var previewOffset: GridOffset,
+        var lastValidOffset: GridOffset, var isPreviewValid: Boolean)
 
     private val moduleInstances = mutableListOf<ModuleInstance>()
     private val savedOrder = mutableListOf<String>()
@@ -73,15 +67,15 @@ class LayoutSession(
 
     internal val nextSavedInstanceNumber: Int
         get() = nextInstanceNumber
-    private var inputCapture: InputCapture? = null
+    private var editPreview: EditPreview? = null
+    internal var editLease: LayoutEditLease? = null
     /** Installed only by an opt-in client recording; observes outcomes without changing layout policy. */
     internal var editDiagnostic: ((Boolean) -> Unit)? = null
-    private var consumedEditButton: Int? = null
     private var lastEditedInstanceId: String? = null
-    private val layoutCache = LayoutResolutionCache()
+    private val layoutCache = LayoutResolutionCache(measurement)
     private var expandedInstances: Set<ModuleInstance> = emptySet()
     private var placementEvaluationCount = 0L
-    private var placementEvaluationNanos = 0L
+    private var placementEvaluationNanos: Long? = null
 
     var mode: LayoutMode = LayoutMode.USE
         private set
@@ -163,11 +157,11 @@ class LayoutSession(
     }
 
     val hasInputCapture: Boolean
-        get() = inputCapture != null
+        get() = editPreview != null
 
     /** True while a captured or deliberately consumed module press still owns mouse input. */
     val hasInputConsumption: Boolean
-        get() = inputCapture != null || consumedEditButton != null
+        get() = editPreview != null || editLease?.pending == true
 
     val layoutMetrics: LayoutMetrics
         get() = layoutCache.metrics.copy(
@@ -216,11 +210,12 @@ class LayoutSession(
     }
 
     /** Call in USE before requesting server access. No module, inventory, or authorization is created. */
-    fun planCarriedContainerOpen(showTitle: Boolean, type: ModuleType = ModuleType.CARRIED_SHULKER): CarriedContainerPlacement? {
+    fun planCarriedContainerOpen(showTitle: Boolean? = null, type: ModuleType = ModuleType.CARRIED_SHULKER): CarriedContainerPlacement? {
         if (mode != LayoutMode.USE || !hasModuleCapacity || !permitsCarried(type) || !type.isCarried || type !in availableTypes ||
             type.singleton && moduleInstances.any { it.type == type }) return null
-        val variant = type.variants[if (showTitle) 0 else 1]
-        val preview = createModulePreview(type).apply {
+        val variant = if (showTitle != null) type.variants[if (showTitle) 0 else 1]
+            else type.variants.single { it.stableId == defaults.forModule(type, kind).variantId }
+        val preview = creationPreview(type).apply {
             size = variant.size
             variantId = variant.stableId
         }
@@ -241,9 +236,9 @@ class LayoutSession(
                 }
             }
         }
-        val offset = evaluatePlacement { findAvailablePlacement(preview, preview.toLayoutParticipant(), isNew = true) }
+        val offset = evaluatePlacement { findInitialPlacement(preview) }
             ?: return null
-        return CarriedContainerPlacement(CarriedContainerPosition(LayoutAnchor.CENTER, offset), variant.stableId, this, type)
+        return CarriedContainerPlacement(CarriedContainerPosition(preview.anchor, offset), variant.stableId, this, type)
     }
 
     /** Snapshot only an expanded activity's committed presentation, not its edit preview. */
@@ -265,7 +260,7 @@ class LayoutSession(
         if (mode != LayoutMode.USE || !hasModuleCapacity || !permitsCarried(type) || !type.isCarried || type !in availableTypes ||
             type.singleton && moduleInstances.any { it.type == type }) return null
         val variant = type.variants.firstOrNull { it.stableId == presentation.variantId } ?: return null
-        val preview = createModulePreview(type)
+        val preview = creationPreview(type)
         val candidate = preview.toLayoutParticipant().copy(anchor = presentation.position.anchor,
             gridOffset = presentation.position.gridOffset, size = variant.size)
         if (!evaluatePlacement { isStablePlacement(preview, candidate, isNew = true) }) return null
@@ -278,7 +273,7 @@ class LayoutSession(
         if (placement.session !== this || mode != LayoutMode.USE || !hasModuleCapacity || !permitsCarried(type) ||
             !type.isCarried || type !in availableTypes || type.singleton && moduleInstances.any { it.type == type }) return null
         val variant = type.variants.firstOrNull { it.stableId == placement.variantId } ?: return null
-        val preview = createModulePreview(type)
+        val preview = creationPreview(type)
         val participant = preview.toLayoutParticipant().copy(
             anchor = placement.position.anchor, gridOffset = placement.position.gridOffset, size = variant.size)
         if (!evaluatePlacement { isStablePlacement(preview, participant, isNew = true) }) return null
@@ -343,9 +338,9 @@ class LayoutSession(
             return null
         }
 
-        val preview = createModulePreview(type)
+        val preview = creationPreview(type)
         val placement = evaluatePlacement {
-            findAvailablePlacement(preview, preview.toLayoutParticipant(), isNew = true)
+            findInitialPlacement(preview)
         } ?: run {
             recalculateWhenPreviewCleared(hadDragPreview)
             return null
@@ -363,8 +358,8 @@ class LayoutSession(
             return false
         }
 
-        val preview = createModulePreview(type)
-        return evaluatePlacement { findAvailablePlacement(preview, preview.toLayoutParticipant(), isNew = true) } != null
+        val preview = creationPreview(type)
+        return evaluatePlacement { findInitialPlacement(preview) } != null
     }
 
     /**
@@ -578,75 +573,37 @@ class LayoutSession(
         restoreResetRevision++
         layoutRevision++
         lastEditedInstanceId = null
+        ensureControlOnScreen()
         recalculateLayout()
         return true
     }
 
-    fun mouseClicked(screenX: Double, screenY: Double, button: Int): Boolean {
-        if (hasInputConsumption) {
-            return true
-        }
+    internal fun editTargetAt(x: Double, y: Double): ResolvedModule? = hitModule(x, y)
 
-        if (mode != LayoutMode.EDIT) return false
-        val target = hitModule(screenX, screenY) ?: return false
-        if (button != PRIMARY_BUTTON) {
-            consumedEditButton = button
-            return true
-        }
-
-        inputCapture = InputCapture.Edit(
-            instance = target.instance,
-            button = button,
-            grabOffsetX = screenX - target.bounds.left,
-            grabOffsetY = screenY - target.bounds.top,
-            previewOffset = target.instance.gridOffset,
-            lastValidOffset = target.instance.gridOffset,
-            isPreviewValid = true,
-        )
-        lastEditedInstanceId = target.instance.instanceId
+    /** Geometry transaction only; the interaction owner interprets pointer/buttons. */
+    internal fun beginEditPreview(instanceId: String): Boolean {
+        if (isClosed || mode != LayoutMode.EDIT || editPreview != null) return false
+        val instance = instanceById(instanceId) ?: return false
+        editPreview = EditPreview(instance, instance.gridOffset, instance.gridOffset, true)
+        lastEditedInstanceId = instanceId
         recalculateLayout()
         return true
     }
 
-    fun mouseDragged(screenX: Double, screenY: Double, button: Int): Boolean {
-        if (consumedEditButton != null) {
-            return true
-        }
-
-        val capture = inputCapture ?: return false
-        if (capture is InputCapture.Edit && capture.button == button && button == PRIMARY_BUTTON &&
-            updateDragPreview(capture, screenX, screenY)
-        ) {
-            recalculateLayout()
-        }
+    internal fun moveEditPreview(left: Double, top: Double): Boolean {
+        val preview = editPreview ?: return false
+        if (updateDragPreview(preview, left, top)) recalculateLayout()
         return true
     }
 
-    fun mouseReleased(screenX: Double, screenY: Double, button: Int): Boolean {
-        if (consumedEditButton != null) {
-            if (consumedEditButton == button) {
-                consumedEditButton = null
-            }
-            return true
-        }
-
-        val capture = inputCapture ?: return false
-        if (capture.button != button) {
-            return true
-        }
-
-        when (capture) {
-            is InputCapture.Edit -> {
-                if (button == PRIMARY_BUTTON) {
-                    editDiagnostic?.invoke(true)
-                    updateDragPreview(capture, screenX, screenY)
-                    if (capture.instance.gridOffset != capture.lastValidOffset) layoutRevision++
-                    capture.instance.gridOffset = capture.lastValidOffset
-                }
-                inputCapture = null
-                recalculateLayout()
-            }
-        }
+    internal fun commitEditPreview(left: Double, top: Double): Boolean {
+        val preview = editPreview ?: return false
+        editDiagnostic?.invoke(true)
+        updateDragPreview(preview, left, top)
+        if (preview.instance.gridOffset != preview.lastValidOffset) layoutRevision++
+        preview.instance.gridOffset = preview.lastValidOffset
+        editPreview = null
+        recalculateLayout()
         return true
     }
 
@@ -781,10 +738,10 @@ class LayoutSession(
     fun hasVisibleModuleAt(screenX: Double, screenY: Double): Boolean = hitModule(screenX, screenY) != null
 
     private fun clearInput(): Boolean {
-        val hadDragPreview = inputCapture is InputCapture.Edit
+        val hadDragPreview = editPreview != null
         if (hadDragPreview) editDiagnostic?.invoke(false)
-        inputCapture = null
-        consumedEditButton = null
+        editPreview = null
+        editLease?.retire()
         return hadDragPreview
     }
 
@@ -799,12 +756,12 @@ class LayoutSession(
         }
     }
 
-    private fun updateDragPreview(capture: InputCapture.Edit, screenX: Double, screenY: Double): Boolean {
+    private fun updateDragPreview(capture: EditPreview, left: Double, top: Double): Boolean {
         val targetOffset = LayoutGeometry.gridOffsetForTopLeft(
             viewportWidth,
             viewportHeight,
-            screenX - capture.grabOffsetX,
-            screenY - capture.grabOffsetY,
+            left,
+            top,
             capture.instance.size,
             capture.instance.anchor,
         )
@@ -846,11 +803,13 @@ class LayoutSession(
     }
 
     private inline fun <T> evaluatePlacement(block: () -> T): T {
-        val startedAt = System.nanoTime()
+        val clock = measurement.clock()
+        val startedAt = clock?.invoke()
         try {
             return block()
         } finally {
-            placementEvaluationNanos += System.nanoTime() - startedAt
+            if (clock != null && startedAt != null)
+                placementEvaluationNanos = (placementEvaluationNanos ?: 0L) + (clock() - startedAt).coerceAtLeast(0)
             placementEvaluationCount += 1
         }
     }
@@ -908,7 +867,7 @@ class LayoutSession(
         expandedInstances = expanded
     }
 
-    private fun currentDragPreview(): DragPreview? = (inputCapture as? InputCapture.Edit)?.let { capture ->
+    private fun currentDragPreview(): DragPreview? = editPreview?.let { capture ->
         DragPreview(capture.instance, capture.previewOffset, capture.isPreviewValid)
     }
 
@@ -929,30 +888,11 @@ class LayoutSession(
         savedOrder.clear()
         // A reset replaces modules, not the allocation history (including removed instance IDs).
         ensureControlPresent()
-        if (kind == LayoutKind.BACKPACK) installInventoryDefaults()
-    }
-
-    private fun installInventoryDefaults() {
-        // Center anchors connect to each module's top-left corner; these grid displacements
-        // preserve the existing visible arrangement at both even and odd viewport sizes.
-        if (ModuleType.INVENTORY_MAIN in availableTypes) {
-            moduleInstances += createInstance(ModuleType.INVENTORY_MAIN, GridOffset(-9, -3))
-        }
-        if (ModuleType.INVENTORY_HOTBAR in availableTypes) {
-            moduleInstances += createInstance(ModuleType.INVENTORY_HOTBAR, GridOffset(-9, 5))
-        }
-        if (ModuleType.INVENTORY_EQUIPMENT in availableTypes) {
-            moduleInstances += createInstance(ModuleType.INVENTORY_EQUIPMENT, GridOffset(-14, -4))
-        }
-        if (ModuleType.INVENTORY_OFFHAND in availableTypes) {
-            moduleInstances += createInstance(ModuleType.INVENTORY_OFFHAND, GridOffset(-13, 6))
-        }
-        if (ModuleType.PLAYER_PREVIEW in availableTypes) {
-            moduleInstances += createInstance(ModuleType.PLAYER_PREVIEW, GridOffset(11, -4))
-        }
-        if (ModuleType.INVENTORY_CRAFTING in availableTypes) {
-            moduleInstances += createInstance(ModuleType.INVENTORY_CRAFTING, GridOffset(0, -9))
-        }
+        availableTypes.filter { kind in it.allowedKinds && !it.isCarried && it != ModuleType.INVENTORY_CONTROLS }
+            .filter { defaults.forModule(it, kind).present }
+            .sortedBy { defaults.forModule(it, kind).order }
+            .take((MAX_LAYOUT_MODULES - moduleInstances.size).coerceAtLeast(0))
+            .forEach { type -> moduleInstances += createInstance(type, defaults.forModule(type, kind).gridOffset) }
     }
 
     private fun isRequiredControl(instance: ModuleInstance): Boolean =
@@ -961,8 +901,7 @@ class LayoutSession(
     private fun ensureControlPresent() {
         if (kind !in ModuleType.INVENTORY_CONTROLS.allowedKinds || ModuleType.INVENTORY_CONTROLS !in availableTypes) return
         val control = moduleInstances.firstOrNull(::isRequiredControl)
-            ?: createInstance(ModuleType.INVENTORY_CONTROLS, GridOffset(1, 1)).also {
-                it.anchor = LayoutAnchor.TOP_LEFT
+            ?: createInstance(ModuleType.INVENTORY_CONTROLS, defaults.forModule(ModuleType.INVENTORY_CONTROLS, kind).gridOffset).also {
                 moduleInstances.add(0, it)
             }
         control.hidden = false
@@ -1001,10 +940,23 @@ class LayoutSession(
             id = "${idPrefix.take(90)}-${java.util.UUID.randomUUID()}"
         }
         savedOrder += id
-        return createModuleInstance(type, id, instanceNumber, gridOffset)
+        return applyCreation(createModuleInstance(type, id, instanceNumber, gridOffset))
     }
 
+    private fun applyCreation(instance: ModuleInstance): ModuleInstance = instance.apply {
+        val initial = defaults.forModule(type, kind)
+        variantId = initial.variantId; size = initial.size; anchor = initial.anchor
+        hidden = initial.hidden; settings = initial.settings
+    }
+
+    private fun creationPreview(type: ModuleType): ModuleInstance = applyCreation(createModulePreview(type)).apply {
+        gridOffset = defaults.forModule(type, kind).gridOffset
+    }
+
+    private fun findInitialPlacement(preview: ModuleInstance): GridOffset? =
+        if (isStablePlacement(preview, preview.toLayoutParticipant(), isNew = true)) preview.gridOffset
+        else findAvailablePlacement(preview, preview.toLayoutParticipant(), isNew = true)
+
     private companion object {
-        const val PRIMARY_BUTTON = 0
     }
 }

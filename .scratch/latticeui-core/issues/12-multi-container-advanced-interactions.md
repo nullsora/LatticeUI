@@ -8,7 +8,7 @@ Completion: completed
 Completed: 2026-10-02
 Phase: P3
 
-依据：[本体规格](../spec.md)、[GUI 技术设计](../../../docs/gui-technical-design.md)。覆盖用户故事 21、22、28～30、36；验证 I2、I3、I5、I7。
+依据：[本体规格](../spec.md)、[GUI 技术设计](../../../../docs/gui-technical-design.md)。覆盖用户故事 21、22、28～30、36；验证 I2、I3、I5、I7。
 
 - [x] 左右键拖拽分配跨多个可操作模块工作，鼠标持有量、槽位上限和最终服务端结果一致（自动化通过，玩家整体接受本次交付）。
 - [x] 双击收集的跨模块范围与顺序在实施前明确；涉及用户行为的未决选择通过提问工具确认并记录。
@@ -30,7 +30,7 @@ Phase: P3
 - 两个全局标题默认值从 E 键管理面板移至 NeoForge `Mods → LatticeUI → 配置` 的 CLIENT 栏目，复用原生 CLIENT／SERVER 导航与权限；当前活动模块标题设置仍在 E 面板。现有 TOML 键与默认值不变，无迁移或自绘配置页。
 - Java 清理只包括 `ClientTransferLayoutScope`／`TransferLayoutEndpoints`；保留薄 Java Mixin、入口、事件桥接及既有 Java GameTest。宿主协作重构、传输定义双端划分、CI／README／lint 分别留作后续，不阻塞本票。
 - 用户再次确认后开始前台子代理实施；沿用布局会话、真实服务端物品交互和现有端点行为测试入口。期间子代理服务器启动等待命令被用户中断，未计为专用服务器验收；已有改动保留，改用有限时的 GameTest 运行。
-- 当前候选通过普通双击顺序 RED→GREEN、70/70 GameTest 及主代理 65 个定向 JUnit（0 失败／错误，1 个既有 Windows 权限跳过）。最终全套验证与一次独立双轴复审结果见[本票验证记录](../../../docs/verification/issue-12-multi-container-advanced-interactions.md)。真实客户端操作尚未提供反馈，暂不记 `Completion: completed`。
+- 当前候选通过普通双击顺序 RED→GREEN、70/70 GameTest 及主代理 65 个定向 JUnit（0 失败／错误，1 个既有 Windows 权限跳过）。最终全套验证与一次独立双轴复审结果见[本票验证记录](../../../../docs/verification/issue-12-multi-container-advanced-interactions.md)。真实客户端操作尚未提供反馈，暂不记 `Completion: completed`。
 
 ### 2026-10-02：代理交付完成，等待真实客户端验收
 
@@ -41,6 +41,6 @@ Phase: P3
 ### 2026-10-02：玩家整体接受，Issue 12 结案
 
 - 用户最终指示：`/handoff 无问题，可标记完成`。主代理将其记录为对 Issue 12 及已确认最小实施组合的整体接受，标记 `Completion: completed`／`Completed: 2026-10-02`。
-- 结案依据为已有最终自动化、独立复审与限定核验，以及本次玩家整体反馈；详细证据和保留发现见[验证记录](../../../docs/verification/issue-12-multi-container-advanced-interactions.md)。用户未提供逐项操作、快速连续操作计数、网络延迟值或原始多人日志，不据此补造数据或声称额外测试运行。
+- 结案依据为已有最终自动化、独立复审与限定核验，以及本次玩家整体反馈；详细证据和保留发现见[验证记录](../../../../docs/verification/issue-12-multi-container-advanced-interactions.md)。用户未提供逐项操作、快速连续操作计数、网络延迟值或原始多人日志，不据此补造数据或声称额外测试运行。
 - 本次只更新结案记录与交接文档，不改生产／测试代码，不重复构建或新增复审。保留 `Status: ready-for-human` 作为最后 triage 分类，完成字段表示已结案，并非仍等待玩家处理。
 - 后续任务通过本票完成字段解除依赖，但没有授权自动开工。宿主／传输架构、其余 Java 迁移、CI／README／lint 等非阻塞后续仍未实现，不并入本次结案范围。

@@ -1,11 +1,13 @@
 package com.nullsora.latticeui.gametest
 
+
 import com.nullsora.latticeui.gametest.GameTestCarriedAccess.box
 import com.nullsora.latticeui.gametest.GameTestPlayers.Companion.withFurnace
 import com.nullsora.latticeui.gametest.GameTestPlayers.Companion.withRealFurnace
 import com.nullsora.latticeui.server.CarriedContainerAccess
-import com.nullsora.latticeui.server.CarriedContainerPackets
-import com.nullsora.latticeui.server.CarriedInteractionPackets
+import com.nullsora.latticeui.protocol.carried.CarriedContainerPackets
+import com.nullsora.latticeui.protocol.interaction.CarriedInteractionPackets
+import com.nullsora.latticeui.server.actions.HostInventoryActions
 import net.minecraft.core.NonNullList
 import net.minecraft.core.component.DataComponents
 import net.minecraft.gametest.framework.GameTest
@@ -287,7 +289,7 @@ object OverlayCompleteInteractionGameTests {
                 (9..10).map { player.inventory.getItem(it).get(DataComponents.CONTAINER) } == sourcesBefore &&
                 player.enderChestInventory.getItem(0).count == 7,
                 "source replacement/count change or host close cancels every uncommitted machine/player/bank target, not just the revoked bank")
-            val denied = CarriedInteractionPackets.intentOnServer(player, lateFinal)
+            val denied = GameTestCarriedAccess.inventoryIntent(player, lateFinal)
             check(denied.status != 0 && !GameTestCarriedAccess.readyOnServer(player,
                 CarriedContainerPackets.Ready(revoked.token, revoked.containerId, revoked.epoch)),
                 "frozen late end-drag and Ready cannot regain revoked authority")
@@ -348,7 +350,7 @@ object OverlayCompleteInteractionGameTests {
             click(second, secondTokens, nativeCount + 27, 1)
             val foreignIntent = CarriedInteractionPackets.Intent(7, firstPickup.stock.epoch, firstPickup.stock.revision,
                 firstPickup.sequence + 1, firstTokens, nativeCount, 0, ClickType.PICKUP, firstMenu.stateId)
-            val foreignDenied = CarriedInteractionPackets.intentOnServer(second, foreignIntent)
+            val foreignDenied = GameTestCarriedAccess.inventoryIntent(second, foreignIntent)
             val secondDenied = GameTestCarriedAccess.receipt(second, firstTokens, nativeCount + 28, 0, ClickType.PICKUP, 7)
             val firstDenied = GameTestCarriedAccess.receipt(first, secondTokens, nativeCount + 28, 0, ClickType.PICKUP, 7)
             check(foreignDenied.status != 0 && foreignDenied.nativeStateId == -1 && foreignDenied.stock.owner == second.uuid &&

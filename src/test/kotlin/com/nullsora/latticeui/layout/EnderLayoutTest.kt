@@ -1,4 +1,12 @@
 package com.nullsora.latticeui.layout
+import com.nullsora.latticeui.client.session.importLayout
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferFailure
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
+import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.client.interaction.*
+import com.nullsora.latticeui.api.LayoutKind
 
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
@@ -74,7 +82,7 @@ class EnderLayoutTest {
     @Test
     fun `local ender location survives save but activities and preferences never cross export`() {
         val store = LayoutStore(directory)
-        val scope = LayoutScope.singleplayer(directory.resolve("world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
         val active = session.activateCarriedContainer(session.planCarriedContainerOpen(false, ModuleType.CARRIED_ENDER)!!)!!
         assertTrue(store.saveIfChanged(session))
@@ -88,7 +96,7 @@ class EnderLayoutTest {
         assertTrue(reopened.moduleViews.none { it.type.isCarried })
         val local = JsonParser.parseString(Files.readString(store.path(scope, LayoutKind.BACKPACK))).asJsonObject
         assertEquals(setOf("anchor", "gridX", "gridY"), local.getAsJsonObject("enderPosition").keySet())
-        assertNull(store.open(LayoutScope.singleplayer(directory.resolve("other")), LayoutKind.BACKPACK).enderPosition)
+        assertNull(store.open(LayoutEnvironment.singleplayer(directory.resolve("other")), LayoutKind.BACKPACK).enderPosition)
         val export = store.exportLayout(reopened) as LayoutTransferResult.Exported
         val text = Files.readString(export.path)
         assertFalse(text.contains("enderPosition"))
@@ -124,7 +132,7 @@ class EnderLayoutTest {
     @Test
     fun `successful import commits the new layout and clears both local position records`() {
         val store = LayoutStore(directory)
-        val scope = LayoutScope.singleplayer(directory.resolve("import-world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("import-world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
         val shulker = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
         session.endCarriedContainer(shulker.instanceId)
@@ -153,7 +161,7 @@ class EnderLayoutTest {
     @Test
     fun `failed import rolls back layout and both position records without changing the local file`() {
         val store = LayoutStore(directory)
-        val scope = LayoutScope.singleplayer(directory.resolve("rollback-world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("rollback-world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
         val shulker = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
         session.endCarriedContainer(shulker.instanceId)
@@ -193,7 +201,7 @@ class EnderLayoutTest {
     @Test
     fun `active ender is omitted from export and carried records cannot authorize import or local load`() {
         val store = LayoutStore(directory)
-        val scope = LayoutScope.singleplayer(directory.resolve("filter-world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("filter-world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
         val active = session.activateCarriedContainer(session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
         val export = store.exportLayout(session) as LayoutTransferResult.Exported

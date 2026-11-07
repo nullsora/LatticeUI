@@ -1,11 +1,13 @@
 package com.nullsora.latticeui.gametest
 
+
 import com.nullsora.latticeui.gametest.GameTestCarriedAccess.box
 import com.nullsora.latticeui.gametest.GameTestCarriedAccess.item
 import com.nullsora.latticeui.server.CarriedContainerAccess
-import com.nullsora.latticeui.server.CarriedContainerPackets
+import com.nullsora.latticeui.protocol.carried.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedContainerConfig
-import com.nullsora.latticeui.server.CarriedInteractionPackets
+import com.nullsora.latticeui.protocol.interaction.CarriedInteractionPackets
+import com.nullsora.latticeui.server.actions.HostInventoryActions
 import com.nullsora.latticeui.server.carriedStockSnapshot
 import com.nullsora.latticeui.mixin.MenuSlotAccess
 import io.netty.buffer.Unpooled
@@ -98,7 +100,7 @@ object OriginalGuiCoexistenceGameTests {
             val stock = carriedStockSnapshot(player)
             val outside = CarriedInteractionPackets.Intent(menu.containerId, stock.epoch, stock.revision, 1,
                 listOf(opened.token), -999, button, ClickType.THROW, menu.stateId)
-            val receipt = CarriedInteractionPackets.intentOnServer(player, outside)
+            val receipt = GameTestCarriedAccess.inventoryIntent(player, outside)
             check(receipt.status == 0 && receipt.sequence == 1L && receipt.stock.epoch == stock.epoch,
                 "native empty-cursor outside THROW must receive a successful correlated receipt, got ${receipt.status}")
             check(menu.carried.isEmpty && receipt.stock.cursor.isEmpty &&
@@ -107,7 +109,7 @@ object OriginalGuiCoexistenceGameTests {
                 CarriedContainerAccess.accesses(player) == accessBefore &&
                 helper.level.getEntitiesOfClass(ItemEntity::class.java, player.boundingBox.inflate(4.0)).all { it.uuid in dropsBefore },
                 "outside THROW changes no real native/source/bank/cursor stack or live access")
-            val next = CarriedInteractionPackets.intentOnServer(player, outside.copy(revision = receipt.stock.revision,
+            val next = GameTestCarriedAccess.inventoryIntent(player, outside.copy(revision = receipt.stock.revision,
                 sequence = 2, slot = 0, button = 0, action = ClickType.PICKUP, nativeStateId = receipt.nativeStateId))
             check(next.status == 0 && next.sequence == 2L && chest.getItem(0).isEmpty &&
                 menu.carried.`is`(Items.DIAMOND) && menu.carried.count == 4,
@@ -186,27 +188,27 @@ object OriginalGuiCoexistenceGameTests {
                     CarriedContainerAccess.controller(menu).lastIntentSequence + 1, listOf(opened.token), -999, 0, ClickType.THROW, menu.stateId)
             }
             val first = outside()
-            check(CarriedInteractionPackets.intentOnServer(player, first.copy(containerId = 0)).status == 4 &&
-                CarriedInteractionPackets.intentOnServer(player, first.copy(epoch = first.epoch + 1)).status == 4 &&
-                CarriedInteractionPackets.intentOnServer(player, first.copy(sequence = 2)).status == 4 &&
+            check(GameTestCarriedAccess.inventoryIntent(player, first.copy(containerId = 0)).status == 4 &&
+                GameTestCarriedAccess.inventoryIntent(player, first.copy(epoch = first.epoch + 1)).status == 4 &&
+                GameTestCarriedAccess.inventoryIntent(player, first.copy(sequence = 2)).status == 4 &&
                 !CarriedContainerAccess.click(player, listOf(opened.token), -999, 0, ClickType.THROW, menu.containerId),
                 "outside no-op cannot bypass exact host/epoch/sequence or the production dispatch boundary")
-            val accepted = CarriedInteractionPackets.intentOnServer(player, first)
+            val accepted = GameTestCarriedAccess.inventoryIntent(player, first)
             check(accepted.status == 0 && accepted.sequence == 1L,
                 "unqualified outside requests do not consume the current stage's next sequence")
-            check(CarriedInteractionPackets.intentOnServer(player, outside().copy(slot = -998)).status == 4 &&
-                CarriedInteractionPackets.intentOnServer(player, outside().copy(button = 2)).status == 4 &&
-                CarriedInteractionPackets.intentOnServer(player, outside().copy(tokens = emptyList())).status == 4,
+            check(GameTestCarriedAccess.inventoryIntent(player, outside().copy(slot = -998)).status == 4 &&
+                GameTestCarriedAccess.inventoryIntent(player, outside().copy(button = 2)).status == 4 &&
+                GameTestCarriedAccess.inventoryIntent(player, outside().copy(tokens = emptyList())).status == 4,
                 "unknown negative slots, illegal THROW buttons and missing live tokens remain denied")
             val staleStock = outside()
             player.inventory.setItem(10, ItemStack(Items.EMERALD, 2))
-            val revised = CarriedInteractionPackets.intentOnServer(player, staleStock)
+            val revised = GameTestCarriedAccess.inventoryIntent(player, staleStock)
             check(revised.status == 4 && revised.stock.revision > staleStock.revision,
                 "even a no-op must acknowledge externally changed real stock before operating")
             val oldNativeState = menu.stateId
             menu.incrementStateId()
-            check(CarriedInteractionPackets.intentOnServer(player, outside().copy(nativeStateId = oldNativeState)).status == 4 &&
-                CarriedInteractionPackets.intentOnServer(player, first).status == 4 &&
+            check(GameTestCarriedAccess.inventoryIntent(player, outside().copy(nativeStateId = oldNativeState)).status == 4 &&
+                GameTestCarriedAccess.inventoryIntent(player, first).status == 4 &&
                 menu.carried.isEmpty && chest.getItem(0).count == 4 && player.inventory.getItem(10).count == 2 &&
                 ItemStack.matches(sourceBefore, player.inventory.getItem(9)) && item(menu, 63).count == 6 &&
                 CarriedContainerAccess.accesses(player).single().token == opened.token,
@@ -218,15 +220,15 @@ object OriginalGuiCoexistenceGameTests {
             chest.addListener {
                 if (!attempted) {
                     attempted = true
-                    nested = CarriedInteractionPackets.intentOnServer(player, pickup.copy(sequence = pickup.sequence + 1,
+                    nested = GameTestCarriedAccess.inventoryIntent(player, pickup.copy(sequence = pickup.sequence + 1,
                         slot = -999, action = ClickType.THROW))
                 }
             }
-            val moved = CarriedInteractionPackets.intentOnServer(player, pickup)
+            val moved = GameTestCarriedAccess.inventoryIntent(player, pickup)
             check(moved.status == 0 && nested?.status == 4 && nested?.nativeStateId == -1 &&
                 menu.carried.count == 4 && chest.getItem(0).isEmpty,
                 "real native inventory callback cannot reenter the handler with an outside no-op during an operation")
-            val next = CarriedInteractionPackets.intentOnServer(player, pickup.copy(revision = moved.stock.revision,
+            val next = GameTestCarriedAccess.inventoryIntent(player, pickup.copy(revision = moved.stock.revision,
                 sequence = moved.sequence + 1, slot = -999, action = ClickType.THROW, nativeStateId = moved.nativeStateId))
             check(next.status == 0 && menu.carried.count == 4 && ItemStack.matches(sourceBefore, player.inventory.getItem(9)),
                 "reentrant denial consumes no sequence and native THROW with a held cursor also has no item effect")
@@ -652,7 +654,7 @@ object OriginalGuiCoexistenceGameTests {
                 val intent = CarriedInteractionPackets.Intent(7, stock.epoch, stock.revision, 1,
                     listOf(decodedState.token), 63, 1, ClickType.PICKUP, menu.stateId)
                 val decodedIntent = roundTrip(CarriedInteractionPackets.Intent.CODEC, intent)
-                val receipt = CarriedInteractionPackets.intentOnServer(player, decodedIntent)
+                val receipt = GameTestCarriedAccess.inventoryIntent(player, decodedIntent)
                 check(decodedIntent == intent && receipt.status == 0 && receipt.sequence == 1L &&
                     menu.carried.count == 3 && item(menu, 63).count == 3 && receipt.stock.banks.single().items[0].count == 3,
                     "decoded nonzero-ID Intent reaches the production handler and returns a conserving right-pickup receipt")
@@ -685,7 +687,7 @@ object OriginalGuiCoexistenceGameTests {
                     val current = carriedStockSnapshot(player)
                     val decoded = roundTrip(CarriedInteractionPackets.Intent.CODEC, invalid.copy(revision = current.revision,
                         sequence = CarriedContainerAccess.controller(menu).lastIntentSequence + 1, nativeStateId = menu.stateId))
-                    check(CarriedInteractionPackets.intentOnServer(player, decoded).status != 0,
+                    check(GameTestCarriedAccess.inventoryIntent(player, decoded).status != 0,
                         "wrong host, epoch, address, token set or action parameters are denied through the production Intent handler")
                 }
                 // Corrupt only the enum byte of a real encoded Intent. An unknown action

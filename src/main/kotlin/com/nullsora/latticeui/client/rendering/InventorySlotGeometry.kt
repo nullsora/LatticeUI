@@ -1,7 +1,7 @@
 package com.nullsora.latticeui.client.rendering
 
-import com.nullsora.latticeui.layout.ModuleType
-import com.nullsora.latticeui.layout.MODULE_SLOT_SIZE
+import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.shared.catalog.MODULE_SLOT_SIZE
 import com.nullsora.latticeui.layout.UiRect
 
 internal data class CraftingArrow(val bounds: UiRect, val pointsDown: Boolean)

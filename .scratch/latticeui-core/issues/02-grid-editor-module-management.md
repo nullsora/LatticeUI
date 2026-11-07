@@ -8,7 +8,7 @@ Completion: completed
 Completed: 2026-09-22
 Phase: P1
 
-依据：[本体规格](../spec.md)、[GUI 技术设计](../../../docs/gui-technical-design.md)。覆盖用户故事 1～3、5～8、19；验证 L1、L3。
+依据：[本体规格](../spec.md)、[GUI 技术设计](../../../../docs/gui-technical-design.md)。覆盖用户故事 1～3、5～8、19；验证 L1、L3。
 
 - [x] 提供始终可达的模块管理和恢复默认入口；隐藏全部模块后仍可找回。
 - [x] 模块实例与模块类型分开管理，支持声明基础类型的单实例约束；恢复隐藏模块不会产生重复实例。
@@ -29,9 +29,9 @@ Phase: P1
 - 使用模式可查看管理列表，修改控件禁用；编辑模式允许模块管理和左键拖放。重置入口始终可用，明确切入编辑模式后恢复一个居中、计数为零的计数器。
 - 网格偏移为整数，模块中心相对屏幕中心按 `4.5` 逻辑像素定位。合法预览为绿框，重叠或任意边缘越出窗口为红框；释放提交最近有效位置，取消则保留拖动前位置。
 - 隐藏保留实例身份、布局位置与示例状态。显式恢复／找回优先保留有效原位置，否则搜索不重叠的可见位置；无空间则拒绝且保留原状态。移除及重置会丢弃示例计数状态。跨关闭持久化属于 issue04；窗口变化后的自动临时收起属于 issue03。
-- Windows 完整 `build test --rerun --no-daemon --console=plain` 成功，23 项 `LayoutSessionTest` 实际执行，失败／错误／跳过均为 0；JAR 和双语资源检查通过。详细证据及人工步骤见[issue02 验收清单](../../../docs/verification/issue-02-grid-editor-module-management.md)。
+- Windows 完整 `build test --rerun --no-daemon --console=plain` 成功，23 项 `LayoutSessionTest` 实际执行，失败／错误／跳过均为 0；JAR 和双语资源检查通过。详细证据及人工步骤见[issue02 验收清单](../../../../docs/verification/issue-02-grid-editor-module-management.md)。
 - 独立规范轴和规格轴审查均已复核：编辑边界、浮层悬停／点击一致性、拖动取消、空间不足与恢复冲突测试等问题已修正，无阻塞缺陷。该轮客户端验收待用户执行，代理未运行游戏或代替用户操作桌面。
-- 本次实现及审查时项目尚无 `.git`；审查依据实际修改文件与已读的 issue01 实现基线，无提交或 Git diff。可复用实现细节记录在 [GUI 技术设计第 10 节](../../../docs/gui-technical-design.md#10-issue-02-网格编辑与模块管理实现)。
+- 本次实现及审查时项目尚无 `.git`；审查依据实际修改文件与已读的 issue01 实现基线，无提交或 Git diff。可复用实现细节记录在 [GUI 技术设计第 10 节](../../../../docs/gui-technical-design.md#10-issue-02-网格编辑与模块管理实现)。
 
 ### 2026-09-22：用户确认验收，任务结案
 

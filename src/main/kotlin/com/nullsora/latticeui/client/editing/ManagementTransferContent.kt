@@ -1,8 +1,8 @@
 package com.nullsora.latticeui.client.editing
 
 import com.nullsora.latticeui.client.rendering.ClientText
-import com.nullsora.latticeui.layout.LayoutTransferFailure
-import com.nullsora.latticeui.layout.LayoutTransferResult
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferFailure
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
 import java.nio.file.Path
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics

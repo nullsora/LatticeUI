@@ -1,21 +1,23 @@
 package com.nullsora.latticeui.client.editing
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.interaction.*
 
-import com.nullsora.latticeui.client.host.NativeRecipeKeyRoute
-import com.nullsora.latticeui.client.host.NativeRecipeKeys
-import com.nullsora.latticeui.client.host.sharedOverlayNativeWidgetClick
-import com.nullsora.latticeui.client.host.sharedOverlayOwnsCloseKey
+import com.nullsora.latticeui.client.interaction.NativeRecipeKeyRoute
+import com.nullsora.latticeui.client.interaction.NativeRecipeKeys
+import com.nullsora.latticeui.client.interaction.sharedOverlayNativeWidgetClick
+import com.nullsora.latticeui.client.interaction.sharedOverlayOwnsCloseKey
 import com.nullsora.latticeui.client.rendering.InventorySlotDisplay
 import com.nullsora.latticeui.client.rendering.UiTooltipQueue
 import com.nullsora.latticeui.client.support.nativeTestFont
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
-import com.nullsora.latticeui.layout.LayoutKind
+import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.layout.LayoutMode
-import com.nullsora.latticeui.layout.LayoutScope
+import com.nullsora.latticeui.shared.layout.LayoutScope
 import com.nullsora.latticeui.layout.LayoutSession
-import com.nullsora.latticeui.layout.ScreenProtectionKey
-import com.nullsora.latticeui.layout.ScreenProtectionSession
-import com.nullsora.latticeui.layout.ScreenProtectionStore
-import com.nullsora.latticeui.layout.ScreenProtectionWarning
+import com.nullsora.latticeui.protection.ScreenProtectionKey
+import com.nullsora.latticeui.protection.ScreenProtectionSession
+import com.nullsora.latticeui.client.storage.protection.ScreenProtectionStore
+import com.nullsora.latticeui.protection.ScreenProtectionWarning
 import com.nullsora.latticeui.layout.UiRect
 import net.minecraft.client.gui.components.Button
 import net.minecraft.client.gui.components.EditBox
@@ -37,7 +39,7 @@ import java.nio.channels.FileChannel
 class ScreenProtectionManagementTest {
     @TempDir lateinit var root: Path
     private val key = ScreenProtectionKey("net.minecraft.client.gui.screens.inventory.CraftingScreen", "net.minecraft.world.inventory.CraftingMenu")
-    private val scope = LayoutScope.multiplayer("protection-management.example")
+    private val scope = LayoutEnvironment.multiplayer("protection-management.example")
     private val body = UiRect(312.0, 217.0, 176.0, 166.0)
     private fun text(name: String) = Component.translatable("screen.latticeui.protection.$name")
     private fun settings() = ScreenProtectionStore(root).open(scope, key).also { it.updateGeometry(body, emptyMap()) }

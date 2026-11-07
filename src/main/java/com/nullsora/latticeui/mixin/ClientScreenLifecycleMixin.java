@@ -1,6 +1,6 @@
 package com.nullsora.latticeui.mixin;
 
-import com.nullsora.latticeui.client.host.NativeScreenLifecycle;
+import com.nullsora.latticeui.client.session.NativeScreenLifecycle;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import org.spongepowered.asm.mixin.Mixin;

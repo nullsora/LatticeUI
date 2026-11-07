@@ -1,4 +1,12 @@
 package com.nullsora.latticeui.layout
+import com.nullsora.latticeui.client.extensions.settings.settingsPort
+import com.nullsora.latticeui.client.session.importLayout
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferFailure
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
+import com.nullsora.latticeui.client.storage.layout.LayoutWarning
+import com.nullsora.latticeui.client.interaction.*
 
 import com.nullsora.latticeui.api.*
 import com.google.gson.JsonParser
@@ -27,7 +35,7 @@ class VariantLayoutTest {
         val store = LayoutStore(directory.resolve("layouts"), registry = registry)
         val type = requireNotNull(registry.find(definition.id))
         for (kind in LayoutKind.entries) {
-            val scope = LayoutScope.singleplayer(directory.resolve("source-${kind.fileId}"))
+            val scope = LayoutEnvironment.singleplayer(directory.resolve("source-${kind.fileId}"))
             val source = store.open(scope, kind).also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
             val first = requireNotNull(source.addModule(type))
             assertTrue(source.resizeModule(first.instanceId, 63, 54))
@@ -40,7 +48,7 @@ class VariantLayoutTest {
             val local = LayoutStore(directory.resolve("layouts"), registry = registry).open(scope, kind).also { it.resize(801, 601) }
             assertEquals(expected, local.moduleViews)
             val export = store.exportLayout(source) as LayoutTransferResult.Exported
-            val targetScope = LayoutScope.singleplayer(directory.resolve("target-${kind.fileId}"))
+            val targetScope = LayoutEnvironment.singleplayer(directory.resolve("target-${kind.fileId}"))
             val target = store.open(targetScope, kind).also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
             assertEquals(LayoutTransferResult.Imported(2, 0, emptyList<String>()), store.importLayout(target, export.path.fileName.toString()))
             assertEquals(expected, target.moduleViews)
@@ -117,7 +125,7 @@ class VariantLayoutTest {
         assertEquals(1, registry.types.size)
         assertThrows(UnsupportedOperationException::class.java) { (definition.variants as MutableList).clear() }
         val store = LayoutStore(directory, registry = registry)
-        val scope = LayoutScope.singleplayer(directory.resolve("world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
         val type = session.moduleTypes.single()
         assertEquals("examplemod", definition.namespace)
@@ -139,7 +147,7 @@ class VariantLayoutTest {
         val registry = builder.freeze()
         val type = requireNotNull(registry.find("examplemod:atomic"))
         val store = LayoutStore(directory, registry = registry)
-        val scope = LayoutScope.singleplayer(directory.resolve("world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
         val first = requireNotNull(session.addModule(type))
         val second = requireNotNull(session.addModule(type))
@@ -203,7 +211,7 @@ class VariantLayoutTest {
         assertTrue(builder.register(ModuleDefinition("examplemod:rules", "examplemod.rules", LayoutKind.entries.toSet(), InstancePolicy.MULTIPLE, variants)) is ModuleRegistrationResult.Registered)
         val registry = builder.freeze()
         val store = LayoutStore(directory, registry = registry)
-        val scope = LayoutScope.singleplayer(directory.resolve("world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
         val module = requireNotNull(session.addModule(requireNotNull(registry.find("examplemod:rules"))))
         assertTrue(session.resizeModule(module.instanceId, 99, 81))
@@ -241,7 +249,7 @@ class VariantLayoutTest {
         val registry = builder.freeze()
         val type = requireNotNull(registry.find(definition.id))
         val store = LayoutStore(directory, registry = registry)
-        val scope = LayoutScope.singleplayer(directory.resolve("world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("world"))
         for (kind in LayoutKind.entries) {
             val session = store.open(scope, kind).also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
             val added = requireNotNull(session.addModule(type))

@@ -31,7 +31,7 @@ class NativeScreenContractTest {
         assertTrue(forwards.any { it.name == "getAction" && it.desc == "()I" })
         assertTrue(forwards.any { it.name == "getKey" && it.desc == "()I" })
         assertTrue(forwards.any { it.name == "getScanCode" && it.desc == "()I" })
-        assertTrue(forwards.any { it.owner == "com/nullsora/latticeui/client/host/NativeScreenLifecycle" && it.name == "rawKey" && it.desc == "(III)V" })
+        assertTrue(forwards.any { it.owner == "com/nullsora/latticeui/client/session/NativeScreenLifecycle" && it.name == "rawKey" && it.desc == "(III)V" })
         val release = events.methods.single { it.name == "sharedKeyRelease" }.instructions.filterIsInstance<MethodInsnNode>()
         assertTrue(release.any { it.name == "consumeKeyRelease" }, "GUI matching releases remain consumed before reaching their native handler")
     }
@@ -40,6 +40,13 @@ class NativeScreenContractTest {
         val prefix = "com/nullsora/latticeui/"
         val accessor = readCompiledClass(prefix + "api/client/ClientHostGeometry")
         assertTrue(accessor.methods.any { it.name == "occupiedAreas" && it.desc == "(Lnet/minecraft/client/gui/screens/Screen;)Ljava/util/List;" })
+        val access = readCompiledClass(prefix + "client/extensions/geometry/HostGeometryAccess")
+        assertTrue(accessor.methods.single { it.name == "occupiedAreas" }.instructions.filterIsInstance<MethodInsnNode>().any {
+            it.owner == "kotlin/jvm/functions/Function1" && it.name == "invoke"
+        })
+        val attachment = access.methods.single { it.name == "attach" }.instructions.filterIsInstance<MethodInsnNode>()
+        assertTrue(attachment.any { it.owner == accessor.name && it.name.startsWith("install") })
+        assertTrue(attachment.any { it.owner == prefix + "client/extensions/geometry/HostGeometryDirectory" && it.name == "attach" })
         val publication = readCompiledClass(prefix + "client/host/HostAreaPublication")
         val projected = publication.methods.single { it.name == "publish" }.instructions.filterIsInstance<MethodInsnNode>()
         assertTrue(projected.any { it.owner == prefix + "client/rendering/HostAreaProjection" && it.name == "project" })
@@ -47,7 +54,7 @@ class NativeScreenContractTest {
         for ((host, attach, close) in listOf(Triple("LatticeInventoryScreen", "init", "removed"), Triple("SharedOverlayHost", "attachModuleContent", "dispose"))) {
             val node = readCompiledClass(prefix + "client/host/$host")
             assertTrue(node.methods.single { it.name == attach }.instructions.filterIsInstance<MethodInsnNode>().any {
-                it.owner == accessor.name && it.name.startsWith("attach")
+                it.owner == access.name && it.name.startsWith("attach")
             })
             val projection = node.methods.single { it.name == "publishGeometry" }.instructions.filterIsInstance<MethodInsnNode>()
             assertTrue(projection.any { it.owner == publication.name && it.name in setOf("publish", "publish\$default") })
@@ -82,7 +89,7 @@ class NativeScreenContractTest {
             })
             val node = readCompiledClass(prefix + "host/$host")
             assertTrue(node.methods.single { it.name == "moduleGeometryChanged" }.instructions.filterIsInstance<MethodInsnNode>().any {
-                it.owner == prefix + "modules/ClientModuleHostContent" && it.name == "geometryChanged" && it.desc == "()V"
+                it.owner == prefix + "interaction/ClientModuleHostContent" && it.name == "geometryChanged" && it.desc == "()V"
             })
             val calls = node.methods.single { it.name == entry }.instructions.filterIsInstance<MethodInsnNode>()
             val cancellation = calls.indexOfFirst { it.name == "moduleGeometryChanged" }

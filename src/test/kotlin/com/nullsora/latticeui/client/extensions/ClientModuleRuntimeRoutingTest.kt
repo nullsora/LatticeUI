@@ -1,0 +1,664 @@
+package com.nullsora.latticeui.client.extensions
+import com.nullsora.latticeui.client.extensions.settings.settingsPort
+import com.nullsora.latticeui.client.interaction.UiSurfaceOrder
+import com.nullsora.latticeui.client.session.NativePageLifecycle
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.interaction.*
+
+import com.nullsora.latticeui.api.DisplayVariant
+import com.nullsora.latticeui.api.FootprintSpec
+import com.nullsora.latticeui.api.InstancePolicy
+import com.nullsora.latticeui.api.ModuleDefinition
+import com.nullsora.latticeui.api.ModuleRegistrationResult
+import com.nullsora.latticeui.api.ModuleRegistry
+import com.nullsora.latticeui.api.SettingSharing
+import com.nullsora.latticeui.api.SettingsSchema
+import com.nullsora.latticeui.api.StringSetting
+import com.nullsora.latticeui.api.SettingsCommitResult
+import com.nullsora.latticeui.api.SettingsError
+import com.nullsora.latticeui.api.SettingsFailure
+import com.nullsora.latticeui.api.client.ModuleClientContext
+import com.nullsora.latticeui.api.client.ModuleFocus
+import com.nullsora.latticeui.api.client.ModuleFocusRequest
+import com.nullsora.latticeui.api.client.ModulePointer
+import com.nullsora.latticeui.api.client.ClientModule
+import com.nullsora.latticeui.api.client.ClientModuleFactory
+import com.nullsora.latticeui.api.client.ClientModuleRegistrationResult
+import com.nullsora.latticeui.api.client.ClientModuleRegistry
+import com.nullsora.latticeui.api.client.ModuleClientSnapshot
+import com.nullsora.latticeui.api.client.ModuleInput
+import com.nullsora.latticeui.api.client.ModuleInputReply
+import com.nullsora.latticeui.api.client.ModuleRenderFrame
+import com.nullsora.latticeui.api.commands.CommandAvailability
+import com.nullsora.latticeui.api.commands.CommandDefinition
+import com.nullsora.latticeui.api.commands.CommandFinal
+import com.nullsora.latticeui.api.commands.CommandRejection
+import com.nullsora.latticeui.api.client.commands.CommandSubmission
+import com.nullsora.latticeui.api.client.commands.HostCommandPort
+import com.nullsora.latticeui.api.commands.CommandCodecs
+import net.minecraft.client.gui.GuiGraphics
+import com.nullsora.latticeui.client.rendering.UiLayers
+import com.nullsora.latticeui.shared.geometry.UiSurface
+import com.nullsora.latticeui.shared.geometry.UiSurfaceHit
+import com.nullsora.latticeui.api.LayoutKind
+import com.nullsora.latticeui.layout.LayoutMode
+import com.nullsora.latticeui.shared.layout.LayoutScope
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
+import com.nullsora.latticeui.api.ModuleGridSize
+import com.nullsora.latticeui.layout.UiRect
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertDoesNotThrow
+import org.junit.jupiter.api.DynamicTest
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestFactory
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+import java.nio.file.Files
+
+/** Agreed seam: real layout editing/storage and the production runtime, not a woven Screen. */
+class ClientModuleRuntimeRoutingTest {
+    @TempDir lateinit var directory: Path
+
+    @Test
+    fun `native page bracket cancels input but preserves an unchanged host and retires only on actual replacement`() {
+        val parent = Any()
+        val page = Any()
+        var current: Any? = parent
+        val lifecycle = NativePageLifecycle { current }
+        lateinit var context: ModuleClientContext
+        lateinit var callback: Runnable
+        val results = mutableListOf<com.nullsora.latticeui.api.client.PageOpenResult>()
+        var closes = 0
+        var calls = 0
+        openInputRuntime(nativePage = { lifecycle.open(parent, it) }) { supplied ->
+            context = supplied
+            object : ClientModule {
+                override fun render(frame: ModuleRenderFrame) {}
+                override fun input(event: ModuleInput): ModuleInputReply {
+                    if (event is ModuleInput.PointerPressed) results += context.openNativePage(callback)
+                    return ModuleInputReply(capturePointer = true)
+                }
+                override fun close() { closes++ }
+            }
+        }.use { (runtime, session, first) ->
+            lifecycle.register(parent, NativePageLifecycle.ReturnTarget({ true }, { Any() }, {})) { runtime.close() }
+            ClientModuleDispatcher.tick(listOf(runtime))
+            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.displayBounds)
+            callback = Runnable {
+                calls++
+                assertNull(context.settings.snapshot(), "old business capability is suspended before upstream can setScreen")
+            }
+            assertTrue(runtime.mousePressed(bounds.left + 2, bounds.top + 3, 0))
+            assertEquals(listOf(com.nullsora.latticeui.api.client.PageOpenResult.NotOpened), results)
+            assertEquals(1, calls)
+            assertEquals(0, closes)
+            assertTrue(context.snapshot() != null)
+            assertFalse(runtime.mouseDragged(bounds.right + 4, bounds.bottom + 4, 0, 1.0, 1.0),
+                "a reply after NotOpened must not recreate the canceled capture")
+            assertTrue(runtime.mouseReleased(bounds.left + 2, bounds.top + 3, 0))
+            assertEquals(com.nullsora.latticeui.api.client.PageOpenResult.Rejected(com.nullsora.latticeui.api.client.PageOpenRejection.NOT_USER_INPUT),
+                context.openNativePage(Runnable { calls++ }))
+            assertEquals(1, calls)
+            java.util.concurrent.Executors.newSingleThreadExecutor().use { worker ->
+                assertEquals(com.nullsora.latticeui.api.client.PageOpenResult.Rejected(com.nullsora.latticeui.api.client.PageOpenRejection.WRONG_THREAD),
+                    worker.submit(java.util.concurrent.Callable { context.openNativePage(Runnable { calls++ }) }).get(5, java.util.concurrent.TimeUnit.SECONDS))
+            }
+            session.setMode(LayoutMode.EDIT)
+            assertEquals(com.nullsora.latticeui.api.client.PageOpenResult.Rejected(com.nullsora.latticeui.api.client.PageOpenRejection.EDIT),
+                context.openNativePage(Runnable { calls++ }))
+            session.setMode(LayoutMode.USE)
+            assertEquals(1, calls)
+            callback = Runnable { error("upstream did not open a page") }
+            runtime.mousePressed(bounds.left + 2, bounds.top + 3, 0)
+            assertEquals(com.nullsora.latticeui.api.client.PageOpenResult.Failed, results.last())
+            assertEquals(0, closes)
+            runtime.mouseReleased(bounds.left + 2, bounds.top + 3, 0)
+            callback = Runnable {
+                lifecycle.closing(parent)
+                assertNull(context.snapshot(), "Closing retires the old host before the new screen is installed")
+                current = page
+                lifecycle.installed(page)
+            }
+            runtime.mousePressed(bounds.left + 2, bounds.top + 3, 0)
+            assertEquals(com.nullsora.latticeui.api.client.PageOpenResult.Opened, results.last())
+            assertEquals(1, closes)
+            assertNull(context.settings.snapshot())
+            assertTrue(runtime.mouseReleased(1.0, 1.0, 0))
+        }
+    }
+
+    @Test
+    fun `command catalog warms on tick not render and asynchronous final survives the input window but not instance retirement`() {
+        val command = CommandDefinition("examplemod:toggle", "examplemod:input", 1, CommandCodecs.boolean, CommandCodecs.boolean, LayoutKind.entries.toSet())
+        var probes = 0
+        var liveGuard: (() -> Boolean)? = null
+        val callbacks = mutableListOf<() -> Unit>()
+        val finals = mutableListOf<CommandFinal<Boolean>>()
+        val submissions = mutableListOf<CommandSubmission>()
+        val displayed = mutableListOf<CommandAvailability>()
+        lateinit var context: ModuleClientContext
+        openInputRuntime(ports = { type, lifetime ->
+            assertEquals("examplemod:input", type)
+            liveGuard = lifetime
+            object : HostCommandPort {
+                override fun <P : Any, R : Any> availability(command: CommandDefinition<P, R>): CommandAvailability { probes++; return CommandAvailability.Available }
+                override fun <P : Any, R : Any> submit(command: CommandDefinition<P, R>, parameters: P,
+                    result: (CommandFinal<R>) -> Unit): CommandSubmission {
+                    callbacks += { result(CommandFinal.Completed(command.reply.decode(byteArrayOf(1)))) }
+                    return CommandSubmission.Queued(com.nullsora.latticeui.api.client.commands.CommandRequestId())
+                }
+            }
+        }) { supplied ->
+            context = supplied
+            object : ClientModule {
+                override fun tick(state: ModuleClientSnapshot) { context.commands.availability(command) }
+                override fun render(frame: ModuleRenderFrame) {
+                    displayed += context.commands.availability(command)
+                    submissions += context.commands.submit(command, true) { finals += it }
+                }
+                override fun input(event: ModuleInput): ModuleInputReply {
+                    if (event is ModuleInput.PointerPressed) submissions += context.commands.submit(command, true) { finals += it }
+                    return ModuleInputReply()
+                }
+            }
+        }.use { (runtime, session, first) ->
+            ClientModuleDispatcher.tick(listOf(runtime))
+            assertTrue(probes > 0)
+            val beforeRender = probes
+            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.displayBounds)
+            runtime.render(object : ModuleRenderTarget {
+                override fun content(bounds: UiRect, draw: (() -> GuiGraphics) -> Unit) { draw { error("no GPU") } }
+                override fun tooltip(draw: (() -> GuiGraphics) -> Unit) {}
+            }, bounds.left + 3, bounds.top + 4, 0f)
+            assertEquals(beforeRender, probes)
+            assertEquals(listOf(CommandAvailability.Available), displayed)
+            assertEquals(listOf(CommandSubmission.LocalRejected(CommandRejection.UNAUTHORIZED)), submissions)
+            assertTrue(callbacks.isEmpty())
+            assertTrue(runtime.mousePressed(bounds.left + 3, bounds.top + 4, 0))
+            runtime.mouseReleased(bounds.left + 3, bounds.top + 4, 0)
+            assertTrue(submissions.last() is CommandSubmission.Queued)
+            assertTrue(requireNotNull(liveGuard).invoke(), "continuous lifetime must not be the now-closed input window")
+            session.setMode(LayoutMode.EDIT)
+            callbacks.single().invoke()
+            assertEquals(listOf(CommandFinal.Completed(true)), finals)
+            session.setMode(LayoutMode.USE)
+            runtime.mousePressed(bounds.left + 3, bounds.top + 4, 0)
+            runtime.mouseReleased(bounds.left + 3, bounds.top + 4, 0)
+            session.setMode(LayoutMode.EDIT)
+            session.hideModule(first); session.restoreModule(first)
+            session.setMode(LayoutMode.USE)
+            assertFalse(requireNotNull(liveGuard).invoke())
+            callbacks.last().invoke()
+            assertEquals(1, finals.size, "old terminal must not project into a new visible lifetime")
+        }
+    }
+
+    @Test
+    fun `one failing provider is retired once without breaking another instance or exposing its blank footprint`() {
+        val contexts = mutableListOf<ModuleClientContext>()
+        val closed = mutableListOf<ModuleClientContext>()
+        var goodTicks = 0
+        openInputRuntime { context ->
+            val bad = contexts.isEmpty()
+            contexts += context
+            object : ClientModule {
+                override fun tick(state: ModuleClientSnapshot) { if (bad) error("provider tick failed") else goodTicks++ }
+                override fun render(frame: ModuleRenderFrame) {}
+                override fun close() { closed += context; if (bad) error("provider close failed") }
+            }
+        }.use { (runtime, session, first) ->
+            session.setMode(LayoutMode.EDIT)
+            assertTrue(session.addModule(session.moduleTypes.single()) != null)
+            session.setMode(LayoutMode.USE)
+            assertDoesNotThrow { ClientModuleDispatcher.tick(listOf(runtime)) }
+            assertEquals(1, goodTicks)
+            assertEquals(listOf(contexts.first()), closed)
+            assertNull(contexts.first().snapshot())
+            ClientModuleDispatcher.tick(listOf(runtime))
+            assertEquals(2, contexts.size, "same failed lifetime must not recreate every tick")
+            assertEquals(2, goodTicks)
+            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.displayBounds)
+            assertTrue(runtime.mousePressed(bounds.left + 2, bounds.top + 3, 0), "faulted content still blocks covered native controls")
+            assertTrue(runtime.mouseReleased(bounds.left + 2, bounds.top + 3, 0))
+        }
+    }
+
+    @Test
+    fun `factory failure respects rollback visibility lifetimes and deletion and close release its records`() {
+        var attempts = 0
+        openInputRuntime { _ -> attempts++; error("factory failed") }.use { (runtime, session, first) ->
+            ClientModuleDispatcher.tick(listOf(runtime))
+            val instance = requireNotNull(session.instanceById(first))
+            val failures = failureRecords(runtime)
+            assertTrue(failures is java.util.WeakHashMap<*, *>, "failure keys must not retain retired layout instances")
+            assertEquals(setOf(instance), failures.keys)
+            repeat(3) { ClientModuleDispatcher.tick(listOf(runtime)) }
+            runtime.suspendContents()
+            assertEquals(1, attempts)
+
+            session.setMode(LayoutMode.EDIT)
+            val visibility = instance.visibilityToken
+            assertFalse(session.commitEdit({ false }) {
+                session.setAnchor(first, com.nullsora.latticeui.layout.LayoutAnchor.TOP_LEFT)
+            })
+            assertTrue(instance.visibilityToken === visibility)
+            session.setMode(LayoutMode.USE)
+            ClientModuleDispatcher.tick(listOf(runtime))
+            assertEquals(1, attempts, "failed same-lifetime edit cannot forget the provider failure")
+
+            val checkpoint = session.checkpoint()
+            session.setMode(LayoutMode.EDIT)
+            assertTrue(session.removeModule(first))
+            assertEquals(setOf(instance), failures.keys, "do not forget a failure inside a synchronous replacement")
+            session.restore(checkpoint)
+            assertTrue(session.instanceById(first) === instance)
+            assertTrue(instance.visibilityToken !== visibility, "checkpoint must not revive a retired visibility capability")
+            session.setMode(LayoutMode.USE)
+            ClientModuleDispatcher.tick(listOf(runtime))
+            assertEquals(2, attempts, "restored geometry with a retired visibility token is a new provider lifetime")
+
+            session.setMode(LayoutMode.EDIT)
+            assertTrue(session.removeModule(first))
+            session.setMode(LayoutMode.USE)
+            ClientModuleDispatcher.tick(listOf(runtime))
+            assertTrue(failures.isEmpty(), "safe tick releases deletion records even while a checkpoint retains the instance")
+            session.setMode(LayoutMode.EDIT)
+            requireNotNull(session.addModule(session.moduleTypes.single()))
+            session.setMode(LayoutMode.USE)
+            ClientModuleDispatcher.tick(listOf(runtime))
+            assertEquals(3, attempts, "same type, different instance is isolated from the old failure")
+            assertEquals(1, failures.size)
+            runtime.close()
+            assertTrue(failures.isEmpty(), "close clears failures without waiting for GC or another tick")
+            assertFalse(session.isClosed, "the still-retained layout is not responsible for runtime cleanup")
+        }
+    }
+
+    @Test
+    fun `failed instance retries only after a new visibility or availability lifetime not an unchanged notification`() {
+        val listeners = mutableListOf<Runnable>()
+        var state: com.nullsora.latticeui.api.client.ModuleAvailability = com.nullsora.latticeui.api.client.ModuleAvailability.Available
+        val source = object : com.nullsora.latticeui.api.client.ClientModuleAvailability {
+            override fun read(kind: LayoutKind) = state
+            override fun listen(changed: Runnable): AutoCloseable {
+                listeners += changed
+                return AutoCloseable { listeners -= changed }
+            }
+        }
+        val contexts = mutableListOf<ModuleClientContext>()
+        var closes = 0
+        openInputRuntime(availability = source) { context ->
+            contexts += context
+            object : ClientModule {
+                override fun tick(state: ModuleClientSnapshot) { error("provider tick failed") }
+                override fun render(frame: ModuleRenderFrame) {}
+                override fun close() { closes++ }
+            }
+        }.use { (runtime, session, first) ->
+            ClientModuleDispatcher.tick(listOf(runtime))
+            repeat(3) {
+                listeners.toList().forEach(Runnable::run)
+                ClientModuleDispatcher.tick(listOf(runtime))
+            }
+            assertEquals(1, contexts.size)
+            assertEquals(1, closes)
+            assertNull(contexts.single().snapshot())
+            val instance = requireNotNull(session.instanceById(first))
+            val visibility = instance.visibilityToken
+            state = com.nullsora.latticeui.api.client.ModuleAvailability.Waiting(net.minecraft.network.chat.Component.literal("waiting"))
+            listeners.toList().forEach(Runnable::run)
+            ClientModuleDispatcher.tick(listOf(runtime))
+            assertTrue(failureRecords(runtime).isEmpty(), "superseded availability releases the old failure")
+            state = com.nullsora.latticeui.api.client.ModuleAvailability.Available
+            listeners.toList().forEach(Runnable::run)
+            ClientModuleDispatcher.tick(listOf(runtime))
+            assertTrue(instance.visibilityToken === visibility, "availability alone must establish a new lifetime")
+            assertEquals(2, contexts.size)
+            session.setMode(LayoutMode.EDIT)
+            assertTrue(session.hideModule(first))
+            assertTrue(session.restoreModule(first))
+            session.setMode(LayoutMode.USE)
+            ClientModuleDispatcher.tick(listOf(runtime))
+            assertEquals(3, contexts.size)
+            assertEquals(3, closes)
+            repeat(2) { ClientModuleDispatcher.tick(listOf(runtime)) }
+            assertEquals(3, contexts.size)
+        }
+        assertTrue(listeners.isEmpty())
+    }
+
+    // Deterministic retention evidence: no GC timing or production test-only diagnostics API.
+    private fun failureRecords(runtime: ClientModuleRuntime): Map<*, *> =
+        ClientModuleRuntime::class.java.getDeclaredField("failedInstances").apply { isAccessible = true }.get(runtime) as Map<*, *>
+
+    @Test
+    fun `render is read only and current tooltip is consumed once without availability or network probes`() {
+        lateinit var context: ModuleClientContext
+        val renders = mutableListOf<ModuleRenderFrame>()
+        val settingsResults = mutableListOf<SettingsCommitResult>()
+        openInputRuntime { supplied ->
+            context = supplied
+            object : ClientModule {
+                override fun invalidated(reason: com.nullsora.latticeui.api.client.ModuleInvalidation) {
+                    if (reason == com.nullsora.latticeui.api.client.ModuleInvalidation.GEOMETRY_CHANGED) {
+                        val snapshot = requireNotNull(context.settings.snapshot())
+                        settingsResults += context.settings.submit(snapshot.revision, 1, emptyMap<String, Any>())
+                    }
+                }
+                override fun render(frame: ModuleRenderFrame) {
+                    renders += frame
+                    settingsResults += context.settings.submit(frame.state.settings.revision, 1, emptyMap<String, Any>())
+                    frame.tooltip { error("headless target never executes GPU tooltip") }
+                }
+            }
+        }.use { (runtime, session, first) ->
+            ClientModuleDispatcher.tick(listOf(runtime))
+            var contents = 0
+            var tooltips = 0
+            val target = object : ModuleRenderTarget {
+                override fun content(bounds: UiRect, draw: (() -> GuiGraphics) -> Unit) { contents++; draw { error("headless provider does not access GPU") } }
+                override fun tooltip(draw: (() -> GuiGraphics) -> Unit) { tooltips++ }
+            }
+            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.displayBounds)
+            runtime.render(target, bounds.left + 2, bounds.top + 3, 0.5f)
+            assertEquals(1, renders.size, "the real render callback must execute through the runtime")
+            assertEquals(1, contents)
+            assertEquals(listOf(SettingsCommitResult.Rejected(SettingsError(SettingsFailure.READ_ONLY))), settingsResults)
+            assertEquals(bounds.left + 2, renders.single().screenMouseX)
+            assertEquals(2.0, renders.single().mouseX)
+            runtime.renderTooltips()
+            runtime.renderTooltips()
+            assertEquals(1, tooltips)
+            runtime.render(target, bounds.left + 2, bounds.top + 3, 0.5f)
+            context.invalidateContent()
+            runtime.renderTooltips()
+            assertEquals(1, tooltips, "invalid content cannot execute a previously queued tooltip")
+            session.resize(820, 620)
+            runtime.render(target, bounds.left + 2, bounds.top + 3, 0.5f)
+            assertTrue(settingsResults.all { it == SettingsCommitResult.Rejected(SettingsError(SettingsFailure.READ_ONLY)) },
+                "geometry invalidation invoked by render is also inside the read-only phase")
+        }
+    }
+
+    @Test
+    fun `capture routes outside drag only to pressed owner and keyboard carries fresh local pointer without rendering`() {
+        val events = mutableListOf<ModuleInput>()
+        openInputRuntime { _ -> object : ClientModule {
+            override fun render(frame: ModuleRenderFrame) {}
+            override fun input(event: ModuleInput): ModuleInputReply {
+                events += event
+                return ModuleInputReply(capturePointer = event is ModuleInput.PointerPressed)
+            }
+        } }.use { (runtime, session, first) ->
+            ClientModuleDispatcher.tick(listOf(runtime))
+            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.displayBounds)
+            assertTrue(runtime.mousePressed(bounds.left + 2, bounds.top + 3, 0))
+            assertFalse(runtime.mouseDragged(1.0, 1.0, 1, 2.0, 3.0))
+            assertTrue(runtime.mouseDragged(bounds.right + 8, bounds.bottom + 9, 0, 2.5, 3.5))
+            assertEquals(ModuleInput.PointerDragged(bounds.width + 8, bounds.height + 9, 0, 2.5, 3.5, 0), events.last())
+            assertTrue(runtime.mouseReleased(bounds.right + 8, bounds.bottom + 9, 0))
+            assertTrue(runtime.mouseScrolled(bounds.left + 7, bounds.top + 8, 1.5, -2.5))
+            assertEquals(ModuleInput.Scrolled(7.0, 8.0, 1.5, -2.5, 0), events.last())
+            assertTrue(runtime.keyPressed(82, 19, 0, bounds.left + 12.25, bounds.top + 13.5))
+            assertEquals(ModuleInput.KeyPressed(82, 19, 0, ModulePointer(12.25, 13.5)), events.last())
+            runtime.keyReleased(82, 19, 0)
+        }
+    }
+
+    @Test
+    fun `text focus owns E and query keys even when unhandled and cancellation retires matching key release`() {
+        val contexts = mutableMapOf<String, ModuleClientContext>()
+        val events = mutableMapOf<String, MutableList<ModuleInput>>()
+        openInputRuntime { context ->
+            contexts[context.instanceId] = context
+            events[context.instanceId] = mutableListOf()
+            object : ClientModule {
+                override fun render(frame: ModuleRenderFrame) {}
+                override fun input(event: ModuleInput): ModuleInputReply {
+                    events.getValue(context.instanceId) += event
+                    return if (event is ModuleInput.PointerPressed) ModuleInputReply(focus = ModuleFocusRequest.TEXT)
+                    else ModuleInputReply()
+                }
+            }
+        }.use { fixture ->
+            val (runtime, session, first) = fixture
+            ClientModuleDispatcher.tick(listOf(runtime))
+            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.displayBounds)
+            assertTrue(runtime.mousePressed(bounds.left + 4, bounds.top + 4, 0))
+            runtime.mouseReleased(bounds.left + 4, bounds.top + 4, 0)
+            assertTrue(runtime.keyPressed(69, 18, 0), "text E cannot fall through to inventory close")
+            assertTrue(runtime.keyPressed(82, 19, 0), "text R cannot fall through to a hovered recipe action")
+            assertTrue(runtime.keyPressed(85, 22, 0), "text U and remapped keys keep raw codes but exclusive ownership")
+            assertTrue(runtime.charTyped('e', 0))
+            assertEquals(ModuleFocus.TEXT, requireNotNull(contexts.getValue(first).snapshot()).focus)
+            runtime.cancelInput()
+            val cancelled = events.getValue(first).toList()
+            assertTrue(runtime.keyPressed(69, 18, 0), "held repeat after cancellation cannot become a fresh action")
+            assertFalse(runtime.keyReleased(70, 33, 0), "unobserved releases must not be invented")
+            assertTrue(runtime.keyReleased(69, 18, 0))
+            assertTrue(runtime.keyReleased(82, 19, 0))
+            assertTrue(runtime.keyReleased(85, 22, 0))
+            assertEquals(cancelled, events.getValue(first), "retired releases are consumed without dispatch")
+            assertFalse(runtime.keyReleased(69, 18, 0))
+            assertFalse(runtime.keyPressed(69, 18, 0), "without focus or module hover, a fresh native key remains native")
+            assertEquals(ModuleFocus.NONE, requireNotNull(contexts.getValue(first).snapshot()).focus)
+        }
+    }
+
+    @Test
+    fun `content cancellation consumes only the matching release without delivering an old click`() {
+        val contexts = mutableMapOf<String, ModuleClientContext>()
+        val events = mutableMapOf<String, MutableList<ModuleInput>>()
+        openInputRuntime { context ->
+            contexts[context.instanceId] = context
+            events[context.instanceId] = mutableListOf()
+            object : ClientModule {
+                override fun render(frame: ModuleRenderFrame) {}
+                override fun input(event: ModuleInput): ModuleInputReply {
+                    events.getValue(context.instanceId) += event
+                    return ModuleInputReply(capturePointer = event is ModuleInput.PointerPressed)
+                }
+            }
+        }.use { fixture ->
+            val (runtime, session, first) = fixture
+            ClientModuleDispatcher.tick(listOf(runtime))
+            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.displayBounds)
+            assertTrue(runtime.mousePressed(bounds.left + 4, bounds.top + 4, 0))
+            assertTrue(contexts.getValue(first).invalidateContent())
+            assertFalse(runtime.mouseReleased(1.0, 1.0, 1), "an unrelated release stays native")
+            assertTrue(runtime.mouseReleased(1.0, 1.0, 0), "the retired press still owns its matching release")
+            assertFalse(runtime.mouseReleased(1.0, 1.0, 0), "retirement consumes once, not every later release")
+            assertTrue(events.getValue(first).none { it is ModuleInput.PointerReleased })
+            assertTrue(runtime.mousePressed(bounds.left + 4, bounds.top + 4, 0))
+            runtime.cancelInput()
+            assertTrue(runtime.mouseReleased(1.0, 1.0, 0))
+            assertTrue(events.getValue(first).none { it is ModuleInput.PointerReleased })
+        }
+    }
+
+    private data class InputFixture(val runtime: ClientModuleRuntime, val session: com.nullsora.latticeui.layout.LayoutSession,
+        val first: String) : AutoCloseable {
+        override fun close() { runtime.close(); session.close() }
+    }
+
+    private fun openInputRuntime(ports: (String, () -> Boolean) -> HostCommandPort = { _, _ -> error("display-only content must not acquire command port") },
+        nativePage: (Runnable) -> com.nullsora.latticeui.api.client.PageOpenResult = {
+            com.nullsora.latticeui.api.client.PageOpenResult.Rejected(com.nullsora.latticeui.api.client.PageOpenRejection.HOST_BUSY)
+        },
+        availability: com.nullsora.latticeui.api.client.ClientModuleAvailability = com.nullsora.latticeui.api.client.ClientModuleAvailability.ALWAYS_AVAILABLE,
+        factory: (ModuleClientContext) -> ClientModule): InputFixture {
+        val common = ModuleRegistry.Builder(includeBuiltIns = false)
+        common.register(ModuleDefinition("examplemod:input", "examplemod.input", LayoutKind.entries.toSet(), InstancePolicy.MULTIPLE,
+            listOf(DisplayVariant("fixed", "examplemod.fixed", FootprintSpec.Fixed(ModuleGridSize(4, 4))))))
+        val registry = common.freeze()
+        val store = LayoutStore(directory, registry = registry)
+        val session = store.open(LayoutEnvironment.singleplayer(directory.resolve("world")), LayoutKind.BACKPACK)
+            .also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
+        val first = requireNotNull(session.addModule(requireNotNull(registry.find("examplemod:input")))).instanceId
+        assertTrue(store.saveEdit(session))
+        session.setMode(LayoutMode.USE)
+        val clients = ClientModuleRegistry.Builder(registry)
+        clients.register("examplemod:input", ClientModuleFactory(factory), availability)
+        val runtime = ClientModuleRuntime(session, LayoutKind.BACKPACK, clients.freeze(), { store.settingsPort(session, it) },
+            ports, { true }, { x, y ->
+                UiSurfaceOrder.pointerOwner(x, y, session.visibleModuleViews.mapNotNull { view ->
+                    view.displayBounds?.let { UiSurfaceHit(UiSurface.MODULE, it) }
+                })
+            }, nativePage = nativePage)
+        return InputFixture(runtime, session, first)
+    }
+
+    @Test
+    fun `hide then restore before a tick cannot revive old context or writer and does not rebuild another instance`() {
+        val text = StringSetting("text", "", 32, SettingSharing.SHARED_DISPLAY)
+        val common = ModuleRegistry.Builder(includeBuiltIns = false)
+        common.register(ModuleDefinition("examplemod:lifetime", "examplemod.lifetime", setOf(LayoutKind.BACKPACK), InstancePolicy.MULTIPLE,
+            listOf(DisplayVariant("fixed", "examplemod.fixed", FootprintSpec.Fixed(ModuleGridSize(4, 4)))), settings = SettingsSchema(1, listOf(text))))
+        val registry = common.freeze()
+        val store = LayoutStore(directory, registry = registry)
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("world"))
+        val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
+        val type = requireNotNull(registry.find("examplemod:lifetime"))
+        val a = requireNotNull(session.addModule(type))
+        val b = requireNotNull(session.addModule(type))
+        assertTrue(store.saveEdit(session))
+        val contexts = mutableMapOf<String, MutableList<ModuleClientContext>>()
+        val closed = mutableListOf<ModuleClientContext>()
+        val clients = ClientModuleRegistry.Builder(registry)
+        clients.register(type.definition.id, ClientModuleFactory { context ->
+            contexts.getOrPut(context.instanceId) { mutableListOf() }.add(context)
+            object : ClientModule {
+                override fun render(frame: ModuleRenderFrame) {}
+                override fun close() { closed += context }
+            }
+        })
+        val runtime = ClientModuleRuntime(session, LayoutKind.BACKPACK, clients.freeze(), { store.settingsPort(session, it) },
+            { _, _ -> error("display-only content must not acquire command port") }, { true }, { _, _ -> UiSurface.MODULE })
+        try {
+            session.setMode(LayoutMode.USE)
+            ClientModuleDispatcher.tick(listOf(runtime))
+            val old = contexts.getValue(a.instanceId).single()
+            val other = contexts.getValue(b.instanceId).single()
+            assertTrue(old.settings.submit(0, 1, mapOf("text" to "kept")) is SettingsCommitResult.Applied)
+            session.setMode(LayoutMode.EDIT)
+            assertTrue(session.hideModule(a.instanceId))
+            assertTrue(session.restoreModule(a.instanceId))
+            session.setMode(LayoutMode.USE)
+            val bytes = Files.readAllBytes(store.path(scope, LayoutKind.BACKPACK))
+            assertNull(old.snapshot(), "a hidden-then-restored instance must not revive a retained context between ticks")
+            assertNull(old.settings.snapshot())
+            assertEquals(SettingsCommitResult.Rejected(SettingsError(SettingsFailure.STALE_INSTANCE)),
+                old.settings.submit(1, 1, mapOf("text" to "late")))
+            assertTrue(bytes.contentEquals(Files.readAllBytes(store.path(scope, LayoutKind.BACKPACK))))
+            ClientModuleDispatcher.tick(listOf(runtime))
+            assertEquals(listOf(old), closed)
+            assertEquals(2, contexts.getValue(a.instanceId).size)
+            assertEquals(listOf(other), contexts.getValue(b.instanceId))
+            assertEquals("kept", requireNotNull(contexts.getValue(a.instanceId).last().settings.snapshot()).settings[text])
+            runtime.close()
+            assertNull(other.snapshot())
+            assertNull(other.settings.snapshot())
+        } finally { runtime.close(); session.close() }
+    }
+
+    @TestFactory
+    fun `external blank content owns one input while editing and higher surfaces exclude business input`(): List<DynamicTest> =
+        LayoutKind.entries.map { kind -> DynamicTest.dynamicTest(kind.name) {
+            val common = ModuleRegistry.Builder(includeBuiltIns = false)
+            val definition = ModuleDefinition(
+                "examplemod:player_status", "examplemod.status", LayoutKind.entries.toSet(), InstancePolicy.MULTIPLE,
+                listOf(DisplayVariant("fixed", "examplemod.fixed", FootprintSpec.Fixed(ModuleGridSize(4, 4)))),
+            )
+            assertTrue(common.register(definition) is ModuleRegistrationResult.Registered)
+            val created = mutableListOf<String>()
+            val events = mutableMapOf<String, MutableList<ModuleInput>>()
+            val ticks = mutableMapOf<String, MutableList<Long>>()
+            val clients = ClientModuleRegistry.Builder(common::find)
+            assertTrue(clients.register(definition.id, ClientModuleFactory { context ->
+                created += context.instanceId
+                events[context.instanceId] = mutableListOf()
+                ticks[context.instanceId] = mutableListOf()
+                object : ClientModule {
+                    override fun tick(state: ModuleClientSnapshot) { ticks.getValue(context.instanceId) += state.clientTick }
+                    override fun render(frame: ModuleRenderFrame) {}
+                    override fun input(event: ModuleInput): ModuleInputReply {
+                        events.getValue(context.instanceId) += event
+                        return ModuleInputReply() // Entire content is deliberately unhandled blank space.
+                    }
+                }
+            }) is ClientModuleRegistrationResult.Registered)
+            val registry = common.freeze()
+            val store = LayoutStore(directory.resolve(kind.fileId), registry = registry)
+            val scope = LayoutEnvironment.singleplayer(directory.resolve("world"))
+            val session = store.open(scope, kind).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
+            val type = requireNotNull(registry.find(definition.id))
+            val a = requireNotNull(session.addModule(type))
+            val b = requireNotNull(session.addModule(type))
+            assertTrue(store.saveEdit(session))
+            session.setMode(LayoutMode.USE)
+            var management: UiRect? = null
+            val commands = object : HostCommandPort {
+                override fun <P : Any, R : Any> availability(command: CommandDefinition<P, R>): CommandAvailability =
+                    CommandAvailability.Unavailable(CommandRejection.UNAVAILABLE)
+                override fun <P : Any, R : Any> submit(
+                    command: CommandDefinition<P, R>, parameters: P, result: (CommandFinal<R>) -> Unit,
+                ): CommandSubmission = CommandSubmission.LocalRejected(CommandRejection.UNAVAILABLE)
+            }
+            val runtime = ClientModuleRuntime(
+                session, kind, clients.freeze(), { id -> store.settingsPort(session, id) }, { _, _ -> commands }, { true },
+                { x, y -> UiSurfaceOrder.pointerOwner(x, y, buildList {
+                    session.visibleModuleViews.forEach { view ->
+                        view.displayBounds?.let { add(UiSurfaceHit(UiSurface.MODULE, it)) }
+                    }
+                    management?.let { add(UiSurfaceHit(UiSurface.MANAGEMENT, it)) }
+                }) },
+            )
+            try {
+                ClientModuleDispatcher.tick(listOf(runtime))
+                val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == a.instanceId }.displayBounds)
+                val x = bounds.left + 4.25
+                val y = bounds.top + 5.5
+                var nativePresses = 0
+                val consumed = runtime.mousePressed(x, y, 0)
+                if (!consumed) nativePresses++
+                assertTrue(consumed, "effective module blank space must consume before the native Screen")
+                assertEquals(0, nativePresses)
+                assertEquals(listOf(ModuleInput.PointerPressed(4.25, 5.5, 0, 0)), events.getValue(a.instanceId))
+                assertTrue(events.getValue(b.instanceId).isEmpty(), "another instance cannot receive A's press")
+                assertTrue(runtime.mouseReleased(x, y, 0))
+                assertEquals(1, events.getValue(a.instanceId).count { it is ModuleInput.PointerPressed })
+
+                if (!runtime.mousePressed(1.0, 1.0, 0)) nativePresses++
+                assertEquals(1, nativePresses, "uncovered native input must remain available")
+                runtime.mouseReleased(1.0, 1.0, 0)
+
+                val beforeOverlay = events.mapValues { it.value.toList() }
+                management = bounds
+                assertFalse(runtime.mousePressed(x, y, 0), "higher surface is handled by its host, not module business")
+                assertEquals(beforeOverlay, events.mapValues { it.value.toList() })
+                management = null
+
+                session.setMode(LayoutMode.EDIT)
+                val beforeEdit = events.mapValues { it.value.toList() }
+                assertFalse(runtime.mousePressed(x, y, 0), "EDIT must leave module gestures to the existing layout editor")
+                assertTrue(session.mouseClicked(x, y, 0))
+                assertTrue(session.mouseReleased(x, y, 0))
+                assertEquals(beforeEdit, events.mapValues { it.value.toList() }, "editing cannot execute provider business")
+                session.setMode(LayoutMode.USE)
+                session.resize(820, 620)
+                // Core dispatch has no game clock or pause predicate: the next client tick advances.
+                ClientModuleDispatcher.tick(listOf(runtime))
+                assertEquals(setOf(a.instanceId, b.instanceId), created.toSet())
+                assertEquals(2, created.size, "ordinary frames, mode changes and resize must not recreate instances")
+                assertEquals(ticks.getValue(a.instanceId), ticks.getValue(b.instanceId), "all instances share the core tick token")
+                assertEquals(2, ticks.getValue(a.instanceId).size)
+                assertTrue(ticks.getValue(a.instanceId)[1] > ticks.getValue(a.instanceId)[0])
+            } finally {
+                runtime.close()
+                session.close()
+            }
+        } }
+}

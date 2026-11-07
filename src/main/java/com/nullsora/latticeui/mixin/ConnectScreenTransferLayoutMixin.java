@@ -1,6 +1,6 @@
 package com.nullsora.latticeui.mixin;
 
-import com.nullsora.latticeui.client.ClientTransferLayoutScope;
+import com.nullsora.latticeui.client.session.scope.ClientTransferLayoutScope;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.client.gui.screens.Screen;

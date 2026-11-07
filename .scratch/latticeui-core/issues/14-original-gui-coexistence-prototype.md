@@ -8,7 +8,7 @@ Completion: completed
 Completed: 2026-10-05
 Phase: P3
 
-依据：[本体规格](../spec.md)、[GUI 技术设计](../../../docs/gui-technical-design.md)。覆盖用户故事 38、41、42、47；验证 O1，作为进入 P4 的阶段检查。
+依据：[本体规格](../spec.md)、[GUI 技术设计](../../../../docs/gui-technical-design.md)。覆盖用户故事 38、41、42、47；验证 O1，作为进入 P4 的阶段检查。
 
 - [x] 使用真实原版容器 GUI、原菜单和随身潜影盒，不以假槽位或单纯绘制演示代替。
 - [x] 原 GUI 的槽位坐标与主体结构保持，附加模块使用自己的显示映射（原 Slot 对象／坐标的真实菜单自动化与限定注入核对，2026-10-05 玩家整体验收接受当前原型）。
@@ -32,7 +32,7 @@ Phase: P3
 ### 2026-10-04：代码与自动化交付，转玩家验收
 
 - 候选提交 `bffddfb`，集中修复提交 `98deddc`；前台服务端与客户端 subagent 实现，未使用 background。复用既有 9px 网格／LayoutSession，但只提供箱子右侧固定单潜影盒，不接入公共编辑／保存／自动避让；约 522 GUI 逻辑宽度以下无空间时明确拒绝，resize 后显式重新打开。用户关于网格与避让的询问已按当前原型范围解释，没有据此追加 P4 功能。
-- 一次独立 Standards／Spec 广度复审各发现 2 个阻塞，主代理全部接受；第 1 轮修复后，同一批审查代理限定核验确认解决，无新阻塞。主代理额外同步越界发现 M14-01 有真实 RED→GREEN 及限定核验依据。全部原发现与裁定保留在[验证记录](../../../docs/verification/issue-14-original-gui-coexistence-prototype.md)，未重开广度扫描。
+- 一次独立 Standards／Spec 广度复审各发现 2 个阻塞，主代理全部接受；第 1 轮修复后，同一批审查代理限定核验确认解决，无新阻塞。主代理额外同步越界发现 M14-01 有真实 RED→GREEN 及限定核验依据。全部原发现与裁定保留在[验证记录](../../../../docs/verification/issue-14-original-gui-coexistence-prototype.md)，未重开广度扫描。
 - 最终 Windows 前台 `build runGameTestServer --rerun --offline --no-daemon --console=plain` 成功：186 个 JUnit（183 通过、3 个既有 Windows 符号链接权限跳过，0 失败／错误），123/123 required GameTest 通过。日志 `/tmp/opencode/issue14-final-build-2026-10-04.log`；与产物全部 210 个当前编译类一致。
 - 玩家产物 `build/libs/latticeui-1.0.0.jar`，协议版本 **7**，须同时替换客户端与服务端。真实客户端 Mixin、命中、触屏连续来源移动／键盘来源操作后双击、跨三区域完整生存手势与快速关闭仍待玩家自行执行；具体步骤及证据边界见验证记录。
 - 当前只有自动化／实现层面的共存可行证据，尚未获得真人共存可行结论；因此 `Status: ready-for-human`，不填写 `Completion: completed`，不解除 P4 阶段检查，也不自动启动 Issue 15。未推送。
@@ -56,12 +56,12 @@ Phase: P3
 - 原服务端前台代理完成最小实现：仅背包显式新开替换历史，箱子合法写回更新同玩家／原槽／原引用、写前完整数据核验通过的已有记录，不创建记录、不改变顺序。客户端位置／锚点／标题 sidecar 不改，协议仍为 7；来源移动／替换、数量／外部内容变化、禁用及背包主动取消仍失效。
 - 同来源真实菜单 RED→GREEN，新增 6 个分组 GameTest；主代理完整 Windows `build runGameTestServer --rerun --offline --no-daemon --console=plain` 退出 0、`BUILD SUCCESSFUL in 29s`：JUnit 186 项（183 通过、3 既有权限跳过），129/129 required GameTest。最终日志 `/tmp/opencode/issue14-overlay-restore-final-build-2026-10-04.log`。一个中间运行断言通过后在原生保存超时，未计为构建成功；后续正常退出证据及所有边界保留在验证记录。
 - 原双轴审查代理对固定基线后的 v0.9 增量做一次前台独立审查，两轴均 `NONE`；主代理接受，无新发现／无未解决增量阻塞，未删除旧发现、未增派审查或重开整票扫描，无须追加修复核验。
-- 最新产物 `build/libs/latticeui-1.0.0.jar`，797197 字节，SHA-256 `ba38cad566ab6ece6370810235e72d160aacaf9441c4246fda93573b30f04f6a`，全部 210 个编译类与 jar 一致。客户端与服务端请使用该新产物；[验证记录](../../../docs/verification/issue-14-original-gui-coexistence-prototype.md) 第 9～11 条覆盖此次真实恢复与取消验收。
+- 最新产物 `build/libs/latticeui-1.0.0.jar`，797197 字节，SHA-256 `ba38cad566ab6ece6370810235e72d160aacaf9441c4246fda93573b30f04f6a`，全部 210 个编译类与 jar 一致。客户端与服务端请使用该新产物；[验证记录](../../../../docs/verification/issue-14-original-gui-coexistence-prototype.md) 第 9～11 条覆盖此次真实恢复与取消验收。
 - 当前实现／自动化完成、`Status: ready-for-human`；真实客户端启动、背包展示及完整生存交互仍待玩家，不填写 `Completion: completed`，不启动 Issue 15／P4，未推送。
 
 ### 2026-10-05：玩家确认无问题，结案
 
 - 用户在最新实现 `f74e999` 交付后明确反馈“无问题，可标记完成”，并请求 handoff。主代理接受该整体玩家验收确认，结合既有自动化与独立复审记录，将本票标记 `Completion: completed`、`Completed: 2026-10-05`；`Status: ready-for-human` 保留最后的 triage 分类，不表示仍待结案。
-- 当前原版箱子与单随身潜影盒共存、v0.9 叠加写回接续已有背包恢复意图，在本票限定场景下形成可行结论；这是用户对交付的整体接受，不伪造逐手势记录、截图、实际双客户端登录或网络／性能计时。此前等待验收及失败记录保留为历史，最终结论见[验证记录](../../../docs/verification/issue-14-original-gui-coexistence-prototype.md)的玩家确认节。
+- 当前原版箱子与单随身潜影盒共存、v0.9 叠加写回接续已有背包恢复意图，在本票限定场景下形成可行结论；这是用户对交付的整体接受，不伪造逐手势记录、截图、实际双客户端登录或网络／性能计时。此前等待验收及失败记录保留为历史，最终结论见[验证记录](../../../../docs/verification/issue-14-original-gui-coexistence-prototype.md)的玩家确认节。
 - Issue 15 的本票完成依赖解除，P3 的本票阶段检查通过；公共布局编辑／持久化、熔炉接入、保护区域、自动避让和第三方适配仍属于后续范围。本次只结案和交接，不自动启动 Issue 15／P4，也不推送。
 - 本次仅更新结案／验证／技术设计记录，未修改代码或重跑构建；继续使用上一节的最新产物和完整验证证据。交接文档按项目约定生成到 `/tmp/opencode/issue14-completed-handoff-2026-10-05.md`。

@@ -1,8 +1,9 @@
 package com.nullsora.latticeui.client.rendering
+import com.nullsora.latticeui.shared.geometry.UiSurface
 
 import com.nullsora.latticeui.layout.GRID_SIZE
 import com.nullsora.latticeui.layout.EditGridGuide
-import com.nullsora.latticeui.layout.ModuleType
+import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.layout.ModuleView
 import com.nullsora.latticeui.layout.UiRect
 import com.mojang.blaze3d.vertex.DefaultVertexFormat
@@ -24,7 +25,7 @@ internal object LatticeModuleRenderer {
     ) {
         withViewportScissor(guiGraphics, viewportWidth, viewportHeight) {
             UiLayers.render(guiGraphics, UiSurface.MODULE, NativeUiPath.NONE) {
-                drawQuads(guiGraphics, plan.committedQuads, shulkerColors)
+                drawQuads(guiGraphics, plan.committedRuns, shulkerColors)
             }
         }
     }
@@ -44,7 +45,7 @@ internal object LatticeModuleRenderer {
         if (plan.controls.isEmpty()) return
         withViewportScissor(guiGraphics, viewportWidth, viewportHeight) {
             UiLayers.render(guiGraphics, UiSurface.CONTROLS, NativeUiPath.NONE) {
-                drawQuads(guiGraphics, plan.controls, emptyMap())
+                drawQuads(guiGraphics, plan.controlRuns, emptyMap())
             }
         }
     }
@@ -54,7 +55,7 @@ internal object LatticeModuleRenderer {
         shulkerColors: Map<String, Int> = emptyMap()) {
         withViewportScissor(guiGraphics, viewportWidth, viewportHeight) {
             UiLayers.render(guiGraphics, UiSurface.MODULE_PREVIEW, NativeUiPath.NONE) {
-                drawQuads(guiGraphics, plan.preview, shulkerColors)
+                drawQuads(guiGraphics, plan.previewRuns, shulkerColors)
             }
             UiLayers.render(guiGraphics, UiSurface.EDIT_OUTLINE, NativeUiPath.NONE) {
                 modules.forEach { module ->
@@ -109,34 +110,41 @@ internal object LatticeModuleRenderer {
         }
     }
 
-    private fun drawQuads(gui: GuiGraphics, quads: List<TextureQuad>, shulkerColors: Map<String, Int>) {
-        if (quads.isEmpty()) return
+    private fun drawQuads(gui: GuiGraphics, runs: List<List<TextureQuad>>, shulkerColors: Map<String, Int>) {
+        if (materialRevision != ModuleAppearances.snapshot.revision) {
+            materials.clear(); materialRevision = ModuleAppearances.snapshot.revision
+        }
         val matrix = gui.pose().last().pose()
-        val buffer = gui.bufferSource().getBuffer(MODULE_ATLAS_TYPE)
+        for (quads in runs) {
+        val material = materials.getOrPut(quads.first().texture) { material(quads.first().texture) }
+        val buffer = gui.bufferSource().getBuffer(material)
         for (quad in quads) {
             val color = quad.tintInstanceId?.let { shulkerColors[it] } ?: -1
-            val red = color shr 16 and 255; val green = color shr 8 and 255; val blue = color and 255
+            val red = (color shr 16 and 255) * (quad.tint shr 16 and 255) / 255
+            val green = (color shr 8 and 255) * (quad.tint shr 8 and 255) / 255
+            val blue = (color and 255) * (quad.tint and 255) / 255
+            val alpha = quad.tint ushr 24
             val r = quad.rect
             val x0 = r.left.toFloat(); val x1 = r.right.toFloat()
             val y0 = r.top.toFloat(); val y1 = r.bottom.toFloat()
-            val u0 = (quad.u + quad.uOffset) / 63f; val u1 = (quad.u + quad.uOffset + r.width.toFloat()) / 63f
-            val v0 = (quad.v + quad.vOffset) / 27f; val v1 = (quad.v + quad.vOffset + r.height.toFloat()) / 27f
+            val (u0, v0, u1, v1) = quad.normalizedUv
             // Clockwise UV rotation maps the source right-facing arrow to down-facing.
             if (quad.rotated) {
-                buffer.addVertex(matrix, x0, y0, 0f).setColor(red, green, blue, 255).setUv(u0, v1)
-                buffer.addVertex(matrix, x0, y1, 0f).setColor(red, green, blue, 255).setUv(u1, v1)
-                buffer.addVertex(matrix, x1, y1, 0f).setColor(red, green, blue, 255).setUv(u1, v0)
-                buffer.addVertex(matrix, x1, y0, 0f).setColor(red, green, blue, 255).setUv(u0, v0)
+                buffer.addVertex(matrix, x0, y0, 0f).setColor(red, green, blue, alpha).setUv(u0, v1)
+                buffer.addVertex(matrix, x0, y1, 0f).setColor(red, green, blue, alpha).setUv(u1, v1)
+                buffer.addVertex(matrix, x1, y1, 0f).setColor(red, green, blue, alpha).setUv(u1, v0)
+                buffer.addVertex(matrix, x1, y0, 0f).setColor(red, green, blue, alpha).setUv(u0, v0)
             } else {
-                buffer.addVertex(matrix, x0, y0, 0f).setColor(red, green, blue, 255).setUv(u0, v0)
-                buffer.addVertex(matrix, x0, y1, 0f).setColor(red, green, blue, 255).setUv(u0, v1)
-                buffer.addVertex(matrix, x1, y1, 0f).setColor(red, green, blue, 255).setUv(u1, v1)
-                buffer.addVertex(matrix, x1, y0, 0f).setColor(red, green, blue, 255).setUv(u1, v0)
+                buffer.addVertex(matrix, x0, y0, 0f).setColor(red, green, blue, alpha).setUv(u0, v0)
+                buffer.addVertex(matrix, x0, y1, 0f).setColor(red, green, blue, alpha).setUv(u0, v1)
+                buffer.addVertex(matrix, x1, y1, 0f).setColor(red, green, blue, alpha).setUv(u1, v1)
+                buffer.addVertex(matrix, x1, y0, 0f).setColor(red, green, blue, alpha).setUv(u1, v0)
             }
         }
         // End exactly this batch before vanilla's model/item rendering. The render type resets
         // blend, but its LEQUAL depth shard disables depth: the viewport guard flushes afterward.
-        gui.bufferSource().endBatch(MODULE_ATLAS_TYPE)
+        gui.bufferSource().endBatch(material)
+        }
     }
 
     private fun moduleOutlineColor(module: ModuleView): Int = when {
@@ -190,12 +198,13 @@ internal object LatticeModuleRenderer {
         }
     }
 
-    private val MODULE_ATLAS = ResourceLocation.fromNamespaceAndPath("latticeui", "textures/gui/module_atlas.png")
+    private var materialRevision = -1L
+    private val materials = mutableMapOf<ResourceLocation, RenderType>()
     // Matches GUI's translucent blending and depth semantics while using a textured vertex format.
-    private val MODULE_ATLAS_TYPE: RenderType = RenderType.create("latticeui_gui_tiles", DefaultVertexFormat.POSITION_TEX_COLOR,
+    private fun material(texture: ResourceLocation): RenderType = RenderType.create("latticeui_gui_skin", DefaultVertexFormat.POSITION_TEX_COLOR,
         VertexFormat.Mode.QUADS, 786432, RenderType.CompositeState.builder()
             .setShaderState(RenderStateShard.ShaderStateShard(GameRenderer::getPositionTexColorShader))
-            .setTextureState(RenderStateShard.TextureStateShard(MODULE_ATLAS, false, false))
+            .setTextureState(RenderStateShard.TextureStateShard(texture, false, false))
             .setTransparencyState(RenderStateShard.TRANSLUCENT_TRANSPARENCY)
             .setDepthTestState(RenderStateShard.LEQUAL_DEPTH_TEST)
             .createCompositeState(false))

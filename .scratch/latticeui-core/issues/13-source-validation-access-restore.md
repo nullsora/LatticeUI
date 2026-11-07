@@ -8,7 +8,7 @@ Completion: completed
 Completed: 2026-10-04
 Phase: P3
 
-依据：[本体规格](../spec.md)、[GUI 技术设计](../../../docs/gui-technical-design.md)。覆盖用户故事 30～33、36；验证 I5～I8、S1。
+依据：[本体规格](../spec.md)、[GUI 技术设计](../../../../docs/gui-technical-design.md)。覆盖用户故事 30～33、36；验证 I5～I8、S1。
 
 - [x] 关闭整个 GUI 后结束所有相关访问；保存恢复意图不保留一个可继续执行旧操作的会话。
 - [x] 再次打开先由服务端核验来源和功能开关，再建立新访问；已移动来源不自动重新绑定。
@@ -35,7 +35,7 @@ Phase: P3
 
 - 前台服务端代理完成 15 个新增来源恢复 GameTest，85/85 required 用例通过；前台客户端代理完成 4 个布局会话行为用例，并验证原生关闭包顺序。主代理定向运行五份 JUnit，72 个测试、0 失败／错误、2 个既有环境权限跳过。
 - 恢复展示只按连接引用与既有布局范围暂存，不因维度切换另建布局范围；每个活动 Screen 仍按世界／菜单／请求身份拒绝过期回执。正常关闭先发恢复关闭包再发原版关闭包；非正常移除不留恢复意图。
-- 详细证据、限制及真实客户端待验收清单见 [Issue 13 验证记录](../../../docs/verification/issue-13-source-validation-access-restore.md)。接下来只做本票固定基线的一次独立广度复审及必要限定修复，最后运行全套构建。尚未获得玩家客户端验收，不标记完成。
+- 详细证据、限制及真实客户端待验收清单见 [Issue 13 验证记录](../../../../docs/verification/issue-13-source-validation-access-restore.md)。接下来只做本票固定基线的一次独立广度复审及必要限定修复，最后运行全套构建。尚未获得玩家客户端验收，不标记完成。
 
 ### 2026-10-03：代码交付，转玩家验收
 
@@ -80,4 +80,4 @@ Phase: P3
 
 - 用户在 v0.8 交付后明确反馈“/handoff 无问题，可标记完成”。主代理结合已通过的自动化证据与已解决的复审阻塞，接受该反馈为本任务的最终整体验收，勾选剩余两项，填写 `Completion: completed`、`Completed: 2026-10-04`；`Status: ready-for-human` 按跟踪规则保留最后分类，不表示仍待处理。
 - 结案代码为 `2868a41`，产物与协议版本仍沿用上一条交付记录。本次仅更新结案记录及生成 `/tmp/opencode/` 交接文档，不修改生产／测试代码、不重复构建、不补造逐项玩家操作、客户端日志、延迟／带宽计时或跳过项通过的证据。
-- 完整发现历史与技术边界仍见 [验证记录](../../../docs/verification/issue-13-source-validation-access-restore.md)。四项 Standards `FOLLOW_UP` 保留为非阻塞后续；S13-01／S13-L01 均已解决。Issue 14 的本票依赖据完成字段解除，但未授权自动启动；不重开 Issue 12，不推送。
+- 完整发现历史与技术边界仍见 [验证记录](../../../../docs/verification/issue-13-source-validation-access-restore.md)。四项 Standards `FOLLOW_UP` 保留为非阻塞后续；S13-01／S13-L01 均已解决。Issue 14 的本票依赖据完成字段解除，但未授权自动启动；不重开 Issue 12，不推送。

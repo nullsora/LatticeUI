@@ -1,6 +1,6 @@
 package com.nullsora.latticeui.api
 
-import com.nullsora.latticeui.layout.ModuleType
+import com.nullsora.latticeui.shared.catalog.ModuleType
 import java.util.Collections
 
 enum class ModuleRegistrationFailure { DUPLICATE_ID, INVALID_DEFINITION, FROZEN }

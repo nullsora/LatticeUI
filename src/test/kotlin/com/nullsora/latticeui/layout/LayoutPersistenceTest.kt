@@ -1,4 +1,13 @@
 package com.nullsora.latticeui.layout
+import com.nullsora.latticeui.client.session.importLayout
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
+import com.nullsora.latticeui.client.storage.layout.LayoutWarning
+import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.shared.layout.LayoutScope
+import com.nullsora.latticeui.client.interaction.*
+import com.nullsora.latticeui.api.LayoutKind
 
 import com.google.gson.JsonParser
 import java.nio.channels.FileChannel
@@ -18,7 +27,7 @@ import org.junit.jupiter.api.io.TempDir
 class LayoutPersistenceTest {
     @TempDir lateinit var directory: Path
 
-    private fun scope(name: String) = LayoutScope.singleplayer(directory.resolve(name))
+    private fun scope(name: String) = LayoutEnvironment.singleplayer(directory.resolve(name))
     private val inventoryTypes = listOf(ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR)
     private fun LayoutStore.openInventory(scope: LayoutScope, kind: LayoutKind,
         types: List<ModuleType> = inventoryTypes): LayoutSession = open(scope, kind, types)
@@ -440,7 +449,7 @@ class LayoutPersistenceTest {
         assertEquals(GridOffset(1, 1), otherWorld.moduleViews.single().gridOffset)
         assertTrue(otherWorld.shulkerPositions.isEmpty())
         assertNull(otherWorld.enderPosition)
-        val remote = reload.open(LayoutScope.multiplayer("public-layout.example"), LayoutKind.SHARED_OVERLAY)
+        val remote = reload.open(LayoutEnvironment.multiplayer("public-layout.example"), LayoutKind.SHARED_OVERLAY)
         assertEquals(GridOffset(1, 1), remote.moduleViews.single().gridOffset)
         assertTrue(remote.shulkerPositions.isEmpty())
         assertNull(remote.enderPosition)
@@ -898,7 +907,7 @@ class LayoutPersistenceTest {
     fun `scope and kind isolate inventory edits when overlay control definition is unavailable`() {
         val store = LayoutStore(directory)
         val one = scope("one")
-        val remote = LayoutScope.multiplayer("Example.Org:25565")
+        val remote = LayoutEnvironment.multiplayer("Example.Org:25565")
         val backpack = store.openInventory(one, LayoutKind.BACKPACK)
         backpack.setMode(LayoutMode.EDIT)
         assertTrue(backpack.hideModule(backpack.moduleViews.first().instanceId))
@@ -916,7 +925,7 @@ class LayoutPersistenceTest {
         assertEquals(2, store.openInventory(scope("two"), LayoutKind.BACKPACK).moduleViews.size)
         assertEquals(2, store.openInventory(remote, LayoutKind.BACKPACK).moduleViews.size)
         assertTrue(store.openInventory(scope("two"), LayoutKind.SHARED_OVERLAY).moduleViews.isEmpty())
-        assertEquals(LayoutScope.multiplayer("example.org"), remote)
+        assertEquals(LayoutEnvironment.multiplayer("example.org"), remote)
         assertNotEquals(store.path(one, LayoutKind.BACKPACK), store.path(one, LayoutKind.SHARED_OVERLAY))
     }
 

@@ -49,10 +49,10 @@ Baseline: 5b77b31dc1350e918a8f68c0afec5cf65fb3cc93
 
 ### 2026-10-10：候选与一次独立广度复审
 
-I01／I02／I03 已实现并验证，主代理完整候选 JUnit 217 项、0失败／错误、3既有权限跳过；required 161/161且正常关服，退出0。第一次 code-review 广度以 staged WIP 两轴独立前台完成；Spec 额度中断后由同一代理补完。Standards ST-01～03、Spec SP-01～03 全接受为 BLOCKER：鼠标热键目标冻结、触屏权威失败放置续接、空 Connection 登出与残留恒真 bank 断言。发现及原裁定完整保存在[验证记录](../../../docs/verification/carried-access-refactor.md)，批量修复后同代理定向核验，最多两轮，不新增广度代理。未提交，未声称客户端验收完成。
+I01／I02／I03 已实现并验证，主代理完整候选 JUnit 217 项、0失败／错误、3既有权限跳过；required 161/161且正常关服，退出0。第一次 code-review 广度以 staged WIP 两轴独立前台完成；Spec 额度中断后由同一代理补完。Standards ST-01～03、Spec SP-01～03 全接受为 BLOCKER：鼠标热键目标冻结、触屏权威失败放置续接、空 Connection 登出与残留恒真 bank 断言。发现及原裁定完整保存在[验证记录](../../../../docs/verification/carried-access-refactor.md)，批量修复后同代理定向核验，最多两轮，不新增广度代理。未提交，未声称客户端验收完成。
 
 ### 2026-10-10：实现结案
 
-上述 BLOCKER 已批量修复，原 Standards／Spec 审查代理第1轮前台定向全部通过、无新增发现；无需第2轮。主代理最终 `test --rerun build runGameTestServer --rerun --offline --no-daemon --console=plain` 退出0：JUnit 225项、0失败／错误、3既有符号链接权限跳过（222实际通过），required 161/161并正常关服。日志 `/tmp/opencode/latticeui-main-final-full.log`；完整历史、产物哈希及覆盖边界见[验证记录](../../../docs/verification/carried-access-refactor.md)。
+上述 BLOCKER 已批量修复，原 Standards／Spec 审查代理第1轮前台定向全部通过、无新增发现；无需第2轮。主代理最终 `test --rerun build runGameTestServer --rerun --offline --no-daemon --console=plain` 退出0：JUnit 225项、0失败／错误、3既有符号链接权限跳过（222实际通过），required 161/161并正常关服。日志 `/tmp/opencode/latticeui-main-final-full.log`；完整历史、产物哈希及覆盖边界见[验证记录](../../../../docs/verification/carried-access-refactor.md)。
 
 动态 bank／管理 epoch、共同权威交互和单 owner 实现完成；ADR 0006 accepted，当前技术设计已更新。主代理接受代码／自动化结案，仅提交本任务到 main，不推送、不纳入用户 `docs/research/`。真实客户端验收清单仍未执行，转交用户，Completion 不表示游戏画面／网络手感已接受；旧票历史不重开。

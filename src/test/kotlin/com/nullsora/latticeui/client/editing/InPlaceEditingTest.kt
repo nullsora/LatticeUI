@@ -1,4 +1,13 @@
 package com.nullsora.latticeui.client.editing
+import com.nullsora.latticeui.client.session.importLayout
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
+import com.nullsora.latticeui.client.storage.protection.ScreenProtectionStore
+import com.nullsora.latticeui.protection.ScreenProtectionKey
+import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.client.interaction.*
+import com.nullsora.latticeui.api.LayoutKind
 
 import com.nullsora.latticeui.client.support.chooseInPlace
 import com.nullsora.latticeui.client.support.nativeTestFont
@@ -36,7 +45,7 @@ class InPlaceEditingTest {
         afterSave: (ProtectionEditor) -> Unit = {},
     ) {
         val store = ScreenProtectionStore(directory)
-        val scope = LayoutScope.multiplayer("inplace.example")
+        val scope = LayoutEnvironment.multiplayer("inplace.example")
         val key = ScreenProtectionKey("test.Screen", "test.Menu")
         val settings = store.open(scope, key).also {
             it.updateGeometry(body, emptyMap())
@@ -411,7 +420,7 @@ class InPlaceEditingTest {
 
     @Test fun `finite dropdown arrows only locate escape cancels enter persists and owner hiding destroys popup`() {
         val store = LayoutStore(root.resolve("layout"))
-        val layout = store.open(LayoutScope.multiplayer("dropdown.example"), LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CONTROLS))
+        val layout = store.open(LayoutEnvironment.multiplayer("dropdown.example"), LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CONTROLS))
             .also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
         val panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = { store.saveEdit(layout) })
         panel.syncGeometry(801, 601)
@@ -426,7 +435,7 @@ class InPlaceEditingTest {
         assertTrue(panel.keyPressed(GLFW_KEY_ESCAPE, 0, 0)); assertNull(panel.popupPointerBounds)
         open(); panel.keyPressed(GLFW_KEY_DOWN, 0, 0); panel.keyPressed(GLFW_KEY_ENTER, 0, 0)
         assertEquals("standard_horizontal", layout.moduleViews.single().variantId)
-        assertEquals("standard_horizontal", store.open(LayoutScope.multiplayer("dropdown.example"), LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CONTROLS)).moduleViews.single().variantId)
+        assertEquals("standard_horizontal", store.open(LayoutEnvironment.multiplayer("dropdown.example"), LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CONTROLS)).moduleViews.single().variantId)
         open()
         val hiddenOwnerWidgets = panel.inPlaceWidgets.filterIsInstance<Button>().filter { it.visible }
         panel.toggleOpen()
@@ -442,7 +451,7 @@ class InPlaceEditingTest {
 
     @Test fun `small viewport dropdown scroll click and Enter commit while scrolling its owner away retires every old widget`() {
         val store = LayoutStore(root.resolve("small-dropdown"))
-        val scope = LayoutScope.multiplayer("small-dropdown.example")
+        val scope = LayoutEnvironment.multiplayer("small-dropdown.example")
         val layout = store.open(scope, LayoutKind.SHARED_OVERLAY, listOf(ModuleType.INVENTORY_CONTROLS)).also {
             it.resize(175, 58); it.setMode(LayoutMode.EDIT)
             assertTrue(it.setVariant(it.moduleViews.single().instanceId, "compact_horizontal"))
@@ -511,7 +520,7 @@ class InPlaceEditingTest {
 
     @Test fun `visible first level collapse footer retains the module target and properties without a mode switch or save`() {
         val store = LayoutStore(root.resolve("collapse"))
-        val scope = LayoutScope.multiplayer("collapse.example")
+        val scope = LayoutEnvironment.multiplayer("collapse.example")
         val layout = store.open(scope, LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CONTROLS)).also {
             it.resize(801, 601); it.setMode(LayoutMode.EDIT)
         }
@@ -600,7 +609,7 @@ class InPlaceEditingTest {
 
     @Test fun `a failed persisted module drag preserves its editable target and release isolation then retries durably`() {
         val store = LayoutStore(root.resolve("failed-drag"))
-        val scope = LayoutScope.multiplayer("failed-drag.example")
+        val scope = LayoutEnvironment.multiplayer("failed-drag.example")
         val layout = store.open(scope, LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CRAFTING)).also {
             it.resize(801, 601); it.setMode(LayoutMode.EDIT)
         }

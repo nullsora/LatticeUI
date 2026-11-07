@@ -3,7 +3,7 @@ package com.nullsora.latticeui.client.editing
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.LayoutMode
-import com.nullsora.latticeui.layout.ModuleType
+import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.layout.UiRect
 import net.minecraft.client.gui.components.Button
 import net.minecraft.network.chat.Component

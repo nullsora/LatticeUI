@@ -1,4 +1,10 @@
 package com.nullsora.latticeui.layout
+import com.nullsora.latticeui.api.ModuleGridSize
+import com.nullsora.latticeui.shared.catalog.ModuleSlotOffset
+import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.shared.catalog.ModuleVariant
+import com.nullsora.latticeui.client.interaction.*
+import com.nullsora.latticeui.api.LayoutKind
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse

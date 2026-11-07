@@ -1,4 +1,6 @@
 package com.nullsora.latticeui.client.editing
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
 
 import com.nullsora.latticeui.api.*
 import com.nullsora.latticeui.client.support.chooseInPlace
@@ -73,7 +75,7 @@ class VariantPropertyPanelTest {
             register(ModuleDefinition("test:panel", "test.panel", LayoutKind.entries.toSet(), InstancePolicy.SINGLE, variants))
         }.freeze()
         val store = LayoutStore(root.resolve("${kind.fileId}-${variants.size}"), registry = definitions)
-        val scope = LayoutScope.singleplayer(root.resolve("world"))
+        val scope = LayoutEnvironment.singleplayer(root.resolve("world"))
         val layout = store.open(scope, kind).also { it.resize(1400, 900); it.setMode(LayoutMode.EDIT) }
         val id = requireNotNull(layout.addModule(definitions.types.single())).instanceId
         var saveAllowed = true

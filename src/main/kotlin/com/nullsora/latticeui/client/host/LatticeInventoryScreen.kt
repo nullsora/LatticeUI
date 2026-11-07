@@ -1,45 +1,64 @@
 package com.nullsora.latticeui.client.host
 
+import net.minecraft.client.Minecraft
+import com.nullsora.latticeui.client.diagnostics.UiMeasurementDimensions
+import com.nullsora.latticeui.client.diagnostics.UiMeasurementPhase
+import com.nullsora.latticeui.client.diagnostics.UiMeasurementStage
+import com.nullsora.latticeui.client.diagnostics.UiMeasurementToggle
+import com.nullsora.latticeui.client.diagnostics.UiPerformanceMeasurement
+import com.nullsora.latticeui.client.diagnostics.UiPerformanceRecording
+import com.nullsora.latticeui.client.interaction.UiSurfaceOrder
+import com.nullsora.latticeui.client.session.NativeScreenLifecycle
+import com.nullsora.latticeui.client.session.CarriedPresentationTransaction
+import com.nullsora.latticeui.client.session.CarriedPresentationTransaction.OpenRequest
+import com.nullsora.latticeui.client.session.importLayout
+import com.nullsora.latticeui.client.session.resetLayout
+
 import com.nullsora.latticeui.api.ModuleRegistries
 import com.nullsora.latticeui.api.client.ClientModules
 import com.nullsora.latticeui.api.client.ClientHostGeometry
-import com.nullsora.latticeui.client.modules.ClientModuleHostContent
+import com.nullsora.latticeui.client.interaction.ClientModuleHostContent
+import com.nullsora.latticeui.client.extensions.ClientModuleContent
+import com.nullsora.latticeui.client.rendering.extensions.GuiModuleRenderTarget
 
-import com.nullsora.latticeui.client.CarriedContainerClientConfig
-import com.nullsora.latticeui.client.carried.CarriedContainerClientState
-import com.nullsora.latticeui.client.carried.CarriedContainerKeyMappings
-import com.nullsora.latticeui.client.carried.CarriedHostView
-import com.nullsora.latticeui.client.carried.ClientCarriedInteraction
-import com.nullsora.latticeui.client.carried.PreparedCarriedView
-import com.nullsora.latticeui.client.carried.carriedGrantFailureKey
-import com.nullsora.latticeui.client.clientLayoutScope
-import com.nullsora.latticeui.client.editing.LayoutEditPersistence
+import com.nullsora.latticeui.client.ClientModuleDefaults
+import com.nullsora.latticeui.client.actions.carried.CarriedContainerClientState
+import com.nullsora.latticeui.client.interaction.CarriedContainerKeyMappings
+import com.nullsora.latticeui.client.actions.carried.CarriedHostView
+import com.nullsora.latticeui.client.actions.ClientHostInteraction
+import com.nullsora.latticeui.client.actions.carried.PreparedCarriedView
+import com.nullsora.latticeui.client.interaction.carriedGrantFailureKey
+import com.nullsora.latticeui.client.session.scope.clientLayoutScope
+import com.nullsora.latticeui.client.session.LayoutPresentationPersistence
 import com.nullsora.latticeui.client.editing.ManagementPanel
 import com.nullsora.latticeui.client.rendering.ClientText
 import com.nullsora.latticeui.client.rendering.ControlModuleGeometry
 import com.nullsora.latticeui.client.rendering.InventorySlotDisplay
 import com.nullsora.latticeui.client.rendering.LatticeModuleRenderer
+import com.nullsora.latticeui.client.rendering.ModuleDrawingPlan
+import com.nullsora.latticeui.client.rendering.ModuleDrawingPlanCache
 import com.nullsora.latticeui.client.rendering.NativeUiPath
+import com.nullsora.latticeui.client.rendering.SharedOverlayRenderFrame
 import com.nullsora.latticeui.client.rendering.UiLayers
-import com.nullsora.latticeui.client.rendering.UiSurface
-import com.nullsora.latticeui.client.rendering.UiSurfaceHit
+import com.nullsora.latticeui.shared.geometry.UiSurface
+import com.nullsora.latticeui.shared.geometry.UiSurfaceHit
 import com.nullsora.latticeui.client.rendering.UiTooltipQueue
 import com.mojang.blaze3d.platform.InputConstants
 import com.mojang.logging.LogUtils
-import com.nullsora.latticeui.layout.LayoutKind
+import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.LayoutSession
-import com.nullsora.latticeui.layout.LayoutScope
-import com.nullsora.latticeui.layout.LayoutStore
-import com.nullsora.latticeui.layout.LayoutTransferFailure
-import com.nullsora.latticeui.layout.LayoutTransferResult
-import com.nullsora.latticeui.layout.ModuleType
+import com.nullsora.latticeui.shared.layout.LayoutScope
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferFailure
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
+import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.layout.CarriedContainerPlacement
 import com.nullsora.latticeui.layout.CarriedContainerPresentation
 import com.nullsora.latticeui.layout.UiRect
-import com.nullsora.latticeui.server.CarriedContainerPackets
-import com.nullsora.latticeui.server.CarriedContainerAccess
-import com.nullsora.latticeui.server.CarriedKind
+import com.nullsora.latticeui.shared.carried.CarriedAccessModel
+import com.nullsora.latticeui.shared.menu.NativeMenuAccess as CarriedContainerAccess
+import com.nullsora.latticeui.shared.carried.CarriedKind
 import java.nio.file.Path
 import net.minecraft.Util
 import net.minecraft.client.gui.GuiGraphics
@@ -58,14 +77,14 @@ import net.minecraft.world.inventory.Slot
 import net.minecraft.world.inventory.ClickType
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.level.block.ShulkerBoxBlock
-import net.neoforged.neoforge.network.PacketDistributor
+import com.nullsora.latticeui.client.actions.ClientActionTransport
 import java.util.UUID
 import org.lwjgl.glfw.GLFW
 import kotlin.math.floor
 import java.util.function.BooleanSupplier
 
 /** Survival inventory host with the original InventoryMenu and native menu close path. */
-class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returningFromNativePage: Boolean = false) : AbstractContainerScreen<InventoryMenu>(
+class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<InventoryMenu>(
     player.inventoryMenu, player.inventory, Component.translatable("container.crafting"),
 ) {
     private lateinit var session: LayoutSession
@@ -73,8 +92,6 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
     private val moduleFactories = ClientModules.snapshot()
     private var moduleContent: ClientModuleHostContent? = null
     private var areaPublisher: HostAreaPublication? = null
-    private var nativeReturnPending = returningFromNativePage
-    private var nativeReturnRequested = false
     internal val retiredNativeHost: Boolean get() = removedOnce || closeRequested
     private var store: LayoutStore? = null
     private var missingScope = false
@@ -98,16 +115,14 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
     private var editWarningUntil = 0L
     private var carriedContainerNotice: Component? = null
     private var carriedContainerNoticeUntil = 0L
-    private data class PendingOpen(val requestId: Long, val placement: CarriedContainerPlacement,
-        val source: Int, val stack: ItemStack, val kind: CarriedKind)
-    private var pendingCarriedContainerOpen: PendingOpen? = null
+    private var pendingCarriedContainerOpen: OpenRequest? = null
     private var pendingSavedRestore = 0L
     private var savedRestoreQueried = false
-    private val carriedInputBlocked: Boolean get() = nativeReturnPending || closeRequested || removedOnce || !nativeShapeValid || !stockSurfaceVisible || !savedRestoreQueried || pendingCarriedContainerOpen != null || pendingSavedRestore != 0L ||
+    private val carriedInputBlocked: Boolean get() = NativeScreenLifecycle.blocksInput(this) || closeRequested || removedOnce || !nativeShapeValid || !stockSurfaceVisible || !savedRestoreQueried || pendingCarriedContainerOpen != null || pendingSavedRestore != 0L ||
         CarriedContainerClientState.awaitingOpen || CarriedContainerClientState.awaitingClose || CarriedContainerClientState.awaitingRestore ||
         CarriedContainerClientState.awaitingRestoreCancellation(layoutScope, openedPlayer.uuid, LayoutKind.BACKPACK) || interactions.waitingStock
-    private val carriedBindings = linkedMapOf<String, CarriedContainerPackets.State>()
-    private val interactions = ClientCarriedInteraction(menu, openedPlayer, { mayAcceptCarriedContainerState() }, ::cancelNativeGesture) {
+    private val carriedBindings = linkedMapOf<String, CarriedAccessModel.State>()
+    private val interactions = ClientHostInteraction(menu, openedPlayer, { mayAcceptCarriedContainerState() }, ::cancelNativeGesture) {
         showCarriedContainerNotice(if (it == 8) "screen.latticeui.shared.special_click_policy" else "screen.latticeui.carried_container.unavailable")
     }
     internal val carriedView: CarriedHostView = object : CarriedHostView {
@@ -117,14 +132,14 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
         override val screen get() = this@LatticeInventoryScreen
         override val interactions get() = this@LatticeInventoryScreen.interactions
         override fun mayAccept(requestId: Long, restoring: Boolean) = if (restoring) mayAcceptSavedRestore(requestId) else mayAcceptCarriedContainerState(requestId)
-        override fun prepare(grant: CarriedContainerPackets.State, restoring: Boolean) = prepareCarriedGrant(grant, restoring)
+        override fun prepare(grant: CarriedAccessModel.State, restoring: Boolean) = prepareCarriedGrant(grant, restoring)
         override fun reject(requestId: Long) = rejectCarriedContainerRequest(requestId)
-        override fun denied(grant: CarriedContainerPackets.State) {
+        override fun denied(grant: CarriedAccessModel.State) {
             rejectCarriedContainerRequest(grant.requestId)
             if (grant.status != 0) showCarriedContainerNotice(carriedGrantFailureKey(grant))
         }
-        override fun resolvedRestore(accepted: List<CarriedContainerPackets.State>) = finishSavedRestore(accepted)
-        override fun invalidated(grant: CarriedContainerPackets.State) { acceptCarriedContainerState(grant) }
+        override fun resolvedRestore(accepted: List<CarriedAccessModel.State>) = finishSavedRestore(accepted)
+        override fun invalidated(grant: CarriedAccessModel.State) { acceptCarriedContainerState(grant) }
         override fun lifecycleEnded(lifecycleLoss: Boolean) = revokeForLifecycle()
     }
     private var bindingRevision = 0L
@@ -135,7 +150,9 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
     private var display = InventorySlotDisplay(emptyList())
     private var displayRevision = -1L
     private var displayMode: LayoutMode? = null
-    private val drawingPlanCache = performance.drawingPlanCache()
+    private val drawingPlanCache = ModuleDrawingPlanCache { modules, appearances, protectedRegions ->
+        performance.measure(UiMeasurementStage.DRAWING_PLAN_BUILD) { ModuleDrawingPlan.create(modules, appearances, protectedRegions) }
+    }
     private val nativeBridge: CarriedScreenAccess get() {
         val nativeScreen: AbstractContainerScreen<*> = this
         return nativeScreen as CarriedScreenAccess // Implemented on the native base by Mixin.
@@ -145,8 +162,8 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
     private val controlButtonBounds = mutableListOf<UiRect>()
     private var controlsBounds: UiRect? = null
     private var controlGeometry: ControlModuleGeometry? = null
-    private val editPersistence by lazy { LayoutEditPersistence(session, { store }, { id ->
-        carriedBindings[id]?.takeIf { mayAcceptCarriedContainerState() && validLocalSource(it) &&
+    private val editPersistence by lazy { LayoutPresentationPersistence(session, { store }, { id ->
+        carriedBindings[id]?.takeIf { mayAcceptCarriedContainerState() && CarriedPresentationTransaction.validSource(it, ::sourceStack) &&
             it.token in CarriedContainerClientState.readyTokens }?.sourceInventoryIndex
     }, {
         cancelRestoration()
@@ -195,7 +212,7 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
 
     override fun init() {
         if (retiredNativeHost || !NativeScreenLifecycle.mayAttach(this)) return
-        UiPerformanceRecording.attach(this, performance)
+        NativeUiDiagnostics.attach(this, performance)
         moduleGeometryChanged()
         super.init()
         // Creative's picker replaces the client's active menu. Returning to survival must
@@ -215,13 +232,15 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
             if (CarriedContainerClientState.enterLayoutScope(scope))
                 showCarriedContainerNotice("screen.latticeui.carried_container.unavailable")
             if (scope != null) {
-                store = LayoutStore(minecraft!!.gameDirectory.toPath().resolve("config/latticeui/layouts"), registry = moduleDefinitions)
+                store = LayoutStore(minecraft!!.gameDirectory.toPath().resolve("config/latticeui/layouts"), registry = moduleDefinitions,
+                    measurement = performance.layoutMeasurement, defaults = ClientModuleDefaults.snapshot)
                 session = store!!.open(scope, LayoutKind.BACKPACK,
-                    ClientModuleHostContent.availableTypes(moduleDefinitions, moduleFactories, LayoutKind.BACKPACK), openedPlayerId)
+                    ClientModuleContent.availableTypes(moduleDefinitions, moduleFactories, LayoutKind.BACKPACK), openedPlayerId)
             } else {
                 missingScope = true
                 session = LayoutSession(LayoutKind.BACKPACK,
-                    ClientModuleHostContent.availableTypes(moduleDefinitions, moduleFactories, LayoutKind.BACKPACK))
+                    ClientModuleContent.availableTypes(moduleDefinitions, moduleFactories, LayoutKind.BACKPACK), performance.layoutMeasurement,
+                    ClientModuleDefaults.snapshot)
                 savedRestoreQueried = true // No durable display scope: manual opens still work.
             }
         }
@@ -245,7 +264,7 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
             { inventoryDragButton != null || nativeBridge.`latticeui$sharedGestureActive`() || !menu.carried.isEmpty }, ::pointerSurface,
             { NativeScreenLifecycle.open(this, it) })
             NativeScreenLifecycle.registerInventory(this)
-            areaPublisher = HostAreaPublication(ClientHostGeometry.attach(this) {
+            areaPublisher = HostAreaPublication(com.nullsora.latticeui.client.extensions.geometry.HostGeometryAccess.attach(this, { Minecraft.getInstance().screen }) {
                 val client = minecraft
                 !removedOnce && !closeRequested && client != null && !hasLifecycleLoss() && client.level != null &&
                     client.player?.containerMenu === menu && client.player?.isSpectator == false && client.gameMode?.hasInfiniteItems() == false
@@ -258,13 +277,7 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
 
     /** Fresh normal H binding, never a reused page-parent grant or an inventory activation. */
     internal fun nativePageReturned() {
-        if (!nativeReturnPending || nativeReturnRequested || retiredNativeHost) return
-        nativeReturnRequested = true
-        interactions.inventoryRequest({ _ ->
-            if (mayAcceptCarriedContainerState() && NativeScreenLifecycle.mayAttach(this) && NativeScreenLifecycle.qualificationAccepted(this)) {
-                nativeReturnPending = false
-            } else NativeScreenLifecycle.rejectReturn(this)
-        }, { if (!retiredNativeHost) NativeScreenLifecycle.rejectReturn(this) })
+        NativeScreenLifecycle.qualifyReturn(this, interactions, ::mayAcceptCarriedContainerState)
     }
 
     private fun refreshDisplay() {
@@ -358,7 +371,7 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
         if (panel.modulesEditable) LatticeModuleRenderer.renderGridGuide(gui, width, height, session.editGridGuide(panel.gridReferenceInstanceId))
         LatticeModuleRenderer.renderContent(gui, width, height, drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, modules),
             carriedBindings.filterValues { it.kind == CarriedKind.SHULKER }.mapValues { shulkerColor(it.value) })
-        moduleContent?.render(gui, pointerX, pointerY, partialTick)
+        moduleContent?.render(GuiModuleRenderTarget(gui), pointerX, pointerY, partialTick)
         UiLayers.render(gui, UiSurface.MODULE, NativeUiPath.NONE) {
             carriedBindings.forEach { (id, state) ->
                 modules.firstOrNull { it.instanceId == id && it.variantId == "titled" }?.displayBounds?.let { bounds ->
@@ -602,7 +615,8 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
     }
 
     override fun hasClickedOutside(mouseX: Double, mouseY: Double, guiLeft: Int, guiTop: Int, mouseButton: Int): Boolean =
-        !session.hasVisibleModuleAt(mouseX, mouseY) && !isOverlayAt(mouseX, mouseY)
+        !drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, session.visibleModuleViews)
+            .containsSurface(mouseX, mouseY, includeDecoration = true) && !isOverlayAt(mouseX, mouseY)
 
     private fun editWarningBounds(): UiRect {
         val bottomInset = if (warningKey() != null) 19 else 0
@@ -618,7 +632,7 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
 
     private fun isOverlayAt(x: Double, y: Double): Boolean = isWarningAt(x, y) ||
         panel.blocksPointer(x, y) || controlsBounds?.contains(x, y) == true || moduleContent?.ownsPointer(x, y) == true
-    private fun pointerSurface(x: Double, y: Double): UiSurface? = UiLayers.pointerOwner(x, y, buildList {
+    private fun pointerSurface(x: Double, y: Double): UiSurface? = UiSurfaceOrder.pointerOwner(x, y, buildList {
         session.visibleModuleViews.forEach { it.displayBounds?.let { bounds -> add(UiSurfaceHit(UiSurface.MODULE, bounds)) } }
         controlsBounds?.let { add(UiSurfaceHit(UiSurface.CONTROLS, it)) }
         addAll(panel.surfaceHits)
@@ -905,15 +919,15 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
             showCarriedContainerNotice("screen.latticeui.carried_container.already_open"); return
         }
         val type = if (kind == CarriedKind.ENDER) ModuleType.CARRIED_ENDER else ModuleType.CARRIED_SHULKER
-        val placement = session.planCarriedContainerOpen(CarriedContainerClientConfig.showTitleByDefault(kind), type)
+        val placement = session.planCarriedContainerOpen(type = type)
         if (placement == null) { showCarriedContainerNotice("screen.latticeui.carried_container.no_room"); return }
         val request = CarriedContainerClientState.nextRequestId()
         if (!CarriedContainerClientState.openRequested(request)) return
-        pendingCarriedContainerOpen = PendingOpen(request, placement, sourceInventoryIndex, slot.item.copy(), kind)
-        CarriedContainerClientState.ownOpen(request, this)
+        pendingCarriedContainerOpen = OpenRequest(request, sourceInventoryIndex, slot.item.copy(), kind, placement)
+        CarriedContainerClientState.ownOpen(request, carriedView)
         interactions.inventoryRequest({ host ->
             if (CarriedContainerClientState.hostRequestSent(carriedView, request))
-                PacketDistributor.sendToServer(CarriedContainerPackets.Open(sourceInventoryIndex, request, menu.containerId, interactions.epoch, host))
+                ClientActionTransport.current.send(CarriedAccessModel.Open(sourceInventoryIndex, request, menu.containerId, interactions.epoch, host))
             else CarriedContainerClientState.hostRequestDenied(carriedView, request)
         }, { CarriedContainerClientState.hostRequestDenied(carriedView, request) })
     }
@@ -931,18 +945,18 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
     }
 
     private fun restoreSavedContainers() {
-        if (nativeReturnPending) return
+        if (NativeScreenLifecycle.blocksInput(this)) return
         if (savedRestoreQueried || !mayAcceptCarriedContainerState() || pendingCarriedContainerOpen != null || pendingSavedRestore != 0L) return
         if (!CarriedContainerClientState.matchesRestoreScope(layoutScope)) return
         if (CarriedContainerClientState.awaitingOpen || CarriedContainerClientState.awaitingClose ||
             CarriedContainerClientState.awaitingRestoreCancellation(layoutScope, openedPlayer.uuid, LayoutKind.BACKPACK)) return
         val request = CarriedContainerClientState.nextRequestId()
-        if (!CarriedContainerClientState.beginSavedRestore(request, this)) return
+        if (!CarriedContainerClientState.beginSavedRestore(request, carriedView)) return
         savedRestoreQueried = true
         pendingSavedRestore = request
         interactions.inventoryRequest({ host ->
             if (CarriedContainerClientState.hostRequestSent(carriedView, request))
-                PacketDistributor.sendToServer(CarriedContainerPackets.SavedRestore(request, menu.containerId, interactions.epoch, host))
+                ClientActionTransport.current.send(CarriedAccessModel.SavedRestore(request, menu.containerId, interactions.epoch, host))
             else CarriedContainerClientState.hostRequestDenied(carriedView, request)
         }, { CarriedContainerClientState.hostRequestDenied(carriedView, request) })
     }
@@ -958,60 +972,24 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
         if (carriedBindings.values.none { it.requestId == requestId }) showCarriedContainerNotice("screen.latticeui.carried_container.unavailable")
     }
 
-    private fun finishSavedRestore(accepted: List<CarriedContainerPackets.State>) {
+    private fun finishSavedRestore(accepted: List<CarriedAccessModel.State>) {
         pendingSavedRestore = 0L
         // An owned authoritative empty/denied catalog prunes stale preferences, not a stale reply.
         editPersistence.savePresentations(carriedBindings.mapValues { it.value.sourceInventoryIndex }, accepted.map { it.sourceInventoryIndex }.toSet())
         rebuildInventoryWidgets()
     }
 
-    private fun prepareCarriedGrant(state: CarriedContainerPackets.State, restoring: Boolean): PreparedCarriedView? {
-        if (!validLocalSource(state)) return null
-        val type = if (state.kind == CarriedKind.ENDER) ModuleType.CARRIED_ENDER else ModuleType.CARRIED_SHULKER
-        val placement = if (restoring) {
-            val presentation = editPersistence.presentation(state.sourceInventoryIndex)?.takeIf { it.type == type } ?: return null
-            session.planCarriedContainerRestore(presentation)
-        } else {
-            val request = pendingCarriedContainerOpen ?: return null
-            val source = openedPlayer.inventory.getItem(request.source)
-            if (request.requestId != state.requestId || request.source != state.sourceInventoryIndex || request.kind != state.kind ||
-                request.placement.type != type || !ItemStack.matches(request.stack, source)) return null
-            request.placement
-        } ?: return null
-        var id: String? = null
-        var rollbackPresentation: (() -> Unit)? = null
-        return PreparedCarriedView(commit = {
-            val view = if (mayAcceptCarriedContainerState()) session.activateCarriedContainer(placement) else null
-            if (view == null) { showCarriedContainerNotice("screen.latticeui.carried_container.no_room"); false }
-            else {
-                id = view.instanceId
-                carriedBindings[view.instanceId] = state
-                bindingRevision++
-                rollbackPresentation = editPersistence.recordActivation(view.instanceId, state.sourceInventoryIndex)
-                rebuildInventoryWidgets()
-                true
-            }
-        }, visible = {
-            mayAcceptCarriedContainerState() && validLocalSource(state) &&
-                (restoring || pendingCarriedContainerOpen?.let { ItemStack.matches(it.stack, openedPlayer.inventory.getItem(it.source)) } == true) &&
-                session.visibleModuleViews.any { it.instanceId == id && it.displayBounds != null }
-        }, rollback = {
-            id?.takeIf { carriedBindings[it] === state }?.let { carriedBindings.remove(it); session.endCarriedContainer(it, false) }
-            rollbackPresentation?.invoke()
-            bindingRevision++
-            rebuildInventoryWidgets()
-        })
+    private fun prepareCarriedGrant(state: CarriedAccessModel.State, restoring: Boolean): PreparedCarriedView? {
+        return CarriedPresentationTransaction(
+            session, editPersistence, carriedBindings, { bindingRevision++ }, ::rebuildInventoryWidgets,
+        ).prepare(state, restoring, ::sourceStack, { pendingCarriedContainerOpen }, ::mayAcceptCarriedContainerState,
+            { showCarriedContainerNotice("screen.latticeui.carried_container.no_room") })
     }
 
-    private fun validLocalSource(state: CarriedContainerPackets.State): Boolean {
-        if (state.sourceInventoryIndex !in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT) return false
-        val source = minecraft?.player?.inventory?.getItem(state.sourceInventoryIndex) ?: return false
-        return CarriedKind.of(source) == state.kind && source.count > 0 &&
-            (state.kind != CarriedKind.SHULKER || source.count == 1 && !CarriedContainerAccess.hasUnmaterializedLoot(source))
-    }
+    private fun sourceStack(index: Int): ItemStack? = minecraft?.player?.inventory?.getItem(index)
 
     /** Called on the client network handler thread's main-thread task; a stale success is explicitly closed. */
-    fun acceptCarriedContainerState(state: CarriedContainerPackets.State): Boolean {
+    fun acceptCarriedContainerState(state: CarriedAccessModel.State): Boolean {
         if (state.requestId == 0L) {
             val id = carriedBindings.entries.firstOrNull { it.value.token == state.token && it.value.bankId == state.bankId }?.key ?: return false
             // State(0) does not distinguish death from online source failure. Keep non-authoritative
@@ -1057,13 +1035,13 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
         rebuildInventoryWidgets()
     }
 
-    private fun shulkerColor(state: CarriedContainerPackets.State): Int {
+    private fun shulkerColor(state: CarriedAccessModel.State): Int {
         val sourceInventoryIndex = state.sourceInventoryIndex
         val item = if (sourceInventoryIndex in 0..35) minecraft?.player?.inventory?.getItem(sourceInventoryIndex) else null
         return (item?.let { ShulkerBoxBlock.getColorFromItem(it.item) }?.textureDiffuseColor ?: 0x9966B3) or 0xFF000000.toInt()
     }
 
-    private fun carriedContainerTitle(state: CarriedContainerPackets.State): Component? = if (state.kind == CarriedKind.ENDER)
+    private fun carriedContainerTitle(state: CarriedAccessModel.State): Component? = if (state.kind == CarriedKind.ENDER)
         Component.translatable("container.enderchest") else
         minecraft?.player?.inventory?.getItem(state.sourceInventoryIndex)?.takeUnless { it.isEmpty }?.hoverName
 
@@ -1103,8 +1081,9 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
 
     /** Diagnostic key routing is independent of module text focus and never performs inventory work. */
     fun performanceKey(keyCode: Int): Boolean {
-        if (keyCode != GLFW.GLFW_KEY_F8 || !this::session.isInitialized || !diagnosticEligible() || minecraft?.screen !== this || !NativeScreenLifecycle.mayAttach(this)) return false
-        when (UiPerformanceRecording.toggle(this, performance, measurementDimensions(), session.layoutMetrics, session.visibleModuleViews.size, session.mode)) {
+        if (!UiPerformanceRecording.enabled() || keyCode != GLFW.GLFW_KEY_F8 || !this::session.isInitialized || !diagnosticEligible() || minecraft?.screen !== this || !NativeScreenLifecycle.mayAttach(this)) return false
+        when (NativeUiDiagnostics.toggle(this, performance, measurementDimensions(), session.layoutMetrics, session.visibleModuleViews.size, session.mode)) {
+            UiMeasurementToggle.DISABLED -> return false
             UiMeasurementToggle.STARTED -> panel.showNotice(Component.translatable("screen.latticeui.performance.started"))
             UiMeasurementToggle.STOPPED -> panel.showNotice(Component.translatable("screen.latticeui.performance.stopped"))
             UiMeasurementToggle.HELD -> Unit
@@ -1115,7 +1094,7 @@ class LatticeInventoryScreen @JvmOverloads constructor(player: Player, returning
     }
 
     fun performanceKeyReleased(keyCode: Int): Boolean {
-        if (keyCode != GLFW.GLFW_KEY_F8) return false
+        if (!UiPerformanceRecording.enabled() || keyCode != GLFW.GLFW_KEY_F8) return false
         performance.releaseToggle()
         UiPerformanceRecording.release()
         return true

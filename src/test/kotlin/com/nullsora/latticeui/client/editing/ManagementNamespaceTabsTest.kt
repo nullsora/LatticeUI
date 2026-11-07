@@ -1,10 +1,14 @@
 package com.nullsora.latticeui.client.editing
+import com.nullsora.latticeui.client.extensions.ClientModuleContent
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
+import com.nullsora.latticeui.shared.catalog.ModuleType
 
 import com.nullsora.latticeui.api.*
 import com.nullsora.latticeui.api.client.*
-import com.nullsora.latticeui.client.modules.ClientModuleDispatcher
-import com.nullsora.latticeui.client.modules.ClientModuleHostContent
-import com.nullsora.latticeui.client.rendering.UiSurface
+import com.nullsora.latticeui.client.extensions.ClientModuleDispatcher
+import com.nullsora.latticeui.client.interaction.ClientModuleHostContent
+import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.nullsora.latticeui.layout.*
 import net.minecraft.ChatFormatting
@@ -48,8 +52,8 @@ class ManagementNamespaceTabsTest {
             clients.register("sleeping:disabled", factory, source(ModuleAvailability.Unavailable(disabled)))
             val registry = clients.freeze()
             val store = LayoutStore(root.resolve(kind.fileId), registry = definitions)
-            val session = store.open(LayoutScope.singleplayer(root.resolve("world")), kind,
-                ClientModuleHostContent.availableTypes(definitions, registry, kind)).also { it.resize(1100, 800); it.setMode(LayoutMode.EDIT) }
+            val session = store.open(LayoutEnvironment.singleplayer(root.resolve("world")), kind,
+                ClientModuleContent.availableTypes(definitions, registry, kind)).also { it.resize(1100, 800); it.setMode(LayoutMode.EDIT) }
             requireNotNull(session.addModule(requireNotNull(definitions.find("alpha:x0"))))
             assertTrue(store.saveEdit(session)); session.setMode(LayoutMode.USE)
             val host = ClientModuleHostContent(session, kind, definitions, registry, store,

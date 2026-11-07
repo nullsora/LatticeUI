@@ -6,7 +6,7 @@ Completion: completed
 Completed: 2026-10-08
 Phase: P4 前置架构验证
 
-依据：[本体规格](../spec.md)、[JEI 调研](../../../docs/research/jei-overlay-integration-1.21.1.md)、ADR 0001～0005。
+依据：[本体规格](../spec.md)、[JEI 调研](../../../../docs/research/jei-overlay-integration-1.21.1.md)、ADR 0001～0005。
 
 ## 要回答的问题
 
@@ -49,7 +49,7 @@ Phase: P4 前置架构验证
 
 - 基础纵切有真实 RED→GREEN：动态登记独立 27 槽、原槽表不变、原 cursor、真实原槽 `clicked` 与自定义 Shift／Slot 回调通过；GUI 和生产协议未接入。
 - 第二片真实 required probe 揭示 bank 的私有算法收集绕过机器 `clicked` 权限，仍 RED。保留反例及诊断 GREEN，后者不代表正面验收通过。
-- 详见[原型验证记录](../../../docs/verification/core-23-dynamic-shared-slots-prototype.md)。主代理接受 P23-01 为生产推广 `BLOCKER`，当前实现 `NO_GO`；不等于通用叠加层目标不可行。
+- 详见[原型验证记录](../../../../docs/verification/core-23-dynamic-shared-slots-prototype.md)。主代理接受 P23-01 为生产推广 `BLOCKER`，当前实现 `NO_GO`；不等于通用叠加层目标不可行。
 - `Status: needs-info`：后续必须收敛混合操作怎样经过真实宿主权限入口，再决定 GUI 接入。本票没有 `Completion: completed`，未解锁后续票；其余条件仍未满足或未验证。
 - 一次独立广度复审确认基础证据和反例有效，可以仅留原型分支，不可推广；新增 R23-01 变化包非空验证缺口，主裁定 `FOLLOW_UP`，验证文档已收窄措辞，未把空集合断言当通过。主代理独立复现诊断 2/2 与 required guard 1/1 RED；原实现完整回归 JUnit 199 通过／3 跳过、默认 GameTest 141/141。证据、未解 blocker 和历史发现均保留。
 - 会话关联：本地任务的 `file://` 地址已尝试交给 `session.link`，工具因只接受 http(s) 拒绝，尚未关联；没有创建在线 issue／PR，也没有推送原型分支。不把本地 Core 23 冒充 GitHub #23。
@@ -68,4 +68,4 @@ Phase: P4 前置架构验证
 
 ## Answer
 
-基础独立动态 Slot 可行；原型从 bank 私有算法直接扫描机器槽会绕过真实 clicked 权限入口，因此该混合路径不可推广。生产实现及安全策略边界改由 Issue 24 承接，具体证据见[原型验证记录](../../../docs/verification/core-23-dynamic-shared-slots-prototype.md)和[生产验证记录](../../../docs/verification/issue-24-generic-shared-overlay.md)。
+基础独立动态 Slot 可行；原型从 bank 私有算法直接扫描机器槽会绕过真实 clicked 权限入口，因此该混合路径不可推广。生产实现及安全策略边界改由 Issue 24 承接，具体证据见[原型验证记录](../../../../docs/verification/core-23-dynamic-shared-slots-prototype.md)和[生产验证记录](../../../../docs/verification/issue-24-generic-shared-overlay.md)。

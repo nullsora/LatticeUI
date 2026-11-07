@@ -1,47 +1,69 @@
 package com.nullsora.latticeui.client.host
 
+import com.nullsora.latticeui.client.diagnostics.UiMeasurementDimensions
+import com.nullsora.latticeui.client.diagnostics.UiMeasurementPhase
+import com.nullsora.latticeui.client.diagnostics.UiMeasurementStage
+import com.nullsora.latticeui.client.diagnostics.UiMeasurementToggle
+import com.nullsora.latticeui.client.diagnostics.UiPerformanceMeasurement
+import com.nullsora.latticeui.client.diagnostics.UiPerformanceRecording
+import com.nullsora.latticeui.client.interaction.UiSurfaceOrder
+import com.nullsora.latticeui.client.interaction.NativeRecipeKeyRoute
+import com.nullsora.latticeui.client.interaction.NativeRecipeKeys
+import com.nullsora.latticeui.client.interaction.sharedOverlayNativeWidgetClick
+import com.nullsora.latticeui.client.interaction.sharedOverlayOwnsCloseKey
+import com.nullsora.latticeui.client.session.NativeScreenLifecycle
+import com.nullsora.latticeui.client.session.CarriedPresentationTransaction
+import com.nullsora.latticeui.client.session.CarriedPresentationTransaction.OpenRequest
+import com.nullsora.latticeui.client.session.importLayout
+import com.nullsora.latticeui.client.session.resetLayout
+
 import com.nullsora.latticeui.api.ModuleRegistries
 import com.nullsora.latticeui.api.client.ClientModules
 import com.nullsora.latticeui.api.client.ClientHostGeometry
-import com.nullsora.latticeui.client.modules.ClientModuleHostContent
+import com.nullsora.latticeui.client.interaction.ClientModuleHostContent
+import com.nullsora.latticeui.client.extensions.ClientModuleContent
+import com.nullsora.latticeui.client.rendering.extensions.GuiModuleRenderTarget
 
-import com.nullsora.latticeui.client.CarriedContainerClientConfig
-import com.nullsora.latticeui.client.ClientTransferLayoutScope
-import com.nullsora.latticeui.client.carried.CarriedContainerClientState
-import com.nullsora.latticeui.client.carried.CarriedContainerKeyMappings
-import com.nullsora.latticeui.client.carried.CarriedHostView
-import com.nullsora.latticeui.client.carried.ClientCarriedInteraction
-import com.nullsora.latticeui.client.carried.PreparedCarriedView
-import com.nullsora.latticeui.client.carried.carriedGrantFailureKey
-import com.nullsora.latticeui.client.clientLayoutScope
-import com.nullsora.latticeui.client.editing.LayoutEditPersistence
+import com.nullsora.latticeui.client.ClientModuleDefaults
+import com.nullsora.latticeui.client.session.scope.ClientTransferLayoutScope
+import com.nullsora.latticeui.client.actions.carried.CarriedContainerClientState
+import com.nullsora.latticeui.client.interaction.CarriedContainerKeyMappings
+import com.nullsora.latticeui.client.actions.carried.CarriedHostView
+import com.nullsora.latticeui.client.actions.ClientHostInteraction
+import com.nullsora.latticeui.client.actions.carried.PreparedCarriedView
+import com.nullsora.latticeui.client.interaction.carriedGrantFailureKey
+import com.nullsora.latticeui.client.session.scope.clientLayoutScope
+import com.nullsora.latticeui.client.session.LayoutPresentationPersistence
 import com.nullsora.latticeui.client.editing.ManagementPanel
 import com.nullsora.latticeui.client.rendering.ClientText
 import com.nullsora.latticeui.client.rendering.ControlModuleGeometry
 import com.nullsora.latticeui.client.rendering.InventorySlotDisplay
 import com.nullsora.latticeui.client.rendering.LatticeModuleRenderer
+import com.nullsora.latticeui.client.rendering.ModuleDrawingPlan
+import com.nullsora.latticeui.client.rendering.ModuleDrawingPlanCache
 import com.nullsora.latticeui.client.rendering.NativeUiPath
+import com.nullsora.latticeui.client.rendering.SharedOverlayRenderFrame
 import com.nullsora.latticeui.client.rendering.UiLayers
-import com.nullsora.latticeui.client.rendering.UiSurface
-import com.nullsora.latticeui.client.rendering.UiSurfaceHit
+import com.nullsora.latticeui.shared.geometry.UiSurface
+import com.nullsora.latticeui.shared.geometry.UiSurfaceHit
 import com.nullsora.latticeui.client.rendering.UiTooltipQueue
 import com.mojang.blaze3d.platform.InputConstants
 import com.mojang.logging.LogUtils
 import com.nullsora.latticeui.layout.CarriedContainerPlacement
-import com.nullsora.latticeui.layout.LayoutKind
+import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.LayoutSession
-import com.nullsora.latticeui.layout.LayoutStore
-import com.nullsora.latticeui.layout.LayoutTransferFailure
-import com.nullsora.latticeui.layout.LayoutTransferResult
-import com.nullsora.latticeui.layout.ModuleType
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferFailure
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
+import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.layout.UiRect
-import com.nullsora.latticeui.layout.ScreenProtectionKey
-import com.nullsora.latticeui.layout.ScreenProtectionStore
+import com.nullsora.latticeui.protection.ScreenProtectionKey
+import com.nullsora.latticeui.client.storage.protection.ScreenProtectionStore
 import com.nullsora.latticeui.mixin.RecipeBookProtectionAccess
-import com.nullsora.latticeui.server.CarriedContainerAccess
-import com.nullsora.latticeui.server.CarriedContainerPackets
-import com.nullsora.latticeui.server.CarriedKind
+import com.nullsora.latticeui.shared.menu.NativeMenuAccess as CarriedContainerAccess
+import com.nullsora.latticeui.shared.carried.CarriedAccessModel
+import com.nullsora.latticeui.shared.carried.CarriedKind
 import net.minecraft.Util
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphics
@@ -59,7 +81,7 @@ import net.minecraft.world.inventory.ClickType
 import net.minecraft.world.inventory.Slot
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.level.block.ShulkerBoxBlock
-import net.neoforged.neoforge.network.PacketDistributor
+import com.nullsora.latticeui.client.actions.ClientActionTransport
 import org.lwjgl.glfw.GLFW
 import java.util.function.BooleanSupplier
 import java.util.function.Supplier
@@ -67,7 +89,7 @@ import kotlin.math.round
 
 /** Additional layout only. The exact native Screen/menu still own slots, widgets and the sole cursor. */
 class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<*>, exiting: List<SharedOverlayHost> = emptyList()) {
-    private val performance = UiPerformanceRecording.attach(screen, UiPerformanceMeasurement(LayoutKind.SHARED_OVERLAY))
+    private val performance = NativeUiDiagnostics.attach(screen, UiPerformanceMeasurement(LayoutKind.SHARED_OVERLAY))
     private val client = Minecraft.getInstance()
     private val player = requireNotNull(client.player)
     private val connection = client.connection?.connection
@@ -77,17 +99,17 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     private val scope = clientLayoutScope(client)
     private val moduleDefinitions = ModuleRegistries.snapshot()
     private val moduleFactories = ClientModules.snapshot()
-    private val store = scope?.let { LayoutStore(client.gameDirectory.toPath().resolve("config/latticeui/layouts"), registry = moduleDefinitions) }
-    private val session: LayoutSession = LayoutEditPersistence.openAfterExits(exiting.map { it.editPersistence }, store, scope,
+    private val store = scope?.let { LayoutStore(client.gameDirectory.toPath().resolve("config/latticeui/layouts"), registry = moduleDefinitions,
+        measurement = performance.layoutMeasurement, defaults = ClientModuleDefaults.snapshot) }
+    private val session: LayoutSession = LayoutPresentationPersistence.openAfterExits(exiting.map { it.editPersistence }, store, scope,
         LayoutKind.SHARED_OVERLAY, player.uuid,
-        ClientModuleHostContent.availableTypes(moduleDefinitions, moduleFactories, LayoutKind.SHARED_OVERLAY)).also {
+        ClientModuleContent.availableTypes(moduleDefinitions, moduleFactories, LayoutKind.SHARED_OVERLAY), performance.layoutMeasurement,
+        ClientModuleDefaults.snapshot).also {
             performance.watchSession(it)
             exiting.forEach { it.showExitWarning() }
         }
     private var moduleContent: ClientModuleHostContent? = null
     private var areaPublisher: HostAreaPublication? = null
-    private var nativeReturnPending = NativeScreenLifecycle.isReturning(screen)
-    private var nativeReturnRequested = false
     private fun attachModuleContent() {
         if (moduleContent != null || disposed) return
         moduleContent = ClientModuleHostContent(session, LayoutKind.SHARED_OVERLAY, moduleDefinitions, moduleFactories, store,
@@ -96,34 +118,28 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             { nativeGestureActive() || !menu.carried.isEmpty }, ::pointerSurface,
             { NativeScreenLifecycle.open(screen, it) })
         NativeScreenLifecycle.registerShared(screen) { dispose(!lifecycleLost()) }
-        areaPublisher = HostAreaPublication(ClientHostGeometry.attach(screen, ::live), performance)
+        areaPublisher = HostAreaPublication(com.nullsora.latticeui.client.extensions.geometry.HostGeometryAccess.attach(screen, { Minecraft.getInstance().screen }, ::live), performance)
         publishGeometry()
     }
     private fun nativePageInstalled() {
-        if (!nativeReturnPending || nativeReturnRequested || disposed) return
-        nativeReturnRequested = true
-        interactions.inventoryRequest({ _ ->
-            if (live() && NativeScreenLifecycle.mayAttach(screen) && NativeScreenLifecycle.qualificationAccepted(screen)) {
-                nativeReturnPending = false
-            } else NativeScreenLifecycle.rejectReturn(screen)
-        }, { if (!disposed) NativeScreenLifecycle.rejectReturn(screen) })
+        NativeScreenLifecycle.qualifyReturn(screen, interactions, ::live)
     }
     private val protectionKey = ScreenProtectionKey(screen.javaClass.name, menu.javaClass.name)
     private val protection = ScreenProtectionStore(client.gameDirectory.toPath().resolve("config/latticeui/protection"))
         .open(scope, protectionKey)
-    private val drawingPlan = performance.drawingPlanCache()
-    private data class Pending(val requestId: Long, val source: Int, val stack: ItemStack,
-        val kind: CarriedKind, val placement: CarriedContainerPlacement)
-    private var pending: Pending? = null
+    private val drawingPlan = ModuleDrawingPlanCache { modules, appearances, protectedRegions ->
+        performance.measure(UiMeasurementStage.DRAWING_PLAN_BUILD) { ModuleDrawingPlan.create(modules, appearances, protectedRegions) }
+    }
+    private var pending: OpenRequest? = null
     private var savedRestoreQueried = !protection.enabled || CarriedContainerClientState.awaitingRestoreCancellation(scope, player.uuid, LayoutKind.SHARED_OVERLAY)
     private var pendingSavedRestore = 0L
-    private val bindings = linkedMapOf<String, CarriedContainerPackets.State>()
+    private val bindings = linkedMapOf<String, CarriedAccessModel.State>()
     private var display = InventorySlotDisplay(emptyList())
     private var displayRevision = -1L
     private var bindingRevision = 0L
     private var displayBindingRevision = -1L
     private var disposed = false
-    private val interactions = ClientCarriedInteraction(menu, player, ::live, ::cancelGesture) { status ->
+    private val interactions = ClientHostInteraction(menu, player, ::live, ::cancelGesture) { status ->
         showNotice(if (status == 8) "screen.latticeui.shared.special_click_policy" else "screen.latticeui.carried_container.unavailable")
     }
     internal val carriedView: CarriedHostView = object : CarriedHostView {
@@ -134,14 +150,14 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         override val interactions get() = this@SharedOverlayHost.interactions
         override fun mayAccept(requestId: Long, restoring: Boolean) = live() &&
             if (restoring) pendingSavedRestore == requestId else protection.enabled && pending?.requestId == requestId
-        override fun prepare(grant: CarriedContainerPackets.State, restoring: Boolean) = prepareState(grant, restoring)
+        override fun prepare(grant: CarriedAccessModel.State, restoring: Boolean) = prepareState(grant, restoring)
         override fun reject(requestId: Long) = rejectRequest(requestId)
-        override fun denied(grant: CarriedContainerPackets.State) {
+        override fun denied(grant: CarriedAccessModel.State) {
             rejectRequest(grant.requestId)
             if (grant.status != 0) showNotice(carriedGrantFailureKey(grant))
         }
-        override fun invalidated(grant: CarriedContainerPackets.State) = this@SharedOverlayHost.invalidated(grant)
-        override fun resolvedRestore(accepted: List<CarriedContainerPackets.State>) = finishSavedRestore(accepted)
+        override fun invalidated(grant: CarriedAccessModel.State) = this@SharedOverlayHost.invalidated(grant)
+        override fun resolvedRestore(accepted: List<CarriedAccessModel.State>) = finishSavedRestore(accepted)
         override fun lifecycleEnded(lifecycleLoss: Boolean) = dispose(notifyServer = !lifecycleLoss)
     }
     private var rendering = false
@@ -165,19 +181,14 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     private val controlButtons = mutableListOf<Button>()
     private val panelButtons = mutableListOf<Button>()
     private val bridge get() = screen as CarriedScreenAccess
-    private val editPersistence = LayoutEditPersistence(session, { store }, { id ->
-        bindings[id]?.takeIf { live() && protection.enabled && validSource(it) &&
+    private val editPersistence = LayoutPresentationPersistence(session, { store }, { id ->
+        bindings[id]?.takeIf { live() && protection.enabled && CarriedPresentationTransaction.validSource(it, ::sourceStack) &&
             it.token in CarriedContainerClientState.readyTokens }?.sourceInventoryIndex
     }, {
         cancelRestoration()
         endAll(false, notifyServer = false)
     })
-    private fun validSource(state: CarriedContainerPackets.State): Boolean {
-        if (state.sourceInventoryIndex !in 0..35) return false
-        val source = player.inventory.getItem(state.sourceInventoryIndex)
-        return CarriedKind.of(source) == state.kind && source.count > 0 &&
-            (state.kind != CarriedKind.SHULKER || source.count == 1 && !CarriedContainerAccess.hasUnmaterializedLoot(source))
-    }
+    private fun sourceStack(index: Int): ItemStack = player.inventory.getItem(index)
     private val panel = ManagementPanel(session, ::rebuildWidgets, ::clearNativeFocus,
         closeScreen = screen::onClose, resetLayout = ::resetLayout,
         exportFileName = { store?.exportPath(session)?.fileName?.toString() },
@@ -220,7 +231,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     private fun cancellationPending() = CarriedContainerClientState.awaitingRestoreCancellation(scope, player.uuid, LayoutKind.SHARED_OVERLAY)
 
     private fun routingContext(): SharedOverlayHostRouting.Context {
-        nativeShapeValid = CarriedContainerAccess.hasNativeShape(menu) && nativeGeometryValid && supportedSharedOverlayGeometry(nativeBodyBounds())
+        nativeShapeValid = CarriedContainerAccess.hasNativeShape(menu) && nativeGeometryValid && NativeProtectionRegions.supportedSharedOverlayGeometry(nativeBodyBounds())
         validatedSlotCount = menu.slots.size
         return SharedOverlayHostRouting.Context(sameNativeHost(), nativeShapeValid,
             CarriedContainerAccess.ownsInteractions(menu),
@@ -245,7 +256,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         client.connection?.connection !== connection || connection?.isConnected != true || !player.isAlive ||
         player.isRemoved || player.isSpectator || client.gameMode?.hasInfiniteItems() != false
 
-    fun inputBlocked(): Boolean = nativeReturnPending || !live() || !nativeShapeValid ||
+    fun inputBlocked(): Boolean = NativeScreenLifecycle.blocksInput(screen) || !live() || !nativeShapeValid ||
         pending != null || pendingSavedRestore != 0L || interactions.waitingStock || CarriedContainerClientState.awaitingOpen || CarriedContainerClientState.awaitingClose
 
     fun auxiliaryInputBlocked(): Boolean = routing.preInput { auxiliaryInputBlockedAttached() }
@@ -307,11 +318,11 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
                 UiRect((tab.x - shift).toDouble(), (tab.y - 2).toDouble(), (tab.width + shift).toDouble(), (tab.height + 4).toDouble())
             }
         } ?: emptyList()
-        val regions = sharedOverlayProtectedRegions(body, bookBounds, tabs)
+        val regions = NativeProtectionRegions.sharedOverlayProtectedRegions(body, bookBounds, tabs)
         val recoveringGeometry = !nativeGeometryValid
         if (force || recoveringGeometry || viewportWidth != screen.width || viewportHeight != screen.height || nativeRegions != regions)
             moduleGeometryChanged()
-        if (!supportedSharedOverlayGeometry(body, regions)) {
+        if (!NativeProtectionRegions.supportedSharedOverlayGeometry(body, regions)) {
             // Unsupported custom geometry is not guessed or clamped into a fake reservation.
             // Unowned hosts relinquish; an already-managed epoch fails closed until recovery
             // or Screen close, retaining the same Owner/stock path rather than vanilla prediction.
@@ -407,8 +418,9 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     }
 
     fun performanceKey(keyCode: Int): Boolean {
-        if (keyCode != GLFW.GLFW_KEY_F8 || disposed || !NativeScreenLifecycle.mayAttach(screen) || client.screen !== screen) return false
-        when (UiPerformanceRecording.toggle(screen, performance, measurementDimensions(), session.layoutMetrics, session.visibleModuleViews.size, session.mode)) {
+        if (!UiPerformanceRecording.enabled() || keyCode != GLFW.GLFW_KEY_F8 || disposed || !NativeScreenLifecycle.mayAttach(screen) || client.screen !== screen) return false
+        when (NativeUiDiagnostics.toggle(screen, performance, measurementDimensions(), session.layoutMetrics, session.visibleModuleViews.size, session.mode)) {
+            UiMeasurementToggle.DISABLED -> return false
             UiMeasurementToggle.STARTED -> panel.showNotice(Component.translatable("screen.latticeui.performance.started"))
             UiMeasurementToggle.STOPPED -> panel.showNotice(Component.translatable("screen.latticeui.performance.stopped"))
             UiMeasurementToggle.HELD -> Unit
@@ -419,7 +431,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     }
 
     fun performanceKeyReleased(keyCode: Int): Boolean {
-        if (keyCode != GLFW.GLFW_KEY_F8) return false
+        if (!UiPerformanceRecording.enabled() || keyCode != GLFW.GLFW_KEY_F8) return false
         performance.releaseToggle()
         UiPerformanceRecording.release()
         return true
@@ -516,18 +528,18 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             showNotice("screen.latticeui.carried_container.already_open"); return true
         }
         val type = if (kind == CarriedKind.ENDER) ModuleType.CARRIED_ENDER else ModuleType.CARRIED_SHULKER
-        val placement = session.planCarriedContainerOpen(CarriedContainerClientConfig.showTitleByDefault(kind), type)
+        val placement = session.planCarriedContainerOpen(type = type)
         // The position pool can discard an occupied preference during preflight. A save failure
         // can introduce a warning, whose inset must be resolved before the next input/render.
         if (persistCommitted()) rebuildWidgets()
         if (placement == null) { showNotice("screen.latticeui.carried_container.no_room"); return true }
         val requestId = CarriedContainerClientState.nextRequestId()
-        if (!CarriedContainerClientState.openSharedRequested(requestId, this)) return true
-        pending = Pending(requestId, sourceIndex, sourceStack.copy(), kind, placement)
+        if (!CarriedContainerClientState.openSharedRequested(requestId, carriedView)) return true
+        pending = OpenRequest(requestId, sourceIndex, sourceStack.copy(), kind, placement)
         cancelGesture()
         interactions.inventoryRequest({ host ->
             if (CarriedContainerClientState.hostRequestSent(carriedView, requestId))
-                PacketDistributor.sendToServer(CarriedContainerPackets.Open(sourceIndex, requestId, menu.containerId, interactions.epoch, host))
+                ClientActionTransport.current.send(CarriedAccessModel.Open(sourceIndex, requestId, menu.containerId, interactions.epoch, host))
             else CarriedContainerClientState.hostRequestDenied(carriedView, requestId)
         }, { CarriedContainerClientState.hostRequestDenied(carriedView, requestId) })
         return true
@@ -720,7 +732,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         return session.mode == LayoutMode.EDIT || overlayAt(x, y) || moduleOwnsPointer(x, y)
     }
 
-    internal fun mayAccept(state: CarriedContainerPackets.State): Boolean = routing.grant { live() &&
+    internal fun mayAccept(state: CarriedAccessModel.State): Boolean = routing.grant { live() &&
         protection.enabled && state.requestId == pending?.requestId && state.containerId == menu.containerId &&
         CarriedContainerAccess.hasNativeShape(menu) }
 
@@ -732,7 +744,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     }
 
     private fun restoreSavedContainers() {
-        if (nativeReturnPending) return
+        if (NativeScreenLifecycle.blocksInput(screen)) return
         // Init.Post can run before Minecraft installs the new Screen. Query on the next tick,
         // once, after the old owner's exact Close/in-flight barrier and native gesture finish.
         if (savedRestoreQueried || !protection.enabled || cancellationPending() || !live() || pending != null || pendingSavedRestore != 0L || session.mode != LayoutMode.USE ||
@@ -744,12 +756,12 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         pendingSavedRestore = request
         interactions.inventoryRequest({ host ->
             if (CarriedContainerClientState.hostRequestSent(carriedView, request))
-                PacketDistributor.sendToServer(CarriedContainerPackets.SavedRestore(request, menu.containerId, interactions.epoch, host))
+                ClientActionTransport.current.send(CarriedAccessModel.SavedRestore(request, menu.containerId, interactions.epoch, host))
             else CarriedContainerClientState.hostRequestDenied(carriedView, request)
         }, { CarriedContainerClientState.hostRequestDenied(carriedView, request) })
     }
 
-    private fun finishSavedRestore(accepted: List<CarriedContainerPackets.State>) {
+    private fun finishSavedRestore(accepted: List<CarriedAccessModel.State>) {
         pendingSavedRestore = 0L
         editPersistence.savePresentations(bindings.mapValues { it.value.sourceInventoryIndex }, accepted.map { it.sourceInventoryIndex }.toSet())
         rebuildWidgets()
@@ -765,45 +777,15 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         editPersistence.capturePresentations(retainSources = emptySet())
     }
 
-    private fun prepareState(state: CarriedContainerPackets.State, restoring: Boolean): PreparedCarriedView? {
-        if (!synchronizeGeometry()) return null
-        if (!protection.enabled || cancellationPending() || !validSource(state)) return null
-        val request = pending
-        val type = if (state.kind == CarriedKind.ENDER) ModuleType.CARRIED_ENDER else ModuleType.CARRIED_SHULKER
-        val placement = if (restoring) {
-            val presentation = editPersistence.presentation(state.sourceInventoryIndex)?.takeIf { it.type == type } ?: return null
-            session.planCarriedContainerRestore(presentation)
-        } else {
-            if (request == null || !mayAccept(state) || state.sourceInventoryIndex != request.source || state.kind != request.kind ||
-                !ItemStack.matches(request.stack, player.inventory.getItem(request.source))) return null
-            request.placement
-        } ?: return null
-        var id: String? = null
-        var rollbackPresentation: (() -> Unit)? = null
-        return PreparedCarriedView(commit = {
-            val view = if (live() && protection.enabled && !cancellationPending()) session.activateCarriedContainer(placement) else null
-            if (view == null) { showNotice("screen.latticeui.carried_container.no_room"); false }
-            else {
-                id = view.instanceId
-                bindings[view.instanceId] = state
-                bindingRevision++
-                rollbackPresentation = editPersistence.recordActivation(view.instanceId, state.sourceInventoryIndex)
-                rebuildWidgets()
-                true
-            }
-        }, visible = {
-            live() && protection.enabled && !cancellationPending() && validSource(state) &&
-                (restoring || request?.let { ItemStack.matches(it.stack, player.inventory.getItem(it.source)) } == true) &&
-                session.visibleModuleViews.any { it.instanceId == id && it.displayBounds != null }
-        }, rollback = {
-            id?.takeIf { bindings[it] === state }?.let { bindings.remove(it); session.endCarriedContainer(it, false) }
-            rollbackPresentation?.invoke()
-            bindingRevision++
-            if (!disposed) rebuildWidgets()
-        })
+    private fun prepareState(state: CarriedAccessModel.State, restoring: Boolean): PreparedCarriedView? {
+        return CarriedPresentationTransaction(
+            session, editPersistence, bindings, { bindingRevision++ }, { if (!disposed) rebuildWidgets() },
+        ).prepare(state, restoring, ::sourceStack, { pending },
+            { live() && synchronizeGeometry() && protection.enabled && !cancellationPending() && (restoring || mayAccept(state)) },
+            { showNotice("screen.latticeui.carried_container.no_room") })
     }
 
-    internal fun invalidated(state: CarriedContainerPackets.State) {
+    internal fun invalidated(state: CarriedAccessModel.State) {
         val id = bindings.entries.firstOrNull {
             it.value.token == state.token && it.value.containerId == state.containerId && it.value.bankId == state.bankId
         }?.key ?: return
@@ -894,7 +876,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     fun isBankSlot(slot: Slot): Boolean = slot.index >= firstSlot
     fun externalSlots(): List<Slot> = if (protection.enabled) CarriedContainerAccess.externalSlots(menu) else emptyList()
     fun externalSlotAt(x: Double, y: Double): Slot? = externalSlots().firstOrNull { it.isActive && slotHit(it, x, y) }
-    private fun sourceSlot(state: CarriedContainerPackets.State): Slot? = menu.slots.firstOrNull {
+    private fun sourceSlot(state: CarriedAccessModel.State): Slot? = menu.slots.firstOrNull {
         it.index < firstSlot && CarriedContainerAccess.sourceInventoryIndex(it, player.inventory) == state.sourceInventoryIndex
     }
     fun slotRect(slot: Slot): UiRect? = if (isBankSlot(slot)) display.rect(slot.index) else
@@ -913,11 +895,11 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
 
     /** Outside-drop adaptation includes every painted piece even where native UI owns input. */
     fun moduleAt(x: Double, y: Double): Boolean = !disposed && (overlayAt(x, y) ||
-        protection.enabled && drawingPlan.forLayout(session.layoutMetrics.calculationCount, panel.sharedDisplayModules()).containsSurface(x, y))
+        protection.enabled && drawingPlan.forLayout(session.layoutMetrics.calculationCount, panel.sharedDisplayModules(), protection.effectiveRegions).containsSurface(x, y))
 
     private fun moduleOwnsPointer(x: Double, y: Double): Boolean = !disposed && (overlayAt(x, y) ||
         protection.enabled &&
-            drawingPlan.forLayout(session.layoutMetrics.calculationCount, panel.sharedDisplayModules())
+            drawingPlan.forLayout(session.layoutMetrics.calculationCount, panel.sharedDisplayModules(), protection.effectiveRegions)
                 .ownsPointer(x, y, nativeRegions.values) { nativePointerTarget(x, y) })
 
     /** Native slots/children supplement the known regions, never the player's edited protection. */
@@ -974,7 +956,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     }
     private fun overlayAt(x: Double, y: Double): Boolean = panel.blocksPointer(x, y) ||
         controlsBounds?.contains(x, y) == true || bannerAt(x, y)
-    private fun pointerSurface(x: Double, y: Double): UiSurface? = UiLayers.pointerOwner(x, y, buildList {
+    private fun pointerSurface(x: Double, y: Double): UiSurface? = UiSurfaceOrder.pointerOwner(x, y, buildList {
         if (protection.enabled) session.visibleModuleViews.forEach { it.displayBounds?.let { bounds -> add(UiSurfaceHit(UiSurface.MODULE, bounds)) } }
         controlsBounds?.let { add(UiSurfaceHit(UiSurface.CONTROLS, it)) }
         panel.ui.protectionOverlays.forEach { add(UiSurfaceHit(UiSurface.PROTECTION, it.bounds)) }
@@ -1063,12 +1045,12 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         if (disposed || !renderFrame.presentation(protection.enabled).drawModules) return
         val modules = panel.sharedDisplayModules()
         if (panel.modulesEditable) LatticeModuleRenderer.renderGridGuide(gui, screen.width, screen.height, session.editGridGuide(panel.gridReferenceInstanceId))
-        LatticeModuleRenderer.renderContent(gui, screen.width, screen.height, drawingPlan.forLayout(session.layoutMetrics.calculationCount, modules),
+        LatticeModuleRenderer.renderContent(gui, screen.width, screen.height, drawingPlan.forLayout(session.layoutMetrics.calculationCount, modules, protection.effectiveRegions),
             bindings.filterValues { it.kind == CarriedKind.SHULKER }.mapValues { (_, state) ->
                 (ShulkerBoxBlock.getColorFromItem(player.inventory.getItem(state.sourceInventoryIndex).item)
                     ?.textureDiffuseColor ?: 0x9966B3) or 0xFF000000.toInt()
             })
-        moduleContent?.render(gui, pointerX, pointerY, partialTick)
+        moduleContent?.render(GuiModuleRenderTarget(gui), pointerX, pointerY, partialTick)
         bindings.forEach { (id, state) ->
             modules.firstOrNull { it.instanceId == id && it.variantId == "titled" }?.displayBounds?.let { bounds ->
                 val name = title(state) ?: return@let
@@ -1092,7 +1074,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         try {
             gui.pose().translate(-screen.guiLeft.toFloat(), -screen.guiTop.toFloat(), 0f)
             if (protection.enabled) LatticeModuleRenderer.renderControls(gui, screen.width, screen.height,
-                drawingPlan.forLayout(session.layoutMetrics.calculationCount, panel.sharedDisplayModules()))
+                drawingPlan.forLayout(session.layoutMetrics.calculationCount, panel.sharedDisplayModules(), protection.effectiveRegions))
             UiLayers.render(gui, UiSurface.CONTROLS, NativeUiPath.NONE) {
                 val ownsPointer = pointerSurface(pointerX, pointerY) == UiSurface.CONTROLS
                 if (!protection.enabled) controlButtons.forEach { it.render(gui, if (ownsPointer) mouseX else Int.MIN_VALUE, if (ownsPointer) mouseY else Int.MIN_VALUE, partialTick) }
@@ -1108,7 +1090,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             if (panel.modulesEditable && protection.enabled) {
                 val modules = panel.sharedDisplayModules()
                 LatticeModuleRenderer.renderEditing(gui, screen.width, screen.height, modules,
-                    drawingPlan.forLayout(session.layoutMetrics.calculationCount, modules),
+                    drawingPlan.forLayout(session.layoutMetrics.calculationCount, modules, protection.effectiveRegions),
                     bindings.filterValues { it.kind == CarriedKind.SHULKER }.mapValues { (_, state) ->
                         (ShulkerBoxBlock.getColorFromItem(player.inventory.getItem(state.sourceInventoryIndex).item)?.textureDiffuseColor ?: 0x9966B3) or 0xFF000000.toInt()
                     })
@@ -1199,7 +1181,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             else session.mode == LayoutMode.USE && !inputBlocked() && !moduleOwnsPointer(pointerX, pointerY) }, render)
     }
 
-    private fun title(state: CarriedContainerPackets.State): Component? = if (state.kind == CarriedKind.ENDER)
+    private fun title(state: CarriedAccessModel.State): Component? = if (state.kind == CarriedKind.ENDER)
         Component.translatable("container.enderchest") else player.inventory.getItem(state.sourceInventoryIndex).takeUnless { it.isEmpty }?.hoverName
     private fun showNotice(key: String) { notice = Component.translatable(key); noticeUntil = Util.getMillis() + 4000 }
 
@@ -1257,7 +1239,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         val publisher = areaPublisher ?: return
         if (disposed) return
         updateMeasurementPhase()
-        publisher.publish(screen.width, screen.height, panel.sharedDisplayModules(), panel.surfaceHits.map { it.bounds }, controlsBounds, protection.enabled)
+        publisher.publish(screen.width, screen.height, panel.sharedDisplayModules(), panel.surfaceHits.map { it.bounds }, controlsBounds, protection.enabled, protection.effectiveRegions)
     }
 
     private enum class ExitSave { IMMEDIATE, NEXT_TICK }
@@ -1347,7 +1329,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
                 client.gameMode?.hasInfiniteItems() == false && client.hasSingleplayerServer() == singleplayer &&
                 client.singleplayerServer === integratedServer && (singleplayer ||
                     ClientTransferLayoutScope.endpointFor(connection, client.currentServer?.ip) == endpoint) &&
-                CarriedContainerAccess.hasNativeShape(menu) && supportedSharedOverlayGeometry(
+                CarriedContainerAccess.hasNativeShape(menu) && NativeProtectionRegions.supportedSharedOverlayGeometry(
                     UiRect(screen.guiLeft.toDouble(), screen.guiTop.toDouble(), screen.xSize.toDouble(), screen.ySize.toDouble()))
         }
         private var pendingInitialization: PendingInitialization? = null
@@ -1377,7 +1359,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
                 screen !is LatticeInventoryScreen && screen !is net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen
             if (!eligibleHostScreen || client.player == null || client.gameMode?.hasInfiniteItems() != false) return
             if (client.player?.containerMenu !== screen.menu || !CarriedContainerAccess.hasNativeShape(screen.menu)) return
-            if (!supportedSharedOverlayGeometry(UiRect(screen.guiLeft.toDouble(), screen.guiTop.toDouble(), screen.xSize.toDouble(), screen.ySize.toDouble()))) return
+            if (!NativeProtectionRegions.supportedSharedOverlayGeometry(UiRect(screen.guiLeft.toDouble(), screen.guiTop.toDouble(), screen.xSize.toDouble(), screen.ySize.toDouble()))) return
             if (current?.screen !== screen) {
                 current?.dispose(true, saveBoundary = ExitSave.NEXT_TICK)
                 if (geometryExitSaves.isNotEmpty()) {
@@ -1410,7 +1392,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             pendingInitialization = null
             if (next?.isCurrent(Minecraft.getInstance()) == true) createHost(next.screen, retired)
             else {
-                LayoutEditPersistence.settleExits(retired.map { it.editPersistence })
+                LayoutPresentationPersistence.settleExits(retired.map { it.editPersistence })
                 retired.forEach { it.showExitWarning() }
             }
             current?.let { host ->

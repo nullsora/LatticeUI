@@ -1,4 +1,10 @@
 package com.nullsora.latticeui.client.rendering
+import com.nullsora.latticeui.client.session.importLayout
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
+import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.api.LayoutKind
 
 import com.nullsora.latticeui.client.editing.ManagementPage
 import com.nullsora.latticeui.client.editing.ManagementPanel
@@ -38,7 +44,7 @@ class ControlModuleVariantsTest {
             } })
         }
         val store = LayoutStore(root.resolve("layouts"))
-        val scope = LayoutScope.singleplayer(root.resolve("world"))
+        val scope = LayoutEnvironment.singleplayer(root.resolve("world"))
         for (kind in listOf(LayoutKind.BACKPACK, LayoutKind.SHARED_OVERLAY)) {
             val layout = store.open(scope, kind, listOf(type)).also { it.resize(801, 601) }
             val id = layout.moduleViews.single().instanceId
@@ -65,7 +71,7 @@ class ControlModuleVariantsTest {
     fun `visible control selection keeps the same in place target and persists its chosen variant footprint`() {
         for (kind in listOf(LayoutKind.BACKPACK, LayoutKind.SHARED_OVERLAY)) {
             val store = LayoutStore(root.resolve("management-$kind"))
-            val scope = LayoutScope.singleplayer(root.resolve("management-world"))
+            val scope = LayoutEnvironment.singleplayer(root.resolve("management-world"))
             val layout = store.open(scope, kind, listOf(ModuleType.INVENTORY_CONTROLS))
                 .also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
             val id = layout.visibleModuleViews.single().instanceId
@@ -101,7 +107,7 @@ class ControlModuleVariantsTest {
     @Test
     fun `collapsed shared controls retain selected variant geometry without relocating or writing saved layout`() {
         val store = LayoutStore(root.resolve("fallback"))
-        val scope = LayoutScope.singleplayer(root.resolve("fallback-world"))
+        val scope = LayoutEnvironment.singleplayer(root.resolve("fallback-world"))
         val layout = store.open(scope, LayoutKind.SHARED_OVERLAY, listOf(ModuleType.INVENTORY_CONTROLS))
             .also { it.resize(175, 145); it.setMode(LayoutMode.EDIT) }
         val id = layout.moduleViews.single().instanceId
@@ -138,7 +144,7 @@ class ControlModuleVariantsTest {
             for (index in 0..1) {
                 for (drag in listOf(false, true)) for (dragEvent in listOf(false, true)) {
                     val store = LayoutStore(root.resolve("gesture-$kind-$variant-$index-$drag-$dragEvent"))
-                    val scope = LayoutScope.singleplayer(root.resolve("gesture-world"))
+                    val scope = LayoutEnvironment.singleplayer(root.resolve("gesture-world"))
                     val layout = store.open(scope, kind, listOf(ModuleType.INVENTORY_CONTROLS))
                         .also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
                     val id = layout.visibleModuleViews.single().instanceId
@@ -187,7 +193,7 @@ class ControlModuleVariantsTest {
         for (kind in listOf(LayoutKind.BACKPACK, LayoutKind.SHARED_OVERLAY)) for (index in 0..1) {
             for (cancel in 0..4) {
                 val store = LayoutStore(root.resolve("cancel-$kind-$index-$cancel"))
-                val scope = LayoutScope.singleplayer(root.resolve("cancel-world"))
+                val scope = LayoutEnvironment.singleplayer(root.resolve("cancel-world"))
                 val layout = store.open(scope, kind, listOf(ModuleType.INVENTORY_CONTROLS))
                     .also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
                 val id = layout.visibleModuleViews.single().instanceId

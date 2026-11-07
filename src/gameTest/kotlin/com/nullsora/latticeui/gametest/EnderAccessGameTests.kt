@@ -1,10 +1,12 @@
 package com.nullsora.latticeui.gametest
 
+
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.CarriedContainerConfig
-import com.nullsora.latticeui.server.CarriedContainerPackets
-import com.nullsora.latticeui.server.CarriedInteractionPackets
-import com.nullsora.latticeui.server.CarriedKind
+import com.nullsora.latticeui.protocol.carried.CarriedContainerPackets
+import com.nullsora.latticeui.protocol.interaction.CarriedInteractionPackets
+import com.nullsora.latticeui.shared.carried.CarriedKind
+import com.nullsora.latticeui.server.actions.HostInventoryActions
 import com.nullsora.latticeui.server.carriedStockSnapshot
 import net.minecraft.core.NonNullList
 import net.minecraft.core.component.DataComponents
@@ -305,7 +307,7 @@ object EnderAccessGameTests {
                 check(source.count == 3 && CarriedContainerAccess.interactionSlot(menu, 1) == null,
                     "actual count mutation withdraws public Slot before the Container consumer calls validation/check/snapshot")
                 source.grow(1)
-                val rejected = CarriedInteractionPackets.intentOnServer(player, frozen)
+                val rejected = GameTestCarriedAccess.inventoryIntent(player, frozen)
                 check(rejected.status == 4 && rejected.sequence == frozen.sequence && rejected.stock.banks.isEmpty() &&
                     rejected.stock.cursor.count == 2 && rejected.stock.playerInventory[9].count == 4 && player.enderChestInventory.getItem(0).count == 5,
                     "same native callback rejects frozen old grant despite restored count and preserves associated player/ender/cursor stock")

@@ -1,4 +1,14 @@
 package com.nullsora.latticeui.layout
+import com.nullsora.latticeui.client.session.importLayout
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferFailure
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
+import com.nullsora.latticeui.client.storage.layout.LayoutWarning
+import com.nullsora.latticeui.shared.catalog.ModuleSlotOffset
+import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.client.interaction.*
+import com.nullsora.latticeui.api.LayoutKind
 
 import java.nio.file.Path
 import org.junit.jupiter.api.Assertions.*
@@ -117,7 +127,7 @@ class ShulkerLayoutTest {
     @Test
     fun `restore presentation is transient across save export and import and cannot activate in an editing or unrelated layout`() {
         val store = LayoutStore(directory)
-        val scope = LayoutScope.singleplayer(directory.resolve("restore-world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("restore-world"))
         val old = store.open(scope, LayoutKind.BACKPACK).also { it.resize(900, 600) }
         val activity = old.activateCarriedContainer(old.planCarriedContainerOpen(false)!!)!!
         val presentation = old.captureCarriedContainerPresentation(activity.instanceId)!!
@@ -238,7 +248,7 @@ class ShulkerLayoutTest {
     @Test
     fun sixteenLocalPreferencesSaveAndReopenWithoutTruncationActivitiesOrTransferData() {
         val store = LayoutStore(directory)
-        val scope = LayoutScope.singleplayer(directory.resolve("sixteen-positions-world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("sixteen-positions-world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(1800, 1200) }
         val active = (0 until 16).map { session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!! }
         val expected = active.reversed().map { CarriedContainerPosition(it.anchor, it.gridOffset) }
@@ -284,7 +294,7 @@ class ShulkerLayoutTest {
     @Test
     fun seventeenthPersistedPreferenceIsRejectedAndTheValidSixteenBackupIsPreserved() {
         val store = LayoutStore(directory)
-        val scope = LayoutScope.singleplayer(directory.resolve("oversized-position-history-world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("oversized-position-history-world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(1800, 1200) }
         val active = (0 until 16).map { session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!! }
         active.forEach { assertTrue(session.endCarriedContainer(it.instanceId)) }
@@ -342,8 +352,8 @@ class ShulkerLayoutTest {
     @Test
     fun `position preferences are local per scope and absent from layout exports`() {
         val store = LayoutStore(directory)
-        val scope = LayoutScope.singleplayer(directory.resolve("world-a"))
-        val otherScope = LayoutScope.singleplayer(directory.resolve("world-b"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("world-a"))
+        val otherScope = LayoutEnvironment.singleplayer(directory.resolve("world-b"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
         val active = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
         assertTrue(session.endCarriedContainer(active.instanceId))
@@ -405,7 +415,7 @@ class ShulkerLayoutTest {
     @Test
     fun `a layout transfer cannot revive a carried container without server confirmation`() {
         val store = LayoutStore(directory)
-        val scope = LayoutScope.singleplayer(directory.resolve("import-world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("import-world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
         val exported = store.exportLayout(session) as LayoutTransferResult.Exported
         val root = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(exported.path)).asJsonObject
@@ -431,7 +441,7 @@ class ShulkerLayoutTest {
     @Test
     fun `import commits layout and pool together without depending on a second file`() {
         val store = LayoutStore(directory)
-        val scope = LayoutScope.singleplayer(directory.resolve("atomic-world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("atomic-world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
         val active = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
         session.endCarriedContainer(active.instanceId)
@@ -457,7 +467,7 @@ class ShulkerLayoutTest {
     @Test
     fun `failed import restores both live layout and position preferences without changing disk`() {
         val store = LayoutStore(directory)
-        val scope = LayoutScope.singleplayer(directory.resolve("rollback-world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("rollback-world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(1800, 1200) }
         val active = (0 until 16).map { session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!! }
         active.forEach { assertTrue(session.endCarriedContainer(it.instanceId)) }
@@ -495,7 +505,7 @@ class ShulkerLayoutTest {
     @Test
     fun `ending access marks the session dirty so the existing revision based autosave writes the pool`() {
         val store = LayoutStore(directory)
-        val scope = LayoutScope.singleplayer(directory.resolve("autosave-world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("autosave-world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
         val active = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
         store.saveIfChanged(session)

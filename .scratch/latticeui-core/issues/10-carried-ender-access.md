@@ -8,7 +8,7 @@ Phase: P3
 Completion: completed
 Completed: 2026-09-30
 
-依据：[本体规格](../spec.md)、[GUI 技术设计](../../../docs/gui-technical-design.md)。覆盖用户故事 24、25、29～31、34～36；验证 I4、I5、S1。
+依据：[本体规格](../spec.md)、[GUI 技术设计](../../../../docs/gui-technical-design.md)。覆盖用户故事 24、25、29～31、34～36；验证 I4、I5、S1。
 
 - [x] 复用随身访问入口，核验主物品栏／快捷栏的直接来源，不认可副手或其他容器内部的末影箱物品（实现及真实菜单自动化通过）。
 - [x] 访问的是当前玩家真实末影箱库存，而非物品内新建库存；多个末影箱物品不复制库存或扩大容量。
@@ -35,7 +35,7 @@ Completed: 2026-09-30
 
 - 已完成单访问 bank 的末影箱纵向切片：真实库直接委托、数量修改前撤权及当前原版操作稳定完成、独立开关、客户端复用入口／固定标题／活动管理、独立最后位置及导入回滚过滤；未扩展 Issue 11／13。
 - 真实菜单入口和数量守卫均有行为 RED→GREEN；阶段最后一次 GameTest 50/50，包含既有 38 项。收尾定向五类 JUnit 44 项全部通过，编译／资源检查通过；未在收尾重跑全量 build、JUnit 或 GameTest。
-- 详见 [Issue 10 验证记录](../../../docs/verification/issue-10-carried-ender-access.md)。主代理独立复审及最终完整构建／GameTest 尚待执行；真实客户端画面／输入／延迟、实际方块入口和双玩家实操仍待验收。本票不标 `Completion: completed`。
+- 详见 [Issue 10 验证记录](../../../../docs/verification/issue-10-carried-ender-access.md)。主代理独立复审及最终完整构建／GameTest 尚待执行；真实客户端画面／输入／延迟、实际方块入口和双玩家实操仍待验收。本票不标 `Completion: completed`。
 
 ### 2026-09-30：一次广度复审裁定
 
@@ -53,7 +53,7 @@ Completed: 2026-09-30
 - 原 Spec 审查代理第 1 轮定向核验确认 SPEC-1 已解决、未发现修复引入的新阻塞或权限扩大；主代理解除该阻塞。Standards 两项 FOLLOW_UP 保留，不扩大本票。
 - 首次全量发现两项旧默认模块测试期望误包含末影活动模块；仅修测试为独立七基础模块清单，单类 RED→21/21 GREEN；第 2 轮复用原 Spec 审查代理确认未掩盖产品错误／削弱 shared 边界，生产代码未再修改。
 - 最终 Windows 离线完整 `build runGameTestServer --rerun --offline --no-daemon --console=plain` **BUILD SUCCESSFUL**；JUnit **150 项、失败／错误 0、跳过 2**（既有 Windows 符号链接权限用例），专用 GameTest **52/52**。日志 `/tmp/opencode/issue10-final-build-green-2026-09-30.log`，产物 `build/libs/latticeui-1.0.0.jar`。
-- 主代理接受代码候选，人工待验收项仍未完成，按 [验证记录 E1～E10](../../../docs/verification/issue-10-carried-ender-access.md) 由玩家验证真实客户端、实际方块入口及专用服务器双玩家实操；本票暂不结案，不填 `Completion: completed`。
+- 主代理接受代码候选，人工待验收项仍未完成，按 [验证记录 E1～E10](../../../../docs/verification/issue-10-carried-ender-access.md) 由玩家验证真实客户端、实际方块入口及专用服务器双玩家实操；本票暂不结案，不填 `Completion: completed`。
 
 ### 2026-09-30：用户授权命名整理
 
@@ -61,11 +61,11 @@ Completed: 2026-09-30
 - STD-2 的清两类位置操作改为 `clearCarriedContainerPositionHistory` 并同步调用，按此次授权已修；STD-1 不处理。保留此前全部复审与用户确认历史，未改 Issue 09 或人工待验收项。
 - Windows 指定五类定向 JUnit **44/44**（失败／错误／跳过 0），编译／资源与 diff 检查通过；受影响 33 文件仅名称映射的可执行内容自检通过。按用户最新要求此次**不复审**；前台实施子代理未再委派，主代理最终验证并交付，不推送，本票不结案。
 - 改名后主代理重新执行完整 Windows 离线 `build runGameTestServer --rerun`，**BUILD SUCCESSFUL**；全量 JUnit **150 项、失败／错误 0、跳过 2**（既有符号链接权限用例），专用 GameTest **52/52**。日志 `/tmp/opencode/carried-container-naming-final-2026-09-30.log`，产物无旧共享类残留，真实客户端待验收项不变。
-- 映射与证据：[随身容器命名整理](../../../docs/verification/carried-container-naming.md)；checkpoint `/tmp/opencode/carried-container-naming-implementation-2026-09-30.md`。
+- 映射与证据：[随身容器命名整理](../../../../docs/verification/carried-container-naming.md)；checkpoint `/tmp/opencode/carried-container-naming-implementation-2026-09-30.md`。
 
 ### 2026-09-30：玩家验收确认与结案
 
 - 用户在命名整理及最终测试通过后反馈：“验收无问题，可标记完成。”主代理按该整体验收确认，将本票标为 `Completion: completed`，保留 `Status: ready-for-agent` 的 triage 分类。
-- 这是玩家整体反馈；未提供逐项客户端／方块／多人操作日志，故不补写不存在的具体操作、账号或网络条件。自动化证据、既有发现及修复历史保留于 [Issue 10 验证记录](../../../docs/verification/issue-10-carried-ender-access.md)。
+- 这是玩家整体反馈；未提供逐项客户端／方块／多人操作日志，故不补写不存在的具体操作、账号或网络条件。自动化证据、既有发现及修复历史保留于 [Issue 10 验证记录](../../../../docs/verification/issue-10-carried-ender-access.md)。
 - 无待解决阻塞。STD-2 已由后续用户授权命名整理修复；STD-1 仍为非阻塞 FOLLOW_UP，不代表获准展开新工作。
 - Issue 11 的本票依赖已解除；多容器并行及 Issue 13 来源恢复仍属后续任务，本次不实现。结案仅更新文档，不修改已验证代码、不重复测试或复审、不推送。

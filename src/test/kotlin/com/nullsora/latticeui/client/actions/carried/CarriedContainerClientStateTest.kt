@@ -1,0 +1,412 @@
+package com.nullsora.latticeui.client.actions.carried
+
+import com.nullsora.latticeui.client.actions.HostActionQueue
+import com.nullsora.latticeui.client.actions.HostOwnerIdentity
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+
+import com.nullsora.latticeui.client.LatticeUIClientEvents
+import com.nullsora.latticeui.shared.carried.CarriedAccessModel
+import com.nullsora.latticeui.shared.carried.CarriedKind
+import com.nullsora.latticeui.shared.carried.RestoreScope
+import com.nullsora.latticeui.shared.carried.RestoreScope.SHARED_OVERLAY
+import com.nullsora.latticeui.api.LayoutKind
+import com.nullsora.latticeui.shared.layout.LayoutScope
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertDoesNotThrow
+import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent
+import net.minecraft.network.Connection
+import net.minecraft.network.protocol.PacketFlow
+import org.junit.jupiter.api.Test
+
+class CarriedContainerClientStateTest {
+    @Test
+    fun `retiring before host binding does not await a grant for an Open that never reached the wire`() {
+        CarriedContainerClientState.reset()
+        try {
+            assertTrue(CarriedContainerClientState.openRequested(6200))
+            CarriedContainerClientState.retirePendingRequest(6200)
+            assertFalse(CarriedContainerClientState.awaitingOpen, "unsent Open cannot leave an abandoned server-grant barrier")
+            assertTrue(CarriedContainerClientState.maySendVanillaClick)
+            assertTrue(CarriedContainerClientState.openRequested(6201), "a fresh host is not stuck behind the retired binding")
+            assertTrue(CarriedContainerClientState.hostRequestSent(null, 6201))
+            CarriedContainerClientState.retirePendingRequest(6201)
+            assertTrue(CarriedContainerClientState.awaitingOpen, "an actually sent Open still awaits its exact old grant/denial")
+            assertFalse(CarriedContainerClientState.openRequested(6202), "do not erase the real in-flight authority barrier")
+        } finally { CarriedContainerClientState.reset() }
+    }
+    @Test
+    fun `layout cancellations coexist and only matching scope receipt removes its marker without releasing stock`() {
+        val layout = LayoutEnvironment.multiplayer("two-layout-cancel.example")
+        val identity = HostOwnerIdentity(Any(), Any(), Any(), java.util.UUID.randomUUID(), Any(), Any(), 1)
+        var sequence = 100L
+        val sent = mutableListOf<CarriedAccessModel.CancelRestore>()
+        val cancellation = RestoreCancellation({ ++sequence }, { it.sameEnvironment(identity) }, { _, request -> sent += request; true })
+        val stock = HostActionQueue<String>({ 0 }, {}, {})
+        stock.bind(40)
+        cancellation.cancel(layout, identity, LayoutKind.BACKPACK)
+        cancellation.cancel(layout, identity, LayoutKind.SHARED_OVERLAY)
+        cancellation.accept(CarriedAccessModel.RestoreCancelled(102, true, RestoreScope.SHARED_OVERLAY), identity.connection)
+        assertFalse(cancellation.awaiting(layout, identity.playerId, LayoutKind.SHARED_OVERLAY))
+        assertTrue(cancellation.awaiting(layout, identity.playerId, LayoutKind.BACKPACK), "shared acknowledgement must not erase backpack cancellation")
+        cancellation.accept(CarriedAccessModel.RestoreCancelled(101, true, RestoreScope.SHARED_OVERLAY), identity.connection)
+        cancellation.accept(CarriedAccessModel.RestoreCancelled(101, false, RestoreScope.SHARED_OVERLAY), identity.connection)
+        assertTrue(cancellation.awaiting(layout, identity.playerId, LayoutKind.BACKPACK), "right ID with wrong scope is not an acknowledgement")
+        assertEquals(2, sent.size, "wrong-scope rejection must not trigger a retry either")
+        cancellation.accept(CarriedAccessModel.RestoreCancelled(101, true, RestoreScope.BACKPACK), identity.connection)
+        assertFalse(cancellation.awaiting(layout, identity.playerId, LayoutKind.BACKPACK))
+        assertEquals(listOf(RestoreScope.BACKPACK, RestoreScope.SHARED_OVERLAY), sent.map { it.scope })
+        assertTrue(stock.waitingStock, "preference acknowledgements never settle inventory FIFO")
+    }
+
+    @Test
+    fun `lifecycle and invalid environment detach cancellation until a fresh same connection player resumes it`() {
+        for (kind in LayoutKind.entries) for (reason in listOf("lifecycle", "invalid-environment")) {
+            val wireScope = RestoreScope.valueOf(kind.name)
+            val scope = LayoutEnvironment.multiplayer("lifecycle-cancel.example")
+            val old = HostOwnerIdentity(Any(), Any(), Any(), java.util.UUID.randomUUID(), Any(), Any(), 1)
+            var current = old
+            var sendingAllowed = true
+            var sequence = 1000L
+            val sent = mutableListOf<Long>()
+            val cancellation = RestoreCancellation({ ++sequence }, { sendingAllowed && it.sameEnvironment(current) }, { _, request -> sent += request.requestId; true })
+            cancellation.cancel(scope, old, kind)
+            if (reason == "lifecycle") cancellation.resetEnvironment()
+            else {
+                sendingAllowed = false
+                cancellation.releaseInactive()
+                sendingAllowed = true
+            }
+            cancellation.accept(CarriedAccessModel.RestoreCancelled(1001, true, wireScope), old.connection)
+            assertTrue(cancellation.awaiting(scope, old.playerId, kind), "a retired binding cannot become valid again without resume")
+            current = HostOwnerIdentity(Any(), Any(), Any(), old.playerId, old.world, old.connection, 2)
+            cancellation.resume(scope, current, kind)
+            assertEquals(listOf(1001L, 1002L), sent)
+            cancellation.accept(CarriedAccessModel.RestoreCancelled(1001, true, wireScope), current.connection)
+            assertTrue(cancellation.awaiting(scope, current.playerId, kind))
+            cancellation.accept(CarriedAccessModel.RestoreCancelled(1002, true, wireScope), current.connection)
+            assertFalse(cancellation.awaiting(scope, current.playerId, kind))
+        }
+    }
+
+    @Test
+    fun `disconnected public cancellation cannot accept its old receipt and resumes fresh without null or old logout detaching the new request`() {
+        val scope = LayoutEnvironment.multiplayer("detach-cancel.example")
+        val old = HostOwnerIdentity(Any(), Any(), Any(), java.util.UUID.randomUUID(), Any(), Any(), 1)
+        var current = old
+        val sent = mutableListOf<Pair<Any?, Long>>()
+        var sequence = 900L
+        val cancellation = RestoreCancellation({ ++sequence }, { it.sameEnvironment(current) }, { identity, request -> sent += identity.connection to request.requestId; true })
+        cancellation.cancel(scope, old, LayoutKind.SHARED_OVERLAY)
+        cancellation.connectionClosed(old.connection)
+        // Even before the environment supplier changes, logout retires this binding.
+        cancellation.accept(CarriedAccessModel.RestoreCancelled(901, true, SHARED_OVERLAY), old.connection)
+        assertTrue(cancellation.awaiting(scope, old.playerId, LayoutKind.SHARED_OVERLAY))
+        cancellation.resume(scope, old, LayoutKind.SHARED_OVERLAY)
+        assertEquals(listOf(old.connection to 901L, old.connection to 902L), sent)
+        cancellation.connectionClosed(old.connection)
+        current = HostOwnerIdentity(Any(), Any(), Any(), old.playerId, Any(), Any(), 2)
+        cancellation.resume(scope, current, LayoutKind.SHARED_OVERLAY)
+        assertEquals(current.connection to 903L, sent.last())
+        cancellation.accept(CarriedAccessModel.RestoreCancelled(902, true, SHARED_OVERLAY), old.connection)
+        assertTrue(cancellation.awaiting(scope, current.playerId, LayoutKind.SHARED_OVERLAY))
+        cancellation.connectionClosed(null)
+        cancellation.connectionClosed(old.connection)
+        cancellation.accept(CarriedAccessModel.RestoreCancelled(903, true, SHARED_OVERLAY), current.connection)
+        assertFalse(cancellation.awaiting(scope, current.playerId, LayoutKind.SHARED_OVERLAY))
+    }
+
+    @Test
+    fun `public cancellation follows a replacement connection but neither an old owner nor host resize can resend it`() {
+        val scope = LayoutEnvironment.multiplayer("reconnect-cancel.example")
+        val old = HostOwnerIdentity(Any(), Any(), Any(), java.util.UUID.randomUUID(), Any(), Any(), 1)
+        var current = old
+        val sent = mutableListOf<Pair<Any?, Long>>()
+        var sequence = 700L
+        val cancellation = RestoreCancellation({ ++sequence }, { it.sameEnvironment(current) }, { identity, request -> sent += identity.connection to request.requestId; true })
+        cancellation.cancel(scope, old, LayoutKind.SHARED_OVERLAY)
+        current = HostOwnerIdentity(Any(), Any(), Any(), old.playerId, Any(), Any(), 2)
+        cancellation.resume(scope, current, LayoutKind.SHARED_OVERLAY)
+        assertEquals(listOf(old.connection to 701L, current.connection to 702L), sent)
+        cancellation.cancel(scope, old, LayoutKind.SHARED_OVERLAY)
+        cancellation.accept(CarriedAccessModel.RestoreCancelled(701, true, SHARED_OVERLAY), old.connection)
+        assertEquals(2, sent.size)
+        assertTrue(cancellation.awaiting(scope, current.playerId, LayoutKind.SHARED_OVERLAY))
+        cancellation.accept(CarriedAccessModel.RestoreCancelled(702, false, SHARED_OVERLAY), current.connection)
+        cancellation.accept(CarriedAccessModel.RestoreCancelled(703, false, SHARED_OVERLAY), current.connection)
+        repeat(5) { cancellation.resume(scope, current, LayoutKind.SHARED_OVERLAY) }
+        assertEquals(3, sent.size)
+        current = HostOwnerIdentity(Any(), Any(), current.player, current.playerId, current.world, current.connection, 3)
+        cancellation.resume(scope, current, LayoutKind.SHARED_OVERLAY)
+        assertEquals(current.connection to 704L, sent.last())
+        cancellation.accept(CarriedAccessModel.RestoreCancelled(703, true, SHARED_OVERLAY), current.connection)
+        assertTrue(cancellation.awaiting(scope, current.playerId, LayoutKind.SHARED_OVERLAY))
+        cancellation.accept(CarriedAccessModel.RestoreCancelled(704, true, SHARED_OVERLAY), current.connection)
+        assertFalse(cancellation.awaiting(scope, current.playerId, LayoutKind.SHARED_OVERLAY))
+    }
+
+    @Test
+    fun `each layout retries a rejection once and an old receipt cannot clear a later cancellation`() {
+        for (kind in LayoutKind.entries) {
+            val wireScope = RestoreScope.valueOf(kind.name)
+            val scope = LayoutEnvironment.multiplayer("retry-cancel.example")
+            val connection = Any()
+            val identity = HostOwnerIdentity(Any(), Any(), Any(), java.util.UUID.randomUUID(), Any(), connection, 1)
+            val sent = mutableListOf<CarriedAccessModel.CancelRestore>()
+            var sequence = 600L
+            val cancellation = RestoreCancellation({ ++sequence }, { it.sameEnvironment(identity) }, { _, request -> sent += request; true })
+            cancellation.cancel(scope, identity, kind)
+            cancellation.accept(CarriedAccessModel.RestoreCancelled(601, false, wireScope), connection)
+            assertEquals(listOf(601L, 602L), sent.map { it.requestId })
+            repeat(4) { cancellation.accept(CarriedAccessModel.RestoreCancelled(601, false, wireScope), connection) }
+            cancellation.accept(CarriedAccessModel.RestoreCancelled(602, false, wireScope), connection)
+            assertEquals(2, sent.size, "rejection is not an unlimited resend loop")
+            assertTrue(cancellation.awaiting(scope, identity.playerId, kind))
+            cancellation.cancel(scope, identity, kind)
+            cancellation.accept(CarriedAccessModel.RestoreCancelled(602, true, wireScope), connection)
+            assertTrue(cancellation.awaiting(scope, identity.playerId, kind))
+            cancellation.accept(CarriedAccessModel.RestoreCancelled(603, true, wireScope), connection)
+            assertFalse(cancellation.awaiting(scope, identity.playerId, kind))
+        }
+    }
+
+    @Test
+    fun `public cancellation sends immediately through a stock wait and only its exact accepted receipt permits a new open`() {
+        val scope = LayoutEnvironment.multiplayer("cancel.example")
+        val connection = Any()
+        val identity = HostOwnerIdentity(Any(), Any(), Any(), java.util.UUID.randomUUID(), Any(), connection, 1)
+        val sent = mutableListOf<CarriedAccessModel.CancelRestore>()
+        var sequence = 500L
+        val cancellation = RestoreCancellation({ ++sequence }, { it.sameEnvironment(identity) }, { _, request -> sent += request; true })
+        val stock = HostActionQueue<String>({ 0 }, {}, {})
+        stock.bind(40)
+        cancellation.cancel(scope, identity, LayoutKind.SHARED_OVERLAY)
+        assertEquals(listOf(CarriedAccessModel.CancelRestore(501, SHARED_OVERLAY)), sent)
+        assertTrue(cancellation.awaiting(scope, identity.playerId, LayoutKind.SHARED_OVERLAY))
+        cancellation.accept(CarriedAccessModel.RestoreCancelled(500, true, SHARED_OVERLAY), connection)
+        cancellation.accept(CarriedAccessModel.RestoreCancelled(501, true, SHARED_OVERLAY), Any())
+        assertTrue(cancellation.awaiting(scope, identity.playerId, LayoutKind.SHARED_OVERLAY))
+        cancellation.accept(CarriedAccessModel.RestoreCancelled(501, true, SHARED_OVERLAY), connection)
+        assertFalse(cancellation.awaiting(scope, identity.playerId, LayoutKind.SHARED_OVERLAY))
+        assertTrue(stock.waitingStock, "a preference acknowledgement is not an inventory receipt")
+    }
+
+    @Test
+    fun `saved catalog cannot answer an explicit open or release its layout input barrier`() {
+        CarriedContainerClientState.reset()
+        try {
+            assertTrue(CarriedContainerClientState.openRequested(4000))
+            CarriedContainerClientState.acceptSaved(CarriedAccessModel.SavedState(4000, emptyList(), containerId = 7))
+            assertTrue(CarriedContainerClientState.awaitingOpen)
+            assertFalse(CarriedContainerClientState.maySendVanillaClick)
+            CarriedContainerClientState.openResolved(4000)
+            assertTrue(CarriedContainerClientState.maySendVanillaClick)
+            CarriedContainerClientState.opened(CarriedAccessModel.State(4000, 4001, 9, 0, bankId = 0, containerId = 7))
+            assertTrue(CarriedContainerClientState.beginClosing(4001))
+            CarriedContainerClientState.acceptSaved(CarriedAccessModel.SavedState(4000, emptyList(), containerId = 7))
+            assertTrue(CarriedContainerClientState.awaitingClose)
+            assertFalse(CarriedContainerClientState.maySendVanillaClick)
+            CarriedContainerClientState.closed(4001)
+            assertTrue(CarriedContainerClientState.maySendVanillaClick)
+        } finally { CarriedContainerClientState.reset() }
+    }
+
+    @Test
+    fun `unrelated and unqualified real logout notifications cannot release a closing barrier`() {
+        CarriedContainerClientState.reset()
+        try {
+            val old = Connection(PacketFlow.CLIENTBOUND)
+            val current = Connection(PacketFlow.CLIENTBOUND)
+            val identity = HostOwnerIdentity(Any(), Any(), Any(), java.util.UUID.randomUUID(), Any(), current, 1)
+            assertFalse(identity.sameEnvironment(HostOwnerIdentity(identity.screen, identity.menu, identity.player,
+                identity.playerId, identity.world, old, 1)))
+            val grant = CarriedAccessModel.State(3100, 3101, 9, 0, bankId = 0, containerId = 7, epoch = 41)
+            CarriedContainerClientState.opened(grant)
+            assertTrue(CarriedContainerClientState.beginClosing(grant.token))
+            assertDoesNotThrow { LatticeUIClientEvents.loggedOut(ClientPlayerNetworkEvent.LoggingOut(null, null, null)) }
+            assertTrue(CarriedContainerClientState.awaitingClose, "an unqualified logout cannot identify any grant owner")
+            assertDoesNotThrow { LatticeUIClientEvents.loggedOut(ClientPlayerNetworkEvent.LoggingOut(null, null, old)) }
+            assertTrue(CarriedContainerClientState.awaitingClose)
+        } finally { CarriedContainerClientState.reset() }
+    }
+
+    @Test
+    fun `owner identity never adopts replacement screen menu player world connection or generation`() {
+        val screen = Any(); val menu = Any(); val player = Any(); val world = Any(); val connection = Any()
+        val playerId = java.util.UUID.randomUUID()
+        val identity = HostOwnerIdentity(screen, menu, player, playerId, world, connection, 1)
+        fun candidate(s: Any = screen, m: Any = menu, p: Any = player, w: Any = world, c: Any = connection, generation: Long = 1) =
+            HostOwnerIdentity(s, m, p, playerId, w, c, generation)
+        assertTrue(identity.sameHost(candidate()))
+        assertFalse(identity.sameHost(candidate(s = Any())))
+        assertFalse(identity.sameHost(candidate(m = Any())))
+        assertFalse(identity.sameHost(candidate(generation = 2)))
+        assertFalse(identity.sameEnvironment(candidate(p = Any()))) // Same UUID, different actual player.
+        assertFalse(identity.sameEnvironment(candidate(w = Any())))
+        assertFalse(identity.sameEnvironment(candidate(c = Any())))
+        assertTrue(identity.sameEnvironment(candidate(s = Any(), m = Any(), generation = 2)))
+    }
+
+    @Test
+    fun `Close acknowledgement and invalidation qualify the exact grant epoch not just container or token`() {
+        CarriedContainerClientState.reset()
+        try {
+            val grant = CarriedAccessModel.State(2000, 2001, 9, 0, bankId = 0, containerId = 7, epoch = 30)
+            CarriedContainerClientState.opened(grant)
+            assertFalse(CarriedContainerClientState.invalidated(grant.copy(requestId = 0, status = 5, epoch = 29)))
+            assertEquals(listOf(grant), CarriedContainerClientState.accesses)
+            assertTrue(CarriedContainerClientState.beginClosing(grant.token))
+            CarriedContainerClientState.acceptClosed(CarriedAccessModel.Closed(grant.token, 7, 29))
+            assertTrue(CarriedContainerClientState.awaitingClose)
+            CarriedContainerClientState.acceptClosed(CarriedAccessModel.Closed(grant.token, 8, 30))
+            assertTrue(CarriedContainerClientState.awaitingClose)
+            CarriedContainerClientState.acceptClosed(CarriedAccessModel.Closed(grant.token, 7, 30))
+            assertFalse(CarriedContainerClientState.awaitingClose)
+            val next = grant.copy(requestId = 2002, token = 2003, epoch = 31)
+            CarriedContainerClientState.opened(next)
+            CarriedContainerClientState.acceptClosed(CarriedAccessModel.Closed(grant.token, 7, 30))
+            assertFalse(CarriedContainerClientState.invalidated(grant.copy(requestId = 0, status = 5)))
+            assertEquals(listOf(next), CarriedContainerClientState.accesses)
+        } finally { CarriedContainerClientState.reset() }
+    }
+
+    @Test
+    fun `shared host accepts separate shulker banks and one ender but cannot grant a duplicate ender view`() {
+        CarriedContainerClientState.reset()
+        try {
+            val a = CarriedAccessModel.State(1000, 1001, 9, 0, CarriedKind.SHULKER, 0, 7)
+            val b = CarriedAccessModel.State(1002, 1003, 10, 0, CarriedKind.SHULKER, 35, 7)
+            val ender = CarriedAccessModel.State(1004, 1005, 11, 0, CarriedKind.ENDER, 2, 7)
+            for (grant in listOf(a, b, ender)) {
+                assertTrue(CarriedContainerClientState.mayActivateBatchGrant(grant))
+                CarriedContainerClientState.opened(grant)
+            }
+            assertEquals(listOf(1001L, 1003L, 1005L), CarriedContainerClientState.readyTokens(7))
+            assertThrows(IllegalStateException::class.java) {
+                CarriedContainerClientState.opened(b.copy(requestId = 1008, token = 1009, bankId = 36))
+            }
+            assertFalse(CarriedContainerClientState.mayActivateBatchGrant(ender.copy(requestId = 1006, token = 1007,
+                sourceInventoryIndex = 12, bankId = 3)))
+            assertTrue(CarriedContainerClientState.mayActivateBatchGrant(ender.copy(requestId = 1006, token = 1007,
+                sourceInventoryIndex = 12, bankId = 3, containerId = 8)))
+            assertTrue(CarriedContainerClientState.beginClosing(ender.token))
+            assertEquals(listOf(a.token, b.token), CarriedContainerClientState.readyTokens(7))
+        } finally { CarriedContainerClientState.reset() }
+    }
+
+    @Test
+    fun `chest and inventory banks keep separate receipts and stale host invalidation cannot revoke either`() {
+        CarriedContainerClientState.reset()
+        try {
+            val inventory = CarriedAccessModel.State(800, 801, 9, 0, bankId = 0)
+            val chest = CarriedAccessModel.State(802, 803, 10, 0, bankId = 0, containerId = 7)
+            CarriedContainerClientState.opened(inventory)
+            CarriedContainerClientState.opened(chest)
+            assertEquals(listOf(803L), CarriedContainerClientState.readyTokens(7))
+            assertFalse(CarriedContainerClientState.invalidated(chest.copy(requestId = 0, status = 5, containerId = 8)))
+            assertFalse(CarriedContainerClientState.invalidated(chest.copy(requestId = 0, status = 5, bankId = 1)))
+            assertEquals(listOf(inventory, chest), CarriedContainerClientState.accesses)
+            assertTrue(CarriedContainerClientState.invalidated(chest.copy(requestId = 0, status = 5)))
+            val reused = chest.copy(requestId = 804, token = 805)
+            CarriedContainerClientState.opened(reused)
+            assertFalse(CarriedContainerClientState.invalidated(chest.copy(requestId = 0, status = 5)))
+            assertEquals(listOf(inventory, reused), CarriedContainerClientState.accesses)
+        } finally { CarriedContainerClientState.reset() }
+    }
+    @Test
+    fun `parallel accesses keep siblings through exact multiple Close receipts and stale invalidation after bank reuse`() {
+        CarriedContainerClientState.reset()
+        try {
+            val a = CarriedAccessModel.State(201, 301, 9, 0, CarriedKind.SHULKER, 0)
+            val b = CarriedAccessModel.State(202, 302, 10, 0, CarriedKind.SHULKER, 1)
+            val ender = CarriedAccessModel.State(203, 303, 11, 0, CarriedKind.ENDER, 2)
+            for (state in listOf(a, b, ender)) {
+                assertTrue(CarriedContainerClientState.openRequested(state.requestId))
+                assertFalse(CarriedContainerClientState.openRequested(state.requestId + 10))
+                assertTrue(CarriedContainerClientState.awaitingOpen)
+                CarriedContainerClientState.openResolved(state.requestId - 1)
+                assertTrue(CarriedContainerClientState.awaitingOpen)
+                CarriedContainerClientState.openResolved(state.requestId)
+                CarriedContainerClientState.opened(state)
+            }
+            assertEquals(listOf(a, b, ender), CarriedContainerClientState.accesses)
+            assertTrue(CarriedContainerClientState.beginClosing(a.token))
+            assertEquals(listOf(b.token, ender.token), CarriedContainerClientState.readyTokens)
+            assertTrue(CarriedContainerClientState.beginClosing(b.token))
+            assertFalse(CarriedContainerClientState.beginClosing(a.token))
+            assertFalse(CarriedContainerClientState.openRequested(204))
+            assertEquals(listOf(ender), CarriedContainerClientState.accesses)
+            CarriedContainerClientState.invalidated(a.token)
+            CarriedContainerClientState.invalidated(b.token)
+            CarriedContainerClientState.acceptClosed(CarriedAccessModel.Closed(999))
+            assertTrue(CarriedContainerClientState.awaitingClose)
+            CarriedContainerClientState.acceptClosed(CarriedAccessModel.Closed(b.token))
+            assertTrue(CarriedContainerClientState.awaitingClose)
+            assertEquals(listOf(ender.token), CarriedContainerClientState.readyTokens)
+            CarriedContainerClientState.acceptClosed(CarriedAccessModel.Closed(a.token))
+            assertFalse(CarriedContainerClientState.awaitingClose)
+            assertFalse(CarriedContainerClientState.maySendVanillaClick) // ender still authorizes the whole menu
+
+            val reused = CarriedAccessModel.State(204, 304, 12, 0, CarriedKind.SHULKER, 0)
+            assertTrue(CarriedContainerClientState.openRequested(reused.requestId))
+            CarriedContainerClientState.openResolved(reused.requestId)
+            CarriedContainerClientState.opened(reused)
+            CarriedContainerClientState.invalidated(a.token) // delayed State for the old bank occupant
+            CarriedContainerClientState.acceptClosed(CarriedAccessModel.Closed(a.token))
+            CarriedContainerClientState.acceptClosed(CarriedAccessModel.Closed(b.token))
+            assertEquals(listOf(ender, reused), CarriedContainerClientState.accesses)
+            assertEquals(listOf(ender.token, reused.token), CarriedContainerClientState.readyTokens)
+            assertTrue(CarriedContainerClientState.beginClosing(reused.token))
+            assertTrue(CarriedContainerClientState.beginClosing(ender.token))
+            CarriedContainerClientState.acceptClosed(CarriedAccessModel.Closed(a.token))
+            CarriedContainerClientState.acceptClosed(CarriedAccessModel.Closed(ender.token))
+            assertFalse(CarriedContainerClientState.maySendVanillaClick)
+            assertTrue(CarriedContainerClientState.awaitingClose)
+            CarriedContainerClientState.acceptClosed(CarriedAccessModel.Closed(reused.token))
+            assertTrue(CarriedContainerClientState.maySendVanillaClick)
+            assertFalse(CarriedContainerClientState.awaitingClose)
+        } finally { CarriedContainerClientState.reset() }
+    }
+
+    @Test
+    fun `server invalidation without a requested close can release input immediately`() {
+        CarriedContainerClientState.reset()
+        try {
+            CarriedContainerClientState.opened(CarriedAccessModel.State(41, 92, 8, 0, bankId = 0))
+            CarriedContainerClientState.invalidated(92)
+            assertTrue(CarriedContainerClientState.accesses.isEmpty())
+            assertTrue(CarriedContainerClientState.maySendVanillaClick)
+        } finally { CarriedContainerClientState.reset() }
+    }
+
+    @Test
+    fun `unanswered open keeps vanilla clicks blocked even across a screen replacement`() {
+        CarriedContainerClientState.reset()
+        try {
+            assertTrue(CarriedContainerClientState.openRequested(123))
+            assertFalse(CarriedContainerClientState.maySendVanillaClick)
+            CarriedContainerClientState.invalidated(91) // unrelated server invalidation cannot release an in-flight Open
+            assertFalse(CarriedContainerClientState.maySendVanillaClick)
+            CarriedContainerClientState.openResolved(122)
+            assertFalse(CarriedContainerClientState.maySendVanillaClick)
+            CarriedContainerClientState.openResolved(123)
+            assertTrue(CarriedContainerClientState.maySendVanillaClick)
+        } finally { CarriedContainerClientState.reset() }
+    }
+
+    @Test
+    fun `incompatible client menu closes the successful server token without stranding pending open`() {
+        CarriedContainerClientState.reset()
+        try {
+            assertTrue(CarriedContainerClientState.openRequested(124))
+            // The State has arrived: even if local slot attachment fails, this Open is answered.
+            CarriedContainerClientState.openResolved(124)
+            assertTrue(CarriedContainerClientState.beginClosing(93))
+            assertFalse(CarriedContainerClientState.maySendVanillaClick)
+            CarriedContainerClientState.closed(93)
+            assertTrue(CarriedContainerClientState.maySendVanillaClick)
+        } finally { CarriedContainerClientState.reset() }
+    }
+}

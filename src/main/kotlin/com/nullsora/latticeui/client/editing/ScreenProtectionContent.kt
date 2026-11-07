@@ -2,9 +2,9 @@ package com.nullsora.latticeui.client.editing
 
 import com.nullsora.latticeui.client.rendering.NativeUiPath
 import com.nullsora.latticeui.client.rendering.UiLayers
-import com.nullsora.latticeui.client.rendering.UiSurface
-import com.nullsora.latticeui.layout.ScreenProtectionSource
-import com.nullsora.latticeui.layout.ScreenProtectionRegion
+import com.nullsora.latticeui.shared.geometry.UiSurface
+import com.nullsora.latticeui.protection.ScreenProtectionSource
+import com.nullsora.latticeui.protection.ScreenProtectionRegion
 import com.nullsora.latticeui.layout.UiRect
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics

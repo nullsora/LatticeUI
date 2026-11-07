@@ -1,4 +1,11 @@
 package com.nullsora.latticeui.layout
+import com.nullsora.latticeui.client.extensions.settings.settingsPort
+import com.nullsora.latticeui.client.session.importLayout
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferFailure
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
+import com.nullsora.latticeui.client.storage.layout.LayoutWarning
 
 import com.nullsora.latticeui.api.*
 import com.google.gson.JsonParser
@@ -24,7 +31,7 @@ class ExtensionLayoutTest {
             listOf(DisplayVariant("fixed", "provider.fixed", FootprintSpec.Fixed(ModuleGridSize(2, 2)))), settings = SettingsSchema(1, listOf(text))))
         val registry = builder.freeze()
         val store = LayoutStore(directory, registry = registry)
-        val scope = LayoutScope.singleplayer(directory.resolve("world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
         val module = requireNotNull(session.addModule(requireNotNull(registry.find("provider:thread_bound"))))
         assertTrue(store.saveEdit(session))
@@ -63,7 +70,7 @@ class ExtensionLayoutTest {
             listOf(DisplayVariant("fixed", "provider.fixed", FootprintSpec.Fixed(ModuleGridSize(2, 2)))), settings = SettingsSchema(1, listOf(text))))
         val registry = builder.freeze()
         val store = LayoutStore(directory, registry = registry)
-        val scope = LayoutScope.singleplayer(directory.resolve("world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
         val module = requireNotNull(session.addModule(requireNotNull(registry.find("provider:panels/status"))))
         val port = requireNotNull(store.settingsPort(session, module.instanceId))
@@ -87,7 +94,7 @@ class ExtensionLayoutTest {
         val registry = builder.freeze()
         val type = requireNotNull(registry.find("thirdparty:tiny"))
         val store = LayoutStore(directory, registry = registry)
-        val scope = LayoutScope.singleplayer(directory.resolve("world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("world"))
         val dormant = (1..1023).joinToString(",") { index ->
             """{"type":"missing:panel","instanceId":"dormant-$index","gridX":0,"gridY":0,"anchor":"CENTER","width":18,"height":18,"hidden":false}"""
         }
@@ -113,13 +120,13 @@ class ExtensionLayoutTest {
             listOf(DisplayVariant("fixed", "custom.fixed", FootprintSpec.Fixed(ModuleGridSize(2, 2)))), settings = SettingsSchema(1, listOf(query))))
         val registry = builder.freeze()
         val store = LayoutStore(directory.resolve("layouts"), registry = registry)
-        val source = store.open(LayoutScope.singleplayer(directory.resolve("source")), LayoutKind.BACKPACK)
+        val source = store.open(LayoutEnvironment.singleplayer(directory.resolve("source")), LayoutKind.BACKPACK)
             .also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
         val sourceModule = requireNotNull(source.addModule(requireNotNull(registry.find("custom:query"))))
         assertTrue(requireNotNull(store.settingsPort(source, sourceModule.instanceId)).submit(0, 1, mapOf("query" to "new")) is SettingsCommitResult.Applied)
         val export = store.exportLayout(source) as LayoutTransferResult.Exported
         val valid = JsonParser.parseString(Files.readString(export.path)).asJsonObject
-        val targetScope = LayoutScope.singleplayer(directory.resolve("target"))
+        val targetScope = LayoutEnvironment.singleplayer(directory.resolve("target"))
         val target = store.open(targetScope, LayoutKind.BACKPACK).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
         val targetModule = requireNotNull(target.addModule(requireNotNull(registry.find("custom:query"))))
         val targetPort = requireNotNull(store.settingsPort(target, targetModule.instanceId))
@@ -168,7 +175,7 @@ class ExtensionLayoutTest {
         assertThrows(UnsupportedOperationException::class.java) { (type.variants as MutableList).clear() }
         assertEquals(10, registry.types.size, "the frozen directory includes external providers, not just enum entries")
         val store = LayoutStore(directory, registry = registry)
-        val scope = LayoutScope.singleplayer(directory.resolve("world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("world"))
         val backpack = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
         assertFalse(backpack.moduleTypes.contains(type))
         assertNull(backpack.addModule(type))
@@ -192,7 +199,7 @@ class ExtensionLayoutTest {
         builder.register(ModuleDefinition("outsider:panel", "outsider.panel", setOf(LayoutKind.BACKPACK), InstancePolicy.SINGLE,
             listOf(DisplayVariant("tiny", "outsider.tiny", FootprintSpec.Fixed(ModuleGridSize(2, 2)))), settings = SettingsSchema(7, listOf(text))))
         val registry = builder.freeze()
-        val scope = LayoutScope.singleplayer(directory.resolve("source"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("source"))
         val store = LayoutStore(directory.resolve("layouts"), registry = registry)
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
         val module = requireNotNull(session.addModule(requireNotNull(registry.find("outsider:panel"))))
@@ -208,7 +215,7 @@ class ExtensionLayoutTest {
         assertTrue(missing.saveEdit(dormant))
         assertArrayEquals(original, Files.readAllBytes(file), "opaque local record survives without normalization")
         assertEquals(0, (missing.exportLayout(dormant) as LayoutTransferResult.Exported).moduleCount)
-        val target = missing.open(LayoutScope.singleplayer(directory.resolve("target")), LayoutKind.BACKPACK)
+        val target = missing.open(LayoutEnvironment.singleplayer(directory.resolve("target")), LayoutKind.BACKPACK)
         assertEquals(LayoutTransferResult.Imported(0, 1, listOf("outsider:panel")), missing.importLayout(target, share.path.fileName.toString()))
         assertTrue(target.moduleViews.isEmpty())
         assertEquals("remember me", LayoutStore(directory.resolve("layouts"), registry = registry).open(scope, LayoutKind.BACKPACK).moduleViews.single().settings[text])
@@ -236,7 +243,7 @@ class ExtensionLayoutTest {
             InstancePolicy.MULTIPLE, listOf(DisplayVariant("small", "independent.small", FootprintSpec.Fixed(ModuleGridSize(2, 2)))),
             settings = SettingsSchema(2, listOf(text, count, enabled, scale, order))))
         val registry = builder.freeze()
-        val scope = LayoutScope.singleplayer(directory.resolve("world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("world"))
         val store = LayoutStore(directory.resolve("layouts"), registry = registry)
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
         val module = requireNotNull(session.addModule(requireNotNull(registry.find("independent:status"))))
@@ -295,7 +302,7 @@ class ExtensionLayoutTest {
                 ModuleGridSize(1, 1), ModuleGridSize(2, 2)))), settings = SettingsSchema(3, listOf(query, local))))
         val registry = builder.freeze()
         val store = LayoutStore(directory.resolve("layouts"), registry = registry)
-        val sourceScope = LayoutScope.singleplayer(directory.resolve("source"))
+        val sourceScope = LayoutEnvironment.singleplayer(directory.resolve("source"))
         val source = store.open(sourceScope, LayoutKind.BACKPACK).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
         val module = requireNotNull(source.addModule(requireNotNull(registry.find("anotherauthor:catalog"))))
         val port = requireNotNull(store.settingsPort(source, module.instanceId))
@@ -304,7 +311,7 @@ class ExtensionLayoutTest {
         val root = JsonParser.parseString(Files.readString(export.path)).asJsonObject
         val settings = root.getAsJsonArray("modules")[0].asJsonObject.getAsJsonObject("settings")
         assertEquals(setOf("query"), settings.keySet())
-        val targetScope = LayoutScope.singleplayer(directory.resolve("target"))
+        val targetScope = LayoutEnvironment.singleplayer(directory.resolve("target"))
         val target = store.open(targetScope, LayoutKind.BACKPACK)
         assertTrue(store.importLayout(target, export.path.fileName.toString()) is LayoutTransferResult.Imported)
         assertEquals("public text", target.moduleViews.single().settings[query])
@@ -337,7 +344,7 @@ class ExtensionLayoutTest {
         assertTrue(builder.register(definition) is ModuleRegistrationResult.Registered)
         val registry = builder.freeze()
         val type = requireNotNull(registry.find("examplemod:player_status"))
-        val scope = LayoutScope.singleplayer(directory.resolve("world"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("world"))
         val store = LayoutStore(directory, registry = registry)
         for (kind in LayoutKind.entries) {
             val session = store.open(scope, kind).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }

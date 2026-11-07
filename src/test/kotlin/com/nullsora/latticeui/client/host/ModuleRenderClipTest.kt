@@ -1,6 +1,6 @@
 package com.nullsora.latticeui.client.host
 
-import com.nullsora.latticeui.client.modules.moduleContentClip
+import com.nullsora.latticeui.client.rendering.extensions.moduleContentClip
 import com.nullsora.latticeui.layout.UiRect
 import net.minecraft.client.gui.navigation.ScreenRectangle
 import org.junit.jupiter.api.Assertions.assertEquals

@@ -18,10 +18,10 @@ Completed: 2026-09-29
 
 ### 2026-09-29：代码候选交付，待玩家客户端验收
 
-`537e2cf` 将装备与合成格位统一为模块局部 GUI 逻辑像素偏移；类型定义时检查预期槽数，变体定义时检查槽数和完整 18×18 格位不越界。显示映射与合成箭头沿用同一来源；真实 `Slot`、变体标识、保存尺寸及资源均未更动。Windows 完整构建通过，JUnit 104 项（失败／错误 0，既有跳过 2）。以 `b6e6989` 为基线完成一次独立 Standards／Spec 广度复审，无 `BLOCKER`；具体结果和客户端核对要点见[验证记录](../../../docs/verification/tile-01-variant-slot-geometry.md)。
+`537e2cf` 将装备与合成格位统一为模块局部 GUI 逻辑像素偏移；类型定义时检查预期槽数，变体定义时检查槽数和完整 18×18 格位不越界。显示映射与合成箭头沿用同一来源；真实 `Slot`、变体标识、保存尺寸及资源均未更动。Windows 完整构建通过，JUnit 104 项（失败／错误 0，既有跳过 2）。以 `b6e6989` 为基线完成一次独立 Standards／Spec 广度复审，无 `BLOCKER`；具体结果和客户端核对要点见[验证记录](../../../../docs/verification/tile-01-variant-slot-geometry.md)。
 
 发现清单：S01／Standards `FOLLOW_UP`——`expectedSlotCount` 与 `nativeSlotCount` 双重声明可能冗余，现有校验仍覆盖本票已声明的装备／合成槽数，后续增加类型时再评估；H01／Spec `FOLLOW_UP（人工验收）`——代码和测试不能证明新提交已在真实客户端逐项检查图像、高亮和点击。没有已接受的 `BLOCKER`，无需修复或定向核验。本票先保持 `ready-for-human`，**不写 `Completion: completed`**；Issue 02 的依赖仍待玩家反馈后解除。
 
 ### 2026-09-29：玩家确认验收无误，结案
 
-玩家反馈“验收无误，可以标记完成”。结合现有完整构建、JUnit 104 项（失败／错误 0、跳过 2）和无阻塞的独立复审，本票标记 `Completion: completed`；`Status: ready-for-human` 保留最后的 triage 分类，不表示仍待处理。H01 已收到玩家总体客户端验收反馈；未提供各变体、GUI 缩放或导入导出的逐项操作记录，不据此补写具体实测证据。S01 仍为非阻塞 `FOLLOW_UP`。Issue 02 对本票的依赖已解除，但材质绘制尚未开始；后续验收另见[验证记录](../../../docs/verification/tile-01-variant-slot-geometry.md)。
+玩家反馈“验收无误，可以标记完成”。结合现有完整构建、JUnit 104 项（失败／错误 0、跳过 2）和无阻塞的独立复审，本票标记 `Completion: completed`；`Status: ready-for-human` 保留最后的 triage 分类，不表示仍待处理。H01 已收到玩家总体客户端验收反馈；未提供各变体、GUI 缩放或导入导出的逐项操作记录，不据此补写具体实测证据。S01 仍为非阻塞 `FOLLOW_UP`。Issue 02 对本票的依赖已解除，但材质绘制尚未开始；后续验收另见[验证记录](../../../../docs/verification/tile-01-variant-slot-geometry.md)。

@@ -1,7 +1,9 @@
 package com.nullsora.latticeui.mixin;
 
 import com.nullsora.latticeui.server.CarriedContainerAccess;
-import com.nullsora.latticeui.server.CarriedContainerSlots;
+import com.nullsora.latticeui.shared.menu.CarriedContainerSlots;
+import com.nullsora.latticeui.shared.menu.MenuState;
+import com.nullsora.latticeui.shared.menu.NativeMenuAccess;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.server.level.ServerPlayer;
@@ -13,9 +15,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(InventoryMenu.class)
 public abstract class InventoryCarriedContainerMixin implements CarriedContainerSlots {
-    @Unique private final CarriedContainerAccess.CarriedMenuSession latticeui$carriedAccess = new CarriedContainerAccess.CarriedMenuSession();
+    @Unique private final MenuState latticeui$carriedAccess = new MenuState();
 
-    @Override public CarriedContainerAccess.CarriedMenuSession latticeui$carriedAccess() { return latticeui$carriedAccess; }
+    @Override public MenuState latticeui$carriedAccess() { return latticeui$carriedAccess; }
 
     @Inject(method = "removed", at = @At("HEAD"))
     private void latticeui$closeCarriedContainer(Player player, CallbackInfo ci) {
@@ -24,6 +26,6 @@ public abstract class InventoryCarriedContainerMixin implements CarriedContainer
 
     @Inject(method = "<init>", at = @At("RETURN"))
     private void latticeui$pinNativeTable(CallbackInfo ci) {
-        CarriedContainerAccess.pinNativeSlots((InventoryMenu)(Object)this);
+        NativeMenuAccess.pinNativeSlots((InventoryMenu)(Object)this);
     }
 }

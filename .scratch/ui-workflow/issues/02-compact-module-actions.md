@@ -21,4 +21,4 @@ Baseline: 7bf0db685d01ef89bc6a485682c0dfdb414cad31
 
 随身面板仅结束访问，直接随身 REMOVE 被共同入口拒绝；普通隐藏／移除同一行动作，高度／滚动只计一行。两个实际行为 RED／GREEN、77 项定点回归通过；一次并行双轴复审 Standards 0／Spec 0，无修复轮次。最后干净 fullCheck：JUnit 314 pass／4 既有权限 skip／0 fail，127/127 required GameTest，发布无开发类。
 
-主代理接受候选并提交当前分支、不推送；用户尚未实机确认，不填写完成字段。实际日志、快照、产物及验收边界见[验证记录](../../../docs/verification/compact-module-actions.md)。
+主代理接受候选并提交当前分支、不推送；用户尚未实机确认，不填写完成字段。实际日志、快照、产物及验收边界见[验证记录](../../../../docs/verification/compact-module-actions.md)。

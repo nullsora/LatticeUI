@@ -1,11 +1,17 @@
 package com.nullsora.latticeui.client.host
+import com.nullsora.latticeui.client.extensions.ClientModuleDispatcher
+import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
+import com.nullsora.latticeui.client.interaction.ClientModuleHostContent
+import com.nullsora.latticeui.client.interaction.ScreenInputRetirement
+import com.nullsora.latticeui.client.session.NativeScreenLifecycle
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
 
 import com.nullsora.latticeui.api.*
 import com.nullsora.latticeui.api.client.*
 import com.nullsora.latticeui.client.editing.ManagementPanel
 import com.nullsora.latticeui.client.editing.ManagementPage
-import com.nullsora.latticeui.client.modules.*
-import com.nullsora.latticeui.client.rendering.UiSurface
+import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.nullsora.latticeui.layout.*
 import net.minecraft.client.gui.components.Button
@@ -87,7 +93,7 @@ class ClientCloseRoutingTest {
             override fun input(event: ModuleInput) = if (event is ModuleInput.PointerPressed) ModuleInputReply(focus = focus) else ModuleInputReply()
         } }) }.freeze()
         val store = LayoutStore(root.resolve("${kind.fileId}-$focus"), registry = common)
-        val session = store.open(LayoutScope.singleplayer(root.resolve("world")), kind).also { it.resize(1000, 700); it.setMode(LayoutMode.EDIT) }
+        val session = store.open(LayoutEnvironment.singleplayer(root.resolve("world")), kind).also { it.resize(1000, 700); it.setMode(LayoutMode.EDIT) }
         requireNotNull(session.addModule(common.types.single()))
         assertTrue(store.saveEdit(session)); session.setMode(LayoutMode.USE)
         val content = ClientModuleHostContent(session, kind, common, clients, store, { _, _ -> error("no inventory") },

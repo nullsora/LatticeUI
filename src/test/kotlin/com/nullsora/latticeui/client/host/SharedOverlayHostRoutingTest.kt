@@ -1,21 +1,27 @@
 package com.nullsora.latticeui.client.host
 
-import com.nullsora.latticeui.client.carried.CarriedContainerClientState
-import com.nullsora.latticeui.client.carried.CarriedInteractionSession
+
+import com.nullsora.latticeui.client.interaction.UiSurfaceOrder
+import com.nullsora.latticeui.client.actions.carried.CarriedContainerClientState
+import com.nullsora.latticeui.client.actions.HostActionQueue
 import com.nullsora.latticeui.client.rendering.NativeUiPath
+import com.nullsora.latticeui.client.rendering.SharedOverlayRenderFrame
+import com.nullsora.latticeui.client.host.NativeProtectionRegions.supportedSharedOverlayGeometry
 import com.nullsora.latticeui.client.rendering.UiLayers
-import com.nullsora.latticeui.client.rendering.UiSurface
-import com.nullsora.latticeui.client.rendering.UiSurfaceHit
+import com.nullsora.latticeui.shared.geometry.UiSurface
+import com.nullsora.latticeui.shared.geometry.UiSurfaceHit
 import com.nullsora.latticeui.layout.UiRect
-import com.nullsora.latticeui.server.CarriedContainerPackets
+import com.nullsora.latticeui.shared.carried.CarriedAccessModel
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import com.nullsora.latticeui.server.CarriedContainerAccess
-import com.nullsora.latticeui.server.CarriedContainerSlots
-import com.nullsora.latticeui.server.CarriedKind
+import com.nullsora.latticeui.shared.menu.NativeMenuAccess as CarriedContainerAccess
+import com.nullsora.latticeui.shared.menu.CarriedContainerSlots
+import com.nullsora.latticeui.shared.menu.MenuState
+import com.nullsora.latticeui.client.actions.carried.ClientBankMirror
+import com.nullsora.latticeui.shared.carried.CarriedKind
 import net.minecraft.SharedConstants
 import net.minecraft.server.Bootstrap
 import net.minecraft.world.SimpleContainer
@@ -66,15 +72,15 @@ class SharedOverlayHostRoutingTest {
             UiSurfaceHit(UiSurface.TOOLTIP, UiRect(0.0, 0.0, 80.0, 80.0)),
             UiSurfaceHit(UiSurface.CURSOR, UiRect(0.0, 0.0, 80.0, 80.0)),
         )
-        assertEquals(UiSurface.MANAGEMENT, UiLayers.pointerOwner(20.0, 20.0, hits), "management background covers controls and edit labels")
-        assertEquals(UiSurface.BANNER, UiLayers.pointerOwner(20.0, 65.0, hits))
-        assertEquals(UiSurface.PROTECTION, UiLayers.pointerOwner(5.0, 5.0, hits), "active L20 protection is above L10 controls")
-        assertEquals(UiSurface.PROTECTION, UiLayers.pointerOwner(75.0, 75.0, hits))
-        assertNull(UiLayers.pointerOwner(90.0, 90.0, hits))
-        assertEquals(UiSurface.PROTECTION, UiLayers.pointerOwner(20.0, 20.0, hits.map {
+        assertEquals(UiSurface.MANAGEMENT, UiSurfaceOrder.pointerOwner(20.0, 20.0, hits), "management background covers controls and edit labels")
+        assertEquals(UiSurface.BANNER, UiSurfaceOrder.pointerOwner(20.0, 65.0, hits))
+        assertEquals(UiSurface.PROTECTION, UiSurfaceOrder.pointerOwner(5.0, 5.0, hits), "active L20 protection is above L10 controls")
+        assertEquals(UiSurface.PROTECTION, UiSurfaceOrder.pointerOwner(75.0, 75.0, hits))
+        assertNull(UiSurfaceOrder.pointerOwner(90.0, 90.0, hits))
+        assertEquals(UiSurface.PROTECTION, UiSurfaceOrder.pointerOwner(20.0, 20.0, hits.map {
             if (it.surface == UiSurface.MANAGEMENT) it.copy(visible = false) else it
         }), "a collapsed management page exposes the active protection surface")
-        assertEquals(UiSurface.CONTROLS, UiLayers.pointerOwner(5.0, 5.0, hits.filter { it.surface != UiSurface.PROTECTION }),
+        assertEquals(UiSurface.CONTROLS, UiSurfaceOrder.pointerOwner(5.0, 5.0, hits.filter { it.surface != UiSurface.PROTECTION }),
             "without an overlying protection tool, the entire entry background owns input")
     }
 
@@ -155,7 +161,7 @@ class SharedOverlayHostRoutingTest {
         if (LoadingModList.get() == null) LoadingModList.of(emptyList(), emptyList(), emptyList(), emptyList(), emptyMap())
         SharedConstants.tryDetectVersion(); Bootstrap.bootStrap()
         val menu = object : AbstractContainerMenu(null, 7), CarriedContainerSlots {
-            private val access = CarriedContainerAccess.CarriedMenuSession()
+            private val access = MenuState()
             init { addSlot(Slot(SimpleContainer(1), 0, 8, 8)) }
             override fun `latticeui$carriedAccess`() = access
             override fun quickMoveStack(player: Player, slot: Int): ItemStack = ItemStack.EMPTY
@@ -165,22 +171,22 @@ class SharedOverlayHostRoutingTest {
         try {
             val native = menu.slots.single()
             native.set(ItemStack(Items.STONE, 4))
-            CarriedContainerAccess.confirmClientHost(menu, 61)
-            CarriedContainerAccess.setClientBank(menu, 0, CarriedKind.SHULKER, 62)
-            assertTrue(CarriedContainerAccess.ensureSlots(menu))
+            ClientBankMirror.confirmClientHost(menu, 61)
+            ClientBankMirror.setClientBank(menu, 0, CarriedKind.SHULKER, 62)
+            assertTrue(ClientBankMirror.ensureSlots(menu))
             val bank = CarriedContainerAccess.externalSlots(menu).first()
             assertTrue(bank.mayPlace(ItemStack(Items.STONE)))
-            CarriedContainerClientState.opened(CarriedContainerPackets.State(63, 62, 9, 0, bankId = 0, epoch = 61, containerId = 7))
-            val sent = mutableListOf<CarriedInteractionSession.Command<Slot>>()
-            val fifo = CarriedInteractionSession<Slot>({ menu.stateId }, { sent += it }, {})
+            CarriedContainerClientState.opened(CarriedAccessModel.State(63, 62, 9, 0, bankId = 0, epoch = 61, containerId = 7))
+            val sent = mutableListOf<HostActionQueue.Command<Slot>>()
+            val fifo = HostActionQueue<Slot>({ menu.stateId }, { sent += it }, {})
             fifo.bind(61)
-            fifo.receive(CarriedInteractionSession.Receipt(61, 1, 0, menu.stateId, 0)) {}
+            fifo.receive(HostActionQueue.Receipt(61, 1, 0, menu.stateId, 0)) {}
             fifo.nativeCallback { fifo.submit(native); true }
             fifo.nativeCallback { bank.safeInsert(native.item.copy()); error("retired coordinate must never operate the hidden bank") }
             fifo.cancelNativeCallbacks()
             assertTrue(CarriedContainerClientState.beginClosing(62))
             // This is the actual mirror-withdrawal primitive called by Owner.invalidated.
-            CarriedContainerAccess.setClientBank(menu, 0, null)
+            ClientBankMirror.setClientBank(menu, 0, null)
             assertTrue(CarriedContainerClientState.readyTokens.isEmpty())
             assertTrue(CarriedContainerClientState.awaitingClose)
             assertFalse(bank.mayPlace(ItemStack(Items.STONE)))
@@ -191,13 +197,13 @@ class SharedOverlayHostRoutingTest {
             assertEquals(native, CarriedContainerAccess.interactionSlot(menu, 0))
             CarriedContainerClientState.closed(62)
             assertFalse(CarriedContainerClientState.awaitingClose)
-            assertTrue(fifo.receive(CarriedInteractionSession.Receipt(61, 2, 1, menu.stateId, 0)) {})
+            assertTrue(fifo.receive(HostActionQueue.Receipt(61, 2, 1, menu.stateId, 0)) {})
             fifo.nativeCallback { fifo.submit(native); true }
             assertEquals(2, sent.size)
             assertEquals(61L, sent.last().epoch)
             assertEquals(2L, sent.last().sequence)
             assertEquals(native, sent.last().intent)
-            assertFalse(fifo.receive(CarriedInteractionSession.Receipt(61, 1, 0, menu.stateId, 0)) { native.set(ItemStack.EMPTY) })
+            assertFalse(fifo.receive(HostActionQueue.Receipt(61, 1, 0, menu.stateId, 0)) { native.set(ItemStack.EMPTY) })
             assertEquals(4, native.item.count, "stale pre-close snapshot cannot overwrite native stock")
         } finally { CarriedContainerClientState.reset() }
     }
@@ -306,7 +312,7 @@ class SharedOverlayHostRoutingTest {
             assertTrue(routing.preInput { calls += "overlay press"; false })
             assertTrue(routing.nativeCallback({ calls += "native press"; false }, { it() }))
             assertTrue(routing.attachedFrame())
-            val late = CarriedContainerPackets.State(2001, 2002, 9, 0, bankId = 0, containerId = 7)
+            val late = CarriedAccessModel.State(2001, 2002, 9, 0, bankId = 0, containerId = 7)
             val accepted = routing.grant {
                 calls += "append bank"
                 CarriedContainerClientState.opened(late)

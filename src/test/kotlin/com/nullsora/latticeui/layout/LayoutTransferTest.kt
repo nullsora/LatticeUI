@@ -1,4 +1,13 @@
 package com.nullsora.latticeui.layout
+import com.nullsora.latticeui.client.session.importLayout
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferFailure
+import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
+import com.nullsora.latticeui.client.storage.layout.LayoutWarning
+import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.client.interaction.*
+import com.nullsora.latticeui.api.LayoutKind
 
 import com.google.gson.JsonParser
 import java.nio.file.Files
@@ -21,7 +30,7 @@ import org.junit.jupiter.api.io.TempDir
 class LayoutTransferTest {
     @Test
     fun `public import cannot report success or change live layout when restoring display file is protected`() {
-        val world = LayoutScope.multiplayer("public-import.example")
+        val world = LayoutEnvironment.multiplayer("public-import.example")
         val player = java.util.UUID.fromString("00000000-0000-0000-0000-000000000019")
         val store = LayoutStore(directory)
         val layout = store.open(world, LayoutKind.SHARED_OVERLAY, playerId = player).also { it.resize(900, 600) }
@@ -65,8 +74,8 @@ class LayoutTransferTest {
     fun `public source displays reopen independently from backpack player and environment without entering exports`() {
         val alice = java.util.UUID.fromString("00000000-0000-0000-0000-000000000001")
         val bob = java.util.UUID.fromString("00000000-0000-0000-0000-000000000002")
-        val world = LayoutScope.multiplayer("public-restore.example")
-        val other = LayoutScope.multiplayer("other-restore.example")
+        val world = LayoutEnvironment.multiplayer("public-restore.example")
+        val other = LayoutEnvironment.multiplayer("other-restore.example")
         val store = LayoutStore(directory)
         val backpack = store.open(world, LayoutKind.BACKPACK, playerId = alice)
         val shared = store.open(world, LayoutKind.SHARED_OVERLAY, playerId = alice)
@@ -100,7 +109,7 @@ class LayoutTransferTest {
 
     @Test
     fun `source displays are player isolated while base edits are shared and imports clear only local restore preferences`() {
-        val world = LayoutScope.singleplayer(directory.resolve("restore-transfer-world"))
+        val world = LayoutEnvironment.singleplayer(directory.resolve("restore-transfer-world"))
         val alice = java.util.UUID.fromString("00000000-0000-0000-0000-000000000001")
         val bob = java.util.UUID.fromString("00000000-0000-0000-0000-000000000002")
         val store = LayoutStore(directory)
@@ -131,7 +140,7 @@ class LayoutTransferTest {
 
     private fun store() = LayoutStore(directory.resolve("config/latticeui/layouts"))
     private fun open(store: LayoutStore, name: String, types: List<ModuleType> = inventoryTypes): LayoutSession =
-        store.open(LayoutScope.singleplayer(directory.resolve(name)), LayoutKind.BACKPACK, types).apply { resize(800, 600) }
+        store.open(LayoutEnvironment.singleplayer(directory.resolve(name)), LayoutKind.BACKPACK, types).apply { resize(800, 600) }
     private val inventoryTypes = listOf(ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR)
 
     private fun failure(result: LayoutTransferResult, reason: LayoutTransferFailure) =
@@ -199,7 +208,7 @@ class LayoutTransferTest {
         val root = JsonParser.parseString(Files.readString(path)).asJsonObject
         root.addProperty("kind", LayoutKind.SHARED_OVERLAY.fileId)
         Files.writeString(path, root.toString())
-        val scope = LayoutScope.singleplayer(directory.resolve("overlay-target"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("overlay-target"))
         val local = store.path(scope, LayoutKind.SHARED_OVERLAY)
         Files.createDirectories(local.parent)
         Files.writeString(local, root.toString())
@@ -409,7 +418,7 @@ class LayoutTransferTest {
         assertEquals(LayoutTransferResult.Imported(2, 1, listOf("future_module")),
             store.importLayout(target, exported.path.fileName.toString()))
         assertEquals(2, target.moduleViews.size)
-        assertFalse(Files.readString(store.path(LayoutScope.singleplayer(directory.resolve("target")), LayoutKind.BACKPACK)).contains("future_module"))
+        assertFalse(Files.readString(store.path(LayoutEnvironment.singleplayer(directory.resolve("target")), LayoutKind.BACKPACK)).contains("future_module"))
     }
 
     @Test
@@ -430,7 +439,7 @@ class LayoutTransferTest {
         session.setMode(LayoutMode.EDIT)
         assertTrue(session.hideModule(session.moduleViews.first().instanceId))
         assertTrue(store.saveIfChanged(session))
-        val scope = LayoutScope.singleplayer(directory.resolve("target"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("target"))
         val saved = Files.readString(store.path(scope, LayoutKind.BACKPACK))
         val original = session.moduleViews.map { listOf(it.instanceId, it.gridOffset, it.isVisible) }
         val good = """{"version":1,"kind":"backpack","modules":[{"type":"inventory_main","instanceId":"main-1","gridX":0,"gridY":0,"anchor":"CENTER","width":162,"height":54,"hidden":false,"variant":"default"}]}"""
@@ -487,7 +496,7 @@ class LayoutTransferTest {
         val export = (store.exportLayout(open(store, "source")) as LayoutTransferResult.Exported).path
         val bytes = Files.readAllBytes(export)
         listOf("not json", """{"version":2,"kind":"backpack","modules":[]}""").forEachIndexed { index, bad ->
-            val scope = LayoutScope.singleplayer(directory.resolve("bad-$index"))
+            val scope = LayoutEnvironment.singleplayer(directory.resolve("bad-$index"))
             val file = store.path(scope, LayoutKind.BACKPACK)
             Files.createDirectories(file.parent)
             Files.writeString(file, bad)
@@ -500,7 +509,7 @@ class LayoutTransferTest {
     @Test
     fun `overlay and backpack exports remain separate formats`() {
         val store = store()
-        val overlay = store.open(LayoutScope.singleplayer(directory.resolve("source")), LayoutKind.SHARED_OVERLAY)
+        val overlay = store.open(LayoutEnvironment.singleplayer(directory.resolve("source")), LayoutKind.SHARED_OVERLAY)
         overlay.resize(800, 600)
         overlay.setMode(LayoutMode.EDIT)
         assertFalse(overlay.canAdd(ModuleType.INVENTORY_MAIN))
@@ -508,7 +517,7 @@ class LayoutTransferTest {
         val backpack = open(store, "target")
         backpack.setMode(LayoutMode.EDIT)
         failure(store.importLayout(backpack, export.fileName.toString()), LayoutTransferFailure.UNSUPPORTED_FORMAT)
-        val other = store.open(LayoutScope.singleplayer(directory.resolve("other")), LayoutKind.SHARED_OVERLAY)
+        val other = store.open(LayoutEnvironment.singleplayer(directory.resolve("other")), LayoutKind.SHARED_OVERLAY)
         other.setMode(LayoutMode.EDIT)
         assertEquals(LayoutTransferResult.Imported(1, 0, emptyList<String>()), store.importLayout(other, export.fileName.toString()))
         assertEquals(listOf(ModuleType.INVENTORY_CONTROLS), other.moduleViews.map { it.type })
@@ -518,7 +527,7 @@ class LayoutTransferTest {
     fun `unchanged default import still writes destination and detects external changes`() {
         val store = store()
         val export = (store.exportLayout(open(store, "source")) as LayoutTransferResult.Exported).path
-        val scope = LayoutScope.singleplayer(directory.resolve("target"))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("target"))
         val target = store.open(scope, LayoutKind.BACKPACK, inventoryTypes)
         target.setMode(LayoutMode.EDIT)
         assertEquals(LayoutTransferResult.Imported(2, 0, emptyList<String>()), store.importLayout(target, export.fileName.toString()))
@@ -542,7 +551,7 @@ class LayoutTransferTest {
         target.setMode(LayoutMode.EDIT)
         val original = target.moduleViews.map { it.instanceId }
         val revision = target.layoutRevision
-        val file = store.path(LayoutScope.singleplayer(directory.resolve("target")), LayoutKind.BACKPACK)
+        val file = store.path(LayoutEnvironment.singleplayer(directory.resolve("target")), LayoutKind.BACKPACK)
         Files.createDirectories(file.parent)
         Files.writeString(file, "external")
         failure(store.importLayout(target, export.fileName.toString()), LayoutTransferFailure.SAVE_FAILED)
@@ -557,7 +566,7 @@ class LayoutTransferTest {
         val importPath = broken.exportDirectory.resolve(export.fileName)
         Files.createDirectories(importPath.parent)
         Files.copy(export, importPath)
-        val session = broken.open(LayoutScope.multiplayer("other.example"), LayoutKind.BACKPACK, inventoryTypes)
+        val session = broken.open(LayoutEnvironment.multiplayer("other.example"), LayoutKind.BACKPACK, inventoryTypes)
         session.setMode(LayoutMode.EDIT)
         failure(broken.importLayout(session, importPath.fileName.toString()), LayoutTransferFailure.SAVE_FAILED)
         assertEquals(LayoutWarning.SAVE_FAILED, broken.warning(session))

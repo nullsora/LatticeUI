@@ -2,11 +2,11 @@ package com.nullsora.latticeui.mixin;
 
 import com.nullsora.latticeui.client.host.SharedOverlayHost;
 import com.nullsora.latticeui.client.rendering.UiLayers;
-import com.nullsora.latticeui.client.rendering.UiSurface;
+import com.nullsora.latticeui.shared.geometry.UiSurface;
 import com.nullsora.latticeui.client.rendering.NativeUiPath;
 import com.nullsora.latticeui.client.host.LatticeInventoryScreen;
 import com.nullsora.latticeui.client.host.CarriedScreenAccess;
-import com.nullsora.latticeui.server.CarriedContainerAccess;
+import com.nullsora.latticeui.shared.menu.NativeMenuAccess;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
@@ -201,7 +201,7 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
     @WrapOperation(method = "mouseDragged", at = @At(value = "INVOKE", target = "Ljava/util/Set;add(Ljava/lang/Object;)Z"), require = 1, allow = 1)
     private boolean latticeui$deduplicateDrag(Set<Slot> selected, Object candidate, Operation<Boolean> original) {
         var overlay = SharedOverlayHost.find(this);
-        if ((overlay != null || (Object)this instanceof LatticeInventoryScreen) && selected.stream().anyMatch(slot -> com.nullsora.latticeui.server.CarriedContainerAccess.sameStockCell(slot, (Slot)candidate))) return false;
+        if ((overlay != null || (Object)this instanceof LatticeInventoryScreen) && selected.stream().anyMatch(slot -> NativeMenuAccess.sameStockCell(slot, (Slot)candidate))) return false;
         return original.call(selected, candidate);
     }
 
@@ -257,7 +257,7 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
         cancellable = true, require = 1, allow = 1)
     private void latticeui$touchscreenRelease(double x, double y, int button, CallbackInfoReturnable<Boolean> cir) {
         var screen = (AbstractContainerScreen<?>)(Object)this;
-        if (!CarriedContainerAccess.ownsInteractions(screen.getMenu())) return;
+        if (!NativeMenuAccess.ownsInteractions(screen.getMenu())) return;
         var inventory = (Object)this instanceof LatticeInventoryScreen host ? host : null;
         var overlay = inventory == null ? SharedOverlayHost.find(this) : null;
         if (inventory == null && overlay == null) return;
@@ -268,7 +268,7 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
         int startY = Mth.floor(y - screen.getGuiTop());
         Object gesture = new Object();
         BooleanSupplier valid = () -> latticeui$touchscreenGesture == gesture && source.index == address && source.isActive()
-            && CarriedContainerAccess.interactionSlot(screen.getMenu(), address) == source;
+            && NativeMenuAccess.interactionSlot(screen.getMenu(), address) == source;
         Runnable returnSource = () -> slotClicked(source, address, button, ClickType.PICKUP);
         Consumer<Boolean> snapback = returning -> {
             if (returning) {
@@ -380,8 +380,8 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
         long generation = latticeui$hoverGeneration;
         var menu = ((AbstractContainerScreen<?>)(Object)this).getMenu();
         // A bank address can be reused while this callback waits. Never adopt its new Slot.
-        if (CarriedContainerAccess.ownsInteractions(menu) && eventTarget != null &&
-            (!eventTarget.isActive() || CarriedContainerAccess.interactionSlot(menu, eventTarget.index) != eventTarget)) eventTarget = null;
+        if (NativeMenuAccess.ownsInteractions(menu) && eventTarget != null &&
+                (!eventTarget.isActive() || NativeMenuAccess.interactionSlot(menu, eventTarget.index) != eventTarget)) eventTarget = null;
         hoveredSlot = eventTarget;
         try { return input.getAsBoolean(); }
         finally { if (generation == latticeui$hoverGeneration) hoveredSlot = renderHover; }

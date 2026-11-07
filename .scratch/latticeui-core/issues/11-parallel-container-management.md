@@ -8,7 +8,7 @@ Completion: completed
 Completed: 2026-10-01
 Phase: P3
 
-依据：[本体规格](../spec.md)、[GUI 技术设计](../../../docs/gui-technical-design.md)。覆盖用户故事 26、27、29、30、36；验证 I3、I5、S1。
+依据：[本体规格](../spec.md)、[GUI 技术设计](../../../../docs/gui-technical-design.md)。覆盖用户故事 26、27、29、30、36；验证 I3、I5、S1。
 
 原范围勾选依据为既有自动化与 2026-10-01 玩家“验收项均无问题”的整体反馈；未提供的逐项操作、专服日志和 F8 数值不由代理补造。新增角片画面复验单列，不重做原验收。
 
@@ -39,7 +39,7 @@ Phase: P3
 ### 2026-09-30：实现候选交付，等待玩家验收
 
 - 当前 `main` 候选实现提交 `579b869`：固定三组独立 27 槽、精确完整 Ready token 集合授权、逐来源撤权及写回、一个真实菜单／鼠标持有物、明确的附加 Shift 回玩家路线；客户端逐实例绑定／标题／色源、指定模块结束和性能场景统计。
-- 用户确认基线的一次 Standards／Spec 独立广度复审已完成。STD-3 测试断言风险接受为代码阻塞并修复，原 Standards 代理第 1 轮定向核验通过；历史发现和裁定保留在[验收记录](../../../docs/verification/issue-11-parallel-container-management.md)，没有重审 Issue 10 或增加广度复审。
+- 用户确认基线的一次 Standards／Spec 独立广度复审已完成。STD-3 测试断言风险接受为代码阻塞并修复，原 Standards 代理第 1 轮定向核验通过；历史发现和裁定保留在[验收记录](../../../../docs/verification/issue-11-parallel-container-management.md)，没有重审 Issue 10 或增加广度复审。
 - 主代理修复核验后实际完整 `build runGameTestServer --rerun --offline --no-daemon --console=plain` 成功：全量 JUnit **154 项、0 失败／错误、2 项既有 Windows 符号链接权限跳过**，专用 GameTest **60/60**。日志 `/tmp/opencode/issue11-final-build-2026-09-30.log`；产物 `build/libs/latticeui-1.0.0.jar`。
 - 代码候选可交玩家检查，当前无未解决代码阻塞；SPEC-1 保留为最终结案验收门槛：真实 Screen 操作、双真实客户端专服、三容器 F8 布局／绘制测量及最终 cap 仍待执行。候选 cap=3 未获真实性能确认，自动化玩家测试不替代人工验收。
 - 将 triage 改为 `ready-for-human`，不填写 `Completion: completed`，不解除依赖本票完成的后续任务。玩家步骤 P1～P9 与 F8 提交材料见验收记录；未推送。
@@ -80,4 +80,4 @@ Phase: P3
 - 玩家在角片修复及位置池 16 交付后明确反馈：“无问题，可标记完成”，并要求生成 handoff。主代理接受最终人工验收，SPEC-3 新画面门槛解除；不扩写成未提供的逐项操作、截图或性能数值。
 - 依据既有独立复审、限定核验、最终全量及玩家两阶段反馈，标记 `Completion: completed`、`Completed: 2026-10-01`；`Status: ready-for-human` 保留最后 triage 分类，不表示仍待验收。历史发现与裁定不清空，无剩余本票阻塞。
 - 本次只更新结案记录，不改已验证生产／测试代码、不重复构建。依赖本票完成的后续任务按 tracker 规则解除该依赖，但尚未启动；Issue 12／13／14 与旧 STD-1 不纳入本票完成范围。未推送。
-- 交接文件在 `/tmp/opencode/issue11-completed-handoff-2026-10-01.md`；完整验收依据见[验收记录](../../../docs/verification/issue-11-parallel-container-management.md)。
+- 交接文件在 `/tmp/opencode/issue11-completed-handoff-2026-10-01.md`；完整验收依据见[验收记录](../../../../docs/verification/issue-11-parallel-container-management.md)。

@@ -2,9 +2,9 @@ package com.nullsora.latticeui.client.rendering
 
 import com.nullsora.latticeui.layout.GridOffset
 import com.nullsora.latticeui.layout.LayoutAnchor
-import com.nullsora.latticeui.layout.LayoutKind
+import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.layout.LayoutSession
-import com.nullsora.latticeui.layout.ModuleType
+import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.layout.SavedModule
 import com.nullsora.latticeui.layout.UiRect
 import net.minecraft.client.gui.components.Button

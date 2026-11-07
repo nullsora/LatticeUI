@@ -1,8 +1,20 @@
 package com.nullsora.latticeui.server
 
-import com.nullsora.latticeui.server.CarriedContainerPackets.State
-import com.nullsora.latticeui.mixin.MenuSlotAccess
-import net.minecraft.core.NonNullList
+
+import com.nullsora.latticeui.shared.carried.CarriedKind
+import com.nullsora.latticeui.shared.carried.RestoreScope
+import com.nullsora.latticeui.server.carried.enabled
+import com.nullsora.latticeui.shared.menu.CarriedContainerSlots
+import com.nullsora.latticeui.shared.menu.MenuState
+import com.nullsora.latticeui.shared.menu.MenuBank
+import com.nullsora.latticeui.shared.actions.CarriedStockSnapshot
+import com.nullsora.latticeui.server.carried.HostStage
+import com.nullsora.latticeui.server.carried.ServerReplyPort
+import com.nullsora.latticeui.shared.menu.FrozenSourceCarrier
+
+import com.nullsora.latticeui.shared.carried.CarriedAccessModel
+import com.nullsora.latticeui.shared.carried.CarriedAccessModel.State
+import com.nullsora.latticeui.server.carried.NativeInventoryPort
 import net.minecraft.core.component.DataComponents
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.ListTag
@@ -10,12 +22,10 @@ import net.minecraft.nbt.Tag
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.entity.player.Inventory
-import net.minecraft.world.SimpleContainer
 import net.minecraft.world.Container
 import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.inventory.ClickType
 import net.minecraft.world.inventory.InventoryMenu
-import net.minecraft.world.inventory.ShulkerBoxSlot
 import net.minecraft.world.inventory.Slot
 import net.minecraft.world.item.BlockItem
 import net.minecraft.world.item.ItemStack
@@ -31,6 +41,9 @@ import net.neoforged.neoforge.items.wrapper.PlayerMainInvWrapper
 
 /** Access is bound to the exact native host menu; vanilla owns that menu's only cursor. */
 object CarriedContainerAccess {
+    internal lateinit var nativeInventory: NativeInventoryPort
+        private set
+    @JvmStatic fun installNativeInventory(port: NativeInventoryPort) { nativeInventory = port }
     const val RESTORE_DATA_KEY = "latticeui:restore"
     private const val MAX_SAVED_SOURCE_BYTES = 1024 * 1024
     private const val MAX_SAVED_RECORD_BYTES = 8 * 1024 * 1024
@@ -43,7 +56,6 @@ object CarriedContainerAccess {
     private val sessionSources = Collections.synchronizedMap(IdentityHashMap<ItemStack, BankSession>())
     private val restoreSources = Collections.synchronizedMap(IdentityHashMap<ItemStack, MutableList<RestoreTicket>>())
 
-    enum class RestoreScope { BACKPACK, SHARED_OVERLAY }
     internal fun scope(menu: AbstractContainerMenu) = if (menu is InventoryMenu) RestoreScope.BACKPACK else RestoreScope.SHARED_OVERLAY
 
     private fun registerTicket(ticket: RestoreTicket) {
@@ -67,7 +79,7 @@ object CarriedContainerAccess {
             access.banks.values.mapNotNull { it.finishing }.forEach { finishClose(menu, it) }
             if (access.resetAfterOperation) {
                 access.resetAfterOperation = false
-                (menu as MenuSlotAccess).`latticeui$resetQuickCraft`()
+                nativeInventory.resetQuickCraft(menu)
             }
         }
     }
@@ -77,11 +89,14 @@ object CarriedContainerAccess {
         access.commandHost = null
         access.endEpoch()
         // InventoryMenu is reused even when only native cells were enrolled in a drag.
-        if (access.operationDepth == 0) (menu as MenuSlotAccess).`latticeui$resetQuickCraft`()
+        if (access.operationDepth == 0) nativeInventory.resetQuickCraft(menu)
         else access.resetAfterOperation = true
     }
 
-    internal fun controller(menu: AbstractContainerMenu) = (menu as CarriedContainerSlots).`latticeui$carriedAccess`()
+    internal fun controller(menu: AbstractContainerMenu): CarriedMenuSession {
+        val shared = (menu as CarriedContainerSlots).`latticeui$carriedAccess`()
+        return shared.authority as? CarriedMenuSession ?: CarriedMenuSession(shared).also { shared.authority = it }
+    }
 
     /** Player lifecycle/archive qualifications are not the Menu's managed epoch. */
     private fun restore(player: ServerPlayer): PlayerRestoreIntents {
@@ -154,12 +169,9 @@ object CarriedContainerAccess {
         if (!supportsMenu(menu)) return false
         val access = controller(menu)
         pinNativeSlots(menu)
-        access.banks.values.filter { it.session?.ready == true || it.clientKind != null }.forEach { bank ->
-            if (bank.slots.isEmpty()) bank.slots = List(SLOT_COUNT) { local ->
-                CarriedSlot(bank, local, 8 + local % 9 * 18, 18 + local / 9 * 18).also {
-                    it.index = nativeSlotCount(menu) + bank.bankId * SLOT_COUNT + local
-                }
-            }
+        access.banks.values.filter { it.session?.ready == true }.forEach { bank ->
+            if (bank.slots.isEmpty()) bank.slots = nativeInventory.slots(bank, { bank.kind }, { bank.usable },
+                nativeSlotCount(menu) + bank.bankId * SLOT_COUNT)
         }
         return access.banks.values.any { it.slots.isNotEmpty() }
     }
@@ -167,30 +179,12 @@ object CarriedContainerAccess {
     private fun nativeSlot(menu: AbstractContainerMenu, slot: Int): Boolean = slot < nativeSlotCount(menu)
 
     @JvmStatic fun externalSlots(menu: AbstractContainerMenu): List<Slot> =
-        controller(menu).banks.values.filter { it.session?.ready == true || it.clientKind != null }.flatMap { it.slots }
-
-    fun confirmClientHost(menu: AbstractContainerMenu, epoch: Long) {
-        require(epoch > 0)
-        val access = controller(menu)
-        pinNativeSlots(menu)
-        if (access.epoch != epoch) {
-            access.banks.values.forEach { it.releaseClient() }
-            access.banks.clear()
-            access.startEpoch(epoch)
-        }
-    }
-
-    fun endClientHost(menu: AbstractContainerMenu) {
-        val access = controller(menu)
-        access.banks.values.forEach { it.releaseClient() }
-        access.banks.clear()
-        endManaged(menu)
-    }
+        controller(menu).banks.values.filter { it.session?.ready == true }.flatMap { it.slots }
 
     @JvmStatic fun interactionSlot(menu: AbstractContainerMenu, index: Int): Slot? =
         if (index < 0) null else if (index < nativeSlotCount(menu)) menu.slots.getOrNull(index)
         else controller(menu).banks[(index - nativeSlotCount(menu)) / SLOT_COUNT]
-            ?.takeIf { it.session?.ready == true || it.clientKind != null }
+            ?.takeIf { it.session?.ready == true }
             ?.slots?.getOrNull((index - nativeSlotCount(menu)) % SLOT_COUNT)
 
     @JvmStatic fun operationTarget(menu: AbstractContainerMenu, index: Int): Slot? =
@@ -229,7 +223,7 @@ object CarriedContainerAccess {
 
     private fun collectView(menu: AbstractContainerMenu): List<Slot> {
         val seen = IdentityHashMap<Any, MutableSet<Int>>()
-        val banks = controller(menu).banks.values.filter { it.usable }.sortedBy { (it.session ?: it.finishing)?.token ?: it.clientToken }
+        val banks = controller(menu).banks.values.filter { it.usable }.sortedBy { (it.session ?: it.finishing)?.token ?: 0L }
         return (menu.slots.toList() + banks.flatMap { it.slots }).filter { slot ->
             val identity = stockIdentity(slot)
             seen.getOrPut(identity) { mutableSetOf() }.add(slot.containerSlot)
@@ -339,9 +333,9 @@ object CarriedContainerAccess {
         return access.epoch == epoch && access.owner === player && mayInteract(player, menu)
     }
 
-    internal fun acceptsHostRequest(player: ServerPlayer, containerId: Int, epoch: Long, host: Long): Boolean {
+    internal fun acceptsAccessRequest(player: ServerPlayer, containerId: Int, epoch: Long): Boolean {
         val menu = player.containerMenu
-        return HostCommands.matches(player, containerId, host) && mayInteract(player, menu) &&
+        return mayInteract(player, menu) &&
             if (ownsInteractions(menu)) acceptsEpoch(player, containerId, epoch) else epoch == 0L
     }
 
@@ -355,27 +349,7 @@ object CarriedContainerAccess {
         val access = controller(player.containerMenu)
         val invalidations = access.invalidations.filter { it.epoch == access.epoch && it.containerId == player.containerMenu.containerId }
         access.invalidations.clear()
-        if (!player.hasDisconnected() && player.connection.hasChannel(State.TYPE))
-            invalidations.forEach(player.connection::send)
-    }
-
-    /** Client slots are a synchronized mirror, never the client's ender inventory. */
-    @JvmStatic @JvmOverloads fun setClientBank(menu: AbstractContainerMenu, bankId: Int, kind: CarriedKind?, token: Long = 0) {
-        if (!supportsMenu(menu) || bankId !in 0 until SOURCE_SLOT_COUNT) return
-        require(kind == null || token > 0) { "A client bank requires its accepted Open token" }
-        val access = controller(menu)
-        if (kind == null) {
-            access.banks.remove(bankId)?.releaseClient()
-            return
-        }
-        val bank = access.banks[bankId]?.takeIf { it.clientToken == token }
-            ?: CarriedContainerInventory(access, bankId).also {
-                access.banks[bankId]?.releaseClient()
-                access.banks[bankId] = it
-            }
-        bank.clientKind = kind
-        bank.clientToken = token
-        bank.initializeClient()
+        invalidations.forEach { ServerReplyPort.current.send(player, it) }
     }
 
     /** A single native PICKUP_ALL operation scans a virtual view, never a reordered slot table.
@@ -415,7 +389,7 @@ object CarriedContainerAccess {
         return prepareOpen(player, ticket.sourceInventoryIndex)
     }
 
-    internal fun prepareSavedRestoreBatch(player: ServerPlayer, requestId: Long): List<CarriedContainerPackets.SavedRestoreResult> {
+    internal fun prepareSavedRestoreBatch(player: ServerPlayer, requestId: Long): List<CarriedAccessModel.SavedRestoreResult> {
         val access = controller(player.containerMenu)
         val intents = restore(player)
         val currentScope = scope(player.containerMenu)
@@ -427,7 +401,7 @@ object CarriedContainerAccess {
             val token = if (ticket == null) 0L else prepareScopedRestore(player, ticket.previousToken)
             val session = access.banks.values.firstOrNull { it.session?.token == token }?.session
             session?.batchRequestId = requestId
-            CarriedContainerPackets.SavedRestoreResult(key.slot, token, if (token > 0) 0 else 4,
+            CarriedAccessModel.SavedRestoreResult(key.slot, token, if (token > 0) 0 else 4,
                 key.kind, session?.bankId ?: -1)
         }
         access.pendingRestoreBatch = PendingRestoreBatch(requestId, results.map { it.token }.filter { it > 0 })
@@ -580,7 +554,7 @@ object CarriedContainerAccess {
         // If invalidation interrupts a native drag, reset its private quick-craft phase
         // without touching the cursor or a slot. Otherwise the first later vanilla click
         // merely resets the server drag while the client predicts a real inventory action.
-        (menu as MenuSlotAccess).`latticeui$resetQuickCraft`()
+        nativeInventory.resetQuickCraft(menu)
         access.invalidations += State(0, session.token, session.sourceInventoryIndex, session.closeStatus, session.kind,
             session.bankId, menu.containerId, session.epoch)
         access.stockEstablished = true
@@ -711,11 +685,11 @@ object CarriedContainerAccess {
             })
             if (data.sizeInBytes() > MAX_SAVED_RECORD_BYTES) entries.removeAt(entries.size - 1)
         }
-        player.persistentData.put(RESTORE_DATA_KEY, data)
+        nativeInventory.archive(player).put(RESTORE_DATA_KEY, data)
     }
 
     private fun savedEntries(player: ServerPlayer): List<CompoundTag> {
-        val data = player.persistentData.getCompound(RESTORE_DATA_KEY)
+        val data = nativeInventory.archive(player).getCompound(RESTORE_DATA_KEY)
         if (data.getInt("version") != 2 || !data.hasUUID("owner") || data.getUUID("owner") != player.uuid ||
             data.get("sources") !is ListTag) return emptyList()
         val entries = data.getList("sources", Tag.TAG_COMPOUND.toInt())
@@ -751,16 +725,16 @@ object CarriedContainerAccess {
                 player.inventory.getItem(it.slot) === it.stack
             } != false
         }.forEach { entries.add(it.copy()) }
-        player.persistentData.getCompound(RESTORE_DATA_KEY).put("sources", entries)
+        nativeInventory.archive(player).getCompound(RESTORE_DATA_KEY).put("sources", entries)
         val retained = (0 until entries.size).map { entries.getCompound(it).getInt("slot") }.toSet()
         access.frozenSources.values.filter { it.slot !in retained }.toList().forEach { releaseFrozen(access, it) }
     }
 
     /** No global retired-player registrations: the owner's menu holds at most 36 guards.
      * The stack's ephemeral callback references its owner weakly and is not copied/saved. */
-    class FrozenSourceGuard internal constructor(player: ServerPlayer, internal val slot: Int, internal val stack: ItemStack) {
+    class FrozenSourceGuard internal constructor(player: ServerPlayer, internal val slot: Int, internal val stack: ItemStack) : FrozenSourceCarrier.Guard {
         private val owner = WeakReference(player)
-        fun beforeCount(count: Int) {
+        override fun beforeCount(count: Int) {
             if (count != stack.count) owner.get()?.let { cancelFrozen(it, this) }
         }
     }
@@ -788,7 +762,7 @@ object CarriedContainerAccess {
         val access = restore(player)
         if (access.frozenSources[guard.slot] !== guard) return
         releaseFrozen(access, guard)
-        val entries = player.persistentData.getCompound(RESTORE_DATA_KEY).getList("sources", Tag.TAG_COMPOUND.toInt())
+        val entries = nativeInventory.archive(player).getCompound(RESTORE_DATA_KEY).getList("sources", Tag.TAG_COMPOUND.toInt())
         for (index in entries.size - 1 downTo 0) if (entries.getCompound(index).getInt("slot") == guard.slot) entries.removeAt(index)
     }
 
@@ -801,7 +775,7 @@ object CarriedContainerAccess {
         access.savedCatalog = null
         // Entity.load leaves existing NeoForgeData untouched when absent from the archive.
         // Clear only OUR old key before the incoming data is installed; Inventory.load is later.
-        player.persistentData.remove(RESTORE_DATA_KEY)
+        nativeInventory.archive(player).remove(RESTORE_DATA_KEY)
         cancelRestoreBatch(player.inventoryMenu)
         liveSessions(player).forEach { revoke(it.menu, it) }
         controller(player.inventoryMenu).transientHost?.let {
@@ -841,12 +815,12 @@ object CarriedContainerAccess {
         clearPlayer(old)
         val catalog = savedEntries(old).map { SavedSourceKey(it.getInt("slot"), CarriedKind.valueOf(it.getString("kind")), RestoreScope.valueOf(it.getString("scope"))) }
         pruneFrozen(old)
-        next.persistentData.put(RESTORE_DATA_KEY, old.persistentData.getCompound(RESTORE_DATA_KEY).copy())
+        nativeInventory.archive(next).put(RESTORE_DATA_KEY, nativeInventory.archive(old).getCompound(RESTORE_DATA_KEY).copy())
         finishNativeLoad(next)
         if (!restore(next).retired) restore(next).savedCatalog = catalog
         val access = restore(old)
         access.frozenSources.values.toList().forEach { releaseFrozen(access, it) }
-        old.persistentData.remove(RESTORE_DATA_KEY)
+        nativeInventory.archive(old).remove(RESTORE_DATA_KEY)
     }
 
     /** At the vanilla click boundary; source movement closes before pickup/shift/swap/throw executes. */
@@ -895,7 +869,7 @@ object CarriedContainerAccess {
         val bankTarget = slot >= nativeSlotCount(menu)
         if (bankTarget && access.banks[(slot - nativeSlotCount(menu)) / SLOT_COUNT]?.session?.ready != true) return false
         if (bankTarget && !hasStandardClickPolicy(menu) && type in listOf(ClickType.PICKUP_ALL, ClickType.QUICK_CRAFT)) {
-            (menu as MenuSlotAccess).`latticeui$resetQuickCraft`()
+            nativeInventory.resetQuickCraft(menu)
             player.displayClientMessage(net.minecraft.network.chat.Component.translatable("screen.latticeui.shared.special_click_policy"), true)
             return false
         }
@@ -904,8 +878,7 @@ object CarriedContainerAccess {
         try {
             if (!beforeClick(player, menu, slot, button, type)) return false
             access.operationCandidates = if (type == ClickType.PICKUP_ALL) collectView(menu) else null
-            if (bankTarget) (menu as MenuSlotAccess).`latticeui$doClick`(slot, button, type, player)
-            else menu.clicked(slot, button, type, player)
+            nativeInventory.click(menu, bankTarget, slot, button, type, player)
         } finally {
             access.operationCandidates = null
             endOperation(menu)
@@ -922,34 +895,26 @@ object CarriedContainerAccess {
             (menu !== player.containerMenu || !controller(menu).authorized)) return ItemStack.EMPTY
         val item = slot.item
         val before = item.copy()
-        if (!(if (menu is InventoryMenu) menu else player.inventoryMenu as AbstractContainerMenu).let {
-                (it as MenuSlotAccess).`latticeui$moveItemStackTo`(item, 9, 45, true)
-            }) return ItemStack.EMPTY
+        if (!nativeInventory.moveToPlayer(menu, player, item)) return ItemStack.EMPTY
         if (item.isEmpty) slot.setByPlayer(ItemStack.EMPTY, before) else slot.setChanged()
         slot.onTake(player, item)
         return before
     }
 
-    private class CarriedSlot(private val bank: CarriedContainerInventory, index: Int, x: Int, y: Int) :
-        ShulkerBoxSlot(bank, index, x, y) {
-        override fun mayPlace(stack: ItemStack): Boolean =
-            bank.usable && (if (bank.kind == CarriedKind.ENDER) true else super.mayPlace(stack))
-        override fun mayPickup(player: Player): Boolean = bank.usable && super.mayPickup(player)
-    }
-
-    class CarriedMenuSession {
-        internal var commandHost: HostCommands.Binding? = null
+    class CarriedMenuSession internal constructor(private val shared: MenuState) : com.nullsora.latticeui.shared.menu.MenuProjection {
+        internal var commandHost: HostStage? = null
         internal var lastHostAttach = 0L
-        internal val banks = sortedMapOf<Int, CarriedContainerInventory>()
-        internal var nativeSlots: List<Slot>? = null
-        internal var nativeCoordinates: List<Triple<Int, Int, Int>>? = null
-        internal var epoch = 0L
+        override val banks = sortedMapOf<Int, CarriedContainerInventory>()
+        internal var nativeSlots: List<Slot>? by shared::nativeSlots
+        internal var nativeCoordinates: List<Triple<Int, Int, Int>>? by shared::nativeCoordinates
+        override var epoch = 0L
         internal var owner: ServerPlayer? = null
         internal var stockEstablished = false
         internal var revision = 0L
         internal var observedStock: CarriedStockSnapshot? = null
         internal var sentStockRevision = -1L
-        internal var lastIntentSequence = 0L
+        internal val actions = com.nullsora.latticeui.server.carried.HostActionState({ commandHost }, { epoch })
+        internal val lastIntentSequence get() = actions.sequence
         internal var operationCandidates: List<Slot>? = null
         internal var transientHost: AbstractContainerMenu? = null
         internal var closed = false
@@ -964,8 +929,9 @@ object CarriedContainerAccess {
         internal fun startEpoch(value: Long) {
             check(epoch == 0L || banks.isEmpty())
             epoch = value
+            shared.projection = this
             revision = 0
-            if (commandHost == null) lastIntentSequence = 0
+            if (commandHost == null) actions.reset()
             observedStock = null
             sentStockRevision = -1
             stockEstablished = false
@@ -974,7 +940,8 @@ object CarriedContainerAccess {
 
         internal fun endEpoch() {
             epoch = 0
-            lastIntentSequence = 0
+            if (shared.projection === this) shared.projection = null
+            actions.reset()
             observedStock = null
             sentStockRevision = -1
             invalidations.clear()
@@ -1009,28 +976,16 @@ object CarriedContainerAccess {
     }
 
     /** One stable bank per independent source. Its menu owns authorization and operation lifetime. */
-    class CarriedContainerInventory internal constructor(private val access: CarriedMenuSession, internal val bankId: Int) : Container {
+    class CarriedContainerInventory internal constructor(private val access: CarriedMenuSession, internal val bankId: Int) : MenuBank {
         internal var session: BankSession? = null
-        internal var slots: List<Slot> = emptyList()
-        internal var clientKind: CarriedKind? = null
-        internal var clientToken = 0L
-        internal val kind get() = (session ?: finishing)?.kind ?: clientKind
+        override var slots: List<Slot> = emptyList()
+        internal val kind get() = (session ?: finishing)?.kind
         internal var finishing: BankSession? = null
-        internal val usable get() = session?.ready == true || finishing?.ready == true && access.authorized && access.operationDepth > 0 || clientKind != null
+        internal val usable get() = session?.ready == true || finishing?.ready == true && access.authorized && access.operationDepth > 0
         private var backing: Container? = null
-        internal val stockIdentity: Any get() = backing ?: this
+        override val stockIdentity: Any get() = backing ?: this
+        override val visible: Boolean get() = session?.ready == true
         private var loading = false
-
-        internal fun initializeClient() {
-            if (backing == null) backing = SimpleContainer(SLOT_COUNT)
-        }
-
-        internal fun releaseClient() {
-            clientKind = null
-            clientToken = 0
-            slots = emptyList()
-            bindSession(null)
-        }
 
         internal fun bindSession(next: BankSession?) {
             loading = true
@@ -1039,11 +994,7 @@ object CarriedContainerAccess {
                 finishing = null
                 backing = when {
                     next == null || !next.ready -> null
-                    next.kind == CarriedKind.ENDER -> next.player.enderChestInventory
-                    else -> SimpleContainer(SLOT_COUNT).also { inventory ->
-                        for (i in 0 until minOf(SLOT_COUNT, next.shulkerContents.slots))
-                            inventory.setItem(i, next.shulkerContents.getStackInSlot(i).copy())
-                    }
+                    else -> nativeInventory.backing(next.player, next.kind, next.shulkerContents)
                 }
             } finally {
                 loading = false
@@ -1098,16 +1049,14 @@ object CarriedContainerAccess {
                         it.sourceStack === sourceStack && it.kind == kind && it.sourceCount == sourceCount &&
                         valid(it) && it.expected == sourceStack.save(player.registryAccess())
                 } ?: emptyList()
-            val items = NonNullList.withSize(SLOT_COUNT, ItemStack.EMPTY)
-            for (i in 0 until SLOT_COUNT) items[i] = bank.getItem(i).copy()
-            shulkerContents = ItemContainerContents.fromItems(items)
-            sourceStack.set(DataComponents.CONTAINER, shulkerContents)
+            shulkerContents = nativeInventory.contents(bank)
+            nativeInventory.writeContents(sourceStack, shulkerContents)
             tickets.forEach {
                 it.expected = sourceStack.save(player.registryAccess())
                 it.shulkerContents = shulkerContents
             }
             if (tickets.isNotEmpty()) writePersistedRecord(player)
-            player.inventory.setItem(sourceInventoryIndex, sourceStack)
+            nativeInventory.refreshSource(player, sourceInventoryIndex, sourceStack)
         }
     }
 }

@@ -9,7 +9,7 @@ Phase: P4
 Completion: completed
 Completed: 2026-10-15
 
-依据：[本体规格](../spec.md)、[用户确认设计](../../../docs/ui-editing-design.md)、[ADR 0007](../../../docs/adr/0007-owned-ui-navigation-and-layer-bands.md)。
+依据：[本体规格](../spec.md)、[用户确认设计](../../../../docs/ui-editing-design.md)、[ADR 0007](../../../../docs/adr/0007-owned-ui-navigation-and-layer-bands.md)。
 
 ## 范围
 
@@ -56,7 +56,7 @@ Completed: 2026-10-15
 
 - 用户明确要求开始实现本票，基于子代理开发，尽量使用前台子代理。实际起点为干净 `main` 的 `15296e143168d919e8e3c5516f9140a354b13aba`，包含 Issue 16 的全部本地交付。
 - 沿既有已确认的布局编辑会话／真实原生输入组件边界做纵向测试；先处理模块原地校验与安全提交，再接统一面板与两宿主。不扩大 17／18、库存协议或 G-01。
-- 本票验证及复审发现保存在[验证记录](../../../docs/verification/issue-25-unified-in-place-editing.md)。尚未完成或获 Minecraft 验收，不增加完成字段。
+- 本票验证及复审发现保存在[验证记录](../../../../docs/verification/issue-25-unified-in-place-editing.md)。尚未完成或获 Minecraft 验收，不增加完成字段。
 
 ### 2026-10-15：候选交付，转用户验收
 
@@ -68,13 +68,13 @@ Completed: 2026-10-15
 ### 2026-10-15：用户截图反馈，收紧就地面板
 
 - 用户指出附加面板尺寸过大，要求每个设置项只占一行、左右对齐，不再标签与控件分两行；随后明确要求继续。
-- 按[设计第 5.1 节](../../../docs/ui-editing-design.md#51-单目标与属性范围)调整共用面板，覆盖模块下拉及保护数字／步进，不改编辑保存语义、目标布局或库存协议。复用原前台实施代理及原审查代理，对本次新增的有限视觉布局补丁限定核验；此前发现与审查历史不重置。
+- 按[设计第 5.1 节](../../../../docs/ui-editing-design.md#51-单目标与属性范围)调整共用面板，覆盖模块下拉及保护数字／步进，不改编辑保存语义、目标布局或库存协议。复用原前台实施代理及原审查代理，对本次新增的有限视觉布局补丁限定核验；此前发现与审查历史不重置。
 - 这不是用户通过整票验收，仍无完成字段。
 - 紧凑候选已实现：双下拉 160×67、保护四项 178×111，每项单行；原两轴代理限定核验无新阻塞。新 `pwsh` 工具完整回归退出 0：JUnit 321 通过／4 权限 skip、required GameTest 161/161。最新 jar 与准确证据见验证记录文末，待用户确认新画面。
 
 ### 2026-10-15：用户验收确认，结案
 
 - 用户对紧凑单行版本回复“无问题，可标记完成”，并要求 handoff。主代理接受该验收确认，记录 `Completion: completed` 与完成日期；`Status: ready-for-human` 保留最后 triage 分类，不表示仍待处理。
-- 验收对应实现提交 `476d9f5dbce61c0694951b30e06c3e6f30611f1d`（含 `91eacbf` 统一编辑实现）。自动化、产物与历史发现以[验证记录](../../../docs/verification/issue-25-unified-in-place-editing.md)为准。
+- 验收对应实现提交 `476d9f5dbce61c0694951b30e06c3e6f30611f1d`（含 `91eacbf` 统一编辑实现）。自动化、产物与历史发现以[验证记录](../../../../docs/verification/issue-25-unified-in-place-editing.md)为准。
 - 本轮仅更新结案／状态文档和外部交接，没有生产／测试代码变动，没有新 Gradle 运行或不同 jar；用户确认不清除历史失败、权限 skip 或未定位的 G-01 FOLLOW_UP。
 - 本票不扩展库存协议或 17／18；下一任务仍需用户授权。没有推送或发布在线 issue／PR。

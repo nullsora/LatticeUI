@@ -1,4 +1,5 @@
 package com.nullsora.latticeui.layout
+import com.nullsora.latticeui.shared.catalog.ModuleType
 
 import com.nullsora.latticeui.api.ModuleSettings
 

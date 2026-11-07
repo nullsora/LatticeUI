@@ -1,16 +1,18 @@
 package com.nullsora.latticeui.client.rendering
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.interaction.*
 
-import com.nullsora.latticeui.client.host.sharedOverlayProtectedRegions
+import com.nullsora.latticeui.client.host.NativeProtectionRegions.sharedOverlayProtectedRegions
 import com.nullsora.latticeui.client.support.placeVariantTestModule
 import com.nullsora.latticeui.client.support.setVariantWithoutMovingSiblings
 import com.nullsora.latticeui.layout.LayoutMode
-import com.nullsora.latticeui.layout.LayoutKind
+import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.ModuleSize
-import com.nullsora.latticeui.layout.ModuleType
-import com.nullsora.latticeui.layout.LayoutScope
-import com.nullsora.latticeui.layout.ScreenProtectionKey
-import com.nullsora.latticeui.layout.ScreenProtectionStore
+import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.shared.layout.LayoutScope
+import com.nullsora.latticeui.protection.ScreenProtectionKey
+import com.nullsora.latticeui.client.storage.protection.ScreenProtectionStore
 import com.nullsora.latticeui.layout.UiRect
 import net.minecraft.SharedConstants
 import net.minecraft.server.Bootstrap
@@ -96,7 +98,7 @@ class InventorySlotDisplayTest {
         val body = UiRect(309.0, 97.0, 176.0, 166.0)
         val book = UiRect(160.0, 97.0, 147.0, 166.0)
         val nativeRegions = sharedOverlayProtectedRegions(body, book, listOf(UiRect(128.0, 98.0, 37.0, 31.0)))
-        val protection = ScreenProtectionStore(root).open(LayoutScope.multiplayer("issue18-priority.example"),
+        val protection = ScreenProtectionStore(root).open(LayoutEnvironment.multiplayer("issue18-priority.example"),
             ScreenProtectionKey("net.minecraft.client.gui.screens.inventory.CraftingScreen", "net.minecraft.world.inventory.CraftingMenu"))
         protection.updateGeometry(body, nativeRegions)
         assertTrue(protection.remove("recipe_book"))

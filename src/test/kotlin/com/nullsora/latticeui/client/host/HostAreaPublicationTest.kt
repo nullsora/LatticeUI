@@ -1,4 +1,9 @@
 package com.nullsora.latticeui.client.host
+import com.nullsora.latticeui.client.diagnostics.UiMeasurementDimensions
+import com.nullsora.latticeui.client.diagnostics.UiPerformanceMeasurement
+import com.nullsora.latticeui.client.extensions.geometry.HostGeometryDirectory
+import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.client.interaction.*
 
 import com.nullsora.latticeui.api.*
 import com.nullsora.latticeui.api.client.*
@@ -297,7 +302,7 @@ class HostAreaPublicationTest {
         val dimensions get() = UiMeasurementDimensions(width, height, width, height, 1.0)
         val lines = mutableListOf<String>()
         private var time = 0L
-        val performance = UiPerformanceMeasurement(kind, lines::add) { time++ }
+        val performance = UiPerformanceMeasurement(kind, lines::add, enabled = { true }) { time++ }
         val publication = HostAreaPublication(directory.attach(screen) { live }, performance)
 
         fun publish(controls: UiRect? = null, surfaces: List<UiRect> = emptyList()) =

@@ -8,7 +8,7 @@ Phase: P4
 Completion: completed
 Completed: 2026-10-15
 
-依据：[本体规格](../spec.md)、[GUI 技术设计](../../../docs/gui-technical-design.md)。覆盖用户故事 38、43、46、47；验证 O2、L3。
+依据：[本体规格](../spec.md)、[GUI 技术设计](../../../../docs/gui-technical-design.md)。覆盖用户故事 38、43、46、47；验证 O2、L3。
 
 - [x] 标准 AbstractContainerScreen 的主体位置与尺寸形成默认保护矩形，不把整张屏幕当成默认保护区域。
 - [x] 已知原版配方书等外伸区域可补充到保护集合，打开、关闭或移动相关区域后更新布局约束。
@@ -20,7 +20,7 @@ Completed: 2026-10-15
 
 ## 2026-10-13 UI 验收修订：随本票完成
 
-用户确认[管理导航与统一就地编辑设计](../../../docs/ui-editing-design.md)及 [ADR 0007](../../../docs/adr/0007-owned-ui-navigation-and-layer-bands.md)。下列新增要求已完成代码与限定自动化交付，并于 2026-10-15 获用户“无问题，可标记完成”的验收确认；**自动化本身不等于 Minecraft 实机证明**，结案依据包含用户确认，不虚构代理操作或逐项 GPU 测试记录。旧实现与复审历史保留，新证据见[验证记录](../../../docs/verification/issue-16-protected-regions-manual-fallback.md)。
+用户确认[管理导航与统一就地编辑设计](../../../../docs/ui-editing-design.md)及 [ADR 0007](../../../../docs/adr/0007-owned-ui-navigation-and-layer-bands.md)。下列新增要求已完成代码与限定自动化交付，并于 2026-10-15 获用户“无问题，可标记完成”的验收确认；**自动化本身不等于 Minecraft 实机证明**，结案依据包含用户确认，不虚构代理操作或逐项 GPU 测试记录。旧实现与复审历史保留，新证据见[验证记录](../../../../docs/verification/issue-16-protected-regions-manual-fallback.md)。
 
 - [x] 保护入口 hover 不显示风险警告；页内只保留单份紧凑风险文字。删除 `Screen + Menu`／长路径伪操作按钮、进入编辑按钮及重复风险按钮，短句仍说明类组合和作用范围。
 - [x] 保护页逻辑驻留即保护编辑；入口完成安全、启用和可写检查，失败不切页。停用／只读的启用或错误在一级设置，不开只读保护页；最小 ⚙ 可达此入口。
@@ -51,7 +51,7 @@ Completed: 2026-10-15
 ### 2026-10-11：实现、复审与自动化完成，转用户验收
 
 - 前台布局／存储及客户端子代理完成独立矩形集合、动态配方书／标签范围、自动与手动区域编辑、即时侧车保存与按界面停用。入口为公共层 ⚙ → 界面保护；停用只留左上角最小 ⚙，重新启用不重开旧随身访问，不改公共布局保存位置。
-- 一次 Standards／Spec 前台独立广度复审，接受并修复 4 个阻塞：停用 cursor 层级、新增私有调用链测试、删除默认区域后可见槽位被底层按钮抢点击、停用 E／Esc 原生语义。原两位审查代理第 1 轮定向均确认解决，无新增 finding；Standards 的重复几何校验记录为 `FOLLOW_UP`。完整历史与裁定见[验证记录](../../../docs/verification/issue-16-protected-regions-manual-fallback.md)。未增加第 2 轮或其他广度审查。
+- 一次 Standards／Spec 前台独立广度复审，接受并修复 4 个阻塞：停用 cursor 层级、新增私有调用链测试、删除默认区域后可见槽位被底层按钮抢点击、停用 E／Esc 原生语义。原两位审查代理第 1 轮定向均确认解决，无新增 finding；Standards 的重复几何校验记录为 `FOLLOW_UP`。完整历史与裁定见[验证记录](../../../../docs/verification/issue-16-protected-regions-manual-fallback.md)。未增加第 2 轮或其他广度审查。
 - 最终完整 Windows Gradle 退出 0：`/tmp/opencode/latticeui-issue16-main-final-full.log`，`BUILD SUCCESSFUL in 32s`。JUnit 254 项／250 实际通过／4 Windows 符号链接权限跳过／零失败错误；required GameTest 161/161，全部维度保存并正常关服。测试与 GameTest 实际重新执行，编译和 jar 输入未变为 UP-TO-DATE，不据此声称重新编译。
 - 产物 `build/libs/latticeui-1.0.0.jar`，1,103,970 字节，SHA-256 `9d2939ed1e84fc3a04a203f449e751d4cf1f30fcefe9a68ed8be90c01fcd2791`；协议仍为 11，双端使用同一新 jar。新配方书 Accessor 仅注册在 client mixin 列表。
 - 代码及自动化交付完成，`Status: ready-for-human`。上方实际客户端验收项仍待用户，未写 `Completion: completed`，不解除后续任务完成依赖、不启动 Issue 17、不推送。客户端验收步骤见验证记录末节；不把真实 Slot／FIFO 原语、Button／EditBox、静态注入点契约或服务端 GameTest 扩写为完整 Screen／网络／GPU 操作记录。
@@ -77,7 +77,7 @@ Completed: 2026-10-15
 
 - 用户按交接重新授权实现本票，要求前台子代理开发，并明确选择在当前 `main` 继续；保留并接续交接的 8 份设计文档。固定实现／复审基线 `836531853578806b16498d99d694d985d216aea3`。
 - 按已确认布局编辑会话 seam 逐片实现导航驻留、互斥工具、紧凑保护操作／拖动与两宿主输入及集中层带。Issue 25 不实施，不改库存协议；真实客户端仍由用户验收。
-- 新验收范围安排一次两轴广度复审及最多两轮原代理定向核验，历史裁定保留。广度发现三类阻塞（来源标记深度、空配方 tooltip 覆盖、配方关闭键入口），均已接受待修复；详细发现清单见[验证记录](../../../docs/verification/issue-16-protected-regions-manual-fallback.md)。未据候选定向通过提前结案。
+- 新验收范围安排一次两轴广度复审及最多两轮原代理定向核验，历史裁定保留。广度发现三类阻塞（来源标记深度、空配方 tooltip 覆盖、配方关闭键入口），均已接受待修复；详细发现清单见[验证记录](../../../../docs/verification/issue-16-protected-regions-manual-fallback.md)。未据候选定向通过提前结案。
 
 ### 2026-10-14：修订代码交付，转用户验收
 
@@ -112,4 +112,4 @@ Completed: 2026-10-15
 
 - 用户在最新实现提交 `98ee1fbd0c1cf7c2b9fe14613d00255821d671c6` 交付后明确回复“无问题，可标记完成”。主代理结合上述代码／复审／自动化证据，接受本票人工验收并记录完成字段，补齐剩余验收勾选。
 - `Status: ready-for-human` 保留最后 triage 分类，完成状态以 `Completion: completed` 为准。依赖本票的 17／18／25 可据完成字段解除依赖，但未授权自动实施任何后续任务。
-- 历史失败、权限 skip、全部发现和裁定保留；G-01 仍为未定位的 FOLLOW_UP，不因用户结案标记为修复。此次只记录验收／结案及交接，不改生产代码、不新跑构建或生成不同 jar。验收原话与边界见[验证记录](../../../docs/verification/issue-16-protected-regions-manual-fallback.md)。
+- 历史失败、权限 skip、全部发现和裁定保留；G-01 仍为未定位的 FOLLOW_UP，不因用户结案标记为修复。此次只记录验收／结案及交接，不改生产代码、不新跑构建或生成不同 jar。验收原话与边界见[验证记录](../../../../docs/verification/issue-16-protected-regions-manual-fallback.md)。

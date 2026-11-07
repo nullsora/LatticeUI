@@ -1,7 +1,7 @@
 package com.nullsora.latticeui.client.editing
 
 import com.nullsora.latticeui.api.client.ModuleAvailability
-import com.nullsora.latticeui.layout.ModuleType
+import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.LayoutSession
 import net.minecraft.client.gui.Font

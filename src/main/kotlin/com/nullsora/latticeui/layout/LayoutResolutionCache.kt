@@ -15,14 +15,14 @@ internal data class ResolvedModule(
 )
 
 /** Caches one committed geometry resolution and projects it into host-facing module views. */
-internal class LayoutResolutionCache {
+internal class LayoutResolutionCache(private val measurement: LayoutMeasurementPolicy = LayoutMeasurementPolicy.NONE) {
     private var viewportWidth = 0
     private var viewportHeight = 0
     private var resolvedModules: List<ResolvedModule> = emptyList()
     private var displayNumbers: Map<String, Int> = emptyMap()
     private var calculationCount = 0L
-    private var totalNanos = 0L
-    private var lastNanos = 0L
+    private var totalNanos: Long? = null
+    private var lastNanos: Long? = null
 
     var committedResolution: GeometryResolution = GeometryResolution.empty()
         private set
@@ -37,7 +37,8 @@ internal class LayoutResolutionCache {
         dragPreview: DragPreview?,
         protectedRegions: List<UiRect> = emptyList(),
     ) {
-        val startedAt = System.nanoTime()
+        val clock = measurement.clock()
+        val startedAt = clock?.invoke()
         this.viewportWidth = viewportWidth
         this.viewportHeight = viewportHeight
         // Display numbers describe the current management list (hidden instances included),
@@ -61,8 +62,8 @@ internal class LayoutResolutionCache {
                 dragPreviewOffset = preview?.gridOffset,
             )
         }
-        lastNanos = System.nanoTime() - startedAt
-        totalNanos += lastNanos
+        lastNanos = if (clock != null && startedAt != null) (clock() - startedAt).coerceAtLeast(0) else null
+        lastNanos?.let { totalNanos = (totalNanos ?: 0L) + it }
         calculationCount += 1
     }
 

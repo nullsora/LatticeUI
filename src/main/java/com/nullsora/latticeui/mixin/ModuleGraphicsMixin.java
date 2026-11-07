@@ -2,7 +2,7 @@ package com.nullsora.latticeui.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
-import com.nullsora.latticeui.client.modules.ModuleGraphicsAccess;
+import com.nullsora.latticeui.client.rendering.extensions.ModuleGraphicsAccess;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
 import org.spongepowered.asm.mixin.Mixin;
