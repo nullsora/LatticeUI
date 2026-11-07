@@ -4,6 +4,7 @@ import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
 import com.nullsora.latticeui.client.storage.layout.LayoutStore
 import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
 import com.nullsora.latticeui.client.storage.layout.LayoutWarning
+import com.nullsora.latticeui.client.support.withReadOnlyFile
 import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.shared.layout.LayoutScope
 import com.nullsora.latticeui.client.interaction.*
@@ -195,9 +196,7 @@ class LayoutPersistenceTest {
         val original = Files.readAllBytes(file)
         val before = session.moduleViews
         val revision = session.layoutRevision
-        assumeTrue(Files.getFileStore(file).supportsFileAttributeView("dos"), "DOS read-only fixture unavailable")
-        Files.setAttribute(file, "dos:readonly", true)
-        try {
+        withReadOnlyFile(file) {
             assertFalse(store.saveEdit(session), "unchanged does not make a read-only destination writable")
             assertFalse(session.commitEdit(persist = { store.saveEdit(session) }) {
                 session.setAnchor(before.single().instanceId, LayoutAnchor.BOTTOM_RIGHT)
@@ -205,7 +204,7 @@ class LayoutPersistenceTest {
             assertEquals(before, session.moduleViews)
             assertEquals(revision, session.layoutRevision)
             assertTrue(original.contentEquals(Files.readAllBytes(file)))
-        } finally { Files.setAttribute(file, "dos:readonly", false) }
+        }
         assertTrue(store.saveEdit(session))
         assertNull(store.warning(session))
         assertTrue(original.contentEquals(Files.readAllBytes(file)))
@@ -682,9 +681,7 @@ class LayoutPersistenceTest {
         assertTrue(store.saveCarriedContainerPresentations(session, record))
         val file = store.presentationPath(world, player)
         val original = Files.readString(file)
-        assumeTrue(Files.getFileStore(file).supportsFileAttributeView("dos"), "DOS read-only fixture unavailable")
-        Files.setAttribute(file, "dos:readonly", true)
-        try {
+        withReadOnlyFile(file) {
             val reload = LayoutStore(directory)
             val opened = reload.open(world, LayoutKind.BACKPACK, playerId = player)
             assertEquals(LayoutWarning.READ_ONLY, reload.warning(opened))
@@ -692,7 +689,7 @@ class LayoutPersistenceTest {
             assertFalse(reload.saveCarriedContainerPresentations(opened, record))
             assertFalse(reload.saveCarriedContainerPresentationsEdit(opened, record))
             assertEquals(original, Files.readString(file))
-        } finally { Files.setAttribute(file, "dos:readonly", false) }
+        }
     }
 
     @Test

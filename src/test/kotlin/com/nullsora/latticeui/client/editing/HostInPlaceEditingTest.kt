@@ -18,6 +18,7 @@ import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.shared.geometry.UiSurfaceHit
 import com.nullsora.latticeui.client.support.chooseInPlace
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
+import com.nullsora.latticeui.client.support.withReadOnlyFile
 import com.nullsora.latticeui.layout.*
 import net.minecraft.client.gui.components.Button
 import net.minecraft.network.chat.Component
@@ -1084,15 +1085,12 @@ class HostInPlaceEditingTest {
         val expected = listOf(CarriedContainerSourcePresentation(4, original.copy(variantId = "untitled")))
         assertEquals(expected, reload.carriedContainerPresentations(reload.open(scope, LayoutKind.SHARED_OVERLAY, playerId = player)))
         assertTrue(reload.carriedContainerPresentations(reload.open(scope, LayoutKind.BACKPACK, playerId = player)).isEmpty())
-        if (Files.getFileStore(file).supportsFileAttributeView("dos")) {
-            val savedBytes = Files.readAllBytes(file)
-            Files.setAttribute(file, "dos:readonly", true)
-            try {
-                chooseInPlace(panel, Component.translatable("screen.latticeui.carried_container.titled"))
-                assertEquals("untitled", layout.moduleViews.single { it.instanceId == box.instanceId }.variantId)
-                assertEquals(expected, store.carriedContainerPresentations(layout))
-                assertArrayEquals(savedBytes, Files.readAllBytes(file))
-            } finally { Files.setAttribute(file, "dos:readonly", false) }
+        val savedBytes = Files.readAllBytes(file)
+        withReadOnlyFile(file) {
+            chooseInPlace(panel, Component.translatable("screen.latticeui.carried_container.titled"))
+            assertEquals("untitled", layout.moduleViews.single { it.instanceId == box.instanceId }.variantId)
+            assertEquals(expected, store.carriedContainerPresentations(layout))
+            assertArrayEquals(savedBytes, Files.readAllBytes(file))
         }
         liveBinding = false
         chooseInPlace(panel, Component.translatable("screen.latticeui.carried_container.titled"))
