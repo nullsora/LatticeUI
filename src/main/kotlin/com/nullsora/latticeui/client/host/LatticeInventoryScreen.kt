@@ -17,6 +17,7 @@ import com.nullsora.latticeui.client.session.resetLayout
 import com.nullsora.latticeui.api.ModuleRegistries
 import com.nullsora.latticeui.api.client.ClientModules
 import com.nullsora.latticeui.api.client.ClientHostGeometry
+import com.nullsora.latticeui.api.client.ClientNativeTextFocus
 import com.nullsora.latticeui.client.interaction.ClientModuleHostContent
 import com.nullsora.latticeui.client.extensions.ClientModuleContent
 import com.nullsora.latticeui.client.rendering.extensions.GuiModuleRenderTarget
@@ -264,7 +265,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             { inventoryDragButton != null || nativeBridge.`latticeui$sharedGestureActive`() || !menu.carried.isEmpty }, ::pointerSurface,
             { NativeScreenLifecycle.open(this, it) })
             NativeScreenLifecycle.registerInventory(this)
-            areaPublisher = HostAreaPublication(com.nullsora.latticeui.client.extensions.geometry.HostGeometryAccess.attach(this, { Minecraft.getInstance().screen }) {
+            areaPublisher = HostAreaPublication(com.nullsora.latticeui.client.extensions.geometry.HostGeometryAccess.attach(this, { Minecraft.getInstance().screen }, LayoutKind.BACKPACK) {
                 val client = minecraft
                 !removedOnce && !closeRequested && client != null && !hasLifecycleLoss() && client.level != null &&
                     client.player?.containerMenu === menu && client.player?.isSpectator == false && client.gameMode?.hasInfiniteItems() == false
@@ -695,11 +696,13 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     fun preModuleKey(key: Int, scan: Int, mods: Int): Boolean {
         updateModulePointer()
         val closeKey = key == GLFW.GLFW_KEY_ESCAPE || minecraft!!.options.keyInventory.isActiveAndMatches(InputConstants.getKey(key, scan))
-        return moduleContent?.key(key, scan, mods, pointerX, pointerY, closeKey, ::onClose, focused != null) {
+        return moduleContent?.key(key, scan, mods, pointerX, pointerY, closeKey, ::onClose, focused != null,
+            externalTextFocus = ClientNativeTextFocus.ownsKeyboard(this)) {
             panel.syncGeometry(width, height); panel.keyPressed(key, scan, mods) || panel.popupPointerBounds != null || panel.hasPointerCapture
         } == true
     }
-    fun preModuleCharacter(character: Char, mods: Int): Boolean = moduleContent?.character(character, mods) {
+    fun preModuleCharacter(character: Char, mods: Int): Boolean = moduleContent?.character(character, mods,
+        externalTextFocus = ClientNativeTextFocus.ownsKeyboard(this)) {
         panel.syncGeometry(width, height); panel.charTyped(character, mods) || panel.popupPointerBounds != null || panel.hasPointerCapture
     } == true
     fun preModuleKeyRelease(key: Int, scan: Int, mods: Int): Boolean = moduleContent?.keyRelease(key, scan, mods,

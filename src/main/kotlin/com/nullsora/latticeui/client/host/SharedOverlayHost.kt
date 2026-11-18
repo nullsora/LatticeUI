@@ -20,6 +20,7 @@ import com.nullsora.latticeui.client.session.resetLayout
 import com.nullsora.latticeui.api.ModuleRegistries
 import com.nullsora.latticeui.api.client.ClientModules
 import com.nullsora.latticeui.api.client.ClientHostGeometry
+import com.nullsora.latticeui.api.client.ClientNativeTextFocus
 import com.nullsora.latticeui.client.interaction.ClientModuleHostContent
 import com.nullsora.latticeui.client.extensions.ClientModuleContent
 import com.nullsora.latticeui.client.rendering.extensions.GuiModuleRenderTarget
@@ -118,7 +119,8 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             { nativeGestureActive() || !menu.carried.isEmpty }, ::pointerSurface,
             { NativeScreenLifecycle.open(screen, it) })
         NativeScreenLifecycle.registerShared(screen) { dispose(!lifecycleLost()) }
-        areaPublisher = HostAreaPublication(com.nullsora.latticeui.client.extensions.geometry.HostGeometryAccess.attach(screen, { Minecraft.getInstance().screen }, ::live), performance)
+        areaPublisher = HostAreaPublication(com.nullsora.latticeui.client.extensions.geometry.HostGeometryAccess.attach(screen,
+            { Minecraft.getInstance().screen }, LayoutKind.SHARED_OVERLAY, { protection.enabled }, ::live), performance)
         publishGeometry()
     }
     private fun nativePageInstalled() {
@@ -489,7 +491,9 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         }
         if (!synchronizeGeometry()) return false
         updatePointer()
-        if (moduleContent?.key(keyCode, scanCode, modifiers, pointerX, pointerY, closeKey, screen::onClose, screen.focused != null) {
+        val externalTextFocus = ClientNativeTextFocus.ownsKeyboard(screen)
+        if (moduleContent?.key(keyCode, scanCode, modifiers, pointerX, pointerY, closeKey, screen::onClose, screen.focused != null,
+            externalTextFocus = externalTextFocus) {
             panel.keyPressed(keyCode, scanCode, modifiers) || panel.popupPointerBounds != null || panel.hasPointerCapture
         } == true) return true
         if (moduleContent == null && panel.keyPressed(keyCode, scanCode, modifiers)) return true
@@ -504,6 +508,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         }
         if (!protection.enabled) { updatePointer(); return overlayAt(pointerX, pointerY) }
         if (session.mode == LayoutMode.EDIT) return true
+        if (externalTextFocus) return false
         updatePointer()
         if (overlayAt(pointerX, pointerY)) { bridge.`latticeui$clearSharedHover`(); return true }
         if (!CarriedContainerKeyMappings.OPEN_KEY.isActiveAndMatches(key)) return false
@@ -546,12 +551,14 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     }
 
     fun charTyped(codePoint: Char, modifiers: Int): Boolean = routing.preInput {
-        if (!synchronizeGeometry()) false
-        else if (moduleContent?.character(codePoint, modifiers) {
+        if (!synchronizeGeometry()) return@preInput false
+        val externalTextFocus = ClientNativeTextFocus.ownsKeyboard(screen)
+        if (moduleContent?.character(codePoint, modifiers, externalTextFocus = externalTextFocus) {
             panel.charTyped(codePoint, modifiers) || panel.popupPointerBounds != null || panel.hasPointerCapture
         } == true) true
         else if (panel.charTyped(codePoint, modifiers)) true
-        else { updatePointer(); inputBlocked() || session.mode == LayoutMode.EDIT || panel.hasPointerCapture || overlayAt(pointerX, pointerY) }
+        else { updatePointer(); inputBlocked() || session.mode == LayoutMode.EDIT || panel.hasPointerCapture ||
+            !externalTextFocus && overlayAt(pointerX, pointerY) }
     }
 
     fun mousePressed(x: Double, y: Double, button: Int): Boolean {

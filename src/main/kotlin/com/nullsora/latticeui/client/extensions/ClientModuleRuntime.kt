@@ -473,18 +473,22 @@ internal class ClientModuleRuntime(
         cancellingInput = true
         try {
             val current = entries.values.toList()
+            val unfocusedCapture = capture?.second?.takeUnless { it === focused }
             inputWindow = null
             current.forEach(::retirePresses)
             pendingTooltip = null
             setFocus(null, ModuleFocus.NONE, ModuleFocusChange.CANCELLED)
-            // Explicit geometry boundaries also notify captures that never requested focus.
-            // This is not sent by ordinary frame/wait cancellation, which must not churn queries.
+            // Ordinary cancellation notifies only the captured module if no focus callback did.
+            // It must drop its gesture without a release; do not churn other module content.
             if (invalidation != null) current.filter { it.valid() }.forEach { entry ->
                 provider(entry, Unit) { entry.client.invalidated(invalidation) }
+            } else unfocusedCapture?.takeIf { it.valid() }?.let { entry ->
+                provider(entry, Unit) { entry.client.pointerCaptureCancelled() }
             }
         } finally { cancellingInput = false }
     }
     val hasFocus: Boolean get() = focused?.valid() == true && focus != ModuleFocus.NONE
+    val hasTextFocus: Boolean get() = focus == ModuleFocus.TEXT && hasFocus
     fun blurOrdinary() { if (live()) setFocus(null, ModuleFocus.NONE, ModuleFocusChange.ORDINARY) }
     fun ownsPointer(x: Double, y: Double): Boolean = live() && session.visibleModuleViews.any {
         registry.find(it.type.definition.id) != null && it.displayBounds?.contains(x, y) == true

@@ -70,19 +70,21 @@ internal class ClientModuleHostContent(
         return enabled() && !gesture() && runtime.mouseScrolled(x, y, sx, sy, modifiers)
     }
     fun key(key: Int, scan: Int, mods: Int, x: Double, y: Double, closeKey: Boolean, close: () -> Unit,
-        nativeFocus: Boolean, higher: () -> Boolean): Boolean {
+         nativeFocus: Boolean, externalTextFocus: Boolean = false, higher: () -> Boolean): Boolean {
         if (closeKey && blocked()) { runtime.cancelInput(); close(); return true }
         if (ClientModuleInputRetirement.isRetiredKey(key, scan)) return true
         if (higher()) { runtime.cancelInput(); return true }
         if (blocked()) { runtime.cancelInput(); return true }
         if (!enabled() || gesture()) return false
         if (session.mode == LayoutMode.EDIT) { runtime.cancelInput(); return !closeKey }
+        if (externalTextFocus && !runtime.hasTextFocus) return false
         if (!runtime.hasFocus && (closeKey || nativeFocus)) return false
         return runtime.keyPressed(key, scan, mods, x, y, closeKey)
     }
-    fun character(character: Char, mods: Int, higher: () -> Boolean): Boolean {
+    fun character(character: Char, mods: Int, externalTextFocus: Boolean = false, higher: () -> Boolean): Boolean {
         if (higher()) { runtime.cancelInput(); return true }
         if (blocked()) { runtime.cancelInput(); return true }
+        if (externalTextFocus && session.mode == LayoutMode.USE && !runtime.hasTextFocus) return false
         return enabled() && (session.mode == LayoutMode.EDIT || runtime.charTyped(character, mods))
     }
     fun keyRelease(key: Int, scan: Int, mods: Int, higher: Boolean = false): Boolean {

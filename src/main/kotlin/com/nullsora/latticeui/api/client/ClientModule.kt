@@ -16,6 +16,8 @@ interface ClientModule : AutoCloseable {
     fun tick(state: ModuleClientSnapshot) {}
     fun render(frame: ModuleRenderFrame)
     fun input(event: ModuleInput): ModuleInputReply = ModuleInputReply()
+    /** An unfocused pointer capture was revoked without a release or a content invalidation. */
+    fun pointerCaptureCancelled() {}
     fun invalidated(reason: ModuleInvalidation) {}
     override fun close() {}
 }

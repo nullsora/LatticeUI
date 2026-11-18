@@ -68,8 +68,12 @@ class ClientModuleHostContentTest {
                 assertEquals(listOf("higher", "clear native focus"), trace)
                 trace.clear(); higher = false; gesture = true; assertFalse(press())
                 assertEquals(listOf("higher", if (shared) "same event native fallback" else "leave Pre unclaimed"), trace)
-                trace.clear(); gesture = false; assertTrue(press())
+                trace.clear(); gesture = false
+                assertFalse(boundary { content.key(66, 48, 0, x, y, false, {}, false, externalTextFocus = true) { false } },
+                    "A native text editor can own the key even without Screen.focused; hovering a module does not transfer focus")
+                assertTrue(press())
                 assertEquals(listOf("higher", "provider:press", "clear native focus"), trace)
+                assertTrue(boundary { content.character('b', 0, externalTextFocus = true) { false } }, "Explicit module text focus still owns typing")
                 trace.clear(); content.geometryChanged()
                 assertTrue(boundary { content.release(x, y, 0) { trace += "higher release"; false } })
                 assertTrue(trace.isEmpty(), "invalid capture consumes its release before higher/native/provider callbacks")
@@ -102,6 +106,7 @@ class ClientModuleHostContentTest {
             var held = false
             var created = 0
             var closed = 0
+            var ordinaryCapturesCancelled = 0
             var commandPorts = 0
             var nativePages = 0
             var reenter = true
@@ -128,6 +133,10 @@ class ClientModuleHostContentTest {
                             }
                             if (event is ModuleInput.KeyPressed) held = true
                             return ModuleInputReply()
+                        }
+                        override fun pointerCaptureCancelled() {
+                            ordinaryCapturesCancelled++
+                            pressed = false
                         }
                         override fun invalidated(reason: ModuleInvalidation) {
                             if (reason != ModuleInvalidation.GEOMETRY_CHANGED && reason != ModuleInvalidation.INPUT_CANCELLED) return
@@ -213,6 +222,14 @@ class ClientModuleHostContentTest {
                 assertEquals("saved", requireNotNull(context.settings.snapshot()).settings[draft])
                 assertEquals(0, nativePages)
                 assertEquals(ModuleFocus.NONE, requireNotNull(context.snapshot()).focus)
+
+                resizeDuringPress = false
+                assertTrue(content.press(bounds.left + 2, bounds.top + 3, 0) { false })
+                val ordinaryCancellation = notifications.size
+                assertTrue(content.release(bounds.left + 2, bounds.top + 3, 0, higherCapture = true) { false })
+                assertFalse(pressed, "When a higher surface cancels the capture, an unfocused module must not retain its drag")
+                assertEquals(1, ordinaryCapturesCancelled)
+                assertEquals(ordinaryCancellation, notifications.size, "Capture cleanup is not content invalidation")
 
                 failNotification = true
                 assertDoesNotThrow { content.geometryChanged() }
