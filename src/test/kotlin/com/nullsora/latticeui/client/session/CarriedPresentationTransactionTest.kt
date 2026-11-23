@@ -18,6 +18,8 @@ import net.minecraft.server.Bootstrap
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import com.nullsora.latticeui.client.session.CarriedPresentationTransaction.OpenRequest
+import com.nullsora.latticeui.client.session.CarriedContainerTabs.MoveDestination
+import com.nullsora.latticeui.client.session.CarriedContainerTabs.MoveSource
 import net.neoforged.fml.loading.LoadingModList
 import org.junit.jupiter.api.BeforeAll
 import java.nio.channels.FileChannel
@@ -47,9 +49,9 @@ class CarriedPresentationTransactionTest {
         SharedConstants.tryDetectVersion(); Bootstrap.bootStrap()
         for (change in listOf("request", "source", "geometry", "protection", "cancellation", "owner")) {
             val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(1000, 800) }
-            val bindings = linkedMapOf<String, State>()
-            val persistence = LayoutPresentationPersistence(layout, { null }, { bindings[it]?.sourceInventoryIndex })
-            val transaction = CarriedPresentationTransaction(layout, persistence, bindings, {}, {})
+            val tabs = CarriedContainerTabs(layout)
+            val persistence = LayoutPresentationPersistence(layout, { null }, { null }, tabs = tabs)
+            val transaction = CarriedPresentationTransaction(layout, persistence, tabs, {}, {})
             var stack = ItemStack(Items.SHULKER_BOX)
             val grant = State(1, 2, 4, 0)
             var request = OpenRequest(1, 4, stack.copy(), CarriedKind.SHULKER, layout.planCarriedContainerOpen(true)!!)
@@ -58,7 +60,7 @@ class CarriedPresentationTransactionTest {
             assertNull(transaction.prepare(grant.copy(requestId = 99), false, { stack }, { request }, { true }, {}))
             assertNull(transaction.prepare(grant.copy(sourceInventoryIndex = 36), false, { stack }, { request }, { true }, {}))
             val before = requireNotNull(prepare())
-            assertTrue(bindings.isEmpty()); assertFalse(before.visible())
+            assertTrue(tabs.accesses.isEmpty()); assertFalse(before.visible())
             fun change() { when (change) {
                 "request" -> request = request.copy(requestId = 3)
                 "source" -> stack = ItemStack(Items.BLUE_SHULKER_BOX)
@@ -66,13 +68,13 @@ class CarriedPresentationTransactionTest {
             } }
             change()
             assertFalse(before.commit(), "$change after prepare cannot activate")
-            before.rollback(); before.rollback(); assertTrue(bindings.isEmpty())
+            before.rollback(); before.rollback(); assertTrue(tabs.accesses.isEmpty())
             stack = ItemStack(Items.SHULKER_BOX); available = true
             request = request.copy(requestId = 1, stack = stack.copy())
             val after = requireNotNull(prepare())
             assertTrue(after.commit()); assertTrue(after.visible())
             change(); assertFalse(after.visible(), "$change after commit must fail final presentation check")
-            after.rollback(); assertTrue(bindings.isEmpty())
+            after.rollback(); assertTrue(tabs.accesses.isEmpty())
             layout.close()
         }
     }
@@ -87,23 +89,23 @@ class CarriedPresentationTransactionTest {
         val scope = LayoutEnvironment.multiplayer("restore.example")
         val scoped = store.open(scope, LayoutKind.BACKPACK, playerId = player).also { it.resize(1000, 800) }
         assertTrue(store.saveCarriedContainerPresentationsEdit(scoped, listOf(CarriedContainerSourcePresentation(4, record))))
-        val bindings = linkedMapOf<String, State>()
-        val persistence = LayoutPresentationPersistence(scoped, { store }, { bindings[it]?.sourceInventoryIndex })
-        val transaction = CarriedPresentationTransaction(scoped, persistence, bindings, {}, {})
+        val tabs = CarriedContainerTabs(scoped)
+        val persistence = LayoutPresentationPersistence(scoped, { store }, { null }, tabs = tabs)
+        val transaction = CarriedPresentationTransaction(scoped, persistence, tabs, {}, {})
         val grant = State(1, 2, 4, 0)
         val sources = mutableMapOf(4 to ItemStack(Items.SHULKER_BOX))
         fun prepare(state: State) = transaction.prepare(state, true, { sources[it] }, { null }, { true }, {})
         assertNull(prepare(grant.copy(sourceInventoryIndex = 5)), "missing source/record is rejected, not guessed")
         assertNull(prepare(grant.copy(kind = CarriedKind.ENDER)), "wrong record/source kind")
         val candidate = requireNotNull(prepare(grant))
-        assertTrue(bindings.isEmpty())
+        assertTrue(tabs.accesses.isEmpty())
         persistence.forgetPresentation(4)
         assertFalse(candidate.commit(), "a removed restore record must not be resurrected")
         candidate.rollback()
         assertTrue(store.saveCarriedContainerPresentationsEdit(scoped, listOf(CarriedContainerSourcePresentation(4, record))))
         // Reopen reads the saved record; a second catalog item still cannot borrow this source.
-        val reopened = LayoutPresentationPersistence(scoped, { store }, { bindings[it]?.sourceInventoryIndex })
-        val next = CarriedPresentationTransaction(scoped, reopened, bindings, {}, {}).prepare(grant, true, { sources[it] }, { null }, { true }, {})!!
+        val reopened = LayoutPresentationPersistence(scoped, { store }, { null }, tabs = tabs)
+        val next = CarriedPresentationTransaction(scoped, reopened, tabs, {}, {}).prepare(grant, true, { sources[it] }, { null }, { true }, {})!!
         assertTrue(next.commit()); assertTrue(next.visible())
         sources[4] = ItemStack.EMPTY
         assertFalse(next.visible()); next.rollback()
@@ -118,9 +120,9 @@ class CarriedPresentationTransactionTest {
         val record = CarriedContainerSourcePresentation(4, layout.captureCarriedContainerPresentation(old.instanceId)!!)
         assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(record)))
         layout.endCarriedContainer(old.instanceId, false)
-        val bindings = linkedMapOf<String, State>()
-        val persistence = LayoutPresentationPersistence(layout, { store }, { bindings[it]?.sourceInventoryIndex })
-        val transaction = CarriedPresentationTransaction(layout, persistence, bindings, {}, {})
+        val tabs = CarriedContainerTabs(layout)
+        val persistence = LayoutPresentationPersistence(layout, { store }, { null }, tabs = tabs)
+        val transaction = CarriedPresentationTransaction(layout, persistence, tabs, {}, {})
         val grant = State(1, 2, 4, 0)
         val candidate = prepare(transaction, layout.planCarriedContainerOpen(false)!!, grant)
         val path = store.presentationPath(scope, player)
@@ -130,7 +132,7 @@ class CarriedPresentationTransactionTest {
                 assertTrue(candidate.visible())
                 assertNotEquals(record.presentation, persistence.presentation(4))
                 candidate.rollback(); candidate.rollback()
-                assertTrue(bindings.isEmpty())
+                assertTrue(tabs.accesses.isEmpty())
                 assertEquals(record.presentation, persistence.presentation(4))
             }
         }
@@ -148,16 +150,16 @@ class CarriedPresentationTransactionTest {
             val original = layout.captureCarriedContainerPresentation(old.instanceId)!!
             assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(CarriedContainerSourcePresentation(12, original))))
             assertTrue(layout.endCarriedContainer(old.instanceId, false))
-            val bindings = linkedMapOf<String, State>()
-            val persistence = LayoutPresentationPersistence(layout, { store }, { bindings[it]?.sourceInventoryIndex })
+            val tabs = CarriedContainerTabs(layout)
+            val persistence = LayoutPresentationPersistence(layout, { store }, { null }, tabs = tabs)
             var changes = 0
             var rebuilds = 0
-            val transaction = CarriedPresentationTransaction(layout, persistence, bindings, { changes++ }, { rebuilds++ })
+            val transaction = CarriedPresentationTransaction(layout, persistence, tabs, { changes++ }, { rebuilds++ })
             val grant = State(1, 2, 4, 0, CarriedKind.ENDER, 0, 7, 9)
             var live = true
             val candidate = prepare(transaction, layout.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!,
                 grant, { live }, { fail<Unit>("placement must fit") })
-            assertTrue(bindings.isEmpty(), "preparation does not expand or authorize anything")
+            assertTrue(tabs.accesses.isEmpty(), "preparation does not expand or authorize anything")
             assertFalse(candidate.visible())
             assertTrue(candidate.commit())
             assertFalse(candidate.commit(), "one prepared transaction cannot activate twice")
@@ -166,12 +168,12 @@ class CarriedPresentationTransactionTest {
             val later = grant.copy(requestId = 3, token = 4, sourceInventoryIndex = 23, kind = CarriedKind.SHULKER, bankId = 1)
             val sibling = prepare(transaction, layout.planCarriedContainerOpen(false)!!, later)
             assertTrue(sibling.commit())
-            val siblingId = bindings.entries.single { it.value === later }.key
+            val siblingId = CarriedPageId(later.epoch, later.token)
             val expectedLater = persistence.presentation(23)
             live = false
             assertFalse(candidate.visible(), "the host's current gate still owns visibility")
             candidate.rollback()
-            assertEquals(mapOf(siblingId to later), bindings)
+            assertEquals(mapOf(siblingId to later), tabs.accesses)
             assertTrue(sibling.visible())
             assertEquals(original, persistence.presentation(12))
             assertNull(persistence.presentation(4))
@@ -188,26 +190,265 @@ class CarriedPresentationTransactionTest {
     @Test fun `reentrant replacement and rebuild failure never let an older transaction revoke a newer binding or record`() {
         for (kind in LayoutKind.entries) {
             val layout = LayoutSession(kind).also { it.resize(1000, 800) }
-            val bindings = linkedMapOf<String, State>()
-            val persistence = LayoutPresentationPersistence(layout, { null }, { bindings[it]?.sourceInventoryIndex })
+            val tabs = CarriedContainerTabs(layout)
+            val persistence = LayoutPresentationPersistence(layout, { null }, { null }, tabs = tabs)
             var failRebuild = true
-            val transaction = CarriedPresentationTransaction(layout, persistence, bindings, {}, {
+            val transaction = CarriedPresentationTransaction(layout, persistence, tabs, {}, {
                 if (failRebuild) { failRebuild = false; error("rebuild fixture") }
             })
             val grant = State(1, 2, 4, 0)
             val candidate = prepare(transaction, layout.planCarriedContainerOpen(true)!!, grant)
             assertThrows(IllegalStateException::class.java) { candidate.commit() }
-            val id = bindings.keys.single()
-            val replacement = grant.copy(token = 3)
-            bindings[id] = replacement
-            persistence.recordActivation(id, 4)
+            val pageId = tabs.accesses.keys.single()
+            assertSame(grant, tabs.remove(pageId, rememberPosition = false))
+            val replacement = grant.copy()
+            val newer = prepare(transaction, layout.planCarriedContainerOpen(true)!!, replacement)
+            assertTrue(newer.commit())
+            val instanceId = tabs.groupForPage(pageId)!!.instanceId
             val newRecord = persistence.presentation(4)
             candidate.rollback()
-            assertSame(replacement, bindings[id])
-            assertNotNull(layout.instanceById(id), "old rollback does not remove a replacement's layout instance")
+            assertSame(replacement, tabs.page(pageId))
+            assertNotNull(layout.instanceById(instanceId), "old rollback does not remove a replacement's layout instance")
+            assertTrue(newer.visible())
             assertEquals(newRecord, persistence.presentation(4))
             assertFalse(candidate.visible())
             layout.close()
         }
+    }
+
+    @Test fun `independent colored shulkers become tabs without replacing access and only selected pages participate`() {
+        for (kind in LayoutKind.entries) {
+            val store = LayoutStore(root.resolve(kind.name))
+            val scope = LayoutEnvironment.multiplayer("tabs.example")
+            val layout = store.open(scope, kind, playerId = player).also { it.resize(1000, 800) }
+            val tabs = CarriedContainerTabs(layout)
+            val persistence = LayoutPresentationPersistence(layout, { store }, { null }, tabs = tabs)
+            val transaction = CarriedPresentationTransaction(layout, persistence, tabs, {}, {})
+            val first = State(1, 5, 4, 0, epoch = 8)
+            val second = State(2, 3, 9, 0, epoch = 8)
+            val firstPage = CarriedPageId(8, 5)
+            val secondPage = CarriedPageId(8, 3)
+            assertTrue(prepare(transaction, layout.planCarriedContainerOpen(true)!!, first).commit())
+            val blue = ItemStack(Items.BLUE_SHULKER_BOX)
+            val open = OpenRequest(2, 9, blue.copy(), CarriedKind.SHULKER, layout.planCarriedContainerOpen(true)!!)
+            assertTrue(transaction.prepare(second, false, { blue }, { open }, { true }, {})!!.commit())
+            val source = tabs.groupForPage(firstPage)!!.instanceId
+            val target = tabs.groupForPage(secondPage)!!.instanceId
+            assertNotEquals(source, target, "opening is independent by default")
+            val original = persistence.presentations
+
+            layout.setMode(LayoutMode.EDIT)
+            val move = tabs.previewMove(MoveSource.Page(firstPage), MoveDestination.Insert(target, 1))!!
+            assertEquals(listOf(firstPage), tabs.group(source)?.pages, "preview never changes membership")
+            assertTrue(tabs.commitMove(move, persistence::saveCarriedTabEdit))
+            assertNull(layout.instanceById(source))
+            assertEquals(listOf(secondPage, firstPage), tabs.group(target)?.pages)
+            assertSame(first, tabs.currentAccesses[target])
+            assertEquals(listOf(5L), tabs.eligibleTokens(false))
+            assertEquals(listOf(5L, 3L), tabs.eligibleTokens(true), "tab order does not reorder access candidates")
+            assertEquals(original, persistence.presentations, "compatible original positions remain independent")
+            assertFalse(layout.setVariant(target, "untitled"), "active multi-page group must retain its title row")
+
+            assertTrue(persistence.saveCarriedPages(setOf(4, 9)))
+            val reopenedStore = LayoutStore(root.resolve(kind.name))
+            val reopened = reopenedStore.open(scope, kind, playerId = player).also { it.resize(1000, 800) }
+            val reopenedTabs = CarriedContainerTabs(reopened)
+            val reopenedPersistence = LayoutPresentationPersistence(reopened, { reopenedStore }, { null }, tabs = reopenedTabs)
+            val reopenedTransaction = CarriedPresentationTransaction(reopened, reopenedPersistence, reopenedTabs, {}, {})
+            // Restore in reverse access order, with a new epoch. The original safe preferences
+            // belong to the sources, not to the old group, old access nor tab order.
+            val grants = listOf(second.copy(requestId = 90, token = 31, epoch = 9), first.copy(requestId = 90, token = 32, epoch = 9))
+            for (grant in grants) {
+                val stack = if (grant.sourceInventoryIndex == 9) blue else ItemStack(Items.SHULKER_BOX)
+                assertTrue(reopenedTransaction.prepare(grant, true, { stack }, { null }, { true }, {})!!.commit())
+                val id = reopenedTabs.groupForPage(CarriedPageId(grant.epoch, grant.token))!!.instanceId
+                val expected = original.single { it.sourceInventoryIndex == grant.sourceInventoryIndex }.presentation
+                assertEquals(expected, reopened.captureCarriedContainerPresentation(id))
+            }
+            val restored = reopened.visibleModuleViews.filter { it.instanceId in reopenedTabs.currentAccesses }
+            assertEquals(2, restored.size)
+            assertFalse(restored[0].displayBounds!!.intersects(restored[1].displayBounds!!))
+            assertEquals(listOf(1, 1), reopenedTabs.groups.map { it.pages.size })
+            assertNull(reopenedTabs.page(firstPage))
+            assertNull(reopenedTabs.page(secondPage))
+
+            layout.setMode(LayoutMode.USE)
+            assertTrue(tabs.select(secondPage))
+            assertSame(second, tabs.currentAccesses[target])
+            assertEquals(listOf(3L), tabs.eligibleTokens(false))
+            assertSame(second, tabs.remove(secondPage))
+            assertSame(first, tabs.currentAccesses[target])
+            assertEquals("titled", layout.captureCarriedContainerPresentation(target)?.variantId)
+            assertTrue(layout.shulkerPositions.isEmpty(), "partial removal does not create a free group position")
+            assertSame(first, tabs.remove(firstPage))
+            assertTrue(tabs.groups.isEmpty())
+            assertEquals(1, layout.shulkerPositions.size)
+        }
+    }
+
+    @Test fun `moves reject stale hidden and conflicting destinations and keep the source neighbor on a cross group insertion`() {
+        val types = listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)
+        val layout = LayoutSession(LayoutKind.SHARED_OVERLAY, types).also { it.resize(900, 720) }
+        val tabs = CarriedContainerTabs(layout)
+        val transaction = CarriedPresentationTransaction(layout, LayoutPresentationPersistence(layout, { null }, { null }, tabs = tabs), tabs, {}, {})
+        fun open(token: Long, offset: GridOffset, title: Boolean = true, kind: CarriedKind = CarriedKind.SHULKER): CarriedPageId {
+            val display = CarriedContainerPresentation(kind.moduleType(), CarriedContainerPosition(LayoutAnchor.TOP_LEFT, offset),
+                if (title) "titled" else "untitled")
+            val placement = layout.planCarriedContainerRestore(display)!!
+            val grant = State(token, token, token.toInt(), 0, kind, epoch = 7)
+            assertTrue(prepare(transaction, placement, grant).commit())
+            return CarriedPageId(7, token)
+        }
+        val a = open(1, GridOffset(0, 0), title = false)
+        val b = open(2, GridOffset(0, 6))
+        val c = open(3, GridOffset(18, 0))
+        val d = open(4, GridOffset(36, 0))
+        val ender = open(5, GridOffset(54, 0), kind = CarriedKind.ENDER)
+        fun group(page: CarriedPageId) = tabs.groupForPage(page)!!.instanceId
+        fun insert(page: CarriedPageId, target: String, index: Int = 0) =
+            tabs.previewMove(MoveSource.Page(page), MoveDestination.Insert(target, index))
+        fun commit(plan: CarriedContainerTabs.MovePlan?) {
+            assertNotNull(plan)
+            assertTrue(tabs.commitMove(plan!!, { true }))
+        }
+        val source = group(a)
+        assertNull(insert(c, source), "organization is editing-only")
+        layout.setMode(LayoutMode.EDIT)
+        assertNull(insert(c, source), "adding a title may not displace another expanded module")
+        assertNull(insert(c, group(ender)), "same dimensions do not make ender storage compatible")
+        assertNull(tabs.previewMove(MoveSource.Module(group(c)), MoveDestination.Insert(group(d), 0)),
+            "whole titled modules never merge")
+        assertNull(tabs.previewMove(MoveSource.Page(c), MoveDestination.Place(-180.0, 0.0)))
+        assertNull(tabs.previewMove(MoveSource.Page(c), MoveDestination.Place(324.0, 0.0)))
+
+        val join = tabs.previewMove(MoveSource.Module(source), MoveDestination.Insert(group(c), 0))!!
+        var saves = 0
+        assertFalse(tabs.commitMove(join, { saves++; true }) { it != group(c) })
+        assertEquals(0, saves, "an obscured release cannot commit its previously visible preview")
+        val joined = group(c)
+        commit(join)
+        assertEquals(listOf(c, a), tabs.group(joined)?.pages, "untitled whole-module drops append")
+        commit(insert(b, joined, 1))
+        assertEquals(listOf(c, b, a), tabs.group(joined)?.pages)
+        val beforeNoOp = tabs.revision
+        assertTrue(tabs.commitMove(insert(b, joined, 2)!!, { fail<Boolean>("no-op reordering must not write the layout") }))
+        assertEquals(beforeNoOp, tabs.revision)
+        val oldReorder = insert(b, joined, 3)!!
+        layout.resize(907, 720)
+        assertFalse(tabs.commitMove(oldReorder, { true }), "a layout geometry change expires previews")
+        commit(insert(a, joined, 0))
+        assertEquals(listOf(a, c, b), tabs.group(joined)?.pages)
+        assertEquals(b, tabs.group(joined)?.current, "reordering does not pick another page")
+
+        assertTrue(tabs.select(c))
+        val target = group(d)
+        commit(insert(c, target, 0))
+        assertEquals(b, tabs.group(joined)?.current, "removing the middle current page picks its right-hand neighbor")
+        assertEquals(listOf(c, d), tabs.group(target)?.pages)
+        assertEquals(c, tabs.group(target)?.current)
+        val beforeDetach = tabs.accesses
+        commit(tabs.previewMove(MoveSource.Page(c), MoveDestination.DetachNearby))
+        assertNotEquals(target, group(c))
+        assertEquals(d, tabs.group(target)?.current)
+        assertEquals(beforeDetach, tabs.accesses, "moving tabs does not replace or reorder any access")
+    }
+
+    @Test fun `a full five page group rejects a sixth and chooses its left neighbor if the last current page is revoked`() {
+        val type = ModuleType.CARRIED_SHULKER
+        val layout = LayoutSession(LayoutKind.BACKPACK, listOf(type)).also { it.resize(1300, 750) }
+        val tabs = CarriedContainerTabs(layout)
+        val transaction = CarriedPresentationTransaction(layout, LayoutPresentationPersistence(layout, { null }, { null }, tabs = tabs), tabs, {}, {})
+        val pages = (1L..6L).map { token ->
+            val display = CarriedContainerPresentation(type,
+                CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(18 * (token.toInt() - 1), 0)), "titled")
+            assertTrue(prepare(transaction, layout.planCarriedContainerRestore(display)!!,
+                State(token, token, token.toInt(), 0, epoch = 1)).commit())
+            CarriedPageId(1, token)
+        }
+        val target = tabs.groupForPage(pages.first())!!.instanceId
+        layout.setMode(LayoutMode.EDIT)
+        for (index in 1..4) {
+            val plan = tabs.previewMove(MoveSource.Page(pages[index]), MoveDestination.Insert(target, index))!!
+            assertTrue(tabs.commitMove(plan, { true }))
+        }
+        assertEquals(pages.take(5), tabs.group(target)?.pages)
+        assertNull(tabs.previewMove(MoveSource.Page(pages.last()), MoveDestination.Insert(target, 5)))
+        val old = tabs.previewMove(MoveSource.Page(pages[3]), MoveDestination.Insert(target, 0))!!
+        assertNotNull(tabs.remove(pages[4]))
+        assertEquals(pages[3], tabs.group(target)?.current)
+        assertFalse(tabs.commitMove(old, { true }), "removing the current page invalidates an earlier ordering")
+        assertEquals(listOf(4L, 6L), tabs.eligibleTokens(false))
+        assertEquals(listOf(1L, 2L, 3L, 4L, 6L), tabs.eligibleTokens(true))
+    }
+
+    @Test fun `failed tab save rolls back groups and geometry and close restores only a nonoverlapping source subset`() {
+        val store = LayoutStore(root)
+        val scope = LayoutEnvironment.multiplayer("safe-tabs-restore.example")
+        val types = listOf(ModuleType.CARRIED_SHULKER)
+        val layout = store.open(scope, LayoutKind.BACKPACK, types, playerId = player).also { it.resize(720, 540) }
+        val tabs = CarriedContainerTabs(layout)
+        val persistence = LayoutPresentationPersistence(layout, { store }, { null }, tabs = tabs)
+        val transaction = CarriedPresentationTransaction(layout, persistence, tabs, {}, {})
+        val a = State(1, 1, 4, 0)
+        val b = State(2, 2, 8, 0)
+        val aId = CarriedPageId(0, 1)
+        val bId = CarriedPageId(0, 2)
+        fun open(grant: State, offset: GridOffset, title: Boolean) {
+            val display = CarriedContainerPresentation(ModuleType.CARRIED_SHULKER, CarriedContainerPosition(LayoutAnchor.TOP_LEFT, offset),
+                if (title) "titled" else "untitled")
+            assertTrue(prepare(transaction, layout.planCarriedContainerRestore(display)!!, grant).commit())
+        }
+        open(a, GridOffset(0, 0), true)
+        open(b, GridOffset(18, 0), false)
+        val target = tabs.groupForPage(bId)!!.instanceId
+        layout.setMode(LayoutMode.EDIT)
+        val original = tabs.groups
+        val records = persistence.presentations
+        val geometry = layout.visibleModuleViews
+        val source = MoveSource.Page(aId)
+        val destination = MoveDestination.Insert(target, 0)
+        val stale = tabs.previewMove(source, destination)!!
+        assertTrue(stale.addsTitle)
+        assertEquals(UiRect(162.0, 0.0, 162.0, 63.0), stale.bounds)
+        val path = store.presentationPath(scope, player)
+        FileChannel.open(path.resolveSibling("${path.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->
+            channel.lock().use {
+                assertFalse(tabs.commitMove(stale, persistence::saveCarriedTabEdit))
+            }
+        }
+        assertEquals(original, tabs.groups)
+        assertEquals(records, persistence.presentations)
+        assertEquals(geometry, layout.visibleModuleViews)
+        assertFalse(tabs.commitMove(stale, persistence::saveCarriedTabEdit), "a rolled back attempt must be previewed again")
+        assertTrue(tabs.commitMove(tabs.previewMove(source, destination)!!, persistence::saveCarriedTabEdit))
+
+        // After grouping, the two original independent positions are consumed by base protection.
+        // One grouped footprint still fits, but cannot become a duplicate record for both sources.
+        val relocate = tabs.previewMove(MoveSource.Module(target), MoveDestination.Place(324.0, 0.0))!!
+        assertTrue(tabs.commitMove(relocate, persistence::saveCarriedTabEdit))
+        assertTrue(layout.commitEdit({ persistence.saveTarget(target) }) { layout.setAnchor(target, LayoutAnchor.TOP_RIGHT) })
+        assertEquals(records, persistence.presentations, "a shared property edit must not assign one position to its members")
+        layout.setProtectedBounds(UiRect(0.0, 0.0, 324.0, 63.0))
+        persistence.captureCarriedPages(setOf(4, 8))
+        val independent = persistence.presentations.single()
+        assertEquals(CarriedContainerPosition(LayoutAnchor.TOP_RIGHT, GridOffset(-26, 0)), independent.presentation.position)
+        assertEquals("titled", independent.presentation.variantId)
+
+        val reopened = LayoutStore(root)
+        assertEquals(records, reopened.carriedContainerPresentations(reopened.open(scope, LayoutKind.BACKPACK, types, playerId = player)),
+            "geometry-triggered capture must not write the restoration file")
+        assertTrue(persistence.saveAfterCarriedAction(), "a safe explicit boundary flushes the capture")
+        val next = reopened.open(scope, LayoutKind.BACKPACK, types, playerId = player).also {
+            it.resize(720, 540)
+            it.setProtectedBounds(UiRect(0.0, 0.0, 324.0, 63.0))
+        }
+        val nextTabs = CarriedContainerTabs(next)
+        val nextPersistence = LayoutPresentationPersistence(next, { reopened }, { null }, tabs = nextTabs)
+        val nextTransaction = CarriedPresentationTransaction(next, nextPersistence, nextTabs, {}, {})
+        val accepted = listOf(a.copy(requestId = 7, token = 12, epoch = 8), b.copy(requestId = 7, token = 13, epoch = 8)).filter { grant ->
+            nextTransaction.prepare(grant, true, { ItemStack(Items.SHULKER_BOX) }, { null }, { true }, {})?.commit() == true
+        }
+        assertEquals(listOf(independent.sourceInventoryIndex), accepted.map { it.sourceInventoryIndex })
+        assertEquals(1, nextTabs.groups.single().pages.size, "26 never restores a hidden group")
     }
 }

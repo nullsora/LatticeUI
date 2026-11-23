@@ -89,7 +89,8 @@ internal object GameTestCarriedAccess {
         val stock = carriedStockSnapshot(player)
         return inventoryIntent(player, CarriedInteractionPackets.Intent(containerId, stock.epoch,
             stock.revision, CarriedContainerAccess.controller(menu).lastIntentSequence + 1,
-            tokens.toList(), slot, button, type, menu.stateId))
+            tokens.toList(), slot, button, type, menu.stateId,
+            collectionScope = if (type == ClickType.PICKUP_ALL) tokens.toList() else emptyList()))
     }
 
     fun readyOnServer(player: ServerPlayer, request: CarriedContainerPackets.Ready): Boolean =
@@ -116,7 +117,6 @@ internal object GameTestCarriedAccess {
     /** Runs the real handler through the production FIFO, delaying receipts explicitly.
      * This is a server-side transport adapter, not a client Screen/network test. */
     class Fifo(private val player: ServerPlayer) {
-        data class Action(val slot: Int, val button: Int, val type: ClickType, val tokens: List<Long>)
         private val menu = player.containerMenu
         private var nativeStateId = menu.stateId
         var stock = carriedStockSnapshot(player)
@@ -124,27 +124,29 @@ internal object GameTestCarriedAccess {
         val receipts = mutableListOf<CarriedInteractionPackets.Snapshot>()
         private val pending = ArrayDeque<CarriedInteractionPackets.Snapshot>()
         private val sequenceBase = CarriedContainerAccess.controller(menu).lastIntentSequence
-        val session = HostActionQueue<Action>({ nativeStateId }, { command ->
-            val receipt = inventoryIntent(player, CarriedInteractionPackets.Intent(menu.containerId,
-                command.epoch, command.revision, sequenceBase + command.sequence, command.intent.tokens, command.intent.slot,
-                command.intent.button, command.intent.type, command.nativeStateId))
+        private val actions = HostActionSession({ nativeStateId }, { command ->
+            val click = command.intent as? HostAction.Click ?: error("Expected an inventory click")
+            val intent = click.toIntent(command, menu.containerId, CarriedContainerAccess.nativeSlotCount(menu), stock.banks.map { it.token })
+            val receipt = inventoryIntent(player, CarriedInteractionPackets.Intent(intent.copy(sequence = sequenceBase + intent.sequence)))
             receipts += receipt
             pending += receipt
         }, {})
+        val session get() = actions.fifo
 
         init {
             session.bind(stock.epoch)
-            session.receive(HostActionQueue.Receipt(stock.epoch, stock.revision, 0, player.containerMenu.stateId, 0)) {}
+            actions.receiveStock(HostActionQueue.Receipt(stock.epoch, stock.revision, 0, player.containerMenu.stateId, 0)) {}
         }
 
-        fun submit(slot: Int, button: Int, type: ClickType) = session.submit(Action(slot, button, type, stock.banks.map { it.token }))
+        fun submit(slot: Int, button: Int, type: ClickType, collectionScope: () -> List<Long> = { stock.banks.map { it.token } }) =
+            actions.submitClick(stock.banks.map { it.token }, slot, button, type, collectionScope)
 
         fun acknowledge(): CarriedInteractionPackets.Snapshot {
             val receipt = pending.removeFirst()
             // Explicit delivery of the captured native correction, not a fresh server-state
             // read that could silently qualify queued input after an unrelated mutation.
             nativeStateId = receipt.nativeStateId
-            check(session.receive(HostActionQueue.Receipt(receipt.stock.epoch, receipt.stock.revision,
+            check(actions.receiveStock(HostActionQueue.Receipt(receipt.stock.epoch, receipt.stock.revision,
                 receipt.sequence - sequenceBase, receipt.nativeStateId, receipt.status)) { stock = receipt.stock })
             return receipt
         }

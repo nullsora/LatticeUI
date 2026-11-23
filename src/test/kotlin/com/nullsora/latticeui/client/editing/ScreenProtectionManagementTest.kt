@@ -126,6 +126,10 @@ class ScreenProtectionManagementTest {
         // guard must still execute through the original Screen entry (source contract below).
         assertEquals(NativeRecipeKeyRoute.ORIGINAL_SCREEN, route(org.lwjgl.glfw.GLFW.GLFW_KEY_E))
         assertEquals("stone", search.value)
+        for (key in listOf(org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT, org.lwjgl.glfw.GLFW.GLFW_KEY_SPACE, org.lwjgl.glfw.GLFW.GLFW_KEY_1)) {
+            assertEquals(NativeRecipeKeyRoute.ORIGINAL_SCREEN,
+                NativeRecipeKeys.route(bankHit, key, false, searchFocused = search.canConsumeInput()))
+        }
         assertEquals(NativeRecipeKeyRoute.ORIGINAL_SCREEN, route(org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE))
         assertEquals(NativeRecipeKeyRoute.BANK_PARENT, route(org.lwjgl.glfw.GLFW.GLFW_KEY_1))
         assertEquals(NativeRecipeKeyRoute.BANK_PARENT, route(org.lwjgl.glfw.GLFW.GLFW_KEY_Q))

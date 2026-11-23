@@ -10,6 +10,7 @@ import net.minecraft.network.RegistryFriendlyByteBuf
 import net.minecraft.network.codec.StreamCodec
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload
 import net.minecraft.resources.ResourceLocation
+import net.minecraft.world.entity.player.Inventory
 import net.minecraft.world.inventory.ClickType
 import net.minecraft.world.item.ItemStack
 
@@ -17,22 +18,29 @@ import net.minecraft.world.item.ItemStack
 object CarriedInteractionPackets {
     private fun id(name: String) = ResourceLocation.fromNamespaceAndPath(LatticeUI.MODID, name)
     data class Intent(val containerId: Int, val epoch: Long, val revision: Long, val sequence: Long,
-        val tokens: List<Long>, val slot: Int, val button: Int, val action: ClickType, val nativeStateId: Int = 0) : CustomPacketPayload {
-        constructor(value: HostInventoryIntent) : this(value.containerId, value.epoch, value.revision, value.sequence, value.tokens, value.slot, value.button, value.action, value.nativeStateId)
-        fun model() = HostInventoryIntent(containerId, epoch, revision, sequence, tokens, slot, button, action, nativeStateId)
+        val tokens: List<Long>, val slot: Int, val button: Int, val action: ClickType, val nativeStateId: Int = 0,
+        val collectionScope: List<Long> = emptyList()) : CustomPacketPayload {
+        constructor(value: HostInventoryIntent) : this(value.containerId, value.epoch, value.revision, value.sequence,
+            value.tokens, value.slot, value.button, value.action, value.nativeStateId, value.collectionScope)
+        fun model() = HostInventoryIntent(containerId, epoch, revision, sequence, tokens, slot, button, action, nativeStateId, collectionScope)
         override fun type() = TYPE
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<Intent>(id("shared_intent"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, Intent> = StreamCodec.of(
                 { b, v ->
-                    require(v.tokens.size <= 36)
+                    require(v.tokens.size <= Inventory.INVENTORY_SIZE && v.collectionScope.size <= Inventory.INVENTORY_SIZE)
                     b.writeVarInt(v.containerId); b.writeLong(v.epoch); b.writeLong(v.revision); b.writeLong(v.sequence)
-                    b.writeVarInt(v.tokens.size); v.tokens.forEach(b::writeLong); b.writeVarInt(v.slot); b.writeVarInt(v.button); b.writeEnum(v.action); b.writeVarInt(v.nativeStateId)
+                    b.writeVarInt(v.tokens.size); v.tokens.forEach(b::writeLong)
+                    b.writeVarInt(v.collectionScope.size); v.collectionScope.forEach(b::writeLong)
+                    b.writeVarInt(v.slot); b.writeVarInt(v.button); b.writeEnum(v.action); b.writeVarInt(v.nativeStateId)
                 },
                 { b ->
                     val host = b.readVarInt(); val epoch = b.readLong(); val revision = b.readLong(); val seq = b.readLong()
-                    val count = b.readVarInt(); require(count in 0..36)
-                    Intent(host, epoch, revision, seq, List(count) { b.readLong() }, b.readVarInt(), b.readVarInt(), b.readEnum(ClickType::class.java), b.readVarInt())
+                    val count = b.readVarInt(); require(count in 0..Inventory.INVENTORY_SIZE)
+                    val tokens = List(count) { b.readLong() }
+                    val scopeCount = b.readVarInt(); require(scopeCount in 0..Inventory.INVENTORY_SIZE)
+                    val scope = List(scopeCount) { b.readLong() }
+                    Intent(host, epoch, revision, seq, tokens, b.readVarInt(), b.readVarInt(), b.readEnum(ClickType::class.java), b.readVarInt(), scope)
                 })
         }
     }

@@ -222,7 +222,7 @@ object DynamicCarriedAccessGameTests {
             menu.carried = ItemStack(Items.ENDER_CHEST)
             val before = carriedStockSnapshot(player)
             val receipt = GameTestCarriedAccess.inventoryIntent(player, CarriedInteractionPackets.Intent(0, grant.epoch, before.revision, 1,
-                listOf(grant.token), 47, 0, ClickType.PICKUP_ALL, menu.stateId))
+                listOf(grant.token), 47, 0, ClickType.PICKUP_ALL, menu.stateId, collectionScope = listOf(grant.token)))
             requireThat(receipt.status == 0 && menu.carried.count == 4 && player.inventory.getItem(0).isEmpty && player.enderChestInventory.isEmpty,
                 "pre-write source revocation retains the authorized real backing through the native two-pass collect")
             requireThat(receipt.stock.banks.isEmpty() && CarriedContainerAccess.externalSlots(menu).isEmpty() &&

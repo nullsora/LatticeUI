@@ -6,7 +6,6 @@ import com.nullsora.latticeui.layout.CarriedContainerPlacement
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel
 import com.nullsora.latticeui.shared.carried.CarriedKind
-import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.shared.menu.NativeMenuAccess
 import net.minecraft.world.item.ItemStack
 
@@ -15,7 +14,7 @@ import net.minecraft.world.item.ItemStack
 internal class CarriedPresentationTransaction(
     private val session: LayoutSession,
     private val persistence: LayoutPresentationPersistence,
-    private val bindings: MutableMap<String, CarriedAccessModel.State>,
+    private val tabs: CarriedContainerTabs,
     private val changed: () -> Unit,
     private val rebuild: () -> Unit,
 ) {
@@ -25,8 +24,8 @@ internal class CarriedPresentationTransaction(
     /** Facts are read lazily: neither prepare nor a cached source check grants future validity. */
     fun prepare(grant: CarriedAccessModel.State, restoring: Boolean, source: (Int) -> ItemStack?,
         request: () -> OpenRequest?, available: () -> Boolean, noRoom: () -> Unit): PreparedCarriedView? {
-        if (!available() || !validSource(grant, source)) return null
-        val type = if (grant.kind == CarriedKind.ENDER) ModuleType.CARRIED_ENDER else ModuleType.CARRIED_SHULKER
+        if (!available() || !validSource(grant, source) || !tabs.canActivate(grant)) return null
+        val type = grant.kind.moduleType()
         val opening = if (restoring) null else request() ?: return null
         val sourceAtPrepare = source(grant.sourceInventoryIndex)?.copy() ?: return null
         fun requestMatches(): Boolean = restoring || opening != null && request() === opening &&
@@ -56,34 +55,39 @@ internal class CarriedPresentationTransaction(
 
     private fun preparePlacement(placement: CarriedContainerPlacement, grant: CarriedAccessModel.State,
         mayCommit: () -> Boolean, remainsVisible: () -> Boolean, noRoom: () -> Unit): PreparedCarriedView {
-        var id: String? = null
+        var id: CarriedPageId? = null
         var rollbackRecord: (() -> Unit)? = null
         var attempted = false
         var rolledBack = false
         return PreparedCarriedView(commit = {
             if (attempted) false else {
                 attempted = true
-                val view = if (mayCommit()) session.activateCarriedContainer(placement) else null
+                val view = if (mayCommit() && tabs.canActivate(grant)) session.activateCarriedContainer(placement) else null
                 if (view == null) { noRoom(); false } else {
-                    id = view.instanceId
-                    bindings[view.instanceId] = grant
-                    changed()
-                    rollbackRecord = persistence.recordActivation(view.instanceId, grant.sourceInventoryIndex)
-                    rebuild()
-                    true
+                    id = tabs.activate(view.instanceId, grant)
+                    if (id == null) {
+                        session.endCarriedContainer(view.instanceId, rememberPosition = false)
+                        noRoom()
+                        false
+                    } else {
+                        rollbackRecord = persistence.recordActivation(view.instanceId, grant.sourceInventoryIndex)
+                        changed()
+                        rebuild()
+                        true
+                    }
                 }
             }
         }, visible = {
-            !rolledBack && remainsVisible() && id?.let { bindings[it] === grant } == true &&
-                session.visibleModuleViews.any { it.instanceId == id && it.displayBounds != null }
+            !rolledBack && remainsVisible() && id?.let {
+                tabs.page(it) === grant && tabs.groupForPage(it)?.let { group ->
+                    group.current == it && session.captureCarriedContainerPresentation(group.instanceId) != null
+                } == true
+            } == true
         }, rollback = {
             if (!rolledBack) {
                 rolledBack = true
                 attempted = true
-                id?.takeIf { bindings[it] === grant }?.let {
-                    bindings.remove(it)
-                    session.endCarriedContainer(it, false)
-                }
+                id?.takeIf { tabs.page(it) === grant }?.let { tabs.remove(it, rememberPosition = false) }
                 rollbackRecord?.invoke()
                 rollbackRecord = null
                 changed()

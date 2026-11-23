@@ -6,7 +6,6 @@ import com.nullsora.latticeui.client.actions.carried.CarriedContainerClientState
 
 import com.nullsora.latticeui.shared.menu.NativeMenuAccess as CarriedContainerAccess
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel
-import com.nullsora.latticeui.shared.actions.HostInventoryIntent
 import com.nullsora.latticeui.shared.actions.HostCommandModel as HostCommands
 import com.nullsora.latticeui.shared.actions.HostStockReceipt
 import com.nullsora.latticeui.api.commands.*
@@ -28,6 +27,7 @@ internal class ClientHostInteraction(
     private val player: Player,
     private val live: () -> Boolean,
     cancelGesture: () -> Unit,
+    private val collectionScope: () -> List<Long> = { emptyList() },
     private val denied: (Int) -> Unit,
 ) {
     private val connection = Minecraft.getInstance().connection?.connection
@@ -40,9 +40,7 @@ internal class ClientHostInteraction(
         when (val intent = command.intent) {
             is HostAction.Click -> {
                 val current = CarriedContainerClientState.readyTokens(menu.containerId)
-                ClientActionTransport.current.send(HostInventoryIntent(menu.containerId, command.epoch, command.revision,
-                    command.sequence, if (intent.slot < CarriedContainerAccess.nativeSlotCount(menu)) intent.tokens.filter { it in current }
-                    else intent.tokens, intent.slot, intent.button, intent.type, command.nativeStateId))
+                ClientActionTransport.current.send(intent.toIntent(command, menu.containerId, CarriedContainerAccess.nativeSlotCount(menu), current))
             }
             is HostAction.Semantic -> {
                 ClientActionTransport.current.send(HostCommands.Request(menu.containerId, host, epoch,
@@ -61,7 +59,7 @@ internal class ClientHostInteraction(
         this.epoch = epoch
     }
     fun submit(slot: Int, button: Int, type: ClickType) {
-        fifo.submit(HostAction.Click(CarriedContainerClientState.readyTokens(menu.containerId), slot, button, type))
+        actions.submitClick(CarriedContainerClientState.readyTokens(menu.containerId), slot, button, type, collectionScope)
     }
     fun nativeInput(input: () -> Boolean): Boolean {
         if (epoch == 0L) return input()

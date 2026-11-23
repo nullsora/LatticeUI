@@ -31,7 +31,8 @@ internal object HostInventoryActions {
                 try {
                     status = if (intent.slot >= CarriedContainerAccess.nativeSlotCount(menu) &&
                         !CarriedContainerAccess.hasStandardClickPolicy(menu) && intent.action in listOf(ClickType.PICKUP_ALL, ClickType.QUICK_CRAFT)) 8
-                    else if (CarriedContainerAccess.click(player, intent.tokens, intent.slot, intent.button, intent.action, intent.containerId)) 0 else 4
+                    else if (CarriedContainerAccess.click(player, intent.tokens, intent.slot, intent.button, intent.action,
+                            intent.containerId, intent.collectionScope)) 0 else 4
                 } catch (failure: Throwable) {
                     CarriedContainerAccess.nativeInventory.resetQuickCraft(menu)
                     completion.associate { commit(player, intent.sequence, 4) }?.let { receipt ->

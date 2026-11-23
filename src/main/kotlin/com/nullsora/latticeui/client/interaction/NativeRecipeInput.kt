@@ -14,6 +14,7 @@ object NativeRecipeKeys {
     @JvmStatic fun isCloseKey(keyCode: Int, inventoryClose: Boolean): Boolean =
         keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE || inventoryClose
 
-    @JvmStatic fun route(bankTarget: Boolean, keyCode: Int, inventoryClose: Boolean): NativeRecipeKeyRoute =
-        if (bankTarget && !isCloseKey(keyCode, inventoryClose)) NativeRecipeKeyRoute.BANK_PARENT else NativeRecipeKeyRoute.ORIGINAL_SCREEN
+    @JvmStatic fun route(bankTarget: Boolean, keyCode: Int, inventoryClose: Boolean, searchFocused: Boolean = false): NativeRecipeKeyRoute =
+        if (bankTarget && !searchFocused && !isCloseKey(keyCode, inventoryClose)) NativeRecipeKeyRoute.BANK_PARENT
+        else NativeRecipeKeyRoute.ORIGINAL_SCREEN
 }

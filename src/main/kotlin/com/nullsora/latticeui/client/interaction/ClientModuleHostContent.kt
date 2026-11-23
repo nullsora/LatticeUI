@@ -48,14 +48,17 @@ internal class ClientModuleHostContent(
         if (!enabled() || gesture()) return false
         return runtime.mousePressed(x, y, button, modifiers)
     }
-    fun release(x: Double, y: Double, button: Int, higherCapture: Boolean = false, higher: () -> Boolean): Boolean {
+    fun release(x: Double, y: Double, button: Int, higherCapture: Boolean = false,
+                nativeOwnsRelease: Boolean = false, higher: () -> Boolean): Boolean {
         val modifiers = pointerModifiers()
         val surface = owner(x, y)
         if (higherCapture || !gesture() && surface != null && surface != UiSurface.MODULE) runtime.cancelInput()
         if (blocked()) runtime.cancelInput()
         if (runtime.mouseReleased(x, y, button, modifiers)) return true
         if (higher()) { runtime.cancelInput(); return true }
-        return blocked()
+        // An in-flight action is busy for extensions, but the real native press still
+        // needs to deliver its matching release to the authority FIFO.
+        return !nativeOwnsRelease && blocked()
     }
     fun drag(x: Double, y: Double, button: Int, dx: Double, dy: Double, higher: () -> Boolean): Boolean {
         val modifiers = pointerModifiers()

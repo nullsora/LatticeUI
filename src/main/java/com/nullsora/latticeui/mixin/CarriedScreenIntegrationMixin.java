@@ -11,7 +11,7 @@ import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.client.gui.screens.Screen;
@@ -96,10 +96,10 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
     @Override public void latticeui$sharedReleaseCursorSettled() {
         if (((AbstractContainerScreen<?>)(Object)this).getMenu().getCarried().isEmpty()) lastClickTime = 0L;
     }
-    @Override public void latticeui$addSharedWidget(Button button) { addWidget(button); }
-    @Override public void latticeui$removeSharedWidget(Button button) {
-        if (getFocused() == button) { clearFocus(); setDragging(false); }
-        removeWidget(button);
+    @Override public void latticeui$addSharedWidget(AbstractWidget widget) { addWidget(widget); }
+    @Override public void latticeui$removeSharedWidget(AbstractWidget widget) {
+        if (getFocused() == widget) { clearFocus(); setDragging(false); }
+        removeWidget(widget);
     }
     @Override public boolean latticeui$sharedMayEnroll(Slot slot) {
         var menu = ((AbstractContainerScreen<?>)(Object)this).getMenu();

@@ -49,9 +49,11 @@ internal class ManagementPanel(
     private val moduleAvailability: () -> Map<ModuleType, ModuleAvailability> = { emptyMap() },
     private val knownModuleTypes: () -> List<ModuleType> = { session.moduleTypes },
     private val saveModuleAction: (ModuleView) -> Boolean = { true },
+    organizeCarriedTabs: ((String) -> Boolean)? = null,
 ) {
     private val surface = ManagementSurface()
-    val ui = LayoutUiSession(session, protection, protectionEditAllowed, protectionChanged, saveLayoutEdit, saveModuleAction, endCarriedContainer)
+    val ui = LayoutUiSession(session, protection, protectionEditAllowed, protectionChanged, saveLayoutEdit, saveModuleAction,
+        endCarriedContainer, organizeCarriedTabs)
     private val inPlace = InPlacePanel(ui, inputFont, requestRebuild, ::showDetachedSaveFailure)
     val tool get() = ui.tool
     val modulesEditable get() = ui.modulesEditable
@@ -90,6 +92,14 @@ internal class ManagementPanel(
     fun awaitingRelease(button: Int): Boolean = ui.awaitingRelease(button)
     val isProtectionOpen: Boolean get() = showingProtection
     val gridReferenceInstanceId: String? get() = ui.moduleTarget
+
+    fun blurModuleProperties() = inPlace.blur(false)
+    fun toggleModuleProperties(id: String) {
+        if (ui.toggleModuleProperties(id)) {
+            clearNativeInput()
+            requestRebuild()
+        }
+    }
 
     /** Runtime fallback only; the collapsed control's saved anchor/offset are not relocated. */
     fun sharedControlsBounds(): UiRect {

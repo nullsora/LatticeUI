@@ -1,6 +1,6 @@
 package com.nullsora.latticeui.client.host;
 
-import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.world.inventory.Slot;
 
@@ -12,8 +12,8 @@ public interface CarriedScreenAccess {
     void latticeui$clearSharedHover();
     boolean latticeui$sharedMayEnroll(Slot slot);
     boolean latticeui$sharedEnrolled(Slot slot);
-    void latticeui$addSharedWidget(Button button);
-    void latticeui$removeSharedWidget(Button button);
+    void latticeui$addSharedWidget(AbstractWidget widget);
+    void latticeui$removeSharedWidget(AbstractWidget widget);
     void latticeui$renderUiCursor(GuiGraphics gui, int x, int y);
     void latticeui$renderExternalSlots(GuiGraphics gui, int x, int y, float partialTick);
     void latticeui$sharedReleaseCursorSettled();

@@ -221,10 +221,12 @@ object CarriedContainerAccess {
     @JvmStatic fun sourceInventoryIndex(slot: Slot, inventory: Inventory): Int? =
         slot.containerSlot.takeIf { it in 0 until SOURCE_SLOT_COUNT && stockIdentity(slot) === inventory }
 
-    private fun collectView(menu: AbstractContainerMenu): List<Slot> {
+    private fun collectView(menu: AbstractContainerMenu, collectionScope: Set<Long>): List<Slot> {
         val seen = IdentityHashMap<Any, MutableSet<Int>>()
-        val banks = controller(menu).banks.values.filter { it.usable }.sortedBy { (it.session ?: it.finishing)?.token ?: 0L }
-        return (menu.slots.toList() + banks.flatMap { it.slots }).filter { slot ->
+        val banks = controller(menu).banks.values.mapNotNull { bank ->
+            (bank.session ?: bank.finishing)?.token?.takeIf { bank.usable && it in collectionScope }?.let { it to bank }
+        }.sortedBy { it.first }
+        return (menu.slots.toList() + banks.flatMap { it.second.slots }).filter { slot ->
             val identity = stockIdentity(slot)
             seen.getOrPut(identity) { mutableSetOf() }.add(slot.containerSlot)
         }
@@ -852,7 +854,8 @@ object CarriedContainerAccess {
     }
 
     /** Execution is available only inside the versioned production Intent handler. */
-    @JvmStatic @JvmOverloads fun click(player: ServerPlayer, tokens: List<Long>, slot: Int, button: Int, type: ClickType?, containerId: Int = 0): Boolean {
+    @JvmStatic @JvmOverloads fun click(player: ServerPlayer, tokens: List<Long>, slot: Int, button: Int, type: ClickType?,
+                                     containerId: Int = 0, collectionScope: List<Long> = emptyList()): Boolean {
         val menu = player.containerMenu
         if (!supportsMenu(menu)) return false
         val access = controller(menu)
@@ -860,12 +863,17 @@ object CarriedContainerAccess {
         if (!access.intentDispatch || !mayInteract(player, menu) || access.operationDepth != 0 || containerId != menu.containerId || access.epoch <= 0 ||
             ready.isEmpty() && access.banks.values.any { it.session?.ready == false } ||
             tokens.size > SOURCE_SLOT_COUNT || tokens.toSet().size != tokens.size || tokens.toSet() != ready ||
+            collectionScope.size > SOURCE_SLOT_COUNT || type != ClickType.PICKUP_ALL && collectionScope.isNotEmpty() ||
             type == null || type == ClickType.CLONE || slot < 0 && slot != -999 ||
             slot == -999 && type != ClickType.PICKUP && type != ClickType.QUICK_CRAFT && type != ClickType.THROW ||
             slot >= 0 && interactionSlot(menu, slot) == null ||
             type == ClickType.SWAP && button !in 0..8 && button != 40 ||
             type in listOf(ClickType.PICKUP, ClickType.QUICK_MOVE, ClickType.THROW, ClickType.PICKUP_ALL) && button !in 0..1 ||
             type == ClickType.QUICK_CRAFT && (AbstractContainerMenu.getQuickcraftHeader(button) > 2 || AbstractContainerMenu.getQuickcraftHeader(button) == 1 && slot < 0)) return false
+        // A scope is not another authorization context. Reject invalid entries in full
+        // rather than dropping them or falling back to all ready banks.
+        val collection = collectionScope.toSet()
+        if (collection.size != collectionScope.size || !ready.containsAll(collection)) return false
         val bankTarget = slot >= nativeSlotCount(menu)
         if (bankTarget && access.banks[(slot - nativeSlotCount(menu)) / SLOT_COUNT]?.session?.ready != true) return false
         if (bankTarget && !hasStandardClickPolicy(menu) && type in listOf(ClickType.PICKUP_ALL, ClickType.QUICK_CRAFT)) {
@@ -877,7 +885,7 @@ object CarriedContainerAccess {
         beginOperation(menu)
         try {
             if (!beforeClick(player, menu, slot, button, type)) return false
-            access.operationCandidates = if (type == ClickType.PICKUP_ALL) collectView(menu) else null
+            access.operationCandidates = if (type == ClickType.PICKUP_ALL) collectView(menu, collection) else null
             nativeInventory.click(menu, bankTarget, slot, button, type, player)
         } finally {
             access.operationCandidates = null

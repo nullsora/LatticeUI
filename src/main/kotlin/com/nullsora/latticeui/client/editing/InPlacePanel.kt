@@ -29,6 +29,7 @@ internal class InPlacePanel(
     private val numbers = mutableListOf<NumberRow>()
     private val choices = mutableListOf<ChoiceRow>()
     private val actions = mutableListOf<ModuleAction>()
+    private val actionWidgets = mutableMapOf<ModuleAction, Button>()
     private val rowCount get() = numbers.size + choices.size + if (actions.isEmpty()) 0 else 1
     private val controls = mutableListOf<AbstractWidget>()
     private data class StepControl(val box: NumericEditBox, val delta: Double)
@@ -160,9 +161,15 @@ internal class InPlacePanel(
     private fun layoutWidgets() {
         val panel = placement?.bounds ?: return
         val owners = choices.mapNotNull { it.dropdown.widgets.firstOrNull() }
-        controls.filter { it !is NumericEditBox && it !in owners }.forEach { it.visible = false; it.setFocused(false); it.setTooltip(null) }
+        controls.filter { it !is NumericEditBox && it !in owners && it !in actionWidgets.values }
+            .forEach { it.visible = false; it.setFocused(false); it.setTooltip(null) }
         controls.clear(); tips.clear(); steps.clear(); rowLayouts.clear()
-        if (!readable) { numbers.forEach { it.box.visible = false; it.box.setFocused(false) }; choices.forEach { it.dropdown.hide() }; return }
+        if (!readable) {
+            numbers.forEach { it.box.visible = false; it.box.setFocused(false) }
+            choices.forEach { it.dropdown.hide() }
+            actionWidgets.values.forEach { it.visible = false; it.setFocused(false) }
+            return
+        }
         val left = panel.left.toInt() + PADDING
         val right = panel.right.toInt() - PADDING
         val contentTop = panel.top.toInt() + HEADER_HEIGHT
@@ -214,17 +221,23 @@ internal class InPlacePanel(
             val actionLeft = left + index * (actionWidth + PANEL_GAP)
             val buttonWidth = if (index == actions.lastIndex) right - actionLeft else actionWidth
             val token = identity
-            val button = Button.builder(Component.translatable(action.translationKey)) {
-                if (token != null && valid(token)) {
-                    val id = ui.selectedModule?.instanceId ?: return@builder
-                    val result = ui.performModuleAction(id, action)
-                    failure = result.takeUnless { it == EditResult.SAVED }
-                    sync()
-                    if (result == EditResult.SAVE_FAILED && !ui.inPlaceVisible) detachedSaveFailure()
-                    changed()
-                }
-            }.bounds(actionLeft, geometry.top, buttonWidth.coerceAtLeast(1), CONTROL_HEIGHT).build()
+            val button = actionWidgets.getOrPut(action) {
+                Button.builder(Component.translatable(action.translationKey)) {
+                    if (token != null && valid(token)) {
+                        val id = ui.selectedModule?.instanceId ?: return@builder
+                        val result = ui.performModuleAction(id, action)
+                        failure = result.takeUnless { it == EditResult.SAVED }
+                        sync()
+                        if (result == EditResult.SAVE_FAILED && !ui.inPlaceVisible) detachedSaveFailure()
+                        changed()
+                    }
+                }.size(1, CONTROL_HEIGHT).build()
+            }
+            button.x = actionLeft
+            button.y = geometry.top
+            button.width = buttonWidth.coerceAtLeast(1)
             button.visible = geometry.visible
+            if (!button.visible) button.setFocused(false)
             controls += button
         }
     }
@@ -243,7 +256,12 @@ internal class InPlacePanel(
         controls.forEach { it.visible = false; it.setFocused(false); it.setTooltip(null) }
         choices.forEach { it.dropdown.hide() }
     }
-    fun clear() { hide(); numbers.clear(); choices.clear(); actions.clear(); controls.clear(); tips.clear(); steps.clear(); rowLayouts.clear(); identity = null; variantPolicy = null; placement = null; scroll = 0; failure = null }
+    fun clear() {
+        hide()
+        numbers.clear(); choices.clear(); actions.clear(); actionWidgets.clear(); controls.clear()
+        tips.clear(); steps.clear(); rowLayouts.clear()
+        identity = null; variantPolicy = null; placement = null; scroll = 0; failure = null
+    }
 
     fun click(x: Double, y: Double, button: Int): Boolean {
         if (popup?.click(x, y, button) == true) return true
@@ -310,7 +328,8 @@ internal class InPlacePanel(
         if (!ui.inPlaceVisible) return false
         if (popup?.keyPressed(key) == true) return true
         if (key == GLFW_KEY_TAB) {
-            val fields = numbers.map { it.box } + choices.mapNotNull { it.dropdown.widgets.firstOrNull() }
+            val fields = numbers.map { it.box } + choices.mapNotNull { it.dropdown.widgets.firstOrNull() } +
+                actions.mapNotNull(actionWidgets::get)
             val visible = fields.filter { it.visible && it.active }
             if (visible.isEmpty()) return false
             val index = visible.indexOfFirst { it.isFocused }

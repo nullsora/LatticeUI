@@ -15,7 +15,23 @@ object LatticeUIClientConfig {
         .define("enabled", false)
     private val development = ClientDevelopmentSnapshot()
     val developmentEnabled: Boolean get() = development.enabled
-    @JvmField val SPEC: ModConfigSpec = builder.pop().build()
+
+    private val containerTabs = builder.pop()
+        .translation("latticeui.configuration.containerTabs")
+        .push("containerTabs")
+    private val collectBackground = containerTabs
+        .comment("Include background carried container pages in double-click collection.")
+        .translation("latticeui.configuration.containerTabs.collectBackgroundPages")
+        .define("collectBackgroundPages", false)
+    private val supplyBackground = containerTabs
+        .comment("Include background carried container pages as ingredient sources once recipe filling is available.")
+        .translation("latticeui.configuration.containerTabs.supplyBackgroundPages")
+        .define("supplyBackgroundPages", false)
+    @JvmField val SPEC: ModConfigSpec = containerTabs.pop().build()
+
+    val collectBackgroundPages: Boolean get() = SPEC.isLoaded && collectBackground.get()
+    val supplyBackgroundPages: Boolean get() = SPEC.isLoaded && supplyBackground.get()
+
     /** Loading, not Reloading: the first loaded value is the startup capability snapshot. */
     @JvmStatic fun loaded(event: ModConfigEvent.Loading) {
         if (event.config.spec !== SPEC) return

@@ -285,7 +285,8 @@ object GenericOverlayGameTests {
                 HostInventoryActions.synchronizeOnServer(player, true) == null, "proactive external ender correction emitted once without intent or recursive send")
             menu.stock.setItem(0, ItemStack(Items.DIAMOND, 3)); menu.carried = ItemStack(Items.DIAMOND)
             val before = carriedStockSnapshot(player)
-            val request = CarriedInteractionPackets.Intent(7, before.epoch, before.revision, 1, listOf(grant.token), 4, 0, ClickType.PICKUP_ALL, menu.stateId)
+            val request = CarriedInteractionPackets.Intent(7, before.epoch, before.revision, 1, listOf(grant.token), 4, 0,
+                ClickType.PICKUP_ALL, menu.stateId, collectionScope = listOf(grant.token))
             val intentBuffer = RegistryFriendlyByteBuf(Unpooled.buffer(), player.registryAccess())
             val decodedRequest = try { CarriedInteractionPackets.Intent.CODEC.encode(intentBuffer, request); CarriedInteractionPackets.Intent.CODEC.decode(intentBuffer) }
                 finally { intentBuffer.release() }
@@ -345,7 +346,8 @@ object GenericOverlayGameTests {
             val first = GameTestCarriedAccess.inventoryIntent(player, native)
             check(first.status == 0 && menu.denials == 1 && menu.stock.getItem(0).count == 5 && menu.carried.count == 1, "native entry actually dispatches the permission override")
             state = first.stock
-            val rejected = GameTestCarriedAccess.inventoryIntent(player, native.copy(sequence = 2, revision = state.revision, slot = 3, action = ClickType.PICKUP_ALL))
+            val rejected = GameTestCarriedAccess.inventoryIntent(player, native.copy(sequence = 2, revision = state.revision,
+                slot = 3, action = ClickType.PICKUP_ALL, collectionScope = listOf(grant.token)))
             check(rejected.status == 8 && menu.denials == 1 && menu.stock.getItem(0).count == 5 && menu.carried.count == 1 && menu.takes == 0,
                 "real production policy explicitly rejects mixed bank collection without probing/bypassing clicked-only permission")
             val rejectedDrag = GameTestCarriedAccess.inventoryIntent(player, native.copy(sequence = 3, revision = rejected.stock.revision, slot = 3,

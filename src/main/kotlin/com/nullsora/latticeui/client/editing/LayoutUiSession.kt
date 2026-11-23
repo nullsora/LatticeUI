@@ -21,6 +21,7 @@ internal enum class ModuleAction(val translationKey: String) {
     HIDE("screen.latticeui.manage.hide"), REMOVE("screen.latticeui.manage.remove"),
     RESTORE("screen.latticeui.manage.restore"), RECOVER("screen.latticeui.manage.recover"),
     END_ACCESS("screen.latticeui.carried_container.end"),
+    ORGANIZE_TABS("screen.latticeui.carried_tabs.manage"),
 }
 internal data class ProtectionOverlay(val id: String, val number: Int, val bounds: UiRect, val selected: Boolean, val preview: Boolean, val valid: Boolean)
 
@@ -33,6 +34,7 @@ internal class LayoutUiSession(
     private val saveLayoutEdit: (String) -> Boolean = { true },
     private val saveModuleAction: (ModuleView) -> Boolean = { true },
     private val endCarriedContainer: (String, Boolean) -> Boolean = { _, _ -> false },
+    private val organizeCarriedTabs: ((String) -> Boolean)? = null,
 ) {
     var page = ManagementPage.MAIN
         private set
@@ -124,6 +126,15 @@ internal class LayoutUiSession(
 
     fun collapseInPlace() { inPlaceExpanded = false }
 
+    fun toggleModuleProperties(id: String): Boolean {
+        validate()
+        if (!modulesEditable || layout.visibleModuleViews.none { it.instanceId == id }) return false
+        val expanded = moduleTarget != id || !inPlaceExpanded
+        selectModule(id)
+        inPlaceExpanded = expanded
+        return true
+    }
+
     fun editModule(edit: (String) -> Boolean): Boolean {
         validate()
         val id = selectedModule?.instanceId ?: return false
@@ -138,6 +149,7 @@ internal class LayoutUiSession(
         return when {
             !module.isVisible -> listOf(ModuleAction.RESTORE)
             module.isOffscreen || module.isTemporarilyCollapsed -> listOf(ModuleAction.RECOVER)
+            module.type == ModuleType.CARRIED_SHULKER && organizeCarriedTabs != null -> listOf(ModuleAction.ORGANIZE_TABS)
             module.type.isCarried -> listOf(ModuleAction.END_ACCESS)
             module.type == ModuleType.INVENTORY_CONTROLS -> emptyList()
             else -> listOf(ModuleAction.HIDE, ModuleAction.REMOVE)
@@ -150,6 +162,8 @@ internal class LayoutUiSession(
         // The pre-operation target determines the destination: hide/remove intentionally make
         // it disappear from visibleModuleViews before persistence is called.
         val target = layout.moduleViews.firstOrNull { it.instanceId == id } ?: return EditResult.INVALID
+        if (action == ModuleAction.ORGANIZE_TABS)
+            return if (organizeCarriedTabs?.invoke(id) == true) EditResult.SAVED else EditResult.INVALID
         if (target.type.isCarried && action == ModuleAction.END_ACCESS) {
             // Host revocation is irreversible. Never put authorization or its live instance
             // inside the ordinary layout checkpoint/rollback, even if a later file write fails.
@@ -165,7 +179,7 @@ internal class LayoutUiSession(
                 ModuleAction.REMOVE -> layout.removeModule(id)
                 ModuleAction.RESTORE -> layout.restoreModule(id)
                 ModuleAction.RECOVER -> layout.recoverModule(id)
-                ModuleAction.END_ACCESS -> false
+                ModuleAction.END_ACCESS, ModuleAction.ORGANIZE_TABS -> false
             }.also { accepted = it }
         }
         editFailure = !saved && accepted
@@ -404,7 +418,9 @@ internal class LayoutUiSession(
             return true
         }
         val id = layout.visibleModuleViews.asReversed().firstOrNull { it.displayBounds?.contains(x, y) == true }?.instanceId
-        targetPress = if (button == 0 && id != null) TargetPress(x, y, moduleTarget == id, inPlaceExpanded) else null
+        val carriedTarget = id != null && layout.visibleModuleViews.any { it.instanceId == id && it.type.isCarried }
+        targetPress = if (id != null && (button == 0 || button == 1 && carriedTarget))
+            TargetPress(x, y, moduleTarget == id, inPlaceExpanded) else null
         selectModule(id)
         capture(button)
         captureOwner = CaptureOwner.MODULE

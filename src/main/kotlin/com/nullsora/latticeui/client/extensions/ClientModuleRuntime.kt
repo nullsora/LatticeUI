@@ -489,6 +489,7 @@ internal class ClientModuleRuntime(
     }
     val hasFocus: Boolean get() = focused?.valid() == true && focus != ModuleFocus.NONE
     val hasTextFocus: Boolean get() = focus == ModuleFocus.TEXT && hasFocus
+    val hasPointerGesture: Boolean get() = session.mode == LayoutMode.USE && presses.values.any { it.valid() }
     fun blurOrdinary() { if (live()) setFocus(null, ModuleFocus.NONE, ModuleFocusChange.ORDINARY) }
     fun ownsPointer(x: Double, y: Double): Boolean = live() && session.visibleModuleViews.any {
         registry.find(it.type.definition.id) != null && it.displayBounds?.contains(x, y) == true

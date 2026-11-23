@@ -7,6 +7,25 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class ConfigLocalizationTest {
+    @Test fun `collection and future ingredient supply are independent opt-in client settings`() {
+        val spec = LatticeUIClientConfig.SPEC
+        for (setting in listOf("collectBackgroundPages", "supplyBackgroundPages")) {
+            val option = spec.spec.get<ModConfigSpec.ValueSpec?>("containerTabs.$setting")
+            assertNotNull(option, "Missing client setting $setting")
+            assertEquals(false, option!!.getDefault())
+            assertEquals(ModConfigSpec.RestartType.NONE, option.restartType())
+            assertEquals("latticeui.configuration.containerTabs.$setting", option.translationKey)
+        }
+        for (language in listOf("zh_cn", "en_us")) {
+            val json = javaClass.getResourceAsStream("/assets/latticeui/lang/$language.json")!!.reader().use { JsonParser.parseReader(it).asJsonObject }
+            for (key in listOf("containerTabs", "containerTabs.button", "containerTabs.tooltip",
+                "containerTabs.collectBackgroundPages", "containerTabs.collectBackgroundPages.tooltip",
+                "containerTabs.supplyBackgroundPages", "containerTabs.supplyBackgroundPages.tooltip")) {
+                assertTrue(json["latticeui.configuration.$key"]?.asString?.isNotBlank() == true, "$language missing $key")
+            }
+        }
+    }
+
     @Test fun `real DevMode config declares translated section option and restart requirement in both languages`() {
         val spec = LatticeUIClientConfig.SPEC
         val option = spec.spec.get<ModConfigSpec.ValueSpec>("development.enabled")

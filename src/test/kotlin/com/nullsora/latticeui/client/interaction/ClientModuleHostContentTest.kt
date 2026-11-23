@@ -1,4 +1,5 @@
 package com.nullsora.latticeui.client.interaction
+import com.nullsora.latticeui.client.actions.HostActionQueue
 import com.nullsora.latticeui.client.extensions.ClientModuleDispatcher
 import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
 import com.nullsora.latticeui.client.extensions.ModuleRenderTarget
@@ -78,6 +79,19 @@ class ClientModuleHostContentTest {
                 assertTrue(boundary { content.release(x, y, 0) { trace += "higher release"; false } })
                 assertTrue(trace.isEmpty(), "invalid capture consumes its release before higher/native/provider callbacks")
                 waiting = true
+                val fifo = HostActionQueue<Unit>({ 3 }, {}, {})
+                fifo.bind(11, stockRequired = false)
+                fifo.submit(Unit)
+                var nativeReleaseCount = 0
+                val consumed = boundary {
+                    content.release(x, y, 0, nativeOwnsRelease = true) { false }
+                }
+                if (!consumed) fifo.nativeCallback { nativeReleaseCount++; true }
+                assertEquals(0, nativeReleaseCount)
+                assertTrue(fifo.receive(HostActionQueue.Receipt(11, 1, 1, 3, 0)) {})
+                assertEquals(1, nativeReleaseCount,
+                    "The real native press's release survives the extension gate and settles once after stock")
+                assertFalse(fifo.busy)
                 assertTrue(boundary { content.key(69, 18, 0, x, y, true, { trace += "safe Close" }, true) {
                     trace += "higher key"; true
                 } })

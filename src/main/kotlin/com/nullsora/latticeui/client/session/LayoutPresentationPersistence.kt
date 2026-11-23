@@ -12,6 +12,7 @@ import com.nullsora.latticeui.client.storage.layout.LayoutStore
 import com.nullsora.latticeui.client.storage.layout.LayoutTransferFailure
 import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
 import com.nullsora.latticeui.layout.SavedModule
+import com.nullsora.latticeui.shared.carried.CarriedAccessModel
 import java.util.UUID
 
 /** One layout/player's display records. Hosts retain bindings and all access/visibility gates.
@@ -22,6 +23,8 @@ internal class LayoutPresentationPersistence(
     private val carriedSource: (String) -> Int?,
     // Called only after the store's joint layout/display replacement has committed.
     private val replaceActivities: () -> Unit = {},
+    private val tabs: CarriedContainerTabs? = null,
+    private val canSavePage: (CarriedAccessModel.State) -> Boolean = { true },
 ) {
     private val records = linkedMapOf<Int, CarriedContainerPresentation>().apply {
         store()?.carriedContainerPresentations(session)?.forEach { put(it.sourceInventoryIndex, it.presentation) }
@@ -50,19 +53,17 @@ internal class LayoutPresentationPersistence(
     fun saveTarget(id: String): Boolean {
         val target = session.visibleModuleViews.firstOrNull { it.instanceId == id && !it.isTemporarilyCollapsed } ?: return false
         val saved = if (!target.type.isCarried) store()?.saveEdit(session) == true else {
-            val source = carriedSource(id)?.takeIf { it in 0..35 } ?: return false
-            run {
-                synchronizeReset()
+            synchronizeReset()
+            val candidate = if (tabs != null) {
+                val group = tabs.group(id) ?: return false
+                if (group.pages.any { tabs.page(it)?.let(canSavePage) != true }) return false
+                independentTabRecords(records, include = canSavePage)
+            } else {
+                val source = carriedSource(id)?.takeIf { it in 0..35 } ?: return false
                 val presentation = session.captureCarriedContainerPresentation(id) ?: return false
-                val candidate = LinkedHashMap(records).apply { putPresentation(source, presentation) }
-                val snapshot = candidate.map { CarriedContainerSourcePresentation(it.key, it.value) }
-                if (store()?.saveCarriedContainerPresentationsEdit(session, snapshot) != true) false
-                else {
-                    replaceRecords(candidate)
-                    savedPresentations = snapshot
-                    true
-                }
+                LinkedHashMap(records).apply { putPresentation(source, presentation) }
             }
+            saveRecordEdit(candidate)
         }
         if (saved) {
             savedRevision = session.layoutRevision
@@ -70,6 +71,74 @@ internal class LayoutPresentationPersistence(
             failedPassiveState = null
         }
         return saved
+    }
+
+    /** Save the candidate created by CarriedContainerTabs.commitMove; false rolls back live organization. */
+    fun saveCarriedTabEdit(): Boolean {
+        if (tabs == null) return false
+        synchronizeReset()
+        if (!saveRecordEdit(independentTabRecords(records, include = canSavePage))) return false
+        savedRevision = session.layoutRevision
+        failedPassiveState = null
+        return true
+    }
+
+    private fun saveRecordEdit(candidate: Map<Int, CarriedContainerPresentation>): Boolean {
+        val snapshot = candidate.map { CarriedContainerSourcePresentation(it.key, it.value) }
+        if (store()?.saveCarriedContainerPresentationsEdit(session, snapshot) != true) return false
+        replaceRecords(candidate)
+        savedPresentations = snapshot
+        return true
+    }
+
+    /**
+     * Issue 26 stores independent restoration hints, never the live tab arrangement. Preserve
+     * unchanged single-page geometry and prefer a grouped page's previous exact placement to its
+     * shared placement. If choices collide, keep only the independently restorable subset.
+     */
+    private fun independentTabRecords(
+        previous: Map<Int, CarriedContainerPresentation>,
+        retainSources: Set<Int>? = null,
+        include: (CarriedAccessModel.State) -> Boolean = { true },
+    ): Map<Int, CarriedContainerPresentation> {
+        val retained = previous.filterKeys { retainSources == null || it in retainSources }
+        val tabs = tabs ?: return retained
+        val singlePages = mutableListOf<CarriedContainerSourcePresentation>()
+        val groupedFallbacks = mutableListOf<CarriedContainerSourcePresentation>()
+        val activeTypes = mutableMapOf<Int, ModuleType>()
+        for (group in tabs.groups) {
+            val shared = session.captureCarriedContainerPresentation(group.instanceId) ?: continue
+            // Shared geometry is a last resort for only one page. Favor the current page.
+            for (id in listOf(group.current) + (group.pages - group.current)) {
+                val grant = tabs.page(id)?.takeIf(include) ?: continue
+                val source = grant.sourceInventoryIndex
+                if (source !in 0..35 || retainSources != null && source !in retainSources) continue
+                activeTypes[source] = shared.type
+                val entry = CarriedContainerSourcePresentation(source, shared)
+                if (group.pages.size == 1) singlePages += entry else groupedFallbacks += entry
+            }
+        }
+        if (activeTypes.isEmpty()) return retained
+        val originals = retained.mapNotNull { (source, presentation) ->
+            if (activeTypes[source]?.let { it != presentation.type } == true) null
+            else CarriedContainerSourcePresentation(source, presentation)
+        }
+        val accepted = session.independentCarriedPresentations(singlePages + originals + groupedFallbacks)
+            .associate { it.sourceInventoryIndex to it.presentation }
+        // Keep pre-existing order; it has never encoded tab order or which page was selected.
+        return (retained.keys + accepted.keys).mapNotNull { source -> accepted[source]?.let { source to it } }.toMap()
+    }
+
+    /** Memory-only capture used during teardown, lifecycle changes and geometry-driven retirement. */
+    fun captureCarriedPages(retainSources: Set<Int>? = null) {
+        synchronizeReset()
+        if (retainSources != null) recordGeneration++
+        replaceRecords(independentTabRecords(records, retainSources))
+    }
+
+    fun saveCarriedPages(retainSources: Set<Int>? = null): Boolean {
+        captureCarriedPages(retainSources)
+        return persistPresentations()
     }
 
     /** Structural actions use the validated pre-edit identity, including after removal/hiding. */
@@ -160,7 +229,7 @@ internal class LayoutPresentationPersistence(
         val generation = recordGeneration
         val candidate = LinkedHashMap(records)
         session.captureCarriedContainerPresentation(id)?.let { candidate.putPresentation(source, it) }
-        replaceRecords(candidate)
+        replaceRecords(independentTabRecords(candidate))
         // A later grant owns this write even when its display value is identical. Without
         // an activation version, an older failed candidate could delete that newer record.
         if (source in candidate) {
