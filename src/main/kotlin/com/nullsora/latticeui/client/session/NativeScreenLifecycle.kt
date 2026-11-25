@@ -3,14 +3,17 @@ import com.nullsora.latticeui.client.host.LatticeInventoryScreen
 import com.nullsora.latticeui.client.host.SharedOverlayHost
 import com.nullsora.latticeui.client.interaction.ScreenInputRetirement
 import com.nullsora.latticeui.client.actions.ClientHostInteraction
+import com.nullsora.latticeui.client.actions.carried.CarriedContainerClientState
 
 import com.mojang.blaze3d.platform.InputConstants
 import com.nullsora.latticeui.api.client.PageOpenResult
 import com.nullsora.latticeui.shared.menu.NativeMenuAccess as CarriedContainerAccess
 import net.minecraft.client.Minecraft
+import net.minecraft.client.gui.screens.DeathScreen
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen
 import net.minecraft.network.chat.Component
+import net.minecraft.world.entity.player.Player
 import net.minecraft.world.inventory.AbstractContainerMenu
 import org.lwjgl.glfw.GLFW
 import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
@@ -46,19 +49,37 @@ internal object NativeScreenLifecycle {
         }
     }
 
+    fun captureEnvironment(menu: AbstractContainerMenu): () -> Boolean = Environment(menu)::valid
+
     fun registerInventory(screen: LatticeInventoryScreen) {
         val environment = Environment(screen.menu)
         lifecycle.register(screen, NativePageLifecycle.ReturnTarget(environment::valid,
             { LatticeInventoryScreen(requireNotNull(environment.player)) },
-            { (it as LatticeInventoryScreen).nativePageReturned() }), screen::removed)
+            { (it as LatticeInventoryScreen).nativePageReturned() })) { departure ->
+            screen.retire(nativePage = departure == NativePageLifecycle.Departure.NATIVE_PAGE)
+        }
     }
     fun registerShared(screen: AbstractContainerScreen<*>, retire: () -> Unit) {
         val environment = Environment(screen.menu)
         lifecycle.register(screen, NativePageLifecycle.ReturnTarget(environment::valid, { it },
-            { SharedOverlayHost.nativePageReturned(it) }), retire)
+            { SharedOverlayHost.nativePageReturned(it) })) { retire() }
     }
     fun open(screen: Screen, open: Runnable): PageOpenResult = lifecycle.open(screen, open)
-    @JvmStatic fun closing(screen: Screen) = lifecycle.closing(screen)
+    @JvmStatic fun removing(screen: Screen, next: Screen?, remove: Runnable) {
+        val terminal = next is DeathScreen
+        // CombatKill may install DeathScreen before Health(0). Use the accepted destination,
+        // not a candidate that a later Opening listener could cancel or replace.
+        if (terminal && Minecraft.getInstance().screen === screen &&
+            (screen is LatticeInventoryScreen || SharedOverlayHost.find(screen) != null))
+            CarriedContainerClientState.resetForLifecycle()
+        lifecycle.removing(screen, next, terminal, remove)
+    }
+    @JvmStatic fun preservesMenuOnRemoval(screen: Screen, menu: AbstractContainerMenu, player: Player): Boolean {
+        if (!lifecycle.preservesMenuOnRemoval(screen) || (screen as? AbstractContainerScreen<*>)?.menu !== menu) return false
+        val client = Minecraft.getInstance()
+        return client.isSameThread && client.player === player && player.isAlive && !player.isRemoved &&
+            player.containerMenu === menu
+    }
     @JvmStatic fun removed(screen: Screen) = lifecycle.removed(screen)
     fun explicitlyClosed(screen: Screen) = lifecycle.explicitlyClosed(screen)
     fun isReturning(screen: Screen): Boolean = lifecycle.isReturning(screen)
@@ -81,6 +102,7 @@ internal object NativeScreenLifecycle {
     @JvmStatic fun installed() {
         val client = Minecraft.getInstance()
         val screen = client.screen
+        VanillaInventoryNavigation.installed(screen)
         input.installed(screen)
         if (screen == null) return
         if (screen is LatticeInventoryScreen && screen.retiredNativeHost) { rejectReturn(screen); return }
@@ -106,10 +128,12 @@ internal object NativeScreenLifecycle {
         return true
     }
     @JvmStatic fun tick() {
+        VanillaInventoryNavigation.tick()
         val screen = Minecraft.getInstance().screen ?: return
         if (lifecycle.blocksInput(screen) && !lifecycle.mayAttach(screen)) rejectReturn(screen)
     }
     @JvmStatic fun invalidateAll() {
+        VanillaInventoryNavigation.invalidateAll()
         input.clear()
         lifecycle.invalidateAll()
     }

@@ -13,6 +13,273 @@ import org.objectweb.asm.tree.MethodInsnNode
 
 /** Pinned 1.21.1 descriptors and injection sites only, not woven Screen or GPU behavior. */
 class NativeScreenContractTest {
+    @Test fun `native page departure sees the final destination at actual native removal rather than a candidate opening`() {
+        val minecraft = "net/minecraft/client/Minecraft"
+        val screen = "net/minecraft/client/gui/screens/Screen"
+        val setScreen = "setScreen(L$screen;)V"
+        val native = readCompiledClass(minecraft).methods.single { it.name + it.desc == setScreen }
+        val calls = native.instructions.filterIsInstance<MethodInsnNode>()
+        val closing = calls.single { it.owner == "net/neoforged/neoforge/client/event/ScreenEvent\$Closing" && it.name == "<init>" }
+        val removed = calls.single { it.owner == screen && it.name == "removed" && it.desc == "()V" }
+        val added = calls.single { it.owner == screen && it.name == "added" && it.desc == "()V" }
+        assertTrue(calls.indexOf(closing) < calls.indexOf(removed) && calls.indexOf(removed) < calls.indexOf(added))
+
+        val mixin = readCompiledClass("com/nullsora/latticeui/mixin/ClientScreenLifecycleMixin")
+        val hook = mixin.methods.singleOrNull { method ->
+            method.instructions.filterIsInstance<MethodInsnNode>().any {
+                it.owner == "com/nullsora/latticeui/client/session/NativeScreenLifecycle" && it.name == "removing" &&
+                    it.desc == "(L$screen;L$screen;Ljava/lang/Runnable;)V"
+            }
+        }
+        assertTrue(hook != null, "the old Screen alone cannot distinguish a real native subpage from setScreen(null)")
+        val wrapper = requireNotNull(hook).visibleAnnotations.single { it.desc == "Lcom/llamalad7/mixinextras/injector/wrapoperation/WrapOperation;" }
+        val settings = wrapper.values.chunked(2).associate { it[0] as String to it[1] }
+        assertEquals(listOf(setScreen), settings["method"])
+        assertEquals(1, settings["require"])
+        assertEquals(1, settings["allow"])
+        val at = ((settings["at"] as List<*>).single() as AnnotationNode).values.chunked(2).associate { it[0] as String to it[1] }
+        assertEquals("INVOKE", at["value"])
+        assertEquals("L$screen;removed()V", at["target"])
+    }
+
+    @Test fun `death cleanup uses the final native destination before Health zero rather than an Opening candidate`() {
+        val prefix = "com/nullsora/latticeui/client/"
+        val native = readCompiledClass(prefix + "session/NativeScreenLifecycle")
+        val removing = native.methods.single { it.name == "removing" }.instructions.toArray().toList()
+        val death = removing.indexOfFirst {
+            it is org.objectweb.asm.tree.TypeInsnNode && it.opcode == Opcodes.INSTANCEOF &&
+                it.desc == "net/minecraft/client/gui/screens/DeathScreen"
+        }
+        val reset = removing.indexOfFirst { it is MethodInsnNode &&
+            it.owner == prefix + "actions/carried/CarriedContainerClientState" && it.name.startsWith("resetForLifecycle") }
+        val retirement = removing.indexOfFirst { it is MethodInsnNode &&
+            it.owner == prefix + "session/NativePageLifecycle" && it.name.startsWith("removing") }
+        assertTrue(death >= 0 && reset > death && retirement > reset,
+            "DeathScreen can be installed before Health(0); retire its inventory as a terminal lifecycle loss")
+
+        val events = readCompiledClass(prefix + "LatticeUIClientEvents")
+        assertFalse(events.methods.filter { it.desc.contains("ScreenEvent\$Opening;") }
+            .flatMap { it.instructions.filterIsInstance<MethodInsnNode>() }.any { it.name.startsWith("resetForLifecycle") },
+            "Canceled/replaced Opening candidates must not revoke a live parent")
+    }
+
+    @Test fun `backpack V resolves a fresh displayed source only after the existing inventory and overlay gates`() {
+        val prefix = "com/nullsora/latticeui/client/"
+        val inventory = readCompiledClass(prefix + "host/LatticeInventoryScreen")
+        assertTrue(inventory.methods.single { it.name == "keyPressed" }.instructions.filterIsInstance<MethodInsnNode>()
+            .any { it.owner == inventory.name && it.name == "routeCarriedSourceKey" })
+        assertTrue(inventory.methods.single { it.name == "routeCarriedSourceKey" }.instructions.filterIsInstance<MethodInsnNode>()
+            .any { it.owner == inventory.name && it.name == "toggleCarriedContainerAtPointer" })
+        val toggle = inventory.methods.single { it.name == "toggleCarriedContainerAtPointer" }
+        val calls = toggle.instructions.filterIsInstance<MethodInsnNode>()
+        val resolve = calls.indexOfFirst { it.owner == prefix + "rendering/InventorySlotDisplay" && it.name == "activeSlotAt" }
+        assertTrue(resolve >= 0)
+        for (name in listOf("getCarriedInputBlocked", "getBusy", "updateModulePointer", "refreshDisplay", "isOverlayAt")) {
+            val gate = calls.indexOfFirst { it.name == name }
+            assertTrue(gate in 0 until resolve, "$name must precede hitting or toggling a source")
+        }
+        val capture = calls.indexOfFirst { it.owner == prefix + "extensions/ClientModuleRuntime" &&
+            it.name == "getHasPointerGesture" }
+        assertTrue(capture in 0 until resolve, "an unfocused module drag keeps ownership after leaving its rectangle")
+        assertFalse(toggle.instructions.filterIsInstance<org.objectweb.asm.tree.FieldInsnNode>().any { it.name == "hoveredSlot" })
+    }
+
+    @Test fun `native child departure guards the exact Menu removal without canceling Screen cleanup`() {
+        val prefix = "com/nullsora/latticeui/"
+        val menu = "net/minecraft/world/inventory/AbstractContainerMenu"
+        val player = "net/minecraft/world/entity/player/Player"
+        val screen = "net/minecraft/client/gui/screens/Screen"
+        val native = readCompiledClass("net/minecraft/client/gui/screens/inventory/AbstractContainerScreen")
+        val removed = native.methods.single { it.name == "removed" && it.desc == "()V" }
+        assertEquals(1, removed.instructions.filterIsInstance<MethodInsnNode>().count { it.owner == menu && it.name == "removed" })
+
+        val mixin = readCompiledClass(prefix + "mixin/CarriedScreenIntegrationMixin")
+        val guard = mixin.methods.singleOrNull { method -> method.instructions.filterIsInstance<MethodInsnNode>().any {
+            it.owner == prefix + "client/session/NativeScreenLifecycle" && it.name == "preservesMenuOnRemoval" &&
+                it.desc == "(L$screen;L$menu;L$player;)Z"
+        } }
+        assertTrue(guard != null, "actual child Screen removal must not discard a still-live stonecutter or cartography result")
+        val wrapper = requireNotNull(guard).visibleAnnotations.single { it.desc.endsWith("/WrapOperation;") }
+        val settings = wrapper.values.chunked(2).associate { it[0] as String to it[1] }
+        assertEquals(listOf("removed()V"), settings["method"])
+        assertEquals(1, settings["require"])
+        assertEquals(1, settings["allow"])
+        val at = ((settings["at"] as List<*>).single() as AnnotationNode).values.chunked(2).associate { it[0] as String to it[1] }
+        assertEquals("INVOKE", at["value"])
+        assertEquals("L$menu;removed(L$player;)V", at["target"])
+        assertTrue(guard.instructions.filterIsInstance<MethodInsnNode>().any { it.name == "call" && it.owner.endsWith("/Operation") })
+    }
+
+    @Test fun `both hosts give control target capture priority and terminate before invoking the native button fallback`() {
+        val prefix = "com/nullsora/latticeui/client/"
+        val panel = prefix + "editing/ManagementPanel"
+        fun previousCode(node: org.objectweb.asm.tree.AbstractInsnNode): org.objectweb.asm.tree.AbstractInsnNode {
+            var previous = requireNotNull(node.previous)
+            while (previous.opcode < 0) previous = requireNotNull(previous.previous)
+            return previous
+        }
+        for ((name, pressName, releaseName, captureName) in listOf(
+            listOf("LatticeInventoryScreen", "mouseClickedContent", "mouseReleasedContent", "overlayCapturedButton"),
+            listOf("SharedOverlayHost", "mousePressedAttached", "mouseReleasedAttached", "capturedButton"),
+        )) {
+            val host = readCompiledClass(prefix + "host/$name")
+            val press = host.methods.single { it.name == pressName }
+            val instructions = press.instructions.toArray().toList()
+            val priority = instructions.filterIsInstance<MethodInsnNode>().single { it.owner == panel && it.name == "beginControlPress" }
+            val callback = previousCode(priority) as org.objectweb.asm.tree.VarInsnNode
+            assertEquals(Opcodes.ALOAD, callback.opcode)
+            val branch = instructions.drop(instructions.indexOf(priority) + 1).first { it.opcode >= 0 } as org.objectweb.asm.tree.JumpInsnNode
+            assertEquals(Opcodes.IFEQ, branch.opcode, "$name falls back only when shared capture returned false")
+            val success = instructions.subList(instructions.indexOf(branch) + 1, instructions.indexOf(branch.label))
+            val returned = success.single { it.opcode == Opcodes.IRETURN }
+            assertEquals(Opcodes.ICONST_1, previousCode(returned).opcode, "$name must return consumed on shared capture")
+            assertFalse(success.filterIsInstance<MethodInsnNode>().any { it.name == "invoke" || it.name == "mouseClicked" })
+            val fallback = instructions.drop(instructions.indexOf(branch.label)).filterIsInstance<MethodInsnNode>()
+                .first { it.owner == "kotlin/jvm/functions/Function0" && it.name == "invoke" }
+            val fallbackCallback = previousCode(fallback) as org.objectweb.asm.tree.VarInsnNode
+            assertEquals(Opcodes.ALOAD, fallbackCallback.opcode)
+            assertEquals(callback.`var`, fallbackCallback.`var`, "$name must defer this exact native callback to the shared seam")
+            val nativeCallbacks = instructions.filterIsInstance<InvokeDynamicInsnNode>().flatMap { it.bsmArgs.filterIsInstance<Handle>() }
+                .filter { it.owner == host.name }.mapNotNull { handle -> host.methods.firstOrNull { it.name == handle.name && it.desc == handle.desc } }
+            assertTrue(nativeCallbacks.any { method -> method.instructions.filterIsInstance<MethodInsnNode>().any {
+                it.owner == "net/minecraft/client/gui/components/Button" && it.name == "mouseClicked"
+            } }, "$name uses a real native Button callback, not a test-only routing branch")
+            val release = host.methods.single { it.name == releaseName }.instructions.toArray().toList()
+            val commonRelease = release.filterIsInstance<MethodInsnNode>().single { it.owner == panel && it.name == "mouseReleased" }
+            val nativeCapture = release.filterIsInstance<org.objectweb.asm.tree.FieldInsnNode>().first { it.name == captureName }
+            assertTrue(release.indexOf(commonRelease) < release.indexOf(nativeCapture), "$name releases the common capture before native control ownership")
+        }
+        val common = readCompiledClass(panel)
+        for (method in listOf("beginControlPress", "mouseReleased")) assertTrue(common.methods.single { it.name == method }
+            .instructions.filterIsInstance<MethodInsnNode>().any { it.owner == prefix + "editing/LayoutUiSession" && it.name == method })
+    }
+
+    @Test fun `vanilla inventory routing consumes real Opening final installation explicit close and lifecycle invalidation`() {
+        val client = "com/nullsora/latticeui/client/"
+        val routing = client + "session/VanillaInventoryNavigation"
+        val lifecycle = client + "session/NativeScreenLifecycle"
+        val events = readCompiledClass(client + "LatticeUIClientEvents")
+        val opening = events.methods.single { it.name == "opening" }.instructions.filterIsInstance<MethodInsnNode>()
+        assertEquals(listOf("getNewScreen", "getCurrentScreen", "opening", "setNewScreen"), opening.map { it.name })
+        assertEquals(routing, opening.single { it.name == "opening" }.owner)
+        val adapter = readCompiledClass(routing)
+        assertTrue(adapter.methods.single { it.name == "opening" }.instructions.filterIsInstance<MethodInsnNode>().any {
+            it.owner == client + "session/InventoryScreenNavigation" && it.name == "opening"
+        })
+        val departure = adapter.methods.single { it.name == "open" }.instructions.filterIsInstance<MethodInsnNode>()
+        assertTrue(departure.any { it.owner == lifecycle && it.name == "captureEnvironment" })
+        assertTrue(departure.any { it.owner == client + "session/InventoryScreenNavigation" && it.name == "open" })
+        val callbacks = (adapter.methods + readCompiledClass(routing + "\$open\$1").methods +
+            readCompiledClass(routing + "\$open\$3").methods).flatMap { it.instructions.filterIsInstance<MethodInsnNode>() }
+        assertTrue(callbacks.any { it.owner == client + "host/LatticeInventoryScreen" && it.name == "onClose" })
+        assertTrue(callbacks.any { it.owner == "net/minecraft/client/gui/screens/inventory/InventoryScreen" && it.name == "<init>" })
+        assertTrue(callbacks.any { it.owner == "net/minecraft/client/Minecraft" && it.name == "setScreen" })
+        assertFalse(callbacks.any { it.owner == lifecycle && it.name == "open" }, "Departure must not create an old-parent return ticket")
+        val native = readCompiledClass(lifecycle)
+        for ((method, target) in listOf("installed" to "installed", "tick" to "tick", "invalidateAll" to "invalidateAll")) {
+            assertTrue(native.methods.single { it.name == method }.instructions.filterIsInstance<MethodInsnNode>().any {
+                it.owner == routing && it.name == target
+            }, "$method must reach the production root lifetime")
+        }
+        val installed = native.methods.single { it.name == "installed" }.instructions.filterIsInstance<MethodInsnNode>()
+        assertTrue(installed.indexOfFirst { it.owner == routing && it.name == "installed" } <
+            installed.indexOfFirst { it.owner == client + "interaction/ScreenInputRetirement" && it.name == "installed" })
+        assertTrue(events.methods.single { it.name == "loggedOut" }.instructions.filterIsInstance<MethodInsnNode>().any {
+            it.owner == lifecycle && it.name == "invalidateAll"
+        })
+        val environment = readCompiledClass(lifecycle + "\$Environment")
+        assertTrue(environment.fields.map { it.name }.containsAll(listOf("player", "playerId", "world", "connection", "server", "endpoint", "menu")))
+        val valid = environment.methods.single { it.name == "valid" }.instructions.filterIsInstance<MethodInsnNode>()
+        assertTrue(valid.any { it.name == "stillValid" })
+        assertTrue(valid.any { it.name == "hasNativeShape" })
+        val mixin = readCompiledClass("com/nullsora/latticeui/mixin/CarriedScreenIntegrationMixin")
+        val hook = mixin.methods.single { it.name == "latticeui\$vanillaInventoryClosed" }
+        val settings = hook.visibleAnnotations.single { it.desc == "Lorg/spongepowered/asm/mixin/injection/Inject;" }
+            .values.chunked(2).associate { it[0] as String to it[1] }
+        assertEquals(listOf("onClose()V"), settings["method"])
+        assertEquals(1, settings["require"])
+        assertEquals(1, settings["allow"])
+        val at = ((settings["at"] as List<*>).single() as AnnotationNode).values.chunked(2).associate { it[0] as String to it[1] }
+        assertEquals("HEAD", at["value"])
+        assertTrue(hook.instructions.filterIsInstance<MethodInsnNode>().any { it.owner == routing && it.name == "explicitlyClosed" })
+        val container = readCompiledClass("net/minecraft/client/gui/screens/inventory/AbstractContainerScreen")
+        assertTrue(container.methods.single { it.name == "onClose" && it.desc == "()V" }
+            .instructions.filterIsInstance<MethodInsnNode>().any { it.name == "closeContainer" })
+        readCompiledClass("net/minecraft/client/gui/screens/inventory/InventoryScreen").methods.filter { it.name == "onClose" }.forEach {
+            assertTrue(it.instructions.filterIsInstance<MethodInsnNode>().any { call -> call.name == "onClose" })
+        }
+    }
+
+    @Test fun `both real hosts register descriptor widgets but only the inventory host offers guarded departure`() {
+        val prefix = "com/nullsora/latticeui/client/"
+        for ((name, rebuild) in listOf("LatticeInventoryScreen" to "rebuildInventoryWidgetsContent", "SharedOverlayHost" to "rebuildWidgetsContent")) {
+            val host = readCompiledClass(prefix + "host/$name")
+            assertTrue(host.methods.single { it.name == rebuild }.instructions.filterIsInstance<MethodInsnNode>().any {
+                it.owner == prefix + "rendering/ControlModuleGeometry" && it.name == "createButtons"
+            })
+            val all = host.methods.flatMap { it.instructions.filterIsInstance<MethodInsnNode>() }
+            assertEquals(name == "LatticeInventoryScreen", all.any { it.owner == prefix + "session/VanillaInventoryNavigation" && it.name == "open" })
+        }
+        val inventory = readCompiledClass(prefix + "host/LatticeInventoryScreen")
+        val guard = inventory.methods.single { it.name == "mayLeaveForVanillaInventory" }
+        val calls = guard.instructions.filterIsInstance<MethodInsnNode>()
+        for (name in listOf("getCarriedInputBlocked", "getBusy", "getCarried", "isEmpty", "latticeui\$sharedGestureActive", "getHasInputConsumption", "getHasPointerCapture"))
+            assertTrue(calls.any { it.name == name }, "the real departure guard must retain $name")
+        assertTrue(calls.any { it.name.startsWith("mayAcceptCarriedContainerState") })
+        assertTrue(calls.any { it.name == "getInventoryDragButton" })
+        assertFalse(inventory.methods.single { it.name == "activateControl" }.instructions.filterIsInstance<MethodInsnNode>().any { it.name == "setScreen" })
+    }
+
+    @Test fun `property narration uses the native non rendering widget bridge and retires with its host without new input hooks`() {
+        val prefix = "com/nullsora/latticeui/"
+        val widget = "Lnet/minecraft/client/gui/components/AbstractWidget;"
+        val listener = "Lnet/minecraft/client/gui/components/events/GuiEventListener;"
+        val access = readCompiledClass(prefix + "client/host/CarriedScreenAccess")
+        val mixin = readCompiledClass(prefix + "mixin/CarriedScreenIntegrationMixin")
+        assertTrue(access.methods.any { it.name == "latticeui\$addSharedWidget" && it.desc == "($widget)V" })
+        assertTrue(access.methods.any { it.name == "latticeui\$removeSharedWidget" && it.desc == "($widget)V" })
+        val add = mixin.methods.single { it.name == "latticeui\$addSharedWidget" }
+        val remove = mixin.methods.single { it.name == "latticeui\$removeSharedWidget" }
+        assertEquals("($widget)V", add.desc)
+        assertEquals("($widget)V", remove.desc)
+        assertTrue(add.visibleAnnotations.orEmpty().isEmpty() && remove.visibleAnnotations.orEmpty().isEmpty(),
+            "These are explicit host bridge calls, not new native input injections")
+        assertEquals(listOf("addWidget"), add.instructions.filterIsInstance<MethodInsnNode>().map { it.name })
+        assertEquals("($listener)$listener", add.instructions.filterIsInstance<MethodInsnNode>().single().desc)
+        val removal = remove.instructions.filterIsInstance<MethodInsnNode>()
+        assertEquals(listOf("getFocused", "clearFocus", "setDragging", "removeWidget"), removal.map { it.name })
+        assertEquals("($listener)V", removal.last().desc)
+        val screen = readCompiledClass("net/minecraft/client/gui/screens/Screen")
+        val nativeAdd = screen.methods.single { it.name == "addWidget" && it.desc == "($listener)$listener" }
+        val nativeRemove = screen.methods.single { it.name == "removeWidget" && it.desc == "($listener)V" }
+        for (method in listOf(nativeAdd, nativeRemove)) {
+            val collections = method.instructions.filterIsInstance<org.objectweb.asm.tree.FieldInsnNode>().map { it.name }.toSet()
+            assertTrue("children" in collections && "narratables" in collections,
+                "Pinned native registration and retirement must include both focus children and narration")
+        }
+        assertFalse(nativeAdd.instructions.filterIsInstance<org.objectweb.asm.tree.FieldInsnNode>().any { it.name == "renderables" },
+            "The zero-size narration proxy must not introduce another render or tooltip path")
+        for ((host, rebuild, addName, removeName) in listOf(
+            listOf("LatticeInventoryScreen", "rebuildInventoryWidgetsContent", "addWidget", "removeWidget"),
+            listOf("SharedOverlayHost", "rebuildWidgetsContent", "latticeui\$addSharedWidget", "latticeui\$removeSharedWidget"),
+        )) {
+            val node = readCompiledClass(prefix + "client/host/$host")
+            val calls = node.methods.single { it.name == rebuild }.instructions.filterIsInstance<MethodInsnNode>()
+            val narration = calls.withIndex().filter { it.value.owner == prefix + "client/editing/ManagementPanel" && it.value.name == "getInPlaceNarration" }
+            assertEquals(2, narration.size, "$host removes the same stable proxy before re-registering it")
+            assertEquals(removeName, calls[narration[0].index + 1].name)
+            assertEquals(addName, calls[narration[1].index + 1].name)
+            assertTrue(narration[0].index < calls.indexOfFirst { it.name == "rebuild" })
+            assertTrue(narration[1].index > calls.indexOfFirst { it.name == "rebuild" })
+            if (host == "SharedOverlayHost") {
+                val dispose = node.methods.single { it.name == "dispose" }.instructions.filterIsInstance<MethodInsnNode>()
+                val proxy = dispose.indexOfFirst { it.name == "getInPlaceNarration" }
+                assertTrue(proxy >= 0 && dispose[proxy + 1].name == removeName,
+                    "Relinquishing an existing native Screen must remove only our proxy as well as our buttons")
+            }
+        }
+    }
+
     @Test fun `physical release cleanup is wired to the raw event after GUI release ownership rather than preempting native dispatch`() {
         val native = readCompiledClass("net/minecraft/client/KeyboardHandler")
         val keyPress = native.methods.single { it.name == "keyPress" }
@@ -51,15 +318,19 @@ class NativeScreenContractTest {
         val projected = publication.methods.single { it.name == "publish" }.instructions.filterIsInstance<MethodInsnNode>()
         assertTrue(projected.any { it.owner == prefix + "client/rendering/HostAreaProjection" && it.name == "project" })
         assertTrue(projected.any { it.owner == prefix + "api/client/HostGeometryPublisher" && it.name == "publish" })
-        for ((host, attach, close) in listOf(Triple("LatticeInventoryScreen", "init", "removed"), Triple("SharedOverlayHost", "attachModuleContent", "dispose"))) {
+        for ((host, attach, close) in listOf(Triple("LatticeInventoryScreen", "init", "retire"), Triple("SharedOverlayHost", "attachModuleContent", "dispose"))) {
             val node = readCompiledClass(prefix + "client/host/$host")
             assertTrue(node.methods.single { it.name == attach }.instructions.filterIsInstance<MethodInsnNode>().any {
                 it.owner == access.name && it.name.startsWith("attach")
             })
             val projection = node.methods.single { it.name == "publishGeometry" }.instructions.filterIsInstance<MethodInsnNode>()
+            assertTrue(projection.any { it.owner == prefix + "client/editing/ManagementPanel" && it.name == "getExternalOccupiedBounds" },
+                "$host must publish the common external projection rather than pointer surfaces")
+            assertFalse(projection.any { it.owner == prefix + "client/editing/ManagementPanel" && it.name == "getSurfaceHits" })
             assertTrue(projection.any { it.owner == publication.name && it.name in setOf("publish", "publish\$default") })
             assertTrue(node.methods.single { it.name == "beginScreenFrame" }.instructions.filterIsInstance<MethodInsnNode>().any { it.name == "publishGeometry" })
-            assertTrue(node.methods.single { it.name == close }.instructions.filterIsInstance<MethodInsnNode>().any {
+            assertTrue(node.methods.single { it.name == close || it.name.startsWith("$close\$") &&
+                it.desc == "(Z)V" }.instructions.filterIsInstance<MethodInsnNode>().any {
                 it.owner == publication.name && it.name == "close"
             })
         }
@@ -152,6 +423,13 @@ class NativeScreenContractTest {
         }.values.chunked(2).associate { it[0] as String to it[1] }
         assertEquals("HIGHEST", (subscription["priority"] as Array<*>)[1])
         assertEquals(true, subscription["receiveCanceled"])
+        for (name in listOf("sharedPress", "sharedRelease", "sharedDrag", "sharedScroll", "sharedKey", "sharedKeyRelease", "sharedCharacter")) {
+            val method = events.methods.single { it.name == name }
+            val settings = method.visibleAnnotations.single { it.desc == "Lnet/neoforged/bus/api/SubscribeEvent;" }
+                .values.chunked(2).associate { it[0] as String to it[1] }
+            assertEquals("HIGHEST", (settings["priority"] as Array<*>)[1], "Existing owned input must precede normal-priority integrations")
+            assertTrue(method.instructions.filterIsInstance<MethodInsnNode>().any { it.name == "setCanceled" })
+        }
     }
 
     @Test

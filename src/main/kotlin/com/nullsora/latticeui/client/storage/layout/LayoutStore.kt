@@ -425,7 +425,7 @@ class LayoutStore(
             val type = ModuleType.entries.single { it.stableId == record.string("type") && it.isCarried }
             if (type == ModuleType.CARRIED_ENDER) { require(!ender); ender = true }
             val variant = record.string("variant")
-            require(type.variants.any { it.stableId == variant })
+            require(type.variantsFor(kind).any { it.stableId == variant })
             val x = record.int("gridX")
             val y = record.int("gridY")
             require(x in -MAX_OFFSET..MAX_OFFSET && y in -MAX_OFFSET..MAX_OFFSET)
@@ -673,7 +673,7 @@ class LayoutStore(
                 variantId = if (raw.has("variant")) raw.string("variant").also { id ->
                     require(id.matches(TYPE_ID)) { "Invalid module variant ID" }
                 } else null
-                require(type.supports(variantId, size)) { "Unsupported module variant or size" }
+                require(type.supports(kind, variantId, size)) { "Unsupported module variant or size" }
                 require(!type.singleton || singletonTypes.add(typeId)) { "Duplicate singleton module" }
             }
             SavedModule(typeId, id, offset, anchor, size, hidden, variantId,

@@ -1,5 +1,6 @@
 package com.nullsora.latticeui.client.host
 import com.nullsora.latticeui.client.session.NativePageLifecycle
+import com.nullsora.latticeui.client.session.NativePageLifecycle.Departure
 
 import com.nullsora.latticeui.api.client.PageOpenResult
 import org.junit.jupiter.api.Assertions.*
@@ -16,6 +17,86 @@ import com.nullsora.latticeui.api.client.HostGeometryPublisher
 import com.nullsora.latticeui.api.client.HostGuiRect
 
 class NativePageLifecycleTest {
+    @Test fun `only a valid committed native page departure preserves carried restore without changing return qualification`() {
+        val parent = Any(); val page = Any()
+        var current: Any? = parent
+        var valid = true
+        val lifecycle = NativePageLifecycle { current }
+        val exits = mutableListOf<Departure>()
+        var qualify: (() -> Boolean)? = null
+        lateinit var target: NativePageLifecycle.ReturnTarget<Any>
+        target = NativePageLifecycle.ReturnTarget({ valid }, { it }, { returned ->
+            lifecycle.register(returned, target) { exits += it }
+            lifecycle.qualify(returned, { valid }, { accept, _ -> qualify = accept }, { fail<Unit>("unexpected rejection") })
+        })
+        lifecycle.register(parent, target) { exits += it }
+        assertEquals(PageOpenResult.NotOpened, lifecycle.open(parent, Runnable {}), "a canceled Opening does not reach removal")
+        assertEquals(PageOpenResult.NotOpened, lifecycle.open(parent, Runnable {
+            lifecycle.removing(parent, parent) { assertFalse(lifecycle.preservesMenuOnRemoval(parent)) }
+        }))
+        assertTrue(exits.isEmpty())
+        assertTrue(lifecycle.mayAttach(parent))
+
+        assertEquals(PageOpenResult.Opened, lifecycle.open(parent, Runnable {
+            lifecycle.removing(parent, page) {
+                assertTrue(lifecycle.preservesMenuOnRemoval(parent), "the client's actual Menu remains in use during the native child")
+                assertFalse(lifecycle.preservesMenuOnRemoval(page))
+                lifecycle.removing(page, null) {
+                    assertFalse(lifecycle.preservesMenuOnRemoval(parent), "a nested ordinary removal must not borrow the scope")
+                }
+                assertTrue(lifecycle.preservesMenuOnRemoval(parent))
+            }
+            assertFalse(lifecycle.preservesMenuOnRemoval(parent), "the guard only spans the actual Screen.removed callback")
+            current = page
+        }))
+        fun installParent() {
+            val returned = lifecycle.prepareReturn(parent) as NativePageLifecycle.ReturnDecision.Replace
+            current = returned.screen
+            assertTrue(lifecycle.installed(returned.screen))
+            assertTrue(lifecycle.blocksInput(parent))
+            assertTrue(requireNotNull(qualify)())
+        }
+        assertEquals(listOf(Departure.NATIVE_PAGE), exits)
+        installParent()
+
+        lifecycle.removing(parent, page) { assertFalse(lifecycle.preservesMenuOnRemoval(parent)) } // Ordinary config navigation.
+        current = page
+        assertEquals(listOf(Departure.NATIVE_PAGE, Departure.ORDINARY), exits)
+        installParent() // Existing same-parent eligibility is independent of carried restore.
+
+        assertEquals(PageOpenResult.NotOpened, lifecycle.open(parent, Runnable {
+            lifecycle.removing(parent, null) { assertFalse(lifecycle.preservesMenuOnRemoval(parent)) }
+            current = null
+        }), "an ordinary departure must not report a native page")
+        assertEquals(Departure.ORDINARY, exits.last(), "closing the Screen is not opening a native page")
+        installParent()
+        lifecycle.open(parent, Runnable {
+            valid = false
+            lifecycle.removing(parent, page) { assertFalse(lifecycle.preservesMenuOnRemoval(parent)) }
+            current = page
+        })
+        assertEquals(Departure.ORDINARY, exits.last(), "an invalid physical Menu cannot preserve carried restore")
+        assertEquals(NativePageLifecycle.ReturnDecision.Reject, lifecycle.prepareReturn(parent))
+    }
+
+    @Test fun `a final death page is terminal even while the old Menu still reports valid`() {
+        val parent = Any()
+        val death = Any()
+        var current = parent
+        var departure: Departure? = null
+        val lifecycle = NativePageLifecycle { current }
+        lifecycle.register(parent, NativePageLifecycle.ReturnTarget({ true }, { it }, {})) { departure = it }
+        assertEquals(PageOpenResult.NotOpened, lifecycle.open(parent, Runnable {
+            lifecycle.removing(parent, death, terminal = true) {
+                assertEquals(Departure.ORDINARY, departure)
+                assertFalse(lifecycle.preservesMenuOnRemoval(parent), "continue vanilla cleanup before Health(0)")
+            }
+            current = death
+        }))
+        assertEquals(NativePageLifecycle.ReturnDecision.Reject, lifecycle.prepareReturn(parent),
+            "a DeathScreen replacement cannot authorize an old parent while the player still appears alive")
+    }
+
     @TestFactory fun `accept rechecks exact return ownership after reentrant validity callbacks`() =
         listOf("host target", "qualification").flatMap { callback ->
             listOf(true, false).flatMap { successor ->
@@ -42,7 +123,7 @@ class NativePageLifecycleTest {
                             }, { rejected++ })
                         })
                         lifecycle.register(parent, target) {}
-                        fun leave() { lifecycle.closing(parent); current = page }
+                        fun leave() { lifecycle.removing(parent, page) {}; current = page }
                         fun installReturn() {
                             val returned = (lifecycle.prepareReturn(parent) as NativePageLifecycle.ReturnDecision.Replace).screen
                             assertSame(parent, returned, "this regression reuses the same actual seam key")
@@ -106,7 +187,7 @@ class NativePageLifecycleTest {
             try {
                 input.installed(parent); input.mousePressed(parent, 0); input.keyPressed(parent, 65, 30)
                 assertTrue(f8.arm(true)); f8.opening(parent, LayoutKind.BACKPACK)
-                lifecycle.open(parent, Runnable { lifecycle.closing(parent); current = page; input.installed(page); f8.poll(page, true, false) })
+                lifecycle.open(parent, Runnable { lifecycle.removing(parent, page) {}; current = page; input.installed(page); f8.poll(page, true, false) })
                 assertTrue(ClientModuleInputRetirement.isRetiredKey(65, 30))
                 val returned = (lifecycle.prepareReturn(parent) as NativePageLifecycle.ReturnDecision.Replace).screen
                 current = returned; input.installed(returned); lifecycle.installed(returned)
@@ -134,7 +215,7 @@ class NativePageLifecycleTest {
         target = NativePageLifecycle.ReturnTarget({ true }, { it }, { returned -> lifecycle.register(returned, target) { retirements++ } })
         lifecycle.register(parent, target) { retirements++ }
         assertEquals(PageOpenResult.Opened, lifecycle.open(parent, Runnable {
-            lifecycle.closing(parent); current = page
+            lifecycle.removing(parent, page) {}; current = page
             // An AbstractContainerScreen page is eligible for the ordinary shared host adapter.
             lifecycle.register(page, target) { retirements++ }
             lifecycle.installed(page)
@@ -142,8 +223,9 @@ class NativePageLifecycleTest {
         assertEquals(1, retirements)
         val returned = lifecycle.prepareReturn(parent)
         assertTrue(returned is NativePageLifecycle.ReturnDecision.Replace, "a nested native host is not an unrelated layout opening")
-        lifecycle.closing(page)
-        current = (returned as NativePageLifecycle.ReturnDecision.Replace).screen
+        val returnScreen = (returned as NativePageLifecycle.ReturnDecision.Replace).screen
+        lifecycle.removing(page, returnScreen) {}
+        current = returnScreen
         lifecycle.installed(requireNotNull(current))
         assertEquals(2, retirements)
         assertTrue(lifecycle.blocksInput(parent), "the parent still needs its own fresh binding")
@@ -162,7 +244,7 @@ class NativePageLifecycleTest {
         target = NativePageLifecycle.ReturnTarget({ true }, { Any() }, { returned -> lifecycle.register(returned, target) { retired++ } })
         lifecycle.register(original, target) { retired++ }
         assertEquals(PageOpenResult.Failed, lifecycle.open(original, Runnable {
-            lifecycle.closing(original); current = page; lifecycle.installed(page); error("upstream failed after setScreen")
+            lifecycle.removing(original, page) {}; current = page; lifecycle.installed(page); error("upstream failed after setScreen")
         }))
         assertEquals(1, retired)
         val returned = (lifecycle.prepareReturn(original) as NativePageLifecycle.ReturnDecision.Replace).screen
@@ -190,7 +272,7 @@ class NativePageLifecycleTest {
             }, {})
         })
         lifecycle.register(original, target) {}
-        lifecycle.open(original, Runnable { lifecycle.closing(original); current = page; lifecycle.installed(page) })
+        lifecycle.open(original, Runnable { lifecycle.removing(original, page) {}; current = page; lifecycle.installed(page) })
         val first = (lifecycle.prepareReturn(original) as NativePageLifecycle.ReturnDecision.Replace).screen
         current = first; lifecycle.installed(first)
         assertEquals(1, bindingRequests)
@@ -199,7 +281,7 @@ class NativePageLifecycleTest {
         assertTrue(lifecycle.blocksInput(first), "a retired Screen cannot unblock its successor")
         assertTrue(completions.single().invoke(), "the new normal host binding must release its own input shield")
         assertFalse(lifecycle.blocksInput(first))
-        lifecycle.closing(first); current = page
+        lifecycle.removing(first, page) {}; current = page
         val second = (lifecycle.prepareReturn(first) as NativePageLifecycle.ReturnDecision.Replace).screen
         current = second; lifecycle.installed(second)
         assertEquals(2, bindingRequests)
@@ -232,7 +314,7 @@ class NativePageLifecycleTest {
                 lifecycle.register(screen, target) {}; request(screen)
             })
             lifecycle.register(parent, target) {}
-            fun leave(screen: Any) { lifecycle.open(screen, Runnable { lifecycle.closing(screen); current = page }) }
+            fun leave(screen: Any) { lifecycle.open(screen, Runnable { lifecycle.removing(screen, page) {}; current = page }) }
             leave(parent)
             val first = (lifecycle.prepareReturn(parent) as NativePageLifecycle.ReturnDecision.Replace).screen
             request(first); lifecycle.installed(first)
@@ -277,7 +359,7 @@ class NativePageLifecycleTest {
                 lifecycle.qualify(screen, { true }, { a, r -> accepted = a; rejected = r }, { failures++ })
             })
             lifecycle.register(parent, target) {}
-            lifecycle.open(parent, Runnable { lifecycle.closing(parent); current = Any() })
+            lifecycle.open(parent, Runnable { val page = Any(); lifecycle.removing(parent, page) {}; current = page })
             lifecycle.prepareReturn(parent); current = parent; lifecycle.installed(parent)
             if (invalidate) lifecycle.invalidateAll() else lifecycle.explicitlyClosed(parent)
             assertFalse(requireNotNull(accepted)()); requireNotNull(rejected)()
@@ -301,7 +383,7 @@ class NativePageLifecycleTest {
             })
             lifecycle.register(parent, target) { retired++ }
             assertEquals(PageOpenResult.Opened, lifecycle.open(parent, Runnable {
-                lifecycle.closing(parent); current = page; lifecycle.installed(page)
+                lifecycle.removing(parent, page) {}; current = page; lifecycle.installed(page)
             }))
             assertEquals(1, retired)
             val decision = lifecycle.prepareReturn(parent)
@@ -315,14 +397,14 @@ class NativePageLifecycleTest {
             lifecycle.installed(returned)
             assertEquals(1, installed)
             // Configuration may return to parent, then reopen the page outside openNativePage.
-            lifecycle.closing(returned); current = page; lifecycle.installed(page)
+            lifecycle.removing(returned, page) {}; current = page; lifecycle.installed(page)
             assertEquals(2, retired)
             val next = lifecycle.prepareReturn(returned) as NativePageLifecycle.ReturnDecision.Replace
             current = next.screen
             lifecycle.installed(next.screen)
             assertEquals(2, installed)
             lifecycle.explicitlyClosed(next.screen)
-            lifecycle.closing(next.screen); current = page
+            lifecycle.removing(next.screen, page) {}; current = page
             assertEquals(NativePageLifecycle.ReturnDecision.Reject, lifecycle.prepareReturn(parent),
                 "closing the successor must also invalidate older parent references to a reused InventoryMenu")
             assertEquals(NativePageLifecycle.ReturnDecision.Reject, lifecycle.prepareReturn(next.screen))

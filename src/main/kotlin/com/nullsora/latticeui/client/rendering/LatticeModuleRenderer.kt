@@ -62,7 +62,8 @@ internal object LatticeModuleRenderer {
                     if (module.isDragging) return@forEach
                     val bounds = module.displayBounds ?: return@forEach
                     if (module.type == ModuleType.INVENTORY_CONTROLS) {
-                        val highlight = ControlModuleGeometry(bounds).editHighlight
+                        val highlight = ControlModuleGeometry(bounds,
+                            com.nullsora.latticeui.shared.catalog.ControlModuleLayout.forVariant(module.variantId)).editHighlight
                         renderTranslatedOutline(guiGraphics, highlight.translated(bounds.left, bounds.top), CONTROL_ACTIVE)
                     }
                     renderTranslatedOutline(guiGraphics, bounds, moduleOutlineColor(module))

@@ -12,6 +12,7 @@ import com.nullsora.latticeui.client.interaction.CarriedTabControls
 import com.nullsora.latticeui.client.interaction.NativePointerPress
 import com.nullsora.latticeui.client.rendering.CarriedTabRenderer
 import com.nullsora.latticeui.client.session.NativeScreenLifecycle
+import com.nullsora.latticeui.client.session.VanillaInventoryNavigation
 import com.nullsora.latticeui.client.session.CarriedPresentationTransaction
 import com.nullsora.latticeui.client.actions.carried.RestoredCarriedViews
 import com.nullsora.latticeui.client.session.CarriedPresentationTransaction.OpenRequest
@@ -41,6 +42,8 @@ import com.nullsora.latticeui.client.session.LayoutPresentationPersistence
 import com.nullsora.latticeui.client.editing.ManagementPanel
 import com.nullsora.latticeui.client.rendering.ClientText
 import com.nullsora.latticeui.client.rendering.ControlModuleGeometry
+import com.nullsora.latticeui.shared.catalog.ControlAction
+import com.nullsora.latticeui.shared.catalog.ControlModuleLayout
 import com.nullsora.latticeui.client.rendering.InventorySlotDisplay
 import com.nullsora.latticeui.client.rendering.LatticeModuleRenderer
 import com.nullsora.latticeui.client.rendering.ModuleDrawingPlan
@@ -389,6 +392,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             editWarningUntil = 0L
             rebuildInventoryWidgets()
         }
+        panel.refreshAddPage()
         if (!session.hasInputConsumption && !panel.hasPointerCapture && !carriedTabs.hasPointerCapture) persistLayout()
     }
 
@@ -603,8 +607,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                     tooltips.enqueue(lines, { carriedTabs.tooltipAt(pointerX, pointerY) == lines },
                         Runnable { gui.renderComponentTooltip(font, lines, mouseX, mouseY) })
                 }
-                if (pointerSurface(pointerX, pointerY) == UiSurface.IN_PLACE) panel.inPlaceTooltip(pointerX, pointerY)?.let { hint ->
-                    tooltips.enqueue(listOf(hint), { pointerSurface(pointerX, pointerY) == UiSurface.IN_PLACE &&
+                if (carriedTabs.popupBounds == null && pointerSurface(pointerX, pointerY) in setOf(UiSurface.IN_PLACE, UiSurface.POPUP)) panel.inPlaceTooltip(pointerX, pointerY)?.let { hint ->
+                    tooltips.enqueue(listOf(hint), { carriedTabs.popupBounds == null && pointerSurface(pointerX, pointerY) in setOf(UiSurface.IN_PLACE, UiSurface.POPUP) &&
                         panel.inPlaceTooltip(pointerX, pointerY) == hint }, Runnable { gui.renderTooltip(font, hint, mouseX, mouseY) })
                 }
                 tooltips.render(gui)
@@ -974,17 +978,17 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             return
         }
         if (CarriedContainerClientState.awaitingClose) { showCarriedContainerNotice("screen.latticeui.carried_container.closing"); return }
-        val slot = hoveredSlot ?: return
-        if (display.rect(slot.index) == null) return
-        val kind = CarriedKind.of(slot.item) ?: return
-        val sourceInventoryIndex = when (slot.index) {
-            in 9 until CarriedContainerAccess.SOURCE_SLOT_COUNT -> slot.index
-            in 36..44 -> slot.index - 36
-            else -> {
-                showCarriedContainerNotice("screen.latticeui.carried_container.illegal_source")
-                return
-            }
+        updateModulePointer()
+        refreshDisplay()
+        if (carriedInputBlocked || isOverlayAt(pointerX, pointerY)) return
+        val slot = externalSlotAt(pointerX, pointerY) ?: display.activeSlotAt(menu.slots, pointerX, pointerY) ?: return
+        val sourceInventoryIndex = CarriedContainerAccess.sourceInventoryIndex(slot, openedPlayer.inventory)
+        if (sourceInventoryIndex == null) {
+            if (CarriedKind.of(slot.item) != null) showCarriedContainerNotice("screen.latticeui.carried_container.illegal_source")
+            return
         }
+        val source = openedPlayer.inventory.getItem(sourceInventoryIndex)
+        val kind = CarriedKind.of(source) ?: return
         pageGroups.pageForSource(sourceInventoryIndex)?.let {
             endCarriedPage(it, true)
             editPersistence.saveAfterCarriedAction()
@@ -1001,7 +1005,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         if (placement == null) { showCarriedContainerNotice("screen.latticeui.carried_container.no_room"); return }
         val request = CarriedContainerClientState.nextRequestId()
         if (!CarriedContainerClientState.openRequested(request)) return
-        pendingCarriedContainerOpen = OpenRequest(request, sourceInventoryIndex, slot.item.copy(), kind, placement)
+        pendingCarriedContainerOpen = OpenRequest(request, sourceInventoryIndex, source.copy(), kind, placement)
         CarriedContainerClientState.ownOpen(request, carriedView)
         interactions.inventoryRequest({ host ->
             if (CarriedContainerClientState.hostRequestSent(carriedView, request))
@@ -1232,9 +1236,13 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         super.onClose()
     }
 
-    override fun removed() {
+    override fun removed() = retire(nativePage = false)
+
+    internal fun retire(nativePage: Boolean) {
         if (removedOnce) return
         val lifecycleLoss = hasLifecycleLoss()
+        val sameNativeMenu = nativePage && !closeRequested && !lifecycleLoss && this::session.isInitialized &&
+            mayAcceptCarriedContainerState()
         val mayResume = !closeRequested && !lifecycleLoss && nativeShapeValid && mayAcceptCarriedContainerState()
         removedOnce = true
         areaPublisher?.close(); areaPublisher = null
@@ -1253,7 +1261,9 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             warningKey()?.let { minecraft?.gui?.setOverlayMessage(Component.translatable(it), false) }
         }
         CarriedContainerClientState.detach(carriedView)
-        super.removed() // Vanilla container removal handles the carried stack and menu lifecycle.
+        // A native child does not close the actual Menu. InventoryMenu.removed also clears
+        // the client crafting result, so only run it when the vanilla Menu is leaving.
+        if (!sameNativeMenu) super.removed()
     }
 
     private fun persistLayout() {
@@ -1319,54 +1329,64 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         refreshDisplay()
         controlButtons.forEach(::removeWidget)
         panelButtons.forEach(::removeWidget)
+        removeWidget(panel.inPlaceNarration)
         controlButtons.clear()
         panelButtons.clear()
         controlButtonBounds.clear()
-        controlsBounds = session.visibleModuleViews.firstOrNull { it.type == ModuleType.INVENTORY_CONTROLS }?.displayBounds
-        controlGeometry = controlsBounds?.let(::ControlModuleGeometry)
-        fun addControl(index: Int, label: String, tooltipKey: String, action: () -> Unit) {
-            val geometry = controlGeometry ?: return
-            val widget = geometry.widgetButton(index)
-            val tooltip = Component.translatable(tooltipKey)
-            if (geometry.compact && panel.modulesEditable) tooltip.append("\n").append(Component.translatable("screen.latticeui.controls.compact_drag"))
-            // Render once on the elevated overlay plane; register only for narration and focus.
-            val button = addWidget(Button.builder(Component.literal(label)) { action() }
-                .bounds(widget.left.toInt(), widget.top.toInt(), widget.width.toInt(), widget.height.toInt())
-                .tooltip(Tooltip.create(tooltip)).build())
-            controlButtons += button
-            controlButtonBounds += geometry.visibleButton(index)
-        }
-        addControl(0, "E", if (session.mode == LayoutMode.USE) "screen.latticeui.mode.switch_to_edit" else "screen.latticeui.mode.switch_to_use") {
-            if (!panel.toggleEditMode(menu.carried.isEmpty,
-                    inventoryDragButton != null || nativeBridge.`latticeui$sharedGestureActive`(),
-                    waiting = carriedInputBlocked || interactions.busy)) {
-                editWarningUntil = Util.getMillis() + 3000L
-            } else {
-                editWarningUntil = 0L
-            }
-            clearNativeWidgetInput()
-            rebuildInventoryWidgets()
-        }
-        addControl(1, "⚙", if (panel.isOpen) "screen.latticeui.manage.close" else "screen.latticeui.manage.open") {
-            if (carriedInputBlocked || interactions.busy) return@addControl
-            panel.toggleOpen()
-            clearNativeWidgetInput()
-            rebuildInventoryWidgets()
+        val controls = session.visibleModuleViews.firstOrNull { it.type == ModuleType.INVENTORY_CONTROLS }
+        controlsBounds = controls?.displayBounds
+        controlGeometry = controls?.let { control -> control.displayBounds?.let {
+            ControlModuleGeometry(it, ControlModuleLayout.forVariant(control.variantId, session.kind))
+        } }
+        controlGeometry?.let { geometry ->
+            // Draw once at L10; native registration is only for focus and narration.
+            geometry.createButtons(session.mode == LayoutMode.EDIT, panel.isOpen, panel.modulesEditable, ::activateControl)
+                .forEach { controlButtons += addWidget(it) }
+            controlButtonBounds += geometry.actions.map(geometry::visibleButton)
         }
         val warningInset = (if (warningKey() != null) 19 else 0) +
             (if (Util.getMillis() < editWarningUntil) 38 else 0)
         panel.rebuild(width, height, warningInset, controlsBounds) { button ->
             addWidget(button).also(panelButtons::add)
         }
+        addWidget(panel.inPlaceNarration)
         if (carriedTabs.narration !in children()) addWidget(carriedTabs.narration)
         publishGeometry()
     }
+
+    private fun activateControl(action: ControlAction) {
+        when (action) {
+            ControlAction.EDIT -> {
+                carriedTabs.retire()
+                editWarningUntil = if (!panel.toggleEditMode(menu.carried.isEmpty,
+                        inventoryDragButton != null || nativeBridge.`latticeui$sharedGestureActive`(),
+                        waiting = carriedInputBlocked || interactions.busy)) Util.getMillis() + 3000L else 0L
+                clearNativeWidgetInput()
+                rebuildInventoryWidgets()
+            }
+            ControlAction.MANAGEMENT -> {
+                if (carriedInputBlocked || interactions.busy) return
+                panel.toggleOpen()
+                clearNativeWidgetInput()
+                rebuildInventoryWidgets()
+            }
+            ControlAction.VANILLA_INVENTORY -> {
+                if (!VanillaInventoryNavigation.open(this, ::mayLeaveForVanillaInventory))
+                    showCarriedContainerNotice("screen.latticeui.carried_container.unavailable")
+            }
+        }
+    }
+
+    private fun mayLeaveForVanillaInventory(): Boolean = mayAcceptCarriedContainerState() &&
+        !carriedInputBlocked && !interactions.busy && menu.carried.isEmpty &&
+        inventoryDragButton == null && !isQuickCrafting && !nativeBridge.`latticeui$sharedGestureActive`() &&
+        !session.hasInputConsumption && !panel.hasPointerCapture && !carriedTabs.hasPointerCapture && carriedTabs.popupBounds == null
 
     private fun publishGeometry() {
         val publisher = areaPublisher ?: return
         if (removedOnce || closeRequested || !this::session.isInitialized) return
         updateMeasurementPhase()
-        publisher.publish(width, height, session.visibleModuleViews, panel.surfaceHits.map { it.bounds }, controlsBounds)
+        publisher.publish(width, height, session.visibleModuleViews, panel.externalOccupiedBounds, controlsBounds)
     }
 
     private fun clearNativeWidgetInput() {

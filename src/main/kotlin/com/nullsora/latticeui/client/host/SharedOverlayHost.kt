@@ -44,6 +44,8 @@ import com.nullsora.latticeui.client.session.LayoutPresentationPersistence
 import com.nullsora.latticeui.client.editing.ManagementPanel
 import com.nullsora.latticeui.client.rendering.ClientText
 import com.nullsora.latticeui.client.rendering.ControlModuleGeometry
+import com.nullsora.latticeui.shared.catalog.ControlAction
+import com.nullsora.latticeui.shared.catalog.ControlModuleLayout
 import com.nullsora.latticeui.client.rendering.InventorySlotDisplay
 import com.nullsora.latticeui.client.rendering.LatticeModuleRenderer
 import com.nullsora.latticeui.client.rendering.ModuleDrawingPlan
@@ -80,6 +82,7 @@ import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen
 import net.minecraft.client.gui.screens.inventory.AbstractFurnaceScreen
 import net.minecraft.client.gui.screens.inventory.CraftingScreen
+import net.minecraft.client.gui.screens.inventory.tooltip.DefaultTooltipPositioner
 import net.minecraft.client.gui.screens.recipebook.RecipeUpdateListener
 import net.minecraft.network.chat.Component
 import net.minecraft.util.FormattedCharSequence
@@ -1244,7 +1247,15 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             panel.renderInPlace(gui, client.font, if (owner == UiSurface.IN_PLACE) mouseX else Int.MIN_VALUE,
                 if (owner == UiSurface.IN_PLACE) mouseY else Int.MIN_VALUE, partialTick)
             panel.render(gui, client.font, if (owner == UiSurface.MANAGEMENT) mouseX else Int.MIN_VALUE,
-                if (owner == UiSurface.MANAGEMENT) mouseY else Int.MIN_VALUE, partialTick)
+                if (owner == UiSurface.MANAGEMENT) mouseY else Int.MIN_VALUE, partialTick, hostAddTooltips = true)
+            // Our panel can be painted in Post even when Render.Pre canceled the native
+            // Screen.renderWithTooltip pass. Stage its current row hint in the same L60 queue.
+            if (owner == UiSurface.MANAGEMENT) panel.addRowTooltipAt(pointerX, pointerY)?.let { hint ->
+                tooltips.enqueue({ !disposed && pointerSurface(pointerX, pointerY) == UiSurface.MANAGEMENT &&
+                    panel.addRowTooltipAt(pointerX, pointerY) === hint }, Runnable {
+                    gui.renderTooltip(client.font, hint.toCharSequence(client), DefaultTooltipPositioner.INSTANCE, mouseX, mouseY)
+                })
+            }
             UiLayers.render(gui, UiSurface.BANNER, NativeUiPath.NONE) {
                 gui.flush() // Covered widget text/decorations must not be batched after the banners.
                 if (performance.isRecording) {
@@ -1280,8 +1291,8 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
                     tooltips.enqueue(lines, { carriedTabs.tooltipAt(pointerX, pointerY) == lines },
                         Runnable { gui.renderComponentTooltip(client.font, lines, mouseX, mouseY) })
                 }
-                if (pointerSurface(pointerX, pointerY) == UiSurface.IN_PLACE) panel.inPlaceTooltip(pointerX, pointerY)?.let { hint ->
-                    tooltips.enqueue(listOf(hint), { !disposed && pointerSurface(pointerX, pointerY) == UiSurface.IN_PLACE &&
+                if (carriedTabs.popupBounds == null && pointerSurface(pointerX, pointerY) in setOf(UiSurface.IN_PLACE, UiSurface.POPUP)) panel.inPlaceTooltip(pointerX, pointerY)?.let { hint ->
+                    tooltips.enqueue(listOf(hint), { !disposed && carriedTabs.popupBounds == null && pointerSurface(pointerX, pointerY) in setOf(UiSurface.IN_PLACE, UiSurface.POPUP) &&
                         panel.inPlaceTooltip(pointerX, pointerY) == hint }, Runnable { gui.renderTooltip(client.font, hint, mouseX, mouseY) })
                 }
                 tooltips.render(gui)
@@ -1324,62 +1335,82 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
 
     private fun showNotice(key: String) { notice = Component.translatable(key); noticeUntil = Util.getMillis() + 4000 }
 
-    private fun rebuildWidgets() {
+    private fun rebuildWidgets(passive: Boolean = false) {
         if (disposed) return
         updateMeasurementPhase()
-        performance.measure(UiMeasurementStage.WIDGET_REBUILD) { rebuildWidgetsContent() }
+        performance.measure(UiMeasurementStage.WIDGET_REBUILD) { rebuildWidgetsContent(passive) }
     }
 
-    private fun rebuildWidgetsContent() {
-        clearNativeFocus()
-        refreshDisplay()
-        controlButtons.forEach { bridge.`latticeui$removeSharedWidget`(it) }
-        panelButtons.forEach { bridge.`latticeui$removeSharedWidget`(it) }
-        controlButtons.clear(); panelButtons.clear()
-        // Fallback is runtime-only; never relocate the saved control module to evade a host.
-        controlsBounds = panel.sharedControlsBounds()
-        controlGeometry = if (protection.enabled) ControlModuleGeometry(controlsBounds!!) else null
-        fun addControl(index: Int, label: String, tooltip: String, action: () -> Unit) {
-            val rect = controlGeometry!!.widgetButton(index)
-            val hint = Component.translatable(tooltip)
-            if (controlGeometry!!.compact && panel.modulesEditable) hint.append("\n").append(Component.translatable("screen.latticeui.controls.compact_drag"))
-            val button = Button.builder(Component.literal(label)) { action() }
-                .bounds(rect.left.toInt(), rect.top.toInt(), rect.width.toInt(), rect.height.toInt())
-                .tooltip(Tooltip.create(hint)).build()
-            bridge.`latticeui$addSharedWidget`(button)
-            controlButtons += button
+    private fun rebuildWidgetsContent(passive: Boolean) {
+        if (!passive) {
+            clearNativeFocus()
+            refreshDisplay()
+            bridge.`latticeui$removeSharedWidget`(panel.inPlaceNarration)
         }
-        if (protection.enabled) addControl(0, "E", if (session.mode == LayoutMode.USE) "screen.latticeui.mode.switch_to_edit" else "screen.latticeui.mode.switch_to_use") {
-            if (panel.toggleEditMode(menu.carried.isEmpty, nativeGestureActive(), waiting = !savedRestoreQueried || inputBlocked() || interactions.busy)) {
-                cancelGesture()
-                rebuildWidgets()
-            } else showNotice("screen.latticeui.inventory.edit_requires_empty_cursor")
+        fun retire(button: Button) {
+            if (passive && button.visible) button.tooltip?.toCharSequence(client)?.let {
+                (screen as SharedOverlayTooltipAccess).`latticeui$discardSharedTooltip`(it)
+            }
+            bridge.`latticeui$removeSharedWidget`(button)
         }
-        if (protection.enabled) addControl(1, "⚙", if (panel.isOpen) "screen.latticeui.manage.close" else "screen.latticeui.manage.open") {
-            if (!inputBlocked() && !interactions.busy) { panel.toggleOpen(); clearNativeFocus(); rebuildWidgets() }
-        }
-        else {
-            val button = Button.builder(Component.literal("⚙")) {
-                panel.toggleOpen()
-                clearNativeFocus(); rebuildWidgets()
-            }.bounds(0, 0, 20, 20).tooltip(Tooltip.create(Component.translatable(if (panel.isOpen)
-                "screen.latticeui.manage.close" else "screen.latticeui.manage.open"))).build()
-            bridge.`latticeui$addSharedWidget`(button)
-            controlButtons += button
+        panelButtons.forEach(::retire)
+        panelButtons.clear()
+        // A directory refresh can change the resolved control (including its fallback). Update
+        // our controls if their geometry changed without retiring a native screen's focus.
+        val nextControls = panel.sharedControlsBounds()
+        val layout = if (!protection.enabled) null else ControlModuleLayout.forVariant(
+            session.moduleViews.firstOrNull { it.type == ModuleType.INVENTORY_CONTROLS }?.variantId
+                ?: ModuleType.INVENTORY_CONTROLS.defaultVariantFor(session.kind).stableId, session.kind)
+        if (!passive || controlsBounds != nextControls || controlGeometry?.layout != layout) {
+            controlButtons.forEach(::retire)
+            controlButtons.clear()
+            // Fallback is runtime-only; never relocate the saved control module to evade a host.
+            controlsBounds = nextControls
+            val geometry = layout?.let { ControlModuleGeometry(nextControls, it) }
+            controlGeometry = geometry
+            if (geometry != null) {
+                geometry.createButtons(session.mode == LayoutMode.EDIT, panel.isOpen, panel.modulesEditable, ::activateControl)
+                    .forEach { bridge.`latticeui$addSharedWidget`(it); controlButtons += it }
+            } else {
+                val button = Button.builder(Component.literal("⚙")) {
+                    panel.toggleOpen()
+                    clearNativeFocus(); rebuildWidgets()
+                }.bounds(0, 0, 20, 20).tooltip(Tooltip.create(Component.translatable(if (panel.isOpen)
+                    "screen.latticeui.manage.close" else "screen.latticeui.manage.open"))).build()
+                bridge.`latticeui$addSharedWidget`(button)
+                controlButtons += button
+            }
         }
         panel.rebuild(screen.width, screen.height, if (protection.enabled && warningKey() != null) 19 else 0, controlsBounds) { button ->
             bridge.`latticeui$addSharedWidget`(button)
             button.also(panelButtons::add)
         }
+        if (!passive) bridge.`latticeui$addSharedWidget`(panel.inPlaceNarration)
         if (carriedTabs.narration !in screen.children()) bridge.`latticeui$addSharedWidget`(carriedTabs.narration)
         publishGeometry()
+    }
+
+    private fun activateControl(action: ControlAction) {
+        when (action) {
+            ControlAction.EDIT -> {
+                carriedTabs.retire()
+                if (panel.toggleEditMode(menu.carried.isEmpty, nativeGestureActive(), waiting = !savedRestoreQueried || inputBlocked() || interactions.busy)) {
+                    cancelGesture()
+                    rebuildWidgets()
+                } else showNotice("screen.latticeui.inventory.edit_requires_empty_cursor")
+            }
+            ControlAction.MANAGEMENT -> {
+                if (!inputBlocked() && !interactions.busy) { panel.toggleOpen(); clearNativeFocus(); rebuildWidgets() }
+            }
+            ControlAction.VANILLA_INVENTORY -> error("Vanilla inventory is not an action in shared layouts")
+        }
     }
 
     private fun publishGeometry() {
         val publisher = areaPublisher ?: return
         if (disposed) return
         updateMeasurementPhase()
-        publisher.publish(screen.width, screen.height, panel.sharedDisplayModules(), panel.surfaceHits.map { it.bounds }, controlsBounds, protection.enabled, protection.effectiveRegions)
+        publisher.publish(screen.width, screen.height, panel.sharedDisplayModules(), panel.externalOccupiedBounds, controlsBounds, protection.enabled, protection.effectiveRegions)
     }
 
     private enum class ExitSave { IMMEDIATE, NEXT_TICK }
@@ -1427,6 +1458,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         }
         controlButtons.clear(); panelButtons.clear()
         controlsBounds = null; controlGeometry = null; nativePointer.retire()
+        bridge.`latticeui$removeSharedWidget`(panel.inPlaceNarration)
         carriedTabs.retire()
         bridge.`latticeui$removeSharedWidget`(carriedTabs.narration)
         rendering = false; renderingDeferredSlots = false
@@ -1530,9 +1562,12 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             }
             current?.let { host ->
                 host.restoreSavedContainers()
-                if (!host.disposed && !host.session.hasInputConsumption && !host.panel.hasPointerCapture &&
-                    !host.carriedTabs.hasPointerCapture && host.persistCommitted())
-                    host.rebuildWidgets()
+                if (!host.disposed) {
+                    if (!host.session.hasInputConsumption && !host.panel.hasPointerCapture &&
+                        !host.carriedTabs.hasPointerCapture && host.persistCommitted())
+                        host.rebuildWidgets()
+                    else host.panel.refreshAddPage { host.rebuildWidgets(passive = true) }
+                }
             }
         }
     }

@@ -14,6 +14,12 @@ import com.nullsora.latticeui.client.storage.layout.LayoutWarning
 import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.client.interaction.*
 import com.nullsora.latticeui.api.LayoutKind
+import com.nullsora.latticeui.api.DisplayVariant
+import com.nullsora.latticeui.api.FootprintSpec
+import com.nullsora.latticeui.api.InstancePolicy
+import com.nullsora.latticeui.api.ModuleDefinition
+import com.nullsora.latticeui.api.ModuleGridSize
+import com.nullsora.latticeui.api.ModuleRegistry
 
 import com.nullsora.latticeui.client.rendering.ControlModuleGeometry
 import com.nullsora.latticeui.client.rendering.UiLayers
@@ -49,6 +55,246 @@ class HostInPlaceEditingTest {
             if (view.type == ModuleType.CARRIED_ENDER) CarriedKind.ENDER else CarriedKind.SHULKER, bankId = source, epoch = 1)
         assertNotNull(tabs.activate(view.instanceId, grant))
         return grant
+    }
+
+    @Test fun `both short press buttons change the module panel only on their matching release in both layouts`() {
+        val registry = ModuleRegistry.Builder(includeBuiltIns = false).apply {
+            register(ModuleDefinition("test:secondary", "test.secondary", LayoutKind.entries.toSet(), InstancePolicy.MULTIPLE,
+                listOf(DisplayVariant("default", "test.default", FootprintSpec.Fixed(ModuleGridSize(4, 4))))))
+        }.freeze()
+        for (kind in LayoutKind.entries) for (button in 0..1) {
+            val store = LayoutStore(root.resolve("target-click-$kind-$button"))
+            val types = listOf(ModuleType.INVENTORY_CONTROLS) + registry.types
+            val layout = store.open(scope, kind, types, player).also {
+                it.resize(900, 600); it.setMode(LayoutMode.EDIT)
+            }
+            assertNotNull(layout.addModule(registry.types.single()))
+            assertTrue(store.saveEdit(layout))
+            val bytes = Files.readAllBytes(store.path(scope, kind))
+            val before = layout.moduleViews
+            val ui = LayoutUiSession(layout)
+            ui.syncGeometry(900, 600)
+            for (target in before) {
+                val rect = requireNotNull(target.displayBounds)
+                val previous = ui.moduleTarget
+                assertTrue(ui.mouseClicked(rect.left + 4, rect.top + 4, button))
+                assertEquals(previous, ui.moduleTarget, "press alone must not switch the panel")
+                assertTrue(ui.mouseDragged(rect.left + 104, rect.top + 104, 1 - button))
+                assertTrue(ui.mouseReleased(rect.left + 4, rect.top + 4, 1 - button))
+                assertEquals(button, ui.capturedButton, "the other button cannot finish this gesture")
+                assertEquals(previous, ui.moduleTarget)
+                assertTrue(ui.mouseReleased(rect.left + 5, rect.top + 5, button))
+                assertEquals(target.instanceId, ui.moduleTarget)
+                assertTrue(ui.inPlaceVisible)
+                assertFalse(ui.mouseReleased(rect.left + 5, rect.top + 5, button))
+            }
+            val rect = requireNotNull(before.last().displayBounds)
+            assertTrue(ui.mouseClicked(rect.left + 4, rect.top + 4, 1))
+            assertTrue(ui.mouseReleased(rect.left + 4, rect.top + 4, 1))
+            assertFalse(ui.inPlaceVisible, "a second short press on the target collapses it")
+            assertTrue(ui.mouseClicked(rect.left + 4, rect.top + 4, 0))
+            assertTrue(ui.mouseReleased(rect.left + 4, rect.top + 4, 0))
+            assertTrue(ui.inPlaceVisible, "left short presses retain the same toggle")
+            assertEquals(before, layout.moduleViews)
+            assertArrayEquals(bytes, Files.readAllBytes(store.path(scope, kind)))
+        }
+    }
+
+    @Test fun `secondary drags keep the old panel and geometry while only primary drags commit movement`() {
+        for (kind in LayoutKind.entries) {
+            val store = LayoutStore(root.resolve("secondary-drag-$kind"))
+            val types = listOf(ModuleType.INVENTORY_CONTROLS, ModuleType.CARRIED_SHULKER)
+            val layout = store.open(scope, kind, types, player).also { it.resize(900, 600) }
+            val other = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true)!!)!!
+            layout.setMode(LayoutMode.EDIT)
+            assertTrue(store.saveEdit(layout))
+            val persistence = LayoutPresentationPersistence(layout, { store }, CarriedContainerTabs(layout))
+            val ui = LayoutUiSession(layout, saveLayoutEdit = persistence::saveTarget)
+            ui.syncGeometry(900, 600)
+            val first = layout.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }
+            val rect = requireNotNull(first.displayBounds)
+            val x = rect.left + 4; val y = rect.top + 4
+            val before = layout.moduleViews
+            val bytes = Files.readAllBytes(store.path(scope, kind))
+            // A release beyond the threshold is a drag even without intermediate callbacks.
+            assertTrue(ui.mouseClicked(x, y, 1))
+            assertTrue(ui.mouseReleased(x + 18, y + 9, 1))
+            assertFalse(ui.inPlaceVisible)
+            assertNull(ui.moduleTarget)
+            assertEquals(before, layout.moduleViews)
+            assertTrue(ui.mouseClicked(x, y, 0)); assertTrue(ui.mouseReleased(x, y, 0))
+            assertTrue(ui.inPlaceVisible)
+            val otherBounds = requireNotNull(other.displayBounds)
+            for (button in listOf(1, 2)) {
+                assertTrue(ui.mouseClicked(otherBounds.left + 4, otherBounds.top + 4, button))
+                assertTrue(ui.mouseDragged(otherBounds.left + 22, otherBounds.top + 13, button))
+                assertTrue(ui.inPlaceVisible, "non-primary drags do not hide the existing panel")
+                assertEquals(first.instanceId, ui.moduleTarget)
+                assertTrue(ui.mouseReleased(otherBounds.left + 22, otherBounds.top + 13, button))
+                assertEquals(first.instanceId, ui.moduleTarget)
+                assertTrue(ui.inPlaceVisible)
+                assertEquals(before, layout.moduleViews)
+            }
+            assertArrayEquals(bytes, Files.readAllBytes(store.path(scope, kind)))
+            assertTrue(ui.mouseClicked(x, y, 0)); assertTrue(ui.mouseDragged(x + 18, y + 9, 0))
+            assertFalse(ui.inPlaceVisible)
+            assertTrue(ui.mouseReleased(x + 18, y + 9, 0))
+            assertTrue(ui.inPlaceVisible)
+            val moved = layout.moduleViews.single { it.instanceId == first.instanceId }
+            assertEquals(GridOffset(first.gridOffset.x + 2, first.gridOffset.y + 1), moved.gridOffset)
+            assertEquals(moved.gridOffset, store.open(scope, kind, types, player).moduleViews.single().gridOffset)
+        }
+    }
+
+    @Test fun `a primary drag from another selected module saves only its actual target or cancels without writing`() {
+        for (kind in LayoutKind.entries) for (carriedTarget in listOf(false, true))
+            for (dragEvent in listOf(false, true)) for (outcome in listOf("saved", "cancelled", "locked")) {
+                val directory = root.resolve("primary-target-$kind-$carriedTarget-$dragEvent-$outcome")
+                val store = LayoutStore(directory)
+                val types = listOf(ModuleType.INVENTORY_CONTROLS, ModuleType.CARRIED_SHULKER)
+                val layout = store.open(scope, kind, types, player).also { it.resize(900, 600) }
+                val carried = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true)!!)!!
+                val carriedId = carried.instanceId
+                val ordinaryId = layout.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }.instanceId
+                layout.setMode(LayoutMode.EDIT)
+                fun bounds(id: String) = requireNotNull(layout.visibleModuleViews.single { it.instanceId == id }.displayBounds)
+                // Separate real targets so the old panel cannot cover the next press.
+                for ((id, x, y) in listOf(Triple(ordinaryId, 102.0, 102.0), Triple(carriedId, 602.0, 352.0))) {
+                    val rect = bounds(id)
+                    assertTrue(layout.mouseClicked(rect.left + 2, rect.top + 2, 0))
+                    assertTrue(layout.mouseReleased(x, y, 0))
+                }
+                assertTrue(store.saveEdit(layout))
+                assertTrue(store.saveCarriedContainerPresentationsEdit(layout,
+                    listOf(CarriedGroupPresentation(4, requireNotNull(layout.captureCarriedContainerPresentation(carriedId))))))
+                val tabs = CarriedContainerTabs(layout)
+                bind(tabs, carried, 4)
+                val persistence = LayoutPresentationPersistence(layout, { store }, tabs)
+                val saveTargets = mutableListOf<String>()
+                val panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = { id ->
+                    saveTargets += id
+                    persistence.saveTarget(id)
+                })
+                panel.syncGeometry(900, 600)
+                val targetId = if (carriedTarget) carriedId else ordinaryId
+                val oldId = if (carriedTarget) ordinaryId else carriedId
+                val old = bounds(oldId)
+                assertTrue(panel.mouseClicked(old.left + 4, old.top + 4, 0))
+                assertTrue(panel.mouseReleased(old.left + 4, old.top + 4, 0))
+                panel.rebuild(900, 600) { it }
+                assertNotNull(panel.inPlacePointerBounds)
+                val before = layout.moduleViews
+                val target = before.single { it.instanceId == targetId }
+                val rect = bounds(targetId)
+                val x = rect.left + 4; val y = rect.top + 4
+                assertFalse(panel.blocksPointer(x, y), "the press must really reach the new module")
+                val baseFile = store.path(scope, kind)
+                val displayFile = store.presentationPath(scope, player, kind)
+                val baseBytes = Files.readAllBytes(baseFile)
+                val displayBytes = Files.readAllBytes(displayFile)
+                val revision = layout.layoutRevision
+                assertTrue(panel.mouseClicked(x, y, 0))
+                assertEquals(oldId, panel.gridReferenceInstanceId)
+                assertTrue(panel.mouseReleased(x + 18, y + 9, 1))
+                assertTrue(panel.hasPointerCapture, "a wrong-button release cannot drop the new target")
+                if (dragEvent) {
+                    assertTrue(panel.mouseDragged(x + 18, y + 9, 0))
+                    assertEquals(targetId, panel.gridReferenceInstanceId)
+                    assertNull(panel.inPlacePointerBounds)
+                }
+                if (outcome == "cancelled") panel.cancelInput()
+                val destination = if (carriedTarget) displayFile else baseFile
+                if (outcome == "locked") {
+                    FileChannel.open(destination.resolveSibling("${destination.fileName}.lock"),
+                        StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel ->
+                        channel.lock().use { assertTrue(panel.mouseReleased(x + 18, y + 9, 0)) }
+                    }
+                } else assertTrue(panel.mouseReleased(x + 18, y + 9, 0))
+                assertFalse(panel.mouseReleased(x + 18, y + 9, 0))
+                assertFalse(panel.hasPointerCapture)
+                assertEquals(if (outcome == "cancelled") emptyList<String>() else listOf(targetId), saveTargets,
+                    "the previous property target must never select the persistence destination")
+                if (outcome != "saved") {
+                    assertEquals(before, layout.moduleViews)
+                    assertEquals(revision, layout.layoutRevision)
+                    assertArrayEquals(baseBytes, Files.readAllBytes(baseFile))
+                    assertArrayEquals(displayBytes, Files.readAllBytes(displayFile))
+                    assertFalse(persistence.savePending(), "cancelled or rolled-back previews leave no deferred save")
+                } else {
+                    val moved = layout.moduleViews.single { it.instanceId == targetId }
+                    assertEquals(GridOffset(target.gridOffset.x + 2, target.gridOffset.y + 1), moved.gridOffset)
+                    assertEquals(before.single { it.instanceId == oldId }, layout.moduleViews.single { it.instanceId == oldId })
+                    val reloadedStore = LayoutStore(directory)
+                    val reloaded = reloadedStore.open(scope, kind, types, player)
+                    if (carriedTarget) {
+                        assertArrayEquals(baseBytes, Files.readAllBytes(baseFile))
+                        assertEquals(layout.captureCarriedContainerPresentation(carriedId),
+                            reloadedStore.carriedContainerPresentations(reloaded).single().presentation)
+                    } else {
+                        assertArrayEquals(displayBytes, Files.readAllBytes(displayFile))
+                        assertEquals(moved.gridOffset, reloaded.moduleViews.single().gridOffset)
+                    }
+                }
+            }
+    }
+
+    @Test fun `both target buttons retain cancelled releases across every editing lifetime boundary`() {
+        for (kind in LayoutKind.entries) for (button in 0..1) for (boundary in listOf(
+            "cancel", "viewport", "layout-geometry", "revision", "mode", "target", "replacement", "close", "nonfinite",
+        )) {
+            val store = LayoutStore(root.resolve("release-$kind-$button-$boundary"))
+            val layout = store.open(scope, kind, listOf(ModuleType.INVENTORY_CONTROLS, ModuleType.CARRIED_SHULKER), player)
+                .also { it.resize(900, 600) }
+            val target = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true)!!)!!
+            layout.setMode(LayoutMode.EDIT)
+            assertTrue(store.saveEdit(layout))
+            val ui = LayoutUiSession(layout)
+            ui.syncGeometry(900, 600)
+            val rect = requireNotNull(target.displayBounds)
+            val x = rect.left + 4; val y = rect.top + 4
+            assertTrue(ui.mouseClicked(x, y, button))
+            assertTrue(ui.mouseDragged(x + 100, y + 100, 1 - button), "wrong-button movement is consumed but cannot advance the gesture")
+            when (boundary) {
+                "cancel" -> ui.cancelInput()
+                "viewport" -> ui.syncGeometry(901, 601)
+                "layout-geometry" -> layout.resize(901, 601)
+                "revision" -> assertTrue(layout.setVariant(target.instanceId, "untitled"))
+                "mode" -> assertTrue(ui.toggleMode(true, false))
+                "target" -> assertTrue(layout.endCarriedContainer(target.instanceId))
+                "replacement" -> assertTrue(layout.resetToDefaultLayout())
+                "close" -> ui.close()
+                "nonfinite" -> assertTrue(ui.mouseDragged(Double.NaN, y, button))
+            }
+            ui.validate()
+            val afterBoundary = layout.moduleViews
+            assertNull(ui.capturedButton, "$kind/$button/$boundary")
+            assertFalse(ui.mouseReleased(x, y, 1 - button))
+            assertTrue(ui.mouseReleased(x, y, button), "old $kind/$button/$boundary release must not reach inventory")
+            assertFalse(ui.mouseReleased(x, y, button), "the cancelled release is consumed only once")
+            assertFalse(ui.inPlaceVisible)
+            assertEquals(afterBoundary, layout.moduleViews)
+        }
+    }
+
+    @Test fun `use and middle button never select or toggle module properties`() {
+        for (kind in LayoutKind.entries) {
+            val layout = LayoutStore(root.resolve("non-target-$kind")).open(scope, kind,
+                listOf(ModuleType.INVENTORY_CONTROLS), player).also { it.resize(900, 600) }
+            val ui = LayoutUiSession(layout)
+            ui.syncGeometry(900, 600)
+            val rect = requireNotNull(layout.moduleViews.single().displayBounds)
+            val x = rect.left + 4; val y = rect.top + 4
+            for (button in 0..2) {
+                assertFalse(ui.mouseClicked(x, y, button))
+                assertFalse(ui.mouseReleased(x, y, button))
+                assertNull(ui.moduleTarget)
+                assertFalse(ui.inPlaceVisible)
+            }
+            layout.setMode(LayoutMode.EDIT)
+            assertTrue(ui.mouseClicked(x, y, 2)); assertTrue(ui.mouseReleased(x, y, 2))
+            assertNull(ui.moduleTarget)
+            assertFalse(ui.inPlaceVisible)
+        }
     }
 
     @Test fun `replacement failure never calls activity cleanup before the joint local commit`() {
@@ -1130,12 +1376,13 @@ class HostInPlaceEditingTest {
         val panel = ManagementPanel(layout, {}, {})
         val control = layout.visibleModuleViews.single()
         select(panel, layout, control.instanceId, 175, 58)
-        val geometry = ControlModuleGeometry(requireNotNull(control.displayBounds))
+        val geometry = ControlModuleGeometry(requireNotNull(control.displayBounds),
+            com.nullsora.latticeui.shared.catalog.ControlModuleLayout.forVariant(control.variantId))
         val gear = geometry.visibleButton(1)
         fun owner(x: Double, y: Double) = UiSurfaceOrder.pointerOwner(x, y,
             listOf(UiSurfaceHit(UiSurface.CONTROLS, geometry.bounds)) + panel.surfaceHits)
         assertEquals(UiSurface.IN_PLACE, owner(gear.left + 2, gear.top + 2))
-        val field = panel.inPlaceWidgets.filterIsInstance<Button>().single { it.visible }
+        val field = panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Field>().single { it.visible }
         assertTrue(withNativeWidgetAudio { panel.mouseClicked(field.x + 1.0, field.y + 1.0, 0) })
         assertTrue(panel.mouseReleased(field.x + 1.0, field.y + 1.0, 0))
         val popup = requireNotNull(panel.popupPointerBounds)

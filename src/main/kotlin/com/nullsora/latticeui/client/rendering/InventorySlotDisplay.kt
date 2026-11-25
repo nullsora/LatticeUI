@@ -3,6 +3,7 @@ package com.nullsora.latticeui.client.rendering
 import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.layout.ModuleView
 import com.nullsora.latticeui.layout.UiRect
+import net.minecraft.world.inventory.Slot
 
 /** Per-screen display coordinates; never mutates the menu's Slots or their inventory indices. */
 internal class InventorySlotDisplay(modules: List<ModuleView>, firstSlots: Map<String, Int> = emptyMap()) {
@@ -44,6 +45,9 @@ internal class InventorySlotDisplay(modules: List<ModuleView>, firstSlots: Map<S
 
     fun rect(index: Int): UiRect? = slots[index]
     val visibleSlotIndices: Set<Int> get() = slots.keys
+
+    fun activeSlotAt(nativeSlots: List<Slot>, x: Double, y: Double): Slot? =
+        nativeSlots.firstOrNull { it.isActive && hits(it.index, x, y) }
 
     /** Match vanilla's one-pixel padded slot hover region, using the same fractional origin as drawing. */
     fun hits(index: Int, mouseX: Double, mouseY: Double): Boolean = slots[index]?.let { rect ->

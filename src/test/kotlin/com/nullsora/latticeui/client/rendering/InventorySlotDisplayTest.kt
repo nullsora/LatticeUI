@@ -20,17 +20,49 @@ import net.minecraft.client.RecipeBookCategories
 import net.minecraft.client.gui.components.StateSwitchingButton
 import net.minecraft.client.gui.screens.recipebook.RecipeBookComponent
 import net.minecraft.client.gui.screens.recipebook.RecipeBookTabButton
+import net.minecraft.world.SimpleContainer
+import net.minecraft.world.inventory.Slot
+import net.minecraft.world.item.Items
+import net.minecraft.world.item.ItemStack
 import net.neoforged.fml.loading.LoadingModList
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 
 class InventorySlotDisplayTest {
+    @Test fun `current backpack pointer resolves the current real slot without a hover render and ignores a hidden or inactive slot`() {
+        if (LoadingModList.get() == null) LoadingModList.of(emptyList(), emptyList(), emptyList(), emptyList(), emptyMap())
+        SharedConstants.tryDetectVersion(); Bootstrap.bootStrap()
+        val session = inventorySession()
+        val container = SimpleContainer(36)
+        val stale = Slot(container, 9, 0, 0).apply { index = 9 }
+        var active = true
+        val source = object : Slot(container, 0, 0, 0) {
+            override fun isActive() = active
+        }.apply { index = 36; set(ItemStack(Items.SHULKER_BOX)) }
+        val slots = listOf(stale, source)
+        val display = InventorySlotDisplay(session.visibleModuleViews)
+        val former = requireNotNull(display.rect(stale.index))
+        val now = requireNotNull(display.rect(source.index))
+        assertSame(stale, display.activeSlotAt(slots, former.left + 1, former.top + 1))
+        val target = requireNotNull(display.activeSlotAt(slots, now.left + 1, now.top + 1))
+        assertSame(source, target)
+        assertTrue(target.item.`is`(Items.SHULKER_BOX), "V sees the real source stack, not the previous target's")
+        active = false
+        assertNull(display.activeSlotAt(slots, now.left + 1, now.top + 1))
+        active = true
+        session.setMode(LayoutMode.EDIT)
+        assertTrue(session.hideModule(session.moduleViews.single { it.type == ModuleType.INVENTORY_HOTBAR }.instanceId))
+        session.setMode(LayoutMode.USE)
+        assertNull(InventorySlotDisplay(session.visibleModuleViews).activeSlotAt(slots, now.left + 1, now.top + 1))
+    }
+
     @Test
     fun `legal decoration beside a recipe tab yields to its native target even when the book is not a hovered child`() {
         if (LoadingModList.get() == null) LoadingModList.of(emptyList(), emptyList(), emptyList(), emptyList(), emptyMap())

@@ -60,6 +60,129 @@ internal object LayoutGeometry {
             bounds.right <= viewportWidth &&
             bounds.bottom <= viewportHeight
 
+    /** Find the best new footprint without displacing an expanded module or crossing protection.
+     * New instances resolve last, so passing these blockers also guarantees stable resolution. */
+    fun findModuleAddition(
+        viewportWidth: Int,
+        viewportHeight: Int,
+        initial: ModuleInitialState,
+        minimum: ModuleSize,
+        step: ModuleSize,
+        blockers: List<UiRect>,
+    ): ModuleAddition.Ready? {
+        fun fits(offset: GridOffset, size: ModuleSize): Boolean {
+            val rect = bounds(viewportWidth, viewportHeight, offset, size, initial.anchor)
+            return isFullyInViewport(rect, viewportWidth, viewportHeight) && blockers.none(rect::intersects)
+        }
+        if (fits(initial.gridOffset, initial.size)) return ModuleAddition.Ready(initial.gridOffset, initial.size, initial.size)
+
+        val phase = bounds(viewportWidth, viewportHeight, GridOffset(0, 0), minimum, initial.anchor)
+        val grid = GRID_SIZE.toInt()
+        val horizontal = GridAxis(phase.left, viewportWidth)
+        val vertical = GridAxis(phase.top, viewportHeight)
+        if (horizontal.cells < minimum.width / grid || vertical.cells < minimum.height / grid) return null
+        val columns = horizontal.tracks
+        val rows = vertical.tracks
+
+        // Every supported size uses the same grid phase (including right/bottom anchors).
+        // Inner grid lines are separate tracks: a rectangle can touch an obstacle at its outer
+        // edge, but cannot cross one whose positive width/height rounded down to a line.
+        val freeHeight = IntArray(columns)
+        val occupiedDelta = IntArray(columns + 1)
+        val blocked = blockers.mapNotNull { rect ->
+            val x = horizontal.blocked(rect.left, rect.right)
+            val y = vertical.blocked(rect.top, rect.bottom)
+            if (x.isEmpty() || y.isEmpty()) null else GridBlock(x, y)
+        }
+        val stack = IntArray(columns)
+        fun fitAxis(room: Int, requested: Int, min: Int, increment: Int): Int {
+            val limit = minOf(room * grid, requested)
+            return if (limit < min) 0 else min + (limit - min) / increment * increment
+        }
+        var best: ModuleSize? = null
+        for (y in 0 until rows) {
+            occupiedDelta.fill(0)
+            for (block in blocked) {
+                if (y in block.rows) {
+                    occupiedDelta[block.columns.first]++
+                    occupiedDelta[block.columns.last + 1]--
+                }
+            }
+            var occupied = 0
+            for (x in 0 until columns) {
+                occupied += occupiedDelta[x]
+                freeHeight[x] = if (occupied == 0) freeHeight[x] + 1 else 0
+            }
+
+            // A rising stack visits maximal free spans ending at this row in linear time.
+            // A smaller rectangle inside a span cannot beat its largest aligned footprint.
+            var count = 0
+            for (x in 0..columns) {
+                val height = if (x < columns) freeHeight[x] else 0
+                while (count > 0 && height < freeHeight[stack[count - 1]]) {
+                    val spanHeight = freeHeight[stack[--count]]
+                    val spanLeft = if (count == 0) 0 else stack[count - 1] + 1
+                    val widthUnits = completeCells(spanLeft, x)
+                    val heightUnits = completeCells(y + 1 - spanHeight, y + 1)
+                    val w = fitAxis(widthUnits, initial.size.width, minimum.width, step.width)
+                    val h = fitAxis(heightUnits, initial.size.height, minimum.height, step.height)
+                    if (w == 0 || h == 0) continue
+                    val candidate = ModuleSize(w, h)
+                    if (best == null || closerFootprint(initial.size, candidate, best)) best = candidate
+                }
+                if (x < columns) stack[count++] = x
+            }
+            if (best == initial.size) break
+        }
+        val size = best ?: return null
+        // Size wins before location; then retain the configured position / stable grid order.
+        val offset = initial.gridOffset.takeIf { fits(it, size) }
+            ?: candidateOffsets(viewportWidth, viewportHeight).firstOrNull { fits(it, size) } ?: return null
+        return ModuleAddition.Ready(offset, size, initial.size)
+    }
+
+    private data class GridBlock(val columns: IntRange, val rows: IntRange)
+
+    /** Even tracks are cells; odd tracks are their intervening grid lines. */
+    private class GridAxis(origin: Double, extent: Int) {
+        private val start = origin.mod(GRID_SIZE)
+        val cells = ((extent - start) / GRID_SIZE).toInt()
+        val tracks = cells * 2 - 1
+
+        fun blocked(low: Double, high: Double): IntRange {
+            val first = findTrack { track ->
+                val end = start + (track / 2 + 1) * GRID_SIZE
+                end > low || end == low && track % 2 == 1
+            }
+            val after = findTrack { track ->
+                val beginning = start + ((track + 1) / 2) * GRID_SIZE
+                beginning > high || beginning == high && track % 2 == 0
+            }
+            return first until after
+        }
+
+        private inline fun findTrack(match: (Int) -> Boolean): Int {
+            var low = 0
+            var high = tracks
+            while (low < high) {
+                val mid = low + (high - low) / 2
+                if (match(mid)) high = mid else low = mid + 1
+            }
+            return low
+        }
+    }
+
+    private fun completeCells(start: Int, end: Int) = (end + 1) / 2 - (start + 1) / 2
+
+    private fun closerFootprint(initial: ModuleSize, candidate: ModuleSize, best: ModuleSize): Boolean {
+        fun shrink(size: ModuleSize) = initial.width - size.width + initial.height - size.height
+        fun smallerLoss(size: ModuleSize) = minOf(initial.width - size.width, initial.height - size.height)
+        val reduction = shrink(candidate).compareTo(shrink(best))
+        if (reduction != 0) return reduction < 0
+        val retainedSide = smallerLoss(candidate).compareTo(smallerLoss(best))
+        return if (retainedSide != 0) retainedSide < 0 else candidate.width > best.width
+    }
+
     fun isPlacementValid(
         viewportWidth: Int,
         viewportHeight: Int,

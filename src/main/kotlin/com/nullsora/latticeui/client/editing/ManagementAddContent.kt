@@ -1,11 +1,15 @@
 package com.nullsora.latticeui.client.editing
 
 import com.nullsora.latticeui.api.client.ModuleAvailability
-import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.layout.GRID_SIZE
 import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.LayoutSession
+import com.nullsora.latticeui.layout.ModuleAddition
+import com.nullsora.latticeui.layout.ModuleSize
+import com.nullsora.latticeui.shared.catalog.ModuleType
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
+import net.minecraft.client.gui.components.Button
 import net.minecraft.network.chat.Component
 import net.minecraft.client.gui.components.Tooltip
 
@@ -26,6 +30,10 @@ internal class ManagementAddContent(
     private var selectedNamespace: String? = null
     private var types: List<ModuleType> = emptyList()
     private var availability: Map<ModuleType, ModuleAvailability> = emptyMap()
+    private val rows = linkedSetOf<Button>()
+    val rowButtons: Set<Button> get() = rows
+    private var observedGeometry = -1L
+    private var observedMode = LayoutMode.USE
     private val scrollPositions = mutableMapOf<String, Int>()
     private var tabPage = 0
     private var tabCapacity = 1
@@ -35,10 +43,25 @@ internal class ManagementAddContent(
     override val noticeTop: Int get() = headerHeight + types.size * TYPE_STEP + PANEL_GAP
     override val height: Int get() = noticeTop + PANEL_NOTICE_HEIGHT + availabilityHeight
 
+    fun hasCatalog() = catalog(moduleAvailability()).isNotEmpty()
+
+    /** Non-render update: compare snapshots without re-running placement searches on idle ticks. */
+    fun needsRefresh(): Boolean = observedMode != session.mode ||
+        observedGeometry != session.layoutMetrics.calculationCount || availability != moduleAvailability()
+
+    fun tooltipAt(x: Double, y: Double): Tooltip? =
+        rows.firstOrNull { it.visible && x >= it.x && x < it.x + it.width && y >= it.y && y < it.y + it.height }?.tooltip
+
+    private fun catalog(states: Map<ModuleType, ModuleAvailability>) =
+        (knownModuleTypes() + session.moduleTypes + states.keys).filter(session::listsForManualAdd)
+            .distinctBy { it.definition.id }
+
     override fun prepare() {
         // The supplier reads the runtime's last non-render snapshot, never a provider or probe.
         availability = moduleAvailability()
-        val catalog = (knownModuleTypes() + session.moduleTypes + availability.keys).distinctBy { it.definition.id }
+        observedGeometry = session.layoutMetrics.calculationCount
+        observedMode = session.mode
+        val catalog = catalog(availability)
         namespaces = catalog.map { it.namespace }.distinct().sortedWith(compareBy<String> { it != "latticeui" }.thenBy { it })
         if (selectedNamespace !in namespaces) {
             selectedNamespace = namespaces.firstOrNull()
@@ -50,12 +73,7 @@ internal class ManagementAddContent(
             else namespaces.size.coerceAtLeast(1)
         tabPage = tabPage.coerceIn(0, ((namespaces.size - 1).coerceAtLeast(0) / tabCapacity))
         val explanations = types.mapNotNull { type ->
-            val state = state(type)
-            val reason = when (state) {
-                ModuleAvailability.Available -> return@mapNotNull null
-                is ModuleAvailability.Waiting -> state.reason
-                is ModuleAvailability.Unavailable -> state.reason
-            }
+            val reason = availabilityReason(type, availability) ?: return@mapNotNull null
             Component.empty().append(Component.translatable(type.definition.titleTranslationKey))
                 .append("\n").append(reason)
         }
@@ -70,9 +88,29 @@ internal class ManagementAddContent(
         availabilityHeight = availabilityNotice?.let { textHeight(it, surface.width).coerceAtLeast(PANEL_NOTICE_HEIGHT) } ?: 0
     }
 
-    private fun state(type: ModuleType): ModuleAvailability = availability[type] ?: if (type in session.moduleTypes) ModuleAvailability.Available
-        else ModuleAvailability.Unavailable(Component.translatableWithFallback("screen.latticeui.module.client_missing",
-            "No client display provider is registered. A client integration must register one before this module can be displayed."))
+    private fun availabilityReason(type: ModuleType, states: Map<ModuleType, ModuleAvailability>): Component? =
+        when (val state = states[type]) {
+            is ModuleAvailability.Waiting -> state.reason
+            is ModuleAvailability.Unavailable -> state.reason
+            ModuleAvailability.Available -> null
+            null -> if (type in session.moduleTypes) null else missingClient()
+        }
+
+    private fun missingClient() = Component.translatableWithFallback("screen.latticeui.module.client_missing",
+        "No client display provider is registered. A client integration must register one before this module can be displayed.")
+
+    private fun sizeHint(key: String, size: ModuleSize): Component =
+        Component.translatable("screen.latticeui.manage.$key", size.width / GRID_SIZE.toInt(), size.height / GRID_SIZE.toInt())
+
+    private fun reason(plan: ModuleAddition.Blocked): Component = when (plan) {
+        is ModuleAddition.NoSpace -> sizeHint("add_no_space", plan.minimum)
+        ModuleAddition.AlreadyPresent.EXPANDED -> Component.translatable("screen.latticeui.manage.add_already_present")
+        ModuleAddition.AlreadyPresent.NEEDS_RECOVERY -> Component.translatable("screen.latticeui.manage.add_find_existing")
+        ModuleAddition.Unavailable.NOT_EDITING -> Component.translatable("screen.latticeui.manage.edit_required")
+        ModuleAddition.Unavailable.LAYOUT_FULL -> Component.translatable("screen.latticeui.manage.add_limit")
+        ModuleAddition.Unavailable.TYPE_UNAVAILABLE -> missingClient()
+        ModuleAddition.Unavailable.UNSUPPORTED -> Component.translatable("screen.latticeui.manage.change_rejected")
+    }
 
     fun rememberScroll() { selectedNamespace?.let { scrollPositions[it] = surface.scrollOffset } }
     fun restoreScroll() { surface.restoreScroll(selectedNamespace?.let { scrollPositions[it] } ?: 0) }
@@ -87,6 +125,7 @@ internal class ManagementAddContent(
     }
 
     override fun build() {
+        rows.clear()
         if (paged) {
             surface.button(surface.left, 0, PAGER_WIDTH, Component.literal("‹"), confirmDraft = false, fixed = true) {
                 tabPage--; requestRebuild()
@@ -106,12 +145,26 @@ internal class ManagementAddContent(
             }.active = namespace != selectedNamespace
         }
         types.forEachIndexed { index, type ->
+            val unavailable = availabilityReason(type, availability)
+            val plan = if (unavailable == null) session.planModuleAddition(type) else null
+            val hint = when (plan) {
+                null -> unavailable
+                is ModuleAddition.Ready -> sizeHint(if (plan.size == plan.initialSize) "add_size" else "add_will_fit", plan.size)
+                is ModuleAddition.Blocked -> reason(plan)
+            }
             surface.button(surface.left, headerHeight + index * TYPE_STEP, surface.width,
-                Component.translatable(type.addTranslationKey)) {
-                val added = session.addModule(type) != null
-                showNotice(if (added) null else Component.translatable("screen.latticeui.manage.no_room_add"))
+                Component.translatable(type.addTranslationKey), hint?.let { Tooltip.create(it) }) {
+                // A provider, restore or resize may invalidate a button since it was built.
+                val added = if (availabilityReason(type, moduleAvailability()) == null) session.addModule(type) else null
+                // Rebuilt rows explain current failures. Don't pin a stale condition as a notice.
+                showNotice(if (added != null && plan is ModuleAddition.Ready && added.size != plan.initialSize) {
+                    sizeHint("add_fitted", added.size)
+                } else null)
                 requestRebuild()
-            }.active = state(type) == ModuleAvailability.Available && session.mode == LayoutMode.EDIT && session.canAdd(type)
+            }.also { row ->
+                row.active = plan is ModuleAddition.Ready
+                rows += row
+            }
         }
     }
 

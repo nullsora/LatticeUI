@@ -3,6 +3,7 @@ package com.nullsora.latticeui.layout
 import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.api.ModuleSettings
 import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.shared.catalog.supports
 
 /** Creation preferences only. Canonical schema validation and saved-state loading never read this. */
 data class ModuleInitialState(val variantId: String?, val size: ModuleSize, val anchor: LayoutAnchor,
@@ -10,7 +11,8 @@ data class ModuleInitialState(val variantId: String?, val size: ModuleSize, val 
 
 class ModuleDefaults(values: Map<Pair<String, LayoutKind>, ModuleInitialState> = emptyMap()) {
     private val values = values.toMap()
-    fun forModule(type: ModuleType, kind: LayoutKind): ModuleInitialState = values[type.definition.id to kind] ?: author(type, kind)
+    fun forModule(type: ModuleType, kind: LayoutKind): ModuleInitialState = values[type.definition.id to kind]
+        ?.takeIf { type.supports(kind, it.variantId, it.size) } ?: author(type, kind)
 
     companion object {
         val AUTHOR = ModuleDefaults()
@@ -28,7 +30,8 @@ class ModuleDefaults(values: Map<Pair<String, LayoutKind>, ModuleInitialState> =
             }
             val builtInOrder = listOf(ModuleType.INVENTORY_CONTROLS, ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR,
                 ModuleType.INVENTORY_EQUIPMENT, ModuleType.INVENTORY_OFFHAND, ModuleType.PLAYER_PREVIEW, ModuleType.INVENTORY_CRAFTING).indexOf(type)
-            return ModuleInitialState(type.defaultVariantId, type.defaultSize,
+            val variant = if (kind in type.allowedKinds) type.defaultVariantFor(kind) else type.defaultVariant
+            return ModuleInitialState(variant.stableId, variant.size,
                 if (controls) LayoutAnchor.TOP_LEFT else LayoutAnchor.CENTER, offset,
                 kind in type.allowedKinds && !type.isCarried && (controls || kind == LayoutKind.BACKPACK && builtInOrder >= 0),
                 false, if (builtInOrder >= 0) builtInOrder else 100, type.definition.settings.defaults)

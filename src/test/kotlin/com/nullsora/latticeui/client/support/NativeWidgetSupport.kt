@@ -1,27 +1,34 @@
 package com.nullsora.latticeui.client.support
 
 import com.nullsora.latticeui.client.editing.ManagementPanel
+import com.nullsora.latticeui.client.editing.InPlaceDropdown
 import net.minecraft.SharedConstants
 import net.minecraft.client.Minecraft
-import net.minecraft.client.gui.components.Button
+import net.minecraft.client.gui.components.AbstractWidget
 import net.minecraft.client.resources.sounds.SoundInstance
 import net.minecraft.client.sounds.SoundManager
 import net.minecraft.network.chat.Component
+import net.minecraft.network.chat.contents.TranslatableContents
 import net.minecraft.server.Bootstrap
 import net.neoforged.fml.loading.LoadingModList
 import org.junit.jupiter.api.Assertions.assertTrue
 import sun.misc.Unsafe
 
-/** Opens and selects the actual finite native-button popup through its visible pointer path. */
+/** Opens and selects the actual dropdown through its visible pointer path. */
 internal fun chooseInPlace(panel: ManagementPanel, option: Component, field: Int = 0) {
-    fun click(widget: Button) {
+    fun click(widget: AbstractWidget) {
         assertTrue(widget.visible && widget.active, "choice must be visible: ${widget.message}")
         assertTrue(withNativeWidgetAudio { panel.mouseClicked(widget.x + 1.0, widget.y + 1.0, 0) })
         assertTrue(panel.mouseReleased(widget.x + 1.0, widget.y + 1.0, 0))
     }
-    click(panel.inPlaceWidgets.filterIsInstance<Button>().filter { it.message.string.endsWith(" ▾") }[field])
-    click(panel.inPlaceWidgets.filterIsInstance<Button>().single { it.message.string.removeSuffix(" ◂") == option.string })
+    click(panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Field>()[field])
+    click(panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Item>().single { matchesInPlaceOption(it.message, option) })
 }
+
+/** Match the semantic choice name inside a composed size label. */
+internal fun matchesInPlaceOption(message: Component, name: Component): Boolean =
+    message.contents == name.contents || message.siblings.any { matchesInPlaceOption(it, name) } ||
+        (message.contents as? TranslatableContents)?.args?.filterIsInstance<Component>()?.any { matchesInPlaceOption(it, name) } == true
 
 internal fun nativeTestFont(): net.minecraft.client.gui.Font {
     val fontSet = net.minecraft.client.gui.font.FontSet(

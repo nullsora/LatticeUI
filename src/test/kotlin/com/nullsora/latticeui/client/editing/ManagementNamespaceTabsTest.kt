@@ -13,6 +13,7 @@ import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.nullsora.latticeui.layout.*
 import net.minecraft.ChatFormatting
 import net.minecraft.client.gui.components.Button
+import net.minecraft.client.gui.narration.ScreenNarrationCollector
 import net.minecraft.network.chat.Component
 import net.minecraft.network.chat.contents.TranslatableContents
 import org.junit.jupiter.api.Assertions.*
@@ -69,7 +70,7 @@ class ManagementNamespaceTabsTest {
                 val beforeReads = reads; val beforeAdvances = advances
                 displaying = true
                 ui.open()
-                ui.select("latticeui")
+                if (kind == LayoutKind.BACKPACK) ui.select("latticeui")
                 ui.select("alpha")
                 assertTrue(ui.buttons.any { it.message == Component.translatable(requireNotNull(definitions.find("alpha:x0")).addTranslationKey) })
                 repeat(4) { assertTrue(panel.mouseScrolled(300.0, 100.0, -1.0)); ui.rebuild() }
@@ -80,7 +81,9 @@ class ManagementNamespaceTabsTest {
                 val feedback = requireNotNull(panel.managementStatus)
                 assertTrue(contains(feedback, waiting), "An entirely sleeping namespace retains the exact provider recovery reason")
                 assertTrue(contains(feedback, disabled))
-                assertTrue(ui.buttons.filter { it.message == Component.translatable("test.sleeping:waiting") }.all { !it.active })
+                val waitingRow = ui.buttons.single { it.message == Component.translatable("test.sleeping:waiting") }
+                assertFalse(waitingRow.active)
+                assertEquals(waiting.string, tooltipHint(waitingRow), "the disabled row itself exposes the provider's reason")
                 ui.select("missing")
                 assertTrue(ui.buttons.any { it.message == Component.translatable("test.missing:view") && !it.active })
                 assertTrue(hasKey(requireNotNull(panel.managementStatus), "screen.latticeui.module.client_missing"), "Known metadata without a factory has a visible explanation, not a vanished tab")
@@ -119,6 +122,80 @@ class ManagementNamespaceTabsTest {
                 assertTrue(session.moduleViews.isEmpty())
             } finally { panel.close(); host.close(); session.close() }
         } }
+
+    @TestFactory fun `manual catalog hides carried access and explains blocked rows even after layout or provider changes`() =
+        LayoutKind.entries.map { kind -> DynamicTest.dynamicTest(kind.name) {
+            val id = "test_add:large"
+            val definitions = ModuleRegistry.Builder().apply {
+                register(ModuleDefinition(id, "test.add.large", LayoutKind.entries.toSet(), InstancePolicy.SINGLE,
+                    listOf(DisplayVariant("default", "test.default", FootprintSpec.Fixed(ModuleGridSize(4, 4))))))
+            }.freeze()
+            val type = requireNotNull(definitions.find(id))
+            val session = LayoutSession(kind, definitions).also { it.resize(500, 350) }
+            var provider: ModuleAvailability = ModuleAvailability.Available
+            lateinit var ui: NativeAdd
+            val panel = ManagementPanel(session, { ui.rebuild() }, {}, inputFont = { null },
+                knownModuleTypes = { definitions.types },
+                moduleAvailability = { definitions.types.associateWith { if (it == type) provider else ModuleAvailability.Available } })
+            ui = NativeAdd(panel, 500, 350)
+            fun row() = ui.buttons.single { it.message == Component.translatable(type.addTranslationKey) }
+            fun checkDisabled(reason: Component) {
+                assertTrue(row().visible)
+                assertFalse(row().active)
+                assertEquals(reason.string, tooltipHint(row()))
+                assertSame(row().tooltip, panel.addRowTooltipAt(row().x + 1.0, row().y + 1.0),
+                    "Post can use the current reason without a native widget tooltip pass")
+                assertNull(panel.addRowTooltipAt(row().x - 1.0, row().y + 1.0))
+            }
+            try {
+                ui.open()
+                for (excluded in listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER, ModuleType.INVENTORY_CONTROLS)) {
+                    assertFalse(ui.buttons.any { it.message == Component.translatable(excluded.addTranslationKey) },
+                        "host catalog and availability must not leak ${excluded.stableId} into the list")
+                }
+                if (kind == LayoutKind.SHARED_OVERLAY) {
+                    assertFalse(ui.buttons.any { hasKey(it.message, "screen.latticeui.module_tab") }, "no empty builtin tab")
+                }
+                ui.select("test_add")
+                checkDisabled(Component.translatable("screen.latticeui.manage.edit_required"))
+
+                session.setMode(LayoutMode.EDIT)
+                session.setProtectedRegions(listOf(UiRect(0.0, 0.0, 500.0, 350.0)))
+                panel.refreshAddPage()
+                checkDisabled(Component.translatable("screen.latticeui.manage.add_no_space", 4, 4))
+
+                session.setProtectedRegions(emptyList())
+                panel.refreshAddPage()
+                val waiting = Component.literal("Waiting for the provider again")
+                provider = ModuleAvailability.Waiting(waiting)
+                ui.click(row()) // Previously rendered as available; the click must use current state.
+                assertFalse(row().active)
+                assertEquals(waiting.string, tooltipHint(row()))
+                assertEquals(1, Regex(waiting.string).findAll(requireNotNull(panel.managementStatus).string).count(),
+                    "The click must not add a second copy of the transient provider status")
+                assertTrue(session.moduleViews.none { it.type == type })
+
+                provider = ModuleAvailability.Available
+                panel.refreshAddPage()
+                assertTrue(row().active)
+                assertNull(panel.managementStatus, "The old failed click must not keep reporting that the provider is waiting")
+                assertEquals(Component.translatable("screen.latticeui.manage.add_size", 4, 4).string, tooltipHint(row()))
+                ui.click(row())
+                assertTrue(session.hideModule(session.moduleViews.single { it.type == type }.instanceId))
+                panel.refreshAddPage()
+                checkDisabled(Component.translatable("screen.latticeui.manage.add_find_existing"))
+                assertEquals(1, session.moduleViews.count { it.type == type })
+            } finally {
+                panel.close()
+                session.close()
+            }
+        } }
+
+    private fun tooltipHint(button: Button): String = ScreenNarrationCollector().run {
+        val tooltip = requireNotNull(button.tooltip) { "Missing tooltip for ${button.message}" }
+        update(tooltip::updateNarration)
+        collectNarrationText(true)
+    }
 
     private fun definition(id: String, kinds: Set<LayoutKind>) = ModuleDefinition(id, "test.$id", kinds, InstancePolicy.MULTIPLE,
         listOf(DisplayVariant("default", "test.default", FootprintSpec.Fixed(ModuleGridSize(4, 4)))))

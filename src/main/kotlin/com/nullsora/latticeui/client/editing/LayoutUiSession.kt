@@ -46,11 +46,12 @@ internal class LayoutUiSession(
     private var moduleTargetRevision = -1L
     var inPlaceExpanded = false
         private set
-    private data class TargetPress(val x: Double, val y: Double, val same: Boolean, val expanded: Boolean, var dragged: Boolean = false) {
+    private data class TargetPress(val x: Double, val y: Double, val same: Boolean, val expanded: Boolean,
+        val moduleId: String? = null, var dragged: Boolean = false) {
         fun crosses(x: Double, y: Double) = (x - this.x) * (x - this.x) + (y - this.y) * (y - this.y) > 9.0
     }
     private var targetPress: TargetPress? = null
-    val inPlaceVisible get() = inPlaceExpanded && targetPress?.dragged != true &&
+    val inPlaceVisible get() = inPlaceExpanded && !(capturedButton == 0 && targetPress?.dragged == true) &&
         (modulesEditable && selectedModule != null || protectionEditable && selectedRegion != null && !selectedRegionOffscreen)
     val selectedModule get() = layout.visibleModuleViews.firstOrNull {
         it.instanceId == moduleTarget && it.isVisible && !it.isTemporarilyCollapsed && it.displayBounds != null
@@ -382,16 +383,16 @@ internal class LayoutUiSession(
         capturedLayoutRevision = layout.layoutRevision
     }
 
-    /** Compact buttons leave no empty handle. In module editing the existing module capture
-     * owns the press; release activates a click only if it never crossed 3 GUI pixels. */
+    /** Right presses on any control cell use ordinary module target capture. Compact left
+     * presses additionally defer their native action until a click is distinguished from drag. */
     fun beginControlPress(geometry: ControlModuleGeometry, x: Double, y: Double, button: Int, click: () -> Unit): Boolean {
         validate()
-        if (!modulesEditable || !geometry.compact || button != 0) return false
+        if (!modulesEditable || button !in 0..1 || button == 0 && !geometry.compact) return false
         if (capturedButton != null || awaitingRelease(button)) return true
         if (layout.visibleModuleViews.none { it.type == ModuleType.INVENTORY_CONTROLS && it.displayBounds == geometry.bounds } ||
             geometry.buttons.indices.none { geometry.visibleButton(it).contains(x, y) }) return false
         if (!mouseClicked(x, y, button)) return false
-        controlPress = ControlPress(x, y, click)
+        if (button == 0) controlPress = ControlPress(x, y, click)
         return true
     }
 
@@ -418,10 +419,7 @@ internal class LayoutUiSession(
             return true
         }
         val id = layout.visibleModuleViews.asReversed().firstOrNull { it.displayBounds?.contains(x, y) == true }?.instanceId
-        val carriedTarget = id != null && layout.visibleModuleViews.any { it.instanceId == id && it.type.isCarried }
-        targetPress = if (id != null && (button == 0 || button == 1 && carriedTarget))
-            TargetPress(x, y, moduleTarget == id, inPlaceExpanded) else null
-        selectModule(id)
+        targetPress = if (button in 0..1 && id != null) TargetPress(x, y, moduleTarget == id, inPlaceExpanded, id) else null
         capture(button)
         captureOwner = CaptureOwner.MODULE
         return true
@@ -443,6 +441,7 @@ internal class LayoutUiSession(
             if (!press.crosses(x, y)) return true
             press.dragged = true
         }
+        if (button == 0 && press?.dragged == true) press.moduleId?.let(::selectModule)
         when (captureOwner) {
             CaptureOwner.MODULE -> layout.mouseDragged(x, y, button)
             CaptureOwner.PROTECTION -> updatePreview(x, y)
@@ -477,10 +476,12 @@ internal class LayoutUiSession(
         if (press != null && !press.dragged) {
             layout.cancelInput()
             protectionDrag = null
+            press.moduleId?.let(::selectModule)
             inPlaceExpanded = !press.same || !press.expanded
             return true
         }
         if (press != null) inPlaceExpanded = press.expanded
+        if (button == 0 && press?.dragged == true) press.moduleId?.let(::selectModule)
         when (owner) {
             CaptureOwner.MODULE -> {
                 val id = moduleTarget

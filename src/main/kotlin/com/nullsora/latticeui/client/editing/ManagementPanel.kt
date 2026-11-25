@@ -21,6 +21,7 @@ import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.Button
+import net.minecraft.client.gui.components.Tooltip
 import net.minecraft.network.chat.Component
 import java.nio.file.Path
 
@@ -59,12 +60,12 @@ internal class ManagementPanel(
     val modulesEditable get() = ui.modulesEditable
     val protectionEditable get() = ui.protectionEditable
     val page get() = ui.page
-    private val list = ManagementListContent(ui, surface, ::showNotice, ::openAdd, ::openTransfer, requestRebuild,
-        if (protection == null) null else ::openProtection, protection, ::setProtectionEnabled, protectionTextHeight,
-        hasRegisteredTypes = { knownModuleTypes().isNotEmpty() || moduleAvailability().isNotEmpty() })
     private val add = ManagementAddContent(session, surface, ::showNotice, requestRebuild, moduleAvailability,
         textHeight = { text, width -> inputFont()?.let { font -> font.split(text, width.coerceAtLeast(1)).size * font.lineHeight }
             ?: PANEL_NOTICE_HEIGHT }, knownModuleTypes = knownModuleTypes)
+    private val list = ManagementListContent(ui, surface, ::showNotice, ::openAdd, ::openTransfer, requestRebuild,
+        if (protection == null) null else ::openProtection, protection, ::setProtectionEnabled, protectionTextHeight,
+        hasRegisteredTypes = add::hasCatalog)
     private val transfer = ManagementTransferContent(surface, ::showNotice,
         exportFileName, listTransferFiles, exportLayout, importLayout, openExportDirectory, requestRebuild)
     private val showingProtection get() = ui.page == ManagementPage.PROTECTION
@@ -83,8 +84,13 @@ internal class ManagementPanel(
         pointerBounds?.let { UiSurfaceHit(UiSurface.MANAGEMENT, it) },
         inPlacePointerBounds?.let { UiSurfaceHit(UiSurface.IN_PLACE, it) },
         popupPointerBounds?.let { UiSurfaceHit(UiSurface.POPUP, it) })
+    /** External avoidance is independent of pointer/focus ownership. Protection keeps its panels. */
+    val externalOccupiedBounds: List<UiRect> get() = surfaceHits.filterNot {
+        tool == UiEditTool.MODULE && (it.surface == UiSurface.IN_PLACE || it.surface == UiSurface.POPUP)
+    }.map { it.bounds }
     /** Real visible native widgets; owned/routed here, not registered again with the host Screen. */
     val inPlaceWidgets get() = inPlace.widgets
+    val inPlaceNarration get() = inPlace.narration
     val inPlaceNumberFields get() = inPlace.numberFields
     val inPlaceStatus get() = inPlace.status
     val managementStatus: Component? get() = content?.takeIf { isOpen }?.let(::panelNotice)
@@ -106,7 +112,8 @@ internal class ManagementPanel(
         if (protection?.enabled == false) return UiRect(0.0, 0.0, 20.0, 20.0)
         val controls = session.moduleViews.firstOrNull { it.type == ModuleType.INVENTORY_CONTROLS }
         val size = controls?.size ?: ModuleType.INVENTORY_CONTROLS.defaultSize
-        return controls?.displayBounds ?: UiRect(0.0, 0.0, size.width.toDouble(), size.height.toDouble())
+        return controls?.displayBounds ?: session.sharedFallbackControlBounds()
+            ?: UiRect(0.0, 0.0, size.width.toDouble(), size.height.toDouble())
     }
 
     /** GUI-only display projection; never changes a required control's saved placement. */
@@ -156,6 +163,16 @@ internal class ManagementPanel(
 
     fun showNotice(message: Component?) { notice = message }
     fun clearNotice() { notice = null }
+
+    fun refreshAddPage(rebuild: () -> Unit = requestRebuild) {
+        if (isOpen && page == ManagementPage.ADD && !hasPointerCapture && !session.hasInputConsumption && add.needsRefresh()) {
+            rebuild()
+        }
+    }
+
+    fun addRowTooltipAt(x: Double, y: Double): Tooltip? =
+        if (content === add && pointerBounds?.contains(x, y) == true) add.tooltipAt(x, y) else null
+
     private fun showDetachedSaveFailure() {
         // The revoked target has no property panel left to carry an error. Show the shared
         // management notice, never retain its widgets or suggest that access was rolled back.
@@ -416,7 +433,7 @@ internal class ManagementPanel(
         }
     }
 
-    fun render(gui: GuiGraphics, font: Font, mouseX: Int, mouseY: Int, partialTick: Float) {
+    fun render(gui: GuiGraphics, font: Font, mouseX: Int, mouseY: Int, partialTick: Float, hostAddTooltips: Boolean = false) {
         validation()
         updateConfirmation()
         val panel = bounds ?: return
@@ -436,7 +453,7 @@ internal class ManagementPanel(
             if (scrollHint != null) {
                 ClientText.draw(gui, font, scrollHint, surface.right - hintWidth, top + 6, hintWidth, STATUS_COLOR)
             }
-            surface.renderClipped(gui, mouseX, mouseY, partialTick) {
+            surface.renderClipped(gui, mouseX, mouseY, partialTick, if (hostAddTooltips && selected === add) add.rowButtons else emptySet()) {
                 selected.render(gui, font)
                 val status = managementStatus
                 if (selected === add && add.availabilityNotice != null && status != null && surface.width > 0) {

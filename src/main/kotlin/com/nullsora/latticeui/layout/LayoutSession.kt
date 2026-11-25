@@ -31,7 +31,7 @@ class CarriedContainerPlacement internal constructor(
  * is calculated by [LayoutGeometry] so the session can retain one cached committed resolution.
  */
 class LayoutSession(
-    private val kind: LayoutKind = LayoutKind.BACKPACK,
+    val kind: LayoutKind = LayoutKind.BACKPACK,
     availableTypes: List<ModuleType> = ModuleRegistries.snapshot().types,
     private val measurement: LayoutMeasurementPolicy = LayoutMeasurementPolicy.NONE,
     private val defaults: ModuleDefaults = ModuleDefaults.AUTHOR,
@@ -83,9 +83,13 @@ class LayoutSession(
         installDefaultModules()
     }
 
-    /** Definitions available in this layout context. */
+    /** Definitions that can be listed for manual addition, even while their provider is unavailable. */
+    internal fun listsForManualAdd(type: ModuleType): Boolean =
+        kind in type.allowedKinds && type != ModuleType.INVENTORY_CONTROLS && !type.isCarried
+
+    /** Definitions currently available for manual addition. */
     val moduleTypes: List<ModuleType>
-        get() = availableTypes.filter { kind in it.allowedKinds && it != ModuleType.INVENTORY_CONTROLS && !it.isCarried }
+        get() = availableTypes.filter(::listsForManualAdd)
 
     /** All instances, including hidden and temporarily collapsed ones, for module management. */
     val moduleViews: List<ModuleView>
@@ -121,7 +125,7 @@ class LayoutSession(
                 ?: return@forEach
             if (type.singleton && moduleInstances.any { it.type == type }) return@forEach
             val checked = validate(record) ?: return@forEach
-            if (!type.supports(checked.variantId, checked.size)) return@forEach
+            if (!type.supports(kind, checked.variantId, checked.size)) return@forEach
             val usedNumbers = moduleInstances.map { it.instanceNumber }.toSet()
             val suffix = id.substringAfterLast('-').toIntOrNull()?.takeIf { it > 0 && it !in usedNumbers }
             val number = suffix ?: generateSequence(1) { it + 1 }.first { it !in usedNumbers }
@@ -218,8 +222,12 @@ class LayoutSession(
     fun planCarriedContainerOpen(showTitle: Boolean? = null, type: ModuleType = ModuleType.CARRIED_SHULKER): CarriedContainerPlacement? {
         if (mode != LayoutMode.USE || !hasModuleCapacity || !permitsCarried(type) || !type.isCarried || type !in availableTypes ||
             type.singleton && moduleInstances.any { it.type == type }) return null
-        val variant = if (showTitle != null) type.variants[if (showTitle) 0 else 1]
-            else type.variants.single { it.stableId == defaults.forModule(type, kind).variantId }
+        val selectedVariantId = when (showTitle) {
+            true -> "titled"
+            false -> "untitled"
+            null -> defaults.forModule(type, kind).variantId
+        }
+        val variant = type.variantsFor(kind).single { it.stableId == selectedVariantId }
         val preview = creationPreview(type).apply {
             size = variant.size
             variantId = variant.stableId
@@ -438,26 +446,11 @@ class LayoutSession(
 
     internal fun clearCarriedContainerPositionHistory() { shulkerPositionHistory.clear(); enderPositionHistory.clear() }
 
-    /** Adds a new instance at the first stable grid location, if the type permits it. */
+    /** Adds a new instance using the best supported footprint at a stable grid location. */
     fun addModule(type: ModuleType): ModuleView? {
-        if (mode != LayoutMode.EDIT || !hasModuleCapacity || type !in moduleTypes) {
-            return null
-        }
-
-        val hadDragPreview = clearInput()
-        if (type.singleton && moduleInstances.any { it.type == type }) {
-            recalculateWhenPreviewCleared(hadDragPreview)
-            return null
-        }
-
-        val preview = creationPreview(type)
-        val placement = evaluatePlacement {
-            findInitialPlacement(preview)
-        } ?: run {
-            recalculateWhenPreviewCleared(hadDragPreview)
-            return null
-        }
-        val instance = createInstance(type, placement)
+        val placement = planModuleAddition(type) as? ModuleAddition.Ready ?: return null
+        clearInput()
+        val instance = createInstance(type, placement.offset).also { it.size = placement.size }
         moduleInstances += instance
         layoutRevision++
         lastEditedInstanceId = instance.instanceId
@@ -465,13 +458,28 @@ class LayoutSession(
         return layoutCache.viewFor(instance)
     }
 
-    fun canAdd(type: ModuleType): Boolean {
-        if (mode != LayoutMode.EDIT || !hasModuleCapacity || type !in moduleTypes || (type.singleton && moduleInstances.any { it.type == type })) {
-            return false
-        }
+    fun canAdd(type: ModuleType): Boolean = planModuleAddition(type) is ModuleAddition.Ready
 
-        val preview = creationPreview(type)
-        return evaluatePlacement { findInitialPlacement(preview) } != null
+    internal fun planModuleAddition(type: ModuleType): ModuleAddition {
+        when {
+            !listsForManualAdd(type) -> return ModuleAddition.Unavailable.UNSUPPORTED
+            isClosed || mode != LayoutMode.EDIT -> return ModuleAddition.Unavailable.NOT_EDITING
+            type !in availableTypes -> return ModuleAddition.Unavailable.TYPE_UNAVAILABLE
+        }
+        if (type.singleton) moduleInstances.firstOrNull { it.type == type }?.let { instance ->
+            return if (layoutCache.committedResolution.isAccepted(instance.instanceId)) ModuleAddition.AlreadyPresent.EXPANDED
+            else ModuleAddition.AlreadyPresent.NEEDS_RECOVERY
+        }
+        if (!hasModuleCapacity) return ModuleAddition.Unavailable.LAYOUT_FULL
+        val initial = defaults.forModule(type, kind)
+        val variant = type.variantsFor(kind).single { it.stableId == initial.variantId }
+        val minimum = variant.minSize
+        return evaluatePlacement {
+            val blockers = layoutCache.committedResolution.accepted.map { it.bounds } + protectedRegions +
+                listOfNotNull(sharedFallbackControlBounds())
+            LayoutGeometry.findModuleAddition(viewportWidth, viewportHeight, initial, minimum, variant.sizeStep, blockers)
+                ?: ModuleAddition.NoSpace(minimum)
+        }
     }
 
     /**
@@ -519,7 +527,7 @@ class LayoutSession(
         val instance = instanceById(instanceId) ?: return failedMutation(hadDragPreview)
         val size = ModuleSize(width, height)
         val proposed = instance.toLayoutParticipant().copy(size = size)
-        if (instance.size == size || !instance.type.supports(instance.variantId, size) ||
+        if (instance.size == size || !instance.type.supports(kind, instance.variantId, size) ||
             instance.type.isCarried && carriedDisplayAllowed?.invoke(instanceId, instance.variantId, size) == false ||
             (!instance.hidden && !evaluatePlacement { canResize(instance, proposed) })
         ) {
@@ -538,7 +546,7 @@ class LayoutSession(
         if (mode != LayoutMode.EDIT) return false
         val hadDragPreview = clearInput()
         val instance = instanceById(instanceId) ?: return failedMutation(hadDragPreview)
-        val variant = instance.type.variants.firstOrNull { it.stableId == variantId }
+        val variant = instance.type.variantsFor(kind).firstOrNull { it.stableId == variantId }
             ?: return failedMutation(hadDragPreview)
         if (instance.variantId == variantId) return failedMutation(hadDragPreview)
         val size = variant.sizeForSwitch(instance.size)
@@ -818,7 +826,7 @@ class LayoutSession(
             if (ModuleType.entries.any { it.isCarried && it.stableId == record.typeId }) return@forEach
             savedOrder += record.instanceId
             val type = availableTypes.firstOrNull { it.stableId == record.typeId && kind in it.allowedKinds }
-            if (type == null || !type.supports(record.variantId, record.size)) {
+            if (type == null || !type.supports(kind, record.variantId, record.size)) {
                 dormantModules[record.instanceId] = record
             } else {
                 val suffix = record.instanceId.substringAfterLast('-').toIntOrNull()?.takeIf { it > 0 }

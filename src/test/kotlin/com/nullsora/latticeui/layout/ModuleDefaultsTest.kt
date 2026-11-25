@@ -248,13 +248,13 @@ class ModuleDefaultsTest {
     @Test fun `ordinary carried open uses profile variant but explicit choice and restore presentation win without granting access`() {
         val type = ModuleType.CARRIED_SHULKER
         val registry = registry()
-        val wanted = type.variants.last().stableId
-        config("""{"schema":1,"modules":{"${type.definition.id}":{"backpack":{"variant":"$wanted"}}}}""")
+        config("""{"schema":1,"modules":{"${type.definition.id}":{"backpack":{"variant":"untitled"}}}}""")
         val defaults = ModuleDefaultsStore(directory).load(registry)
         val session = LayoutSession(LayoutKind.BACKPACK, registry.types, defaults = defaults).also { it.resize(1600,1000) }
-        assertEquals(wanted, session.planCarriedContainerOpen(type = type)?.variantId)
-        assertEquals(type.variants.first().stableId, session.planCarriedContainerOpen(true, type)?.variantId)
-        val explicit = CarriedContainerPresentation(type, CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(110,20)), type.variants.first().stableId)
+        assertEquals("untitled", session.planCarriedContainerOpen(type = type)?.variantId)
+        assertEquals("titled", session.planCarriedContainerOpen(true, type)?.variantId)
+        assertEquals("untitled", session.planCarriedContainerOpen(false, type)?.variantId)
+        val explicit = CarriedContainerPresentation(type, CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(110,20)), "titled")
         assertEquals(explicit.variantId, session.planCarriedContainerRestore(explicit)?.variantId)
         assertTrue(session.moduleViews.none { it.type.isCarried }, "planning is display preference, not authority or activation")
         session.close()

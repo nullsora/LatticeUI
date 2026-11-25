@@ -46,6 +46,7 @@ import com.nullsora.latticeui.server.HostCommands
 import com.nullsora.latticeui.server.carriedStockSnapshot
 import com.nullsora.latticeui.shared.actions.HostInventoryIntent
 import com.nullsora.latticeui.shared.actions.HostStockReceipt
+import com.nullsora.latticeui.shared.carried.CarriedAccessModel
 import com.nullsora.latticeui.server.carried.ServerReplyPort
 
 @GameTestHolder("latticeui")
@@ -494,6 +495,48 @@ object MultiContainerInteractionGameTests {
                 "fresh host restarts its own sequence and native merging conserves all five apples")
             check(menu.slots.size == originals.size && originals.indices.all { menu.slots[it] === originals[it] },
                 "retirement and restore never replace or append the native Slot table")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun backpackNativePageClosesExactBanksBeforeRetireAndRestoresOnlyEligibleSources(helper: GameTestHelper) {
+        withPlayer(helper) { player ->
+            val menu = player.inventoryMenu
+            val originals = menu.slots.toList()
+            for (source in 9..11) player.inventory.setItem(source, box(source))
+            val retained = GameTestCarriedAccess.openReadyOnServer(player, 9, 1)
+            val discarded = GameTestCarriedAccess.openReadyOnServer(player, 10, 2)
+            val moved = GameTestCarriedAccess.openReadyOnServer(player, 11, 3)
+            val old = requireNotNull(CarriedContainerAccess.controller(menu).commandHost)
+            val epoch = carriedStockSnapshot(player).epoch
+            for ((bank, restore) in listOf(retained to true, discarded to false, moved to true)) {
+                val close = CarriedAccessModel.Close(bank.token, restore, menu.containerId, epoch)
+                val closed = CarriedRequests.closeOnServer(player, close)
+                check(closed.token == bank.token && closed.epoch == epoch && !CarriedContainerAccess.hasToken(player, bank.token),
+                    "exact Close answers and revokes each old bank before Retire")
+            }
+            HostCommands.retire(player, old.attach, old.epoch)
+            check(player.containerMenu === menu && menu.stillValid(player) && menu.carried.isEmpty &&
+                !CarriedContainerAccess.ownsInteractions(menu) && CarriedContainerAccess.externalSlots(menu).isEmpty(),
+                "page retirement leaves the same actual Menu, stock and empty cursor, but no old authority")
+            player.inventory.setItem(12, player.inventory.removeItemNoUpdate(11))
+
+            val fresh = HostCommands.bind(player, menu.containerId, old.attach + 1)
+            check(fresh.host > 0 && fresh.host != old.epoch, "return qualifies a new host on the same Menu")
+            val saved = CarriedRequests.savedRestoreOnServer(player, CarriedAccessModel.SavedRestore(4, menu.containerId, 0, fresh.host))
+            val candidate = saved.results.single { it.status == 0 }
+            check(candidate.sourceInventoryIndex == 9 && candidate.token != retained.token &&
+                saved.epoch > 0 && saved.epoch != epoch, "fresh SavedRestore cannot revive a closed-without-restore or moved source")
+            check(CarriedContainerAccess.externalSlots(menu).isEmpty() &&
+                !CarriedRequests.readyOnServer(player, CarriedAccessModel.Ready(retained.token, menu.containerId, epoch)),
+                "the retired token stays inert and the fresh reservation is not a visible Slot")
+            check(CarriedRequests.batchReadyOnServer(player, CarriedAccessModel.BatchReady(4, listOf(candidate.token), menu.containerId, saved.epoch)),
+                "only the fresh batch activation may expose the restored bank")
+            val active = CarriedContainerAccess.accesses(player).single()
+            check(active.token == candidate.token && item(menu, active.firstSlot).count == 9 && menu.carried.isEmpty &&
+                menu.slots.size == originals.size && originals.indices.all { menu.slots[it] === originals[it] },
+                "fresh stock is the real retained source; native Slot table and cursor were not replaced")
         }
         helper.succeed()
     }

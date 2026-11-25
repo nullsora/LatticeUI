@@ -13,6 +13,7 @@ data class ModuleVariant(
     val expectedSlotCount: Int,
     /** Ordered 18x18 slot positions in module-local GUI logical pixels. */
     val slotOffsets: List<ModuleSlotOffset>,
+    val contexts: Set<LayoutKind> = LayoutKind.entries.toSet(),
 ) {
     val gridSize: ModuleGridSize get() = when (val rule = footprint) {
         is FootprintSpec.Fixed -> rule.size
@@ -63,9 +64,11 @@ class ModuleType private constructor(
     /** Explicit layout contexts; native player inventory views remain backpack-only. */
     allowedKinds: Set<LayoutKind> = setOf(LayoutKind.BACKPACK),
     private val externalDefinition: ModuleDefinition? = null,
-    val defaultVariantId: String = variants.first().stableId,
+    val defaultVariantId: String = variants.single().stableId,
 ) {
-    val variants: List<ModuleVariant> = java.util.Collections.unmodifiableList(ArrayList(variants))
+    val variants: List<ModuleVariant> = java.util.Collections.unmodifiableList(variants.map {
+        it.copy(contexts = java.util.Collections.unmodifiableSet(LinkedHashSet(it.contexts)))
+    })
     val allowedKinds: Set<LayoutKind> = java.util.Collections.unmodifiableSet(LinkedHashSet(allowedKinds))
 
     companion object {
@@ -89,12 +92,8 @@ class ModuleType private constructor(
         titleTranslationKey = "screen.latticeui.module.inventory_controls",
         addTranslationKey = "screen.latticeui.module.inventory_controls",
         singleton = true,
-        variants = listOf(
-            ModuleVariant("standard_vertical", "screen.latticeui.manage.controls_variant.standard_vertical", FootprintSpec.Fixed(ModuleGridSize(4, 7)), 0, emptyList()),
-            ModuleVariant("standard_horizontal", "screen.latticeui.manage.controls_variant.standard_horizontal", FootprintSpec.Fixed(ModuleGridSize(7, 4)), 0, emptyList()),
-            ModuleVariant("compact_horizontal", "screen.latticeui.manage.controls_variant.compact_horizontal", FootprintSpec.Fixed(ModuleGridSize(4, 2)), 0, emptyList()),
-            ModuleVariant("compact_vertical", "screen.latticeui.manage.controls_variant.compact_vertical", FootprintSpec.Fixed(ModuleGridSize(2, 4)), 0, emptyList()),
-        ),
+        variants = ControlModuleLayout.entries.map { it.variant },
+        defaultVariantId = ControlModuleLayout.STANDARD_VERTICAL.variant.stableId,
     )
     val INVENTORY_EQUIPMENT = ModuleType(
         stableId = "inventory_equipment",
@@ -110,6 +109,7 @@ class ModuleType private constructor(
             ModuleVariant("square", "screen.latticeui.manage.equipment_variant.square", FootprintSpec.Fixed(ModuleGridSize(4, 4)), 4,
                 listOf(ModuleSlotOffset(0, 0), ModuleSlotOffset(18, 0), ModuleSlotOffset(0, 18), ModuleSlotOffset(18, 18))),
         ),
+        defaultVariantId = "vertical",
     )
     val INVENTORY_OFFHAND = ModuleType(
         stableId = "inventory_offhand",
@@ -132,13 +132,14 @@ class ModuleType private constructor(
         singleton = true,
         nativeSlotCount = 5,
         variants = listOf(
-            ModuleVariant("horizontal", "screen.latticeui.manage.crafting_variant.horizontal", FootprintSpec.Fixed(ModuleGridSize(8, 4)), 5,
-                listOf(ModuleSlotOffset(54, 9), ModuleSlotOffset(0, 0), ModuleSlotOffset(18, 0),
-                    ModuleSlotOffset(0, 18), ModuleSlotOffset(18, 18))),
             ModuleVariant("vertical", "screen.latticeui.manage.crafting_variant.vertical", FootprintSpec.Fixed(ModuleGridSize(4, 8)), 5,
                 listOf(ModuleSlotOffset(9, 54), ModuleSlotOffset(0, 0), ModuleSlotOffset(18, 0),
                     ModuleSlotOffset(0, 18), ModuleSlotOffset(18, 18))),
+            ModuleVariant("horizontal", "screen.latticeui.manage.crafting_variant.horizontal", FootprintSpec.Fixed(ModuleGridSize(8, 4)), 5,
+                listOf(ModuleSlotOffset(54, 9), ModuleSlotOffset(0, 0), ModuleSlotOffset(18, 0),
+                    ModuleSlotOffset(0, 18), ModuleSlotOffset(18, 18))),
         ),
+        defaultVariantId = "horizontal",
     )
     val CARRIED_SHULKER = ModuleType(
         stableId = "carried_shulker",
@@ -153,6 +154,7 @@ class ModuleType private constructor(
             ModuleVariant("untitled", "screen.latticeui.carried_container.untitled", FootprintSpec.Fixed(ModuleGridSize(18, 6)), 27,
                 (0 until 27).map { ModuleSlotOffset(it % 9 * 18, it / 9 * 18) }),
         ),
+        defaultVariantId = "titled",
     )
 
     val CARRIED_ENDER = ModuleType(
@@ -163,6 +165,7 @@ class ModuleType private constructor(
         singleton = true,
         nativeSlotCount = 27,
         variants = CARRIED_SHULKER.variants,
+        defaultVariantId = CARRIED_SHULKER.defaultVariantId,
     )
 
     /** Built-ins only, retained for existing inventory implementations; not the registration catalog. */
@@ -178,6 +181,7 @@ class ModuleType private constructor(
         require(variants.map { it.id }.distinct().size == variants.size)
         require(variants.all { it.id.matches(Regex("[a-z0-9_.-]{1,64}")) && it.titleTranslationKey.length in 1..256 })
         variants.forEach { variant ->
+            require(variant.contexts.isNotEmpty() && variant.contexts.any { it in definition.contexts })
             when (val rule = variant.footprint) {
                 is FootprintSpec.Fixed -> require(rule.size.widthUnits in 1..455 && rule.size.heightUnits in 1..455)
                 is FootprintSpec.Resizable -> {
@@ -191,7 +195,7 @@ class ModuleType private constructor(
         }
         return ModuleType(definition.id, definition.titleTranslationKey, definition.titleTranslationKey,
             definition.instances == InstancePolicy.SINGLE,
-            variants.map { ModuleVariant(it.id, it.titleTranslationKey, it.footprint, 0, emptyList()) },
+            variants.map { ModuleVariant(it.id, it.titleTranslationKey, it.footprint, 0, emptyList(), it.contexts.toSet()) },
             allowedKinds = definition.contexts, externalDefinition = definition, defaultVariantId = definition.defaultVariantId)
     }
     }
@@ -199,10 +203,12 @@ class ModuleType private constructor(
     val definition: ModuleDefinition by lazy {
         externalDefinition ?: ModuleDefinition("latticeui:$stableId", titleTranslationKey, allowedKinds,
             if (singleton) InstancePolicy.SINGLE else InstancePolicy.MULTIPLE,
-            variants.map { DisplayVariant(it.stableId, it.titleTranslationKey, it.footprint) }, defaultVariantId)
+            variants.map { DisplayVariant(it.stableId, it.titleTranslationKey, it.footprint, it.contexts) }, defaultVariantId)
     }
 
     init {
+        require(variants.any { it.stableId == defaultVariantId }) { "Unknown default variant $defaultVariantId for $stableId" }
+        require(allowedKinds.all { kind -> variants.any { kind in it.contexts } })
         require(variants.all { it.expectedSlotCount == nativeSlotCount }) {
             "Variants for $stableId must declare $nativeSlotCount native slots"
         }
@@ -211,6 +217,12 @@ class ModuleType private constructor(
     val namespace: String get() = definition.namespace
     val moduleTabTranslationKey: String get() = definition.moduleTabTranslationKey
     val defaultVariant: ModuleVariant get() = variants.single { it.stableId == defaultVariantId }
+    /** Both variant pickers use declaration order after filtering the current layout. */
+    fun variantsFor(kind: LayoutKind): List<ModuleVariant> =
+        if (kind in allowedKinds) variants.filter { kind in it.contexts } else emptyList()
+    fun defaultVariantFor(kind: LayoutKind): ModuleVariant = variantsFor(kind).let { available ->
+        available.firstOrNull { it.stableId == defaultVariantId } ?: available.first()
+    }
     /** Default-variant summaries only; current-instance constraints live on its selected variant. */
     val minGridSize: ModuleGridSize get() = defaultVariant.minGridSize
     val maxGridSize: ModuleGridSize get() = defaultVariant.maxGridSize
@@ -224,8 +236,8 @@ class ModuleType private constructor(
     val isCarried: Boolean get() = this == CARRIED_SHULKER || this == CARRIED_ENDER
 }
 
-internal fun ModuleType.supports(variantId: String?, size: ModuleSize): Boolean =
-    variants.any { it.stableId == variantId && it.supports(size) }
+internal fun ModuleType.supports(kind: LayoutKind, variantId: String?, size: ModuleSize): Boolean =
+    variantsFor(kind).any { it.stableId == variantId && it.supports(size) }
 
 internal fun ModuleVariant.supports(size: ModuleSize): Boolean =
         size.width in minSize.width..maxSize.width &&

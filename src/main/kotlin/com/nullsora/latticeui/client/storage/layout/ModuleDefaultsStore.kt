@@ -253,12 +253,12 @@ class ModuleDefaultsStore(private val directory: Path, private val warn: (String
         require(entry.keySet().all { it in setOf("variant", "size", "anchor", "gridOffset", "present", "hidden", "order", "settings") }) { "unknown creation field" }
         val base = ModuleDefaults.author(type, kind)
         val variant = entry["variant"]?.let(::string) ?: base.variantId
-        val selected = type.variants.firstOrNull { it.stableId == variant }
+        val selected = type.variantsFor(kind).firstOrNull { it.stableId == variant }
         require(variant == null || selected != null) { "unknown variant $variant" }
         val size = entry["size"]?.let { vector(it).let { (w, h) ->
             require(w in 1..4096 && h in 1..4096) { "invalid grid size" }; ModuleSize(w * 9, h * 9)
         } } ?: selected?.size ?: base.size
-        require(type.supports(variant, size)) { "size violates fixed/resizable bounds or step" }
+        require(type.supports(kind, variant, size)) { "size violates context, fixed/resizable bounds or step" }
         val anchor = entry["anchor"]?.let { LayoutAnchor.valueOf(string(it)) } ?: base.anchor
         val offset = entry["gridOffset"]?.let { vector(it).let { (x, y) ->
             require(x in -4096..4096 && y in -4096..4096) { "offset out of range" }; GridOffset(x, y)

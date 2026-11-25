@@ -9,12 +9,52 @@ import com.nullsora.latticeui.api.*
 import com.nullsora.latticeui.api.client.*
 import com.nullsora.latticeui.client.editing.ManagementPanel
 import com.nullsora.latticeui.client.rendering.ControlModuleGeometry
+import com.nullsora.latticeui.client.support.withNativeWidgetAudio
+import com.nullsora.latticeui.shared.geometry.UiSurface
+import net.minecraft.client.gui.components.Button
 import com.nullsora.latticeui.layout.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.TestFactory
 
 class HostAreaPublicationTest {
+    @TestFactory fun `moving the module property target and opening or closing its popup never republishes external areas`() =
+        LayoutKind.entries.map { kind -> DynamicTest.dynamicTest(kind.name) {
+            Fixture(kind).use { fixture ->
+                val second = requireNotNull(fixture.session.addModule(fixture.module.type))
+                val start = requireNotNull(second.displayBounds)
+                assertTrue(fixture.session.mouseClicked(start.left + 2, start.top + 2, 0))
+                assertTrue(fixture.session.mouseReleased(102.0, 102.0, 0))
+                fixture.publish()
+                val baseline = fixture.areas()
+                val placements = mutableListOf<UiRect>()
+                for (id in listOf(fixture.module.instanceId, second.instanceId)) {
+                    val rect = requireNotNull(fixture.session.visibleModuleViews.single { it.instanceId == id }.displayBounds)
+                    assertTrue(fixture.panel.mouseClicked(rect.left + 2, rect.top + 2, 1))
+                    assertTrue(fixture.panel.mouseReleased(rect.left + 2, rect.top + 2, 1))
+                    fixture.panel.rebuild(1000, 700) { it }
+                    val bounds = requireNotNull(fixture.panel.inPlacePointerBounds)
+                    placements += bounds
+                    fixture.publish()
+                    assertSame(baseline, fixture.areas())
+                    assertEquals(UiSurface.IN_PLACE, UiSurfaceOrder.pointerOwner(bounds.left + 2, bounds.top + 2, fixture.panel.surfaceHits))
+                    val dropdown = fixture.panel.inPlaceWidgets.filterIsInstance<com.nullsora.latticeui.client.editing.InPlaceDropdown.Field>().first()
+                    assertTrue(withNativeWidgetAudio { fixture.panel.mouseClicked(dropdown.x + 1.0, dropdown.y + 1.0, 0) })
+                    assertTrue(fixture.panel.mouseReleased(dropdown.x + 1.0, dropdown.y + 1.0, 0))
+                    val popup = requireNotNull(fixture.panel.popupPointerBounds)
+                    fixture.publish()
+                    assertSame(baseline, fixture.areas())
+                    assertEquals(UiSurface.POPUP, UiSurfaceOrder.pointerOwner(popup.left + 2, popup.top + 2, fixture.panel.surfaceHits))
+                    assertTrue(fixture.panel.handleEscape()); fixture.publish()
+                    assertSame(baseline, fixture.areas())
+                    assertTrue(fixture.panel.handleEscape()); fixture.publish()
+                    assertNull(fixture.panel.inPlacePointerBounds)
+                    assertSame(baseline, fixture.areas())
+                }
+                assertNotEquals(placements[0], placements[1], "The actual panel moved, not just its target identifier")
+            }
+        } }
+
     @TestFactory fun `actual session drop and cancellation are distinct from a generic mouse release`() =
         LayoutKind.entries.map { kind -> DynamicTest.dynamicTest(kind.name) {
             Fixture(kind).use { fixture ->
@@ -213,7 +253,7 @@ class HostAreaPublicationTest {
                 val panel = ManagementPanel(fixture.session, {}, {}, inputFont = { null })
                 try {
                     panel.syncGeometry(1000, 700)
-                    val geometry = ControlModuleGeometry(bounds)
+                    val geometry = ControlModuleGeometry(bounds, com.nullsora.latticeui.shared.catalog.ControlModuleLayout.COMPACT_HORIZONTAL)
                     val button = geometry.visibleButton(0)
                     val x = button.left + 1
                     val y = button.top + 1
@@ -293,6 +333,7 @@ class HostAreaPublicationTest {
             it.resize(1000, 700); it.setMode(LayoutMode.EDIT)
         }
         val module = requireNotNull(session.addModule(registry.types.single()))
+        val panel = ManagementPanel(session, {}, {}, inputFont = { null }).also { it.syncGeometry(1000, 700) }
         val screen = Any()
         var current: Any? = screen
         var live = true
@@ -305,12 +346,12 @@ class HostAreaPublicationTest {
         val performance = UiPerformanceMeasurement(kind, lines::add, enabled = { true }) { time++ }
         val publication = HostAreaPublication(directory.attach(screen) { live }, performance)
 
-        fun publish(controls: UiRect? = null, surfaces: List<UiRect> = emptyList()) =
+        fun publish(controls: UiRect? = null, surfaces: List<UiRect> = panel.externalOccupiedBounds) =
             publication.publish(width, height, session.visibleModuleViews, surfaces, controls)
         fun resize(width: Int, height: Int) { this.width = width; this.height = height; session.resize(width, height) }
         fun areas() = directory.snapshot(screen)
         fun bounds() = requireNotNull(session.visibleModuleViews.single { it.instanceId == module.instanceId }.displayBounds)
-        override fun close() { publication.close(); session.close() }
+        override fun close() { publication.close(); panel.close(); session.close() }
     }
 
     companion object {

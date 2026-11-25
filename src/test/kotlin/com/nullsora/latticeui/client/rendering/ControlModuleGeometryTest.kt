@@ -5,6 +5,8 @@ import com.nullsora.latticeui.layout.LayoutAnchor
 import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.shared.catalog.ControlModuleLayout
+import com.nullsora.latticeui.shared.catalog.ControlAction
 import com.nullsora.latticeui.layout.SavedModule
 import com.nullsora.latticeui.layout.UiRect
 import net.minecraft.client.gui.components.Button
@@ -13,11 +15,70 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 
 class ControlModuleGeometryTest {
     @Test
+    fun `real native widgets dispatch the described actions with no hidden third button in shared layouts`() {
+        for (kind in LayoutKind.entries) for (variant in ModuleType.INVENTORY_CONTROLS.variantsFor(kind)) {
+            val geometry = ControlModuleGeometry(UiRect(9.5, 9.5, variant.size.width.toDouble(), variant.size.height.toDouble()),
+                ControlModuleLayout.forVariant(variant.stableId, kind))
+            val activated = mutableListOf<ControlAction>()
+            val buttons = geometry.createButtons(editing = false, managementOpen = false, modulesEditable = false, activated::add)
+            assertEquals(geometry.actions.size, buttons.size)
+            if (kind == LayoutKind.SHARED_OVERLAY) {
+                assertEquals(listOf(ControlAction.EDIT, ControlAction.MANAGEMENT), geometry.actions)
+                assertEquals(2, buttons.size)
+            }
+            for ((index, button) in buttons.withIndex()) {
+                val action = geometry.actions[index]
+                val rect = geometry.visibleButton(action)
+                assertTrue(button.active && button.visible)
+                assertEquals(geometry.layout.buttonSize, button.width)
+                assertEquals(geometry.layout.buttonSize, button.height)
+                assertTrue(withNativeWidgetAudio { button.mouseClicked(geometry.widgetMouseX(rect.left + 1), geometry.widgetMouseY(rect.top + 1), 0) })
+                assertEquals(action, activated.last())
+                if (action == ControlAction.VANILLA_INVENTORY)
+                    assertEquals(Component.translatable(if (geometry.compact) "screen.latticeui.controls.vanilla_inventory_compact"
+                        else "screen.latticeui.controls.vanilla_inventory"), button.message)
+            }
+            assertEquals(geometry.actions, activated)
+        }
+    }
+
+    @Test
+    fun `three button footprints use integer local cells and matching native hits at a fractional origin`() {
+        val footprints = mapOf(
+            "standard_vertical_three" to UiRect(9.5, 9.5, 36.0, 90.0),
+            "standard_horizontal_three" to UiRect(9.5, 9.5, 90.0, 36.0),
+            "compact_horizontal_three" to UiRect(9.5, 9.5, 54.0, 18.0),
+            "compact_vertical_three" to UiRect(9.5, 9.5, 18.0, 54.0),
+        )
+        for ((id, bounds) in footprints) {
+            val geometry = ControlModuleGeometry(bounds, ControlModuleLayout.forVariant(id))
+            assertEquals(3, geometry.buttons.size)
+            assertEquals(listOf(ControlAction.EDIT, ControlAction.MANAGEMENT, ControlAction.VANILLA_INVENTORY), geometry.actions)
+            for ((buttonIndex, local) in geometry.buttons.withIndex()) {
+                assertEquals(if (id.startsWith("standard_")) 24.0 else 18.0, local.width)
+                assertEquals(local.width, local.height)
+                assertEquals(local.left.toInt().toDouble(), local.left)
+                assertEquals(local.top.toInt().toDouble(), local.top)
+                assertTrue(local.left >= 0 && local.top >= 0 && local.right <= bounds.width && local.bottom <= bounds.height)
+                val visible = geometry.visibleButton(buttonIndex)
+                val native = geometry.widgetButton(buttonIndex)
+                val widget = Button.builder(Component.literal("control")) {}.bounds(native.left.toInt(), native.top.toInt(),
+                    native.width.toInt(), native.height.toInt()).build()
+                assertTrue(widget.isMouseOver(geometry.widgetMouseX(visible.left), geometry.widgetMouseY(visible.top)))
+                assertFalse(widget.isMouseOver(geometry.widgetMouseX(visible.right), geometry.widgetMouseY(visible.top)))
+                assertFalse(widget.isMouseOver(geometry.widgetMouseX(visible.left - 0.01), geometry.widgetMouseY(visible.top)))
+            }
+            assertTrue(geometry.buttons.zipWithNext().all { (a, b) -> !a.intersects(b) })
+        }
+    }
+
+    @Test
     fun `top left controls center both buttons and the edit highlight inside the grid footprint`() {
-        val geometry = ControlModuleGeometry(UiRect(9.0, 9.0, 36.0, 63.0))
+        val geometry = ControlModuleGeometry(UiRect(9.0, 9.0, 36.0, 63.0), ControlModuleLayout.STANDARD_VERTICAL)
         val first = geometry.buttons[0]
         val second = geometry.buttons[1]
         assertEquals(6.0, first.left)
@@ -42,7 +103,7 @@ class ControlModuleGeometryTest {
         session.loadSaved(listOf(SavedModule(ModuleType.INVENTORY_CONTROLS.stableId, "controls-1",
             GridOffset(12, 0), LayoutAnchor.CENTER, ModuleType.INVENTORY_CONTROLS.defaultSize, false,
             variantId = ModuleType.INVENTORY_CONTROLS.defaultVariantId)))
-        val geometry = ControlModuleGeometry(session.visibleModuleViews.single().displayBounds!!)
+        val geometry = ControlModuleGeometry(session.visibleModuleViews.single().displayBounds!!, ControlModuleLayout.STANDARD_VERTICAL)
         assertEquals(UiRect(508.5, 300.5, 36.0, 63.0), geometry.bounds)
         assertEquals(UiRect(514.5, 305.5, 24.0, 24.0), geometry.visibleButton(0))
         assertEquals(UiRect(514.5, 334.5, 24.0, 24.0), geometry.visibleButton(1))

@@ -22,6 +22,95 @@ class VariantLayoutTest {
     @TempDir lateinit var directory: Path
 
     @Test
+    fun `adding prefers the full footprint then the closest stepped fit preserving a side and saves that size`() {
+        val definition = ModuleDefinition("examplemod:fit", "examplemod.fit", setOf(LayoutKind.SHARED_OVERLAY), InstancePolicy.MULTIPLE,
+            listOf(DisplayVariant("fixed", "examplemod.fixed", FootprintSpec.Fixed(ModuleGridSize(4, 4))),
+                DisplayVariant("stepped", "examplemod.stepped", FootprintSpec.Resizable(
+                    ModuleGridSize(8, 8), ModuleGridSize(20, 20), ModuleGridSize(2, 2), ModuleGridSize(16, 14)))))
+        val registry = ModuleRegistry.Builder(includeBuiltIns = false).also { it.register(definition) }.freeze()
+        val type = requireNotNull(registry.find(definition.id))
+        val kind = LayoutKind.SHARED_OVERLAY
+        val initialSize = ModuleSize(162, 144)
+        val initial = ModuleDefaults.author(type, kind).copy(
+            variantId = "stepped", size = initialSize, anchor = LayoutAnchor.BOTTOM_RIGHT)
+        val defaults = ModuleDefaults(mapOf((definition.id to kind) to initial))
+        val store = LayoutStore(directory.resolve("layouts"), registry = registry, defaults = defaults)
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("world"))
+        val session = store.open(scope, kind).also { it.resize(360, 180); it.setMode(LayoutMode.EDIT) }
+
+        fun rooms(leftWidth: Double, leftHeight: Double, rightWidth: Double, rightHeight: Double) {
+            session.setProtectedRegions(listOf(
+                UiRect(0.0, 0.0, leftWidth, 180.0 - leftHeight),
+                UiRect(leftWidth, 0.0, 360.0 - leftWidth - rightWidth, 180.0),
+                UiRect(360.0 - rightWidth, 0.0, rightWidth, 180.0 - rightHeight),
+            ))
+        }
+
+        rooms(162.0, 144.0, 144.0, 144.0)
+        val full = requireNotNull(session.addModule(type))
+        assertEquals(initialSize, full.size, "use the original size away from its preferred position rather than shrink")
+        assertTrue(session.removeModule(full.instanceId))
+
+        rooms(126.0, 144.0, 144.0, 126.0)
+        assertTrue(session.canAdd(type))
+        val keepsHeight = requireNotNull(session.addModule(type))
+        assertEquals(ModuleSize(126, 144), keepsHeight.size, "14×16 keeps a side; 16×14 preserves more area")
+        assertTrue(session.removeModule(keepsHeight.instanceId))
+
+        rooms(162.0, 126.0, 144.0, 144.0)
+        val keepsWidth = requireNotNull(session.addModule(type))
+        assertEquals(ModuleSize(162, 126), keepsWidth.size, "both keep one side; preserve width over area")
+        assertEquals(UiRect(0.0, 54.0, 162.0, 126.0), keepsWidth.displayBounds)
+        assertEquals(LayoutAnchor.BOTTOM_RIGHT, keepsWidth.anchor)
+        assertEquals("stepped", keepsWidth.variantId)
+        assertTrue(store.saveEdit(session))
+
+        val loaded = store.open(scope, kind).also { it.resize(900, 600); it.setMode(LayoutMode.EDIT) }
+        assertEquals(keepsWidth.size, loaded.moduleViews.single().size)
+        assertEquals(initialSize, requireNotNull(loaded.addModule(type)).size, "the next add still uses the configured size")
+    }
+
+    @Test
+    fun `a protected line on the grid may be touched but not crossed when fitting a new footprint`() {
+        val registry = ModuleRegistry.Builder(includeBuiltIns = false).apply {
+            register(ModuleDefinition("examplemod:fit_line", "examplemod.fit_line", setOf(LayoutKind.SHARED_OVERLAY), InstancePolicy.MULTIPLE,
+                listOf(DisplayVariant("default", "examplemod.default", FootprintSpec.Resizable(
+                    ModuleGridSize(8, 8), ModuleGridSize(14, 8), ModuleGridSize(2, 2), ModuleGridSize(14, 8))))))
+        }.freeze()
+        val session = LayoutSession(LayoutKind.SHARED_OVERLAY, registry).also { it.resize(180, 90); it.setMode(LayoutMode.EDIT) }
+        // Positive input can round onto the grid line at this GUI coordinate.
+        val line = UiRect(90.0, 0.0, Double.MIN_VALUE, 90.0)
+        session.setProtectedRegions(listOf(line))
+        val added = requireNotNull(session.addModule(session.moduleTypes.single()))
+        assertEquals(ModuleSize(90, 72), added.size)
+        assertFalse(requireNotNull(added.displayBounds).intersects(line))
+    }
+
+    @Test
+    fun `public manual additions fit around the visible fallback controls without moving the saved control`() {
+        val kind = LayoutKind.SHARED_OVERLAY
+        val registry = ModuleRegistry.Builder().apply {
+            register(ModuleDefinition("examplemod:fit_public", "examplemod.fit_public", setOf(kind), InstancePolicy.MULTIPLE,
+                listOf(DisplayVariant("default", "examplemod.default", FootprintSpec.Resizable(
+                    ModuleGridSize(8, 8), ModuleGridSize(18, 16), ModuleGridSize(2, 2), ModuleGridSize(18, 16))))))
+        }.freeze()
+        val type = requireNotNull(registry.find("examplemod:fit_public"))
+        val controls = com.nullsora.latticeui.shared.catalog.ModuleType.INVENTORY_CONTROLS
+        val defaults = ModuleDefaults(mapOf(
+            (type.definition.id to kind) to ModuleDefaults.author(type, kind).copy(anchor = LayoutAnchor.TOP_LEFT),
+            (controls.definition.id to kind) to ModuleDefaults.author(controls, kind).copy(gridOffset = GridOffset(12, 6)),
+        ))
+        val layout = LayoutSession(kind, registry.types, defaults = defaults).also { it.resize(360, 240) }
+        layout.setProtectedRegions(listOf(UiRect(92.0, 37.0, 176.0, 166.0)))
+        layout.setMode(LayoutMode.EDIT)
+        val control = layout.moduleViews.single()
+        assertTrue(control.isTemporarilyCollapsed)
+        val added = requireNotNull(layout.addModule(type))
+        assertEquals(UiRect(0.0, 63.0, 90.0, 144.0), added.displayBounds)
+        assertEquals(control, layout.moduleViews.first())
+    }
+
+    @Test
     fun `sharing and reopening keep each instances selected rules size and settings and reject mismatched records atomically`() {
         val query = StringSetting("query", "", 32, SettingSharing.SHARED_DISPLAY)
         val range = FootprintSpec.Resizable(ModuleGridSize(4, 4), ModuleGridSize(12, 12), ModuleGridSize(1, 1), ModuleGridSize(4, 4))

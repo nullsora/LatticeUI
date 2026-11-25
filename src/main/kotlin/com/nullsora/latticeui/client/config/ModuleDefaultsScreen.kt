@@ -8,6 +8,7 @@ import com.google.gson.internal.LazilyParsedNumber
 import com.nullsora.latticeui.api.*
 import com.nullsora.latticeui.client.storage.layout.DefaultsSaveResult
 import com.nullsora.latticeui.client.storage.layout.ModuleDefaultsStore
+import com.nullsora.latticeui.client.rendering.ModuleVariantPresentation
 import com.nullsora.latticeui.layout.GRID_SIZE
 import com.nullsora.latticeui.layout.LayoutAnchor
 import com.nullsora.latticeui.layout.MAX_LAYOUT_MODULES
@@ -105,6 +106,10 @@ internal class ModuleDefaultsEntryScreen(
     private var status: StringWidget? = null
     private var widthRow: Pair<StringWidget, EditBox>? = null
     private var heightRow: Pair<StringWidget, EditBox>? = null
+    // Text fields are a draft until Save; a variant switch explicitly submits a new footprint.
+    private var committedSize = draft.getAsJsonArray("size").let {
+        ModuleSize(it[0].asInt * GRID_SIZE.toInt(), it[1].asInt * GRID_SIZE.toInt())
+    }
 
     override fun addOptions() {
         // The draft is created by the click action, not init: native resize cannot discard edits.
@@ -114,9 +119,9 @@ internal class ModuleDefaultsEntryScreen(
         }
         row(text("module_id"), StringWidget(150, 20, Component.literal(type.definition.id), font).alignLeft(), Component.literal(type.definition.id))
         val variant = selectedVariant()
-        val variants = CycleButton.builder<ModuleVariant> { translatedOr(it.titleTranslationKey, it.stableId) }
-            .withValues(type.variants).withInitialValue(variant).displayOnlyValue()
-            .create(0, 0, 150, 20, text("variant")) { _, next -> switchVariant(next) }
+        val variants = CycleButton.builder<ModuleVariant> { ModuleVariantPresentation.label(it, committedSize) }
+            .withValues(type.variantsFor(kind)).withInitialValue(variant).displayOnlyValue()
+            .create(0, 0, 150, 20, text("variant")) { button, next -> switchVariant(next); button.setValue(next) }
         row(text("variant"), variants, text("variant_hint"))
         val fixed = variant.footprint is FootprintSpec.Fixed
         val sizeHint = footprintHint(variant)
@@ -172,22 +177,13 @@ internal class ModuleDefaultsEntryScreen(
         }
     }
 
-    private fun selectedVariant(): ModuleVariant = type.variants.first { it.stableId == draft["variant"].asString }
+    private fun selectedVariant(): ModuleVariant = type.variantsFor(kind).first { it.stableId == draft["variant"].asString }
 
-    private fun footprintHint(variant: ModuleVariant): Component =
-        if (variant.footprint is FootprintSpec.Fixed) text("size_fixed", variant.minGridSize.widthUnits, variant.minGridSize.heightUnits, GRID_SIZE.toInt())
-        else text("size_range", variant.minGridSize.widthUnits, variant.minGridSize.heightUnits,
-            variant.maxGridSize.widthUnits, variant.maxGridSize.heightUnits,
-            variant.stepGridSize.widthUnits, variant.stepGridSize.heightUnits, GRID_SIZE.toInt())
+    private fun footprintHint(variant: ModuleVariant): Component = ModuleVariantPresentation.footprintHint(variant)
 
     private fun switchVariant(variant: ModuleVariant) {
-        val size = try {
-            val values = draft.getAsJsonArray("size")
-            val width = values[0].asBigDecimal.intValueExact()
-            val height = values[1].asBigDecimal.intValueExact()
-            require(width in 1..4096 && height in 1..4096)
-            variant.sizeForSwitch(ModuleSize(width * GRID_SIZE.toInt(), height * GRID_SIZE.toInt()))
-        } catch (_: Exception) { variant.size }
+        val size = variant.sizeForSwitch(committedSize)
+        committedSize = size
         draft.addProperty("variant", variant.stableId)
         draft.add("size", JsonArray().apply { add(size.width / GRID_SIZE.toInt()); add(size.height / GRID_SIZE.toInt()) })
         // Keep the native focused cycle button and every other widget/draft intact.

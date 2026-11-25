@@ -6,6 +6,8 @@ import com.nullsora.latticeui.shared.geometry.UiSurface;
 import com.nullsora.latticeui.client.rendering.NativeUiPath;
 import com.nullsora.latticeui.client.host.LatticeInventoryScreen;
 import com.nullsora.latticeui.client.host.CarriedScreenAccess;
+import com.nullsora.latticeui.client.session.NativeScreenLifecycle;
+import com.nullsora.latticeui.client.session.VanillaInventoryNavigation;
 import com.nullsora.latticeui.shared.menu.NativeMenuAccess;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
@@ -13,6 +15,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
@@ -67,6 +70,12 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
     @Shadow public abstract void clearDraggingState();
     @Unique private Object latticeui$touchscreenGesture;
     @Unique private long latticeui$hoverGeneration;
+
+    /** Explicit native root closure differs from removal for a child Screen or resize. */
+    @Inject(method = "onClose()V", at = @At("HEAD"), require = 1, allow = 1)
+    private void latticeui$vanillaInventoryClosed(CallbackInfo ci) {
+        VanillaInventoryNavigation.explicitlyClosed(this);
+    }
     @Invoker("renderFloatingItem")
     protected abstract void latticeui$sharedFloatingItem(GuiGraphics gui, ItemStack stack, int x, int y, String count);
 
@@ -413,5 +422,13 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
     @Inject(method = {"onClose", "removed"}, at = @At("HEAD"), require = 2, allow = 2)
     private void latticeui$close(CallbackInfo ci) {
         SharedOverlayHost.removed((Screen)(Object)this);
+    }
+
+    @WrapOperation(method = "removed()V", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/world/inventory/AbstractContainerMenu;removed(Lnet/minecraft/world/entity/player/Player;)V"),
+        require = 1, allow = 1)
+    private void latticeui$removeMenu(AbstractContainerMenu menu, Player player, Operation<Void> original) {
+        // A native child temporarily replaces the Screen, not the actual Menu or its result slots.
+        if (!NativeScreenLifecycle.preservesMenuOnRemoval(this, menu, player)) original.call(menu, player);
     }
 }

@@ -84,7 +84,10 @@ class ClientModuleRuntimeRoutingTest {
                 override fun close() { closes++ }
             }
         }.use { (runtime, session, first) ->
-            lifecycle.register(parent, NativePageLifecycle.ReturnTarget({ true }, { Any() }, {})) { runtime.close() }
+            lifecycle.register(parent, NativePageLifecycle.ReturnTarget({ true }, { Any() }, {})) { departure ->
+                assertEquals(NativePageLifecycle.Departure.NATIVE_PAGE, departure)
+                runtime.close()
+            }
             ClientModuleDispatcher.tick(listOf(runtime))
             val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.displayBounds)
             callback = Runnable {
@@ -117,8 +120,9 @@ class ClientModuleRuntimeRoutingTest {
             assertEquals(0, closes)
             runtime.mouseReleased(bounds.left + 2, bounds.top + 3, 0)
             callback = Runnable {
-                lifecycle.closing(parent)
-                assertNull(context.snapshot(), "Closing retires the old host before the new screen is installed")
+                lifecycle.removing(parent, page) {
+                    assertNull(context.snapshot(), "Removal retires the old host before calling native cleanup")
+                }
                 current = page
                 lifecycle.installed(page)
             }
@@ -399,7 +403,11 @@ class ClientModuleRuntimeRoutingTest {
             assertFalse(runtime.mouseDragged(1.0, 1.0, 1, 2.0, 3.0))
             assertTrue(runtime.mouseDragged(bounds.right + 8, bounds.bottom + 9, 0, 2.5, 3.5))
             assertEquals(ModuleInput.PointerDragged(bounds.width + 8, bounds.height + 9, 0, 2.5, 3.5, 0), events.last())
+            assertFalse(runtime.hasFocus)
+            assertFalse(runtime.ownsPointer(bounds.right + 8, bounds.bottom + 9))
+            assertTrue(runtime.hasPointerCapture, "a host shortcut must yield even outside the module's footprint")
             assertTrue(runtime.mouseReleased(bounds.right + 8, bounds.bottom + 9, 0))
+            assertFalse(runtime.hasPointerCapture)
             assertTrue(runtime.mouseScrolled(bounds.left + 7, bounds.top + 8, 1.5, -2.5))
             assertEquals(ModuleInput.Scrolled(7.0, 8.0, 1.5, -2.5, 0), events.last())
             assertTrue(runtime.keyPressed(82, 19, 0, bounds.left + 12.25, bounds.top + 13.5))

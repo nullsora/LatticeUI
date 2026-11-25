@@ -12,6 +12,7 @@ import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.shared.catalog.ControlModuleLayout
 import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.layout.LayoutAnchor
 import com.nullsora.latticeui.shared.layout.LayoutScope
@@ -67,8 +68,9 @@ class ControlModuleRenderingTest {
         val modules = panel.sharedDisplayModules()
         val plan = ModuleDrawingPlan.create(modules)
         val x = 2.5; val y = 31.5
-        assertTrue(ControlModuleGeometry(fallback).buttons.indices.none {
-            ControlModuleGeometry(fallback).visibleButton(it).contains(x, y)
+        val fallbackGeometry = ControlModuleGeometry(fallback, ControlModuleLayout.STANDARD_VERTICAL)
+        assertTrue(fallbackGeometry.buttons.indices.none {
+            fallbackGeometry.visibleButton(it).contains(x, y)
         }, "sample the standard control's gap, not a native button")
         val display = InventorySlotDisplay(session.visibleModuleViews, mapOf(bankId to 46))
         val slotIndex = display.visibleSlotIndices.single { display.hits(it, x, y) }
@@ -108,7 +110,7 @@ class ControlModuleRenderingTest {
         session.setMode(LayoutMode.EDIT)
         val control = session.visibleModuleViews.single()
         val bounds = requireNotNull(control.displayBounds)
-        val geometry = ControlModuleGeometry(bounds)
+        val geometry = ControlModuleGeometry(bounds, ControlModuleLayout.forVariant(control.variantId))
         // Outside both native buttons: local (2.5,31.5), in a center tile at UV (11.5,13.5).
         val x = bounds.left + 2.5
         val y = bounds.top + 31.5
@@ -141,12 +143,12 @@ class ControlModuleRenderingTest {
     }
 
     @Test
-    fun `grid output is below each of the four ordinary control centers without repaint`() = withNativeWidgetAudio {
+    fun `grid output is below all eight backpack control centers without repaint`() = withNativeWidgetAudio {
         val session = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CONTROLS))
             .also { it.resize(201, 151); it.setMode(LayoutMode.EDIT) }
         val id = session.visibleModuleViews.single().instanceId
         val atlas = ImageIO.read(requireNotNull(javaClass.getResourceAsStream("/assets/latticeui/textures/gui/module_atlas.png")))
-        for (variant in listOf("standard_vertical", "standard_horizontal", "compact_horizontal", "compact_vertical", "standard_vertical")) {
+        for (variant in ModuleType.INVENTORY_CONTROLS.variantsFor(session.kind).map { it.stableId }) {
             if (session.visibleModuleViews.single().variantId != variant) assertTrue(session.setVariant(id, variant))
             val bounds = requireNotNull(session.visibleModuleViews.single().displayBounds)
             val output = RecordedOutput()
@@ -177,7 +179,7 @@ class ControlModuleRenderingTest {
         val panel = ManagementPanel(session, {}, {})
         val id = session.moduleViews.single().instanceId
         val atlas = ImageIO.read(requireNotNull(javaClass.getResourceAsStream("/assets/latticeui/textures/gui/module_atlas.png")))
-        for (variant in ModuleType.INVENTORY_CONTROLS.variants) {
+        for (variant in ModuleType.INVENTORY_CONTROLS.variantsFor(session.kind)) {
             session.setProtectedRegions(emptyList())
             if (session.moduleViews.single().variantId != variant.stableId) assertTrue(session.setVariant(id, variant.stableId))
             session.setProtectedRegions(listOf(UiRect(0.0, 0.0, 201.0, 151.0)))

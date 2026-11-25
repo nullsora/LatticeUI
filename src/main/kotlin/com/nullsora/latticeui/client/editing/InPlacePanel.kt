@@ -1,10 +1,12 @@
 package com.nullsora.latticeui.client.editing
 
 import com.nullsora.latticeui.client.rendering.ClientText
+import com.nullsora.latticeui.client.rendering.ModuleVariantPresentation
 import com.nullsora.latticeui.client.rendering.NativeUiPath
 import com.nullsora.latticeui.client.rendering.UiLayers
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.layout.LayoutAnchor
+import com.nullsora.latticeui.layout.GRID_SIZE
 import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.api.FootprintSpec
 import net.minecraft.client.Minecraft
@@ -12,6 +14,10 @@ import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.AbstractWidget
 import net.minecraft.client.gui.components.Button
+import net.minecraft.client.gui.ComponentPath
+import net.minecraft.client.gui.navigation.FocusNavigationEvent
+import net.minecraft.client.gui.narration.NarratableEntry
+import net.minecraft.client.gui.narration.NarrationElementOutput
 import net.minecraft.network.chat.Component
 import org.lwjgl.glfw.GLFW.*
 
@@ -61,6 +67,19 @@ internal class InPlacePanel(
         else -> null
     }
     private val popup get() = choices.firstOrNull { it.dropdown.open }?.dropdown
+    private val narrationTarget: AbstractWidget? get() = if (popup != null)
+        popup?.widgets?.firstOrNull { it is InPlaceDropdown.Item && it.isHovered }
+            ?: popup?.widgets?.firstOrNull { it is InPlaceDropdown.Item && it.candidate }
+        else controls.firstOrNull { it.visible && it.active && it.isFocused }
+            ?: controls.firstOrNull { it.visible && it.active && it.isHovered }
+    /** Stable native narration entry; actual inputs remain owned by the panel, not Screen children. */
+    val narration: AbstractWidget = object : AbstractWidget(0, 0, 0, 0, Component.empty()) {
+        override fun renderWidget(gui: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) = Unit
+        override fun isValidClickButton(button: Int) = false
+        override fun nextFocusPath(event: FocusNavigationEvent): ComponentPath? = null
+        override fun narrationPriority() = narrationTarget?.narrationPriority() ?: NarratableEntry.NarrationPriority.NONE
+        override fun updateWidgetNarration(output: NarrationElementOutput) { narrationTarget?.updateNarration(output) }
+    }
     private fun text(key: String) = Component.translatable("screen.latticeui.inplace.$key")
     private val saveFailed get() = failure == EditResult.SAVE_FAILED || ui.editFailure
 
@@ -110,8 +129,8 @@ internal class InPlacePanel(
             })
             numbers += NumberRow(key, box)
         }
-        fun choice(key: String, options: List<Pair<String, Component>>, current: () -> String, submit: (String) -> EditResult) {
-            choices += ChoiceRow(key, InPlaceDropdown(options, current, { valid(token) }) { value ->
+        fun choice(key: String, options: () -> List<Pair<String, Component>>, current: () -> String, submit: (String) -> EditResult) {
+            choices += ChoiceRow(key, InPlaceDropdown(options, current, { valid(token) }, font) { value ->
                 submit(value).also { failure = it.takeUnless { result -> result == EditResult.SAVED }; changed() }
             })
         }
@@ -131,22 +150,22 @@ internal class InPlacePanel(
         } else {
             val module = ui.selectedModule ?: return
             val type = module.type
-            if (type.variants.size > 1) {
-                choice("variant", type.variants.map { it.stableId to Component.translatable(it.titleTranslationKey) },
+            if (type.variantsFor(ui.layout.kind).size > 1) {
+                choice("variant", { type.variantsFor(ui.layout.kind).map { it.stableId to ModuleVariantPresentation.label(it, requireNotNull(ui.selectedModule).size) } },
                     { ui.selectedModule?.variantId.orEmpty() }) { value -> moduleEdit { id -> ui.layout.setVariant(id, value) } }
             }
             val variant = type.variants.single { it.stableId == module.variantId }
             if (variant.footprint is FootprintSpec.Resizable) {
                 if (variant.minSize.width != variant.maxSize.width) number("width",
-                    NumericSpec(variant.minSize.width.toDouble(), variant.maxSize.width.toDouble(), variant.sizeStep.width.toDouble(), true),
-                    { requireNotNull(ui.selectedModule).size.width.toDouble() }) { value -> moduleEdit { id ->
-                        ui.layout.resizeModule(id, value.toInt(), requireNotNull(ui.selectedModule).size.height) } }
+                    NumericSpec(variant.minGridSize.widthUnits.toDouble(), variant.maxGridSize.widthUnits.toDouble(), variant.stepGridSize.widthUnits.toDouble(), true),
+                    { requireNotNull(ui.selectedModule).size.width / GRID_SIZE }) { value -> moduleEdit { id ->
+                        ui.layout.resizeModule(id, (value * GRID_SIZE).toInt(), requireNotNull(ui.selectedModule).size.height) } }
                 if (variant.minSize.height != variant.maxSize.height) number("height",
-                    NumericSpec(variant.minSize.height.toDouble(), variant.maxSize.height.toDouble(), variant.sizeStep.height.toDouble(), true),
-                    { requireNotNull(ui.selectedModule).size.height.toDouble() }) { value -> moduleEdit { id ->
-                        ui.layout.resizeModule(id, requireNotNull(ui.selectedModule).size.width, value.toInt()) } }
+                    NumericSpec(variant.minGridSize.heightUnits.toDouble(), variant.maxGridSize.heightUnits.toDouble(), variant.stepGridSize.heightUnits.toDouble(), true),
+                    { requireNotNull(ui.selectedModule).size.height / GRID_SIZE }) { value -> moduleEdit { id ->
+                        ui.layout.resizeModule(id, requireNotNull(ui.selectedModule).size.width, (value * GRID_SIZE).toInt()) } }
             }
-            choice("anchor", LayoutAnchor.entries.map { it.name to Component.translatable(it.translationKey) },
+            choice("anchor", { LayoutAnchor.entries.map { it.name to Component.translatable(it.translationKey) } },
                 { requireNotNull(ui.selectedModule).anchor.name }) { value -> moduleEdit { id -> ui.layout.setAnchor(id, LayoutAnchor.valueOf(value)) } }
             actions += ui.moduleActions(module.instanceId)
         }
@@ -196,6 +215,8 @@ internal class InPlacePanel(
             if (!visible && fieldPointer?.box === row.box) cancelFieldPointer()
             if (!visible) row.box.setFocused(false)
             controls += row.box
+            if (!ui.protectionEditable) tips[row.box] = ModuleVariantPresentation.footprintHint(
+                requireNotNull(ui.selectedModule).type.variants.single { it.stableId == ui.selectedModule?.variantId })
             deltas.forEachIndexed { column, delta ->
                 val canStep = row.box.spec.canStep(currentValue(row.key), delta)
                 val button = row.box.stepButton(delta, Component.literal(if (delta < 0) { if (column == 0 && deltas.size == 4) "--" else "−" }
@@ -205,8 +226,10 @@ internal class InPlacePanel(
                 button.visible = visible; button.active = canStep
                 controls += button
                 steps[button] = StepControl(row.box, delta)
+                val unit = if (ui.protectionEditable) { if (canStep) "unit" else "boundary" }
+                    else if (canStep) "grid_unit" else "grid_boundary"
                 tips[button] = Component.translatable("screen.latticeui.inplace.step", text(row.key),
-                    (if (delta > 0) "+" else "") + NumericEditBox.format(delta), text(if (canStep) "unit" else "boundary"))
+                    (if (delta > 0) "+" else "") + NumericEditBox.format(delta), text(unit))
             }
         }
         choices.forEachIndexed { index, row ->
@@ -244,7 +267,7 @@ internal class InPlacePanel(
 
     private fun currentValue(key: String): Double = ui.selectedRegion?.relativeBounds?.let {
         when (key) { "x" -> it.left; "y" -> it.top; "width" -> it.width; else -> it.height }
-    } ?: requireNotNull(ui.selectedModule).size.let { if (key == "width") it.width.toDouble() else it.height.toDouble() }
+    } ?: requireNotNull(ui.selectedModule).size.let { (if (key == "width") it.width else it.height) / GRID_SIZE }
 
     fun blur(commit: Boolean) {
         numbers.filter { it.box.isFocused }.forEach { if (commit && it.box.dirty) it.box.confirm(); it.box.setFocused(false) }
@@ -371,14 +394,16 @@ internal class InPlacePanel(
     fun closePopup() { choices.forEach { it.dropdown.close() } }
 
     fun tooltip(x: Double, y: Double): Component? {
-        if (popup != null || managementBounds?.contains(x, y) == true || bounds?.contains(x, y) != true) return null
+        popup?.let { return it.tooltip(x, y) }
+        if (managementBounds?.contains(x, y) == true || bounds?.contains(x, y) != true) return null
         // AbstractWidget.isMouseOver deliberately excludes disabled buttons; their boundary
         // explanations still belong to the visible top surface and must remain discoverable.
         val widget = controls.asReversed().firstOrNull {
             it.visible && x >= it.x && x < it.x + it.width && y >= it.y && y < it.y + it.height
         } ?: return null
         val result = (widget as? NumericEditBox)?.failure ?: choices.firstOrNull { widget in it.dropdown.widgets }?.dropdown?.failure
-        return if (result == EditResult.GEOMETRY) text("geometry_rejected") else tips[widget]
+        return if (result == EditResult.GEOMETRY) text("geometry_rejected")
+            else choices.firstOrNull { widget in it.dropdown.widgets }?.dropdown?.tooltip(x, y) ?: tips[widget]
     }
 
     fun render(gui: GuiGraphics, font: Font, mouseX: Int, mouseY: Int, partialTick: Float) {

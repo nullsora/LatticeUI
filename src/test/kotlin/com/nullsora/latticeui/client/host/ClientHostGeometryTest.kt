@@ -9,13 +9,61 @@ import com.nullsora.latticeui.api.client.*
 import com.nullsora.latticeui.client.editing.ManagementPanel
 import com.nullsora.latticeui.client.rendering.*
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
+import com.nullsora.latticeui.client.support.nativeTestFont
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
+import com.nullsora.latticeui.client.storage.protection.ScreenProtectionStore
+import com.nullsora.latticeui.protection.ScreenProtectionKey
+import com.nullsora.latticeui.shared.geometry.UiSurface
+import com.nullsora.latticeui.shared.geometry.UiSurfaceHit
 import net.minecraft.client.gui.components.Button
 import com.nullsora.latticeui.layout.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.TestFactory
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
 
 class ClientHostGeometryTest {
+    @TempDir lateinit var root: Path
+
+    @Test fun `protection property and management surfaces keep external publication and their real pointer ordering`() {
+        val scope = LayoutEnvironment.multiplayer("protection-areas.example")
+        val body = UiRect(400.0, 300.0, 100.0, 100.0)
+        val protection = ScreenProtectionStore(root.resolve("protection")).open(scope, ScreenProtectionKey("test.Screen", "test.Menu"))
+            .also { it.updateGeometry(body, emptyMap()) }
+        val layout = LayoutStore(root.resolve("layout")).open(scope, LayoutKind.SHARED_OVERLAY)
+            .also { it.resize(1000, 700); it.setProtectedRegions(protection.effectiveRegions) }
+        val panel = ManagementPanel(layout, {}, {}, protection = protection, inputFont = ::nativeTestFont)
+        val screen = Any()
+        val directory = HostGeometryDirectory { screen }
+        HostAreaPublication(directory.attach(screen) { true }, UiPerformanceMeasurement()).use { publication ->
+            fun publish() = publication.publish(1000, 700, panel.sharedDisplayModules(), panel.externalOccupiedBounds,
+                panel.sharedControlsBounds(), protection.enabled, protection.effectiveRegions)
+            try {
+                panel.syncGeometry(1000, 700)
+                panel.openProtection(); panel.toggleOpen()
+                val target = requireNotNull(protection.regions.single().bounds)
+                assertTrue(panel.mouseClicked(target.left + 4, target.top + 4, 0))
+                assertTrue(panel.mouseReleased(target.left + 4, target.top + 4, 0))
+                panel.rebuild(1000, 700) { it }
+                val properties = requireNotNull(panel.inPlacePointerBounds)
+                publish()
+                assertTrue(directory.snapshot(screen).contains(HostGuiRect(properties.left, properties.top, properties.width, properties.height)))
+                val hits = listOf(UiSurfaceHit(UiSurface.PROTECTION, target)) + panel.surfaceHits
+                assertEquals(UiSurface.PROTECTION, UiSurfaceOrder.pointerOwner(target.left + 4, target.top + 4, hits))
+                assertEquals(UiSurface.IN_PLACE, UiSurfaceOrder.pointerOwner(properties.left + 2, properties.top + 2, hits))
+                assertTrue(panel.blocksInventoryInput(properties.left + 2, properties.top + 2))
+                panel.toggleOpen(); panel.rebuild(1000, 700) { it }; publish()
+                val management = requireNotNull(panel.pointerBounds)
+                assertTrue(directory.snapshot(screen).contains(HostGuiRect(management.left, management.top, management.width, management.height)))
+                assertEquals(UiSurface.MANAGEMENT, UiSurfaceOrder.pointerOwner(management.left + 2, management.top + 2, panel.surfaceHits))
+                assertEquals(listOf(body), protection.effectiveRegions, "External panel filtering cannot mutate the protected native region")
+            } finally { panel.close(); layout.close() }
+        }
+    }
+
     @TestFactory fun `existing host publishes exact committed drawing geometry and transient UI through a passive identity qualified accessor`() =
         LayoutKind.entries.map { kind -> DynamicTest.dynamicTest(kind.name) {
             val definitions = ModuleRegistry.Builder(includeBuiltIns = false).apply {
@@ -33,7 +81,7 @@ class ClientHostGeometryTest {
             val publisher = HostAreaPublication(directory.attach(screen) { live }, UiPerformanceMeasurement(kind))
             fun publish(enabled: Boolean = true, controls: UiRect? = null) {
                 val modules = if (kind == LayoutKind.SHARED_OVERLAY) panel.sharedDisplayModules() else session.visibleModuleViews
-                publisher.publish(1000, 700, modules, panel.surfaceHits.map { it.bounds }, controls, enabled)
+                publisher.publish(1000, 700, modules, panel.externalOccupiedBounds, controls, enabled)
             }
             fun covers(areas: List<HostGuiRect>, x: Double, y: Double) = areas.any { x >= it.x && y >= it.y && x < it.x + it.width && y < it.y + it.height }
             try {
@@ -55,19 +103,27 @@ class ClientHostGeometryTest {
                 panel.toggleOpen(); panel.rebuild(1000, 700) { it }; publish()
                 val management = requireNotNull(panel.pointerBounds)
                 assertTrue(covers(directory.snapshot(screen), management.left + 2, management.top + 2))
-                panel.toggleOpen(); publish()
-                assertFalse(covers(directory.snapshot(screen), management.right - 2, management.top + 2))
+                 panel.toggleOpen(); publish()
+                 assertFalse(covers(directory.snapshot(screen), management.right - 2, management.top + 2))
+                 val withoutPanel = directory.snapshot(screen)
                 assertTrue(panel.mouseClicked(bounds.left + 2, bounds.top + 2, 0))
                 assertTrue(panel.mouseReleased(bounds.left + 2, bounds.top + 2, 0))
-                panel.rebuild(1000, 700) { it }
-                val choice = panel.inPlaceWidgets.filterIsInstance<Button>().first { it.message.string.endsWith(" ▾") }
+                 panel.rebuild(1000, 700) { it }
+                 val inPlace = requireNotNull(panel.inPlacePointerBounds)
+                 publish()
+                 assertSame(withoutPanel, directory.snapshot(screen), "Module properties are input surfaces, not external exclusions")
+                 assertEquals(UiSurface.IN_PLACE, UiSurfaceOrder.pointerOwner(inPlace.left + 2, inPlace.top + 2, panel.surfaceHits))
+                 assertTrue(panel.blocksPointer(inPlace.left + 2, inPlace.top + 2))
+                val choice = panel.inPlaceWidgets.filterIsInstance<com.nullsora.latticeui.client.editing.InPlaceDropdown.Field>().first()
                 assertTrue(withNativeWidgetAudio { panel.mouseClicked(choice.x + 1.0, choice.y + 1.0, 0) })
                 assertTrue(panel.mouseReleased(choice.x + 1.0, choice.y + 1.0, 0))
-                val popup = requireNotNull(panel.popupPointerBounds)
-                publish()
-                assertTrue(directory.snapshot(screen).contains(HostGuiRect(popup.left, popup.top, popup.width, popup.height)))
-                assertTrue(panel.handleEscape()); publish()
-                assertFalse(directory.snapshot(screen).contains(HostGuiRect(popup.left, popup.top, popup.width, popup.height)))
+                 val popup = requireNotNull(panel.popupPointerBounds)
+                 publish()
+                 assertSame(withoutPanel, directory.snapshot(screen), "A module-owned popup must not make the external layout jump")
+                 assertEquals(UiSurface.POPUP, UiSurfaceOrder.pointerOwner(popup.left + 2, popup.top + 2, panel.surfaceHits))
+                 assertTrue(panel.blocksInventoryInput(popup.left + 2, popup.top + 2))
+                 assertTrue(panel.handleEscape()); publish()
+                 assertSame(withoutPanel, directory.snapshot(screen))
                 panel.close()
                 session.setMode(LayoutMode.EDIT)
                 publish()

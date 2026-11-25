@@ -9,6 +9,20 @@ import com.nullsora.latticeui.api.*
 import com.nullsora.latticeui.client.storage.layout.DefaultsSaveResult
 import com.nullsora.latticeui.client.storage.layout.ModuleDefaultsStore
 import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.client.config.ModuleDefaultsEntryScreen
+import com.nullsora.latticeui.client.config.ModuleDefaultsScreen
+import com.nullsora.latticeui.client.support.nativeTestFont
+import com.nullsora.latticeui.client.support.withNativeWidgetAudio
+import net.minecraft.client.Minecraft
+import net.minecraft.client.gui.components.AbstractWidget
+import net.minecraft.client.gui.components.CycleButton
+import net.minecraft.client.gui.components.EditBox
+import net.minecraft.client.gui.components.OptionsList
+import net.minecraft.client.gui.components.events.ContainerEventHandler
+import net.minecraft.client.gui.screens.Screen
+import net.minecraft.client.gui.screens.options.OptionsSubScreen
+import net.minecraft.network.chat.Component
+import sun.misc.Unsafe
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -28,6 +42,64 @@ class ModuleDefaultsEditingTest {
     private fun registry() = ModuleRegistry.Builder().apply { register(definition) }.freeze()
     private val file get() = directory.resolve("module-defaults.json")
     private fun vector(vararg values: Int) = JsonArray().apply { values.forEach(::add) }
+
+    /** Set up only the native font/list; drive the actual CycleButton without starting a client. */
+    private fun widgets(editor: ModuleDefaultsStore.Editor, type: ModuleType, kind: LayoutKind, draft: JsonObject): List<AbstractWidget> {
+        val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").let { it.isAccessible = true; it.get(null) as Unsafe }
+        val parent = unsafe.allocateInstance(ModuleDefaultsScreen::class.java) as ModuleDefaultsScreen
+        val screen = ModuleDefaultsEntryScreen(parent, editor, type, kind, draft)
+        Screen::class.java.getDeclaredField("font").also { it.isAccessible = true }.set(screen, nativeTestFont())
+        val list = OptionsList(Minecraft.getInstance(), 500, screen)
+        OptionsSubScreen::class.java.getDeclaredField("list").also { it.isAccessible = true }.set(screen, list)
+        ModuleDefaultsEntryScreen::class.java.getDeclaredMethod("addOptions").also { it.isAccessible = true }.invoke(screen)
+        return (list as ContainerEventHandler).children().flatMap { (it as ContainerEventHandler).children() }.filterIsInstance<AbstractWidget>()
+    }
+
+    @Test fun `native defaults fields show grid size labels and switching submits the same footprint candidate to the file`() {
+        withNativeWidgetAudio {
+            val registry = registry(); val type = requireNotNull(registry.find(definition.id))
+            val editor = ModuleDefaultsStore(directory, {}).openEditor(registry)
+            val draft = editor.entry(type, LayoutKind.BACKPACK)
+            val widgets = widgets(editor, type, LayoutKind.BACKPACK, draft)
+            val variant = widgets.filterIsInstance<CycleButton<*>>().first()
+            fun label(name: String, width: Int, height: Int) = Component.translatable("screen.latticeui.inplace.variant_size",
+                Component.translatable(name), width, height)
+            assertEquals(label("small", 4, 4), variant.message)
+            val width = widgets.filterIsInstance<EditBox>().first { it.message == Component.translatable("latticeui.configuration.defaults.width") }
+            assertEquals("4", width.value)
+            width.value = "10" // Still only a text draft, not a submitted size.
+            assertEquals(label("small", 4, 4), variant.message)
+            assertTrue(variant.mouseScrolled(0.0, 0.0, 0.0, -1.0))
+            assertEquals(label("fixed", 6, 4), variant.message)
+            assertEquals(vector(6, 4), draft["size"])
+            assertTrue(variant.mouseScrolled(0.0, 0.0, 0.0, -1.0))
+            assertEquals(label("small", 6, 4), variant.message)
+            assertEquals("6", width.value)
+            assertEquals(DefaultsSaveResult.SAVED, editor.save(type, LayoutKind.BACKPACK, draft))
+            assertEquals(ModuleSize(54, 36), ModuleDefaultsStore(directory, {}).load(registry).forModule(type, LayoutKind.BACKPACK).size)
+        }
+    }
+
+    @Test fun `defaults cycle keeps control variants grouped and skips backpack only variants in shared layouts`() {
+        withNativeWidgetAudio {
+            val type = ModuleType.INVENTORY_CONTROLS
+            val editor = ModuleDefaultsStore(directory, {}).openEditor(registry())
+            val two = listOf("standard_vertical", "standard_horizontal", "compact_vertical", "compact_horizontal")
+            val three = listOf("standard_vertical_three", "standard_horizontal_three", "compact_vertical_three", "compact_horizontal_three")
+            for (kind in LayoutKind.entries) {
+                val expected = if (kind == LayoutKind.BACKPACK) two + three else two
+                val draft = editor.entry(type, kind)
+                val button = widgets(editor, type, kind, draft).filterIsInstance<CycleButton<*>>().first()
+                val actual = expected.map {
+                    val id = draft["variant"].asString
+                    assertTrue(button.mouseScrolled(0.0, 0.0, 0.0, -1.0))
+                    id
+                }
+                assertEquals(expected, actual, kind.name)
+                assertEquals("standard_vertical", draft["variant"].asString, "the cycle wraps to the original default")
+            }
+        }
+    }
 
     @Test fun `CU-R1 module limit rejects a new entry without writes or state publication and still allows an existing entry`() {
         val registry = registry(); val type = requireNotNull(registry.find(definition.id))

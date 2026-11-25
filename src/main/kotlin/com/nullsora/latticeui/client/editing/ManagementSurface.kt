@@ -99,9 +99,22 @@ internal class ManagementSurface {
         return widget
     }
 
-    fun renderClipped(gui: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float, drawContent: () -> Unit) {
+    fun renderClipped(gui: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float,
+        hostTooltipWidgets: Set<Button>, drawContent: () -> Unit) {
         val region = viewport
         if (region.width <= 0 || region.height <= 0) return
+        fun draw(widget: Button) {
+            val tooltip = widget.tooltip
+            if (tooltip == null || widget !in hostTooltipWidgets) {
+                widget.render(gui, mouseX, mouseY, partialTick)
+                return
+            }
+            // Keep native hover and narration, but don't leave a reason in Screen's deferred
+            // slot when this host paints its panel after the native tooltip pass.
+            widget.setTooltip(null)
+            try { widget.render(gui, mouseX, mouseY, partialTick) }
+            finally { widget.setTooltip(tooltip) }
+        }
         gui.flush()
         gui.enableScissor(region.left.toInt(), region.top.toInt(), region.right.toInt(), region.bottom.toInt())
         try {
@@ -109,12 +122,12 @@ internal class ManagementSurface {
                 gui.enableScissor(region.left.toInt(), region.top.toInt() + headerHeight, region.right.toInt(), region.bottom.toInt())
                 try {
                     drawContent()
-                    widgets.filterNot { it in fixedWidgets }.forEach { it.render(gui, mouseX, mouseY, partialTick) }
+                    widgets.filterNot { it in fixedWidgets }.forEach(::draw)
                 } finally { try { gui.flush() } finally { gui.disableScissor() } }
-                fixedWidgets.forEach { it.render(gui, mouseX, mouseY, partialTick) }
+                fixedWidgets.forEach(::draw)
             } else {
                 drawContent()
-                widgets.forEach { it.render(gui, mouseX, mouseY, partialTick) }
+                widgets.forEach(::draw)
             }
         } finally {
             try { gui.flush() } finally { gui.disableScissor() }

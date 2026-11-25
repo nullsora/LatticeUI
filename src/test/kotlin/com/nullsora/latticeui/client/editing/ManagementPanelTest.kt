@@ -3,6 +3,7 @@ import com.nullsora.latticeui.client.session.importLayout
 import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
 
 import com.nullsora.latticeui.client.support.chooseInPlace
+import com.nullsora.latticeui.client.support.matchesInPlaceOption
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.api.LayoutKind
@@ -23,7 +24,7 @@ import java.nio.file.Path
 
 class ManagementPanelTest {
     @TempDir lateinit var root: Path
-    private fun click(panel: ManagementPanel, button: Button) {
+    private fun click(panel: ManagementPanel, button: net.minecraft.client.gui.components.AbstractWidget) {
         assertTrue(button.visible && button.active, "test action must be reachable: ${button.message}")
         assertTrue(withNativeWidgetAudio { panel.mouseClicked(button.x + 1.0, button.y + 1.0, 0) })
         assertTrue(panel.mouseReleased(button.x + 1.0, button.y + 1.0, 0))
@@ -95,8 +96,8 @@ class ManagementPanelTest {
             panel.toggleOpen(); rebuild()
             select(panel, layout, layout.moduleViews.single().instanceId); rebuild()
             val originalId = requireNotNull(panel.gridReferenceInstanceId)
-            click(panel, panel.inPlaceWidgets.filterIsInstance<Button>().first { it.message.string.endsWith(" ▾") })
-            val oldVertical = panel.inPlaceWidgets.filterIsInstance<Button>().single { it.message == Component.translatable(ModuleType.INVENTORY_CRAFTING.variants[1].titleTranslationKey) }
+            click(panel, panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Field>().first())
+            val oldVertical = panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Item>().single { it.optionId == "vertical" }
             assertTrue(oldVertical.visible && oldVertical.active)
             oldVertical.setFocused(true)
             assertTrue(panel.capturePointerIfInside(oldVertical.x + 1.0, oldVertical.y + 1.0, 0))
@@ -362,7 +363,7 @@ class ManagementPanelTest {
     }
 
     @Test
-    fun `crafting settings offer horizontal and vertical and switch without size controls`() {
+    fun `crafting dropdown lists down before right while retaining the original default and fixed sizes`() {
         val session = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CRAFTING)).also { it.resize(800, 600) }
         val panel = ManagementPanel(session, {}, {})
         val buttons = mutableListOf<Button>()
@@ -378,13 +379,17 @@ class ManagementPanelTest {
         select(panel, session, session.moduleViews.single().instanceId)
         rebuild()
         val crafting = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
-        val variants = crafting.type.variants
-        assertEquals(listOf("horizontal", "vertical"), variants.map { it.stableId })
+        val variants = crafting.type.variants.associateBy { it.stableId }
+        assertEquals("horizontal", crafting.variantId)
         assertTrue(panel.inPlaceNumberFields.isEmpty())
-        chooseInPlace(panel, Component.translatable(variants[1].titleTranslationKey))
+        click(panel, panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Field>().first())
+        val options = panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Item>()
+        assertEquals(listOf("vertical", "horizontal"), options.map { it.optionId })
+        assertEquals("horizontal", options.single { it.selected }.optionId)
+        click(panel, options.first())
         rebuild()
         assertEquals("vertical", session.moduleViews.single { it.instanceId == crafting.instanceId }.variantId)
-        chooseInPlace(panel, Component.translatable(variants[0].titleTranslationKey))
+        chooseInPlace(panel, Component.translatable(variants.getValue("horizontal").titleTranslationKey))
         assertEquals("horizontal", session.moduleViews.single().variantId)
     }
 
@@ -405,10 +410,12 @@ class ManagementPanelTest {
         select(panel, session, session.moduleViews.single().instanceId)
         rebuild()
         val before = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
-        chooseInPlace(panel, Component.translatable(before.type.variants[1].titleTranslationKey))
+        val variants = before.type.variants.associateBy { it.stableId }
+        chooseInPlace(panel, Component.translatable(variants.getValue("vertical").titleTranslationKey))
         rebuild()
         assertEquals(before, session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING })
-        assertTrue(panel.inPlaceWidgets.filterIsInstance<Button>().first().message.string.contains(before.type.variants[0].titleTranslationKey))
+        assertTrue(matchesInPlaceOption(panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Field>().first().message,
+            Component.translatable(variants.getValue("horizontal").titleTranslationKey)))
     }
     @Test
     fun `add page lists every optional type once and restores the management page`() {

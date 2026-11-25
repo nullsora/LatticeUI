@@ -6,14 +6,12 @@ import com.nullsora.latticeui.client.actions.carried.CarriedContainerClientState
 import com.nullsora.latticeui.client.host.LatticeInventoryScreen;
 import com.nullsora.latticeui.client.host.SharedOverlayHost;
 import com.nullsora.latticeui.client.session.NativeScreenLifecycle;
+import com.nullsora.latticeui.client.session.VanillaInventoryNavigation;
 import com.nullsora.latticeui.client.diagnostics.UiPerformanceRecording;
 import com.nullsora.latticeui.client.extensions.ClientModuleDispatcher;
 import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement;
 import com.nullsora.latticeui.LatticeUI;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.DeathScreen;
-import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
-import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.bus.api.EventPriority;
@@ -52,17 +50,6 @@ public final class LatticeUIClientEvents {
         CarriedContainerClientState.checkLifecycle();
         SharedOverlayHost.tick();
         ClientModuleDispatcher.tick();
-    }
-
-    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = false)
-    public static void deathScreenOpening(ScreenEvent.Opening event) {
-        // CombatKill can open DeathScreen before Health(0). Opening still has the old host
-        // installed, before removed(); a canceled/replaced opening must not mark ordinary closes.
-        if (event.getNewScreen() instanceof DeathScreen
-            && (event.getCurrentScreen() instanceof LatticeInventoryScreen
-                 || event.getCurrentScreen() != null && SharedOverlayHost.find(event.getCurrentScreen()) != null)) {
-            CarriedContainerClientState.resetForLifecycle();
-        }
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
@@ -216,16 +203,7 @@ public final class LatticeUIClientEvents {
 
     @SubscribeEvent
     public static void opening(ScreenEvent.Opening event) {
-        Minecraft minecraft = Minecraft.getInstance();
-        if (event.getNewScreen() != null && event.getNewScreen().getClass() == InventoryScreen.class
-            && minecraft.player != null && minecraft.gameMode != null
-            && !minecraft.gameMode.hasInfiniteItems()
-            && (minecraft.player.containerMenu == minecraft.player.inventoryMenu
-                || (event.getCurrentScreen() instanceof CreativeModeInventoryScreen
-                    && minecraft.player.containerMenu instanceof CreativeModeInventoryScreen.ItemPickerMenu))
-            && !(event.getCurrentScreen() instanceof LatticeInventoryScreen)) {
-            event.setNewScreen(new LatticeInventoryScreen(minecraft.player));
-        }
+        event.setNewScreen(VanillaInventoryNavigation.opening(event.getNewScreen(), event.getCurrentScreen()));
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = false)
@@ -237,6 +215,5 @@ public final class LatticeUIClientEvents {
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void nativeParentClosing(ScreenEvent.Closing event) {
         UiPerformanceRecording.closing(event.getScreen());
-        NativeScreenLifecycle.closing(event.getScreen());
     }
 }

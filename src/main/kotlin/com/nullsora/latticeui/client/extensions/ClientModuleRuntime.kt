@@ -2,6 +2,7 @@ package com.nullsora.latticeui.client.extensions
 import com.nullsora.latticeui.api.client.commands.CommandSubmission
 import com.nullsora.latticeui.api.client.commands.HostCommandPort
 import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.shared.catalog.supports
 
 import com.nullsora.latticeui.api.*
 import com.nullsora.latticeui.api.client.*
@@ -218,6 +219,7 @@ internal class ClientModuleRuntime(
         var bounds = requireNotNull(session.visibleModuleViews.first { it.instanceId == instanceId }.displayBounds)
         var variantId = instance.variantId
         fun valid() = active && live() && instance.visibilityToken === visibilityToken &&
+            instance.type.supports(kind, instance.variantId, instance.size) &&
             availabilityTokens[typeId] === availabilityToken && availabilityStates[typeId] == ModuleAvailability.Available &&
             session.instanceById(instanceId) === instance &&
             session.visibleModuleViews.any { it.instanceId == instanceId }
@@ -317,6 +319,7 @@ internal class ClientModuleRuntime(
         }
         entries.values.filterNot { it.valid() }.toList().forEach { it.retire(); entries.remove(it.instanceId) }
         session.visibleModuleViews.forEach { view ->
+            if (!view.type.supports(kind, view.variantId, view.size)) return@forEach
             val registration = registry.find(view.type.definition.id) ?: return@forEach
             if (availabilityStates[registration.type.definition.id] != ModuleAvailability.Available) return@forEach
             val instance = requireNotNull(session.instanceById(view.instanceId))
@@ -489,6 +492,7 @@ internal class ClientModuleRuntime(
     }
     val hasFocus: Boolean get() = focused?.valid() == true && focus != ModuleFocus.NONE
     val hasTextFocus: Boolean get() = focus == ModuleFocus.TEXT && hasFocus
+    val hasPointerCapture: Boolean get() = session.mode == LayoutMode.USE && capture?.second?.valid() == true
     val hasPointerGesture: Boolean get() = session.mode == LayoutMode.USE && presses.values.any { it.valid() }
     fun blurOrdinary() { if (live()) setFocus(null, ModuleFocus.NONE, ModuleFocusChange.ORDINARY) }
     fun ownsPointer(x: Double, y: Double): Boolean = live() && session.visibleModuleViews.any {
