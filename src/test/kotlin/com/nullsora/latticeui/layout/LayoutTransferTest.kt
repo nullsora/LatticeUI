@@ -1,6 +1,7 @@
 package com.nullsora.latticeui.layout
 import com.nullsora.latticeui.client.session.importLayout
 import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.storage.layout.CarriedGroupPresentation
 import com.nullsora.latticeui.client.storage.layout.LayoutStore
 import com.nullsora.latticeui.client.storage.layout.LayoutTransferFailure
 import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
@@ -35,7 +36,7 @@ class LayoutTransferTest {
         val store = LayoutStore(directory)
         val layout = store.open(world, LayoutKind.SHARED_OVERLAY, playerId = player).also { it.resize(900, 600) }
         val box = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true)!!)!!
-        val records = listOf(CarriedContainerSourcePresentation(23, layout.captureCarriedContainerPresentation(box.instanceId)!!))
+        val records = listOf(CarriedGroupPresentation(listOf(23, 7), 7, layout.captureCarriedContainerPresentation(box.instanceId)!!))
         assertTrue(store.saveCarriedContainerPresentationsEdit(layout, records))
         val exported = store.exportLayout(layout) as LayoutTransferResult.Exported
         layout.setMode(LayoutMode.EDIT)
@@ -79,14 +80,14 @@ class LayoutTransferTest {
         val store = LayoutStore(directory)
         val backpack = store.open(world, LayoutKind.BACKPACK, playerId = alice)
         val shared = store.open(world, LayoutKind.SHARED_OVERLAY, playerId = alice)
-        val backpackRecords = listOf(CarriedContainerSourcePresentation(9, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+        val backpackRecords = listOf(CarriedGroupPresentation(listOf(9, 17), 17, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
             CarriedContainerPosition(LayoutAnchor.TOP_RIGHT, GridOffset(-1, 10)), "titled")))
         val sharedRecords = listOf(
-            CarriedContainerSourcePresentation(23, CarriedContainerPresentation(ModuleType.CARRIED_ENDER,
+            CarriedGroupPresentation(23, CarriedContainerPresentation(ModuleType.CARRIED_ENDER,
                 CarriedContainerPosition(LayoutAnchor.BOTTOM_LEFT, GridOffset(3, -12)), "untitled")),
-            CarriedContainerSourcePresentation(4, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+            CarriedGroupPresentation(listOf(4, 17), 4, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
                 CarriedContainerPosition(LayoutAnchor.TOP_RIGHT, GridOffset(-2, 9)), "titled")),
-            CarriedContainerSourcePresentation(18, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+            CarriedGroupPresentation(18, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
                 CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(4, 2)), "untitled")),
         )
         assertTrue(store.saveCarriedContainerPresentationsEdit(backpack, backpackRecords))
@@ -98,8 +99,8 @@ class LayoutTransferTest {
         assertTrue(reload.carriedContainerPresentations(reload.open(other, LayoutKind.SHARED_OVERLAY, playerId = alice)).isEmpty())
         val exported = store.exportLayout(shared) as LayoutTransferResult.Exported
         val json = Files.readString(exported.path)
-        assertFalse(json.contains("sourceInventoryIndex"))
-        assertFalse(json.contains("presentations"))
+        assertFalse(json.contains("selectedSource") || json.contains("\"sources\""))
+        assertFalse(json.contains("\"groups\""))
         assertFalse(json.contains("token"))
         shared.setMode(LayoutMode.EDIT)
         assertTrue(store.importLayout(shared, exported.path.fileName.toString()) is LayoutTransferResult.Imported)
@@ -114,7 +115,7 @@ class LayoutTransferTest {
         val bob = java.util.UUID.fromString("00000000-0000-0000-0000-000000000002")
         val store = LayoutStore(directory)
         val first = store.open(world, LayoutKind.BACKPACK, playerId = alice).also { it.resize(800, 600) }
-        val records = listOf(CarriedContainerSourcePresentation(9, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+        val records = listOf(CarriedGroupPresentation(listOf(9, 18), 9, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
             CarriedContainerPosition(LayoutAnchor.TOP_RIGHT, GridOffset(-1, 10)), "titled")))
         assertTrue(store.saveCarriedContainerPresentations(first, records))
         first.setMode(LayoutMode.EDIT)
@@ -126,8 +127,8 @@ class LayoutTransferTest {
         assertTrue(store.saveCarriedContainerPresentations(second, records))
         val exported = store.exportLayout(first) as LayoutTransferResult.Exported
         val json = Files.readString(exported.path)
-        assertFalse(json.contains("sourceInventoryIndex"))
-        assertFalse(json.contains("presentations"))
+        assertFalse(json.contains("selectedSource") || json.contains("\"sources\""))
+        assertFalse(json.contains("\"groups\""))
         assertFalse(json.contains("token"))
         assertTrue(store.importLayout(second, exported.path.fileName.toString()) is LayoutTransferResult.Imported)
         val reload = LayoutStore(directory)

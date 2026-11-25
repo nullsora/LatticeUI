@@ -1,6 +1,7 @@
 package com.nullsora.latticeui.gametest
 
 import com.nullsora.latticeui.gametest.GameTestCarriedAccess.box
+import com.nullsora.latticeui.protocol.carried.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.carriedStockSnapshot
 import net.minecraft.core.BlockPos
@@ -198,6 +199,57 @@ object SourceRestoreGameTests {
                 player.inventory.getItem(11).count == 3 && player.enderChestInventory.getItem(0).count == 8 && player.inventoryMenu.carried.isEmpty &&
                 (0..35).sumOf { if (player.inventory.getItem(it).`is`(Items.APPLE)) player.inventory.getItem(it).count else 0 } == 3,
                 "late old Close and explicit manual Ready conserve source two/seven/nine, returned cursor three and actual ender eight")
+        }
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun groupCollapseClosesEveryBankAndTheNextHostRestoresOnlyFreshQualifiedSources(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        for (shared in listOf(false, true)) for (fits in listOf(false, true)) {
+            val player = fixture.create()
+            val original = if (shared) ChestMenu.threeRows(7, player.inventory) else player.inventoryMenu
+            player.containerMenu = original
+            (9..12).forEach { player.inventory.setItem(it, box(it - 4)) }
+            val old = (9..12).associateWith { open(player, it, it.toLong()) }
+            val cursorSource = CarriedContainerAccess.nativeSlotCount(original)
+            check(GameTestCarriedAccess.intent(player, old.values.map { it.token }, cursorSource, 1, ClickType.PICKUP, original.containerId),
+                "take three of five actual items into this native menu's sole cursor")
+            GameTestCarriedAccess.closeOnServer(player, old.getValue(10).token) // Explicitly closed page.
+            // Collapse closes the remaining pages in tab order, not the order in which they opened.
+            listOf(12, 11, 9).forEach { GameTestCarriedAccess.closeOnServer(player, old.getValue(it).token, true) }
+            check(CarriedContainerAccess.externalSlots(original).isEmpty() && CarriedContainerAccess.accesses(player).isEmpty() &&
+                carriedStockSnapshot(player).banks.isEmpty() && original.carried.count == 3,
+                "retaining the group's preferences ends all its access without touching the cursor")
+            val moved = player.inventory.removeItemNoUpdate(11)
+            player.inventory.setItem(11, moved)
+            if (shared) player.closeContainer() else player.doCloseContainer()
+            val next = if (shared) ChestMenu.threeRows(8, player.inventory) else player.inventoryMenu
+            player.containerMenu = next
+            val fulls = mutableListOf<Int>()
+            next.setSynchronizer(object : ContainerSynchronizer {
+                override fun sendInitialData(menu: AbstractContainerMenu, items: NonNullList<ItemStack>, carried: ItemStack, data: IntArray) { fulls += items.size }
+                override fun sendSlotChange(menu: AbstractContainerMenu, slot: Int, item: ItemStack) = Unit
+                override fun sendCarriedChange(menu: AbstractContainerMenu, item: ItemStack) = Unit
+                override fun sendDataChange(menu: AbstractContainerMenu, id: Int, value: Int) = Unit
+            })
+            fulls.clear()
+            val saved = GameTestCarriedAccess.savedRestoreOnServer(player, 20)
+            check(saved.results.map { it.sourceInventoryIndex } == listOf(9, 12) && saved.epoch != old.getValue(9).epoch &&
+                saved.results.all { grant -> grant.status == 0 && old.values.none { it.token == grant.token } } &&
+                CarriedContainerAccess.externalSlots(next).isEmpty(),
+                "next host rechecks each original source and preserves opening order, never reopening the closed or moved page")
+            GameTestCarriedAccess.closeOnServer(player,
+                CarriedContainerPackets.Close(old.getValue(9).token, false, original.containerId, old.getValue(9).epoch))
+            val tokens = if (fits) saved.results.map { it.token } else emptyList()
+            check(fulls.isEmpty() && GameTestCarriedAccess.batchReadyOnServer(player, 20, tokens) == fits &&
+                !GameTestCarriedAccess.batchReadyOnServer(player, 20, saved.results.map { it.token }) &&
+                fulls == listOf(CarriedContainerAccess.nativeSlotCount(next)),
+                "one confirmation settles both reservations with one native full sync, including a declined batch")
+            val stock = carriedStockSnapshot(player)
+            check(stock.banks.map { it.token } == tokens && (!fits || stock.banks.map { it.items[0].count } == listOf(2, 8)) &&
+                player.inventory.getItem(10).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 6 &&
+                moved.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 7 && original.carried.isEmpty &&
+                (0..35).sumOf { if (player.inventory.getItem(it).`is`(Items.APPLE)) player.inventory.getItem(it).count else 0 } == 3,
+                "only fresh accepted banks expose current stock; collapse and native exit conserve contents and cursor")
         }
     }
 

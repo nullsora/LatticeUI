@@ -53,8 +53,8 @@ class UiPerformanceWiringTest {
         // Verified against javap and the failed XML: select the real implementation overload,
         // not the inventory forwarder or @JvmOverloads/default bridge.
         for ((method, descriptor) in listOf(
-            "acceptSaved" to "(L$packets\$SavedState;Lnet/minecraft/network/Connection;)V",
-            "activate" to "(L$packets\$State;L${carried}CarriedContainerClientState\$Pending;Z)Z",
+            "settleRestoreReply" to "(L$packets\$SavedState;L${carried}CarriedRequestBarrier\$Request;)V",
+            "activateRestore" to "(L${carried}CarriedContainerClientState\$Owner;L${carried}CarriedRequestBarrier\$Request;JL${carried}CarriedRestoreBatch;)L${carried}CarriedRestoreBatch\$Settlement;",
             "beginSavedRestore$suffix" to "(JL${carried}CarriedHostView;)Z",
             "hostRequestSent$suffix" to "(L${carried}CarriedHostView;J)Z",
         )) {

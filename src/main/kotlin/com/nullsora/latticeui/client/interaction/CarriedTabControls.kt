@@ -13,6 +13,7 @@ import net.minecraft.client.gui.narration.NarratableEntry
 import net.minecraft.client.gui.narration.NarratedElementType
 import net.minecraft.client.gui.narration.NarrationElementOutput
 import net.minecraft.network.chat.Component
+import net.minecraft.world.item.ItemStack
 import org.lwjgl.glfw.GLFW.*
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -29,7 +30,7 @@ internal class CarriedTabControls(
     private val untitledClick: (String) -> Unit = {},
     private val keyboardAvailable: () -> Boolean = { true },
 ) {
-    data class Page(val id: CarriedPageId, val name: Component, val source: Component)
+    data class Page(val id: CarriedPageId, val name: Component, val source: Component, val icon: ItemStack? = null)
     data class Group(
         val id: String,
         val bounds: UiRect,
@@ -91,7 +92,8 @@ internal class CarriedTabControls(
     private var hovered: Tab? = null
     private data class Stop(val groupId: String, val pageId: CarriedPageId, val close: Boolean)
     private data class FocusTarget(val stop: Stop, val tab: Tab)
-    private var focus: Stop? = null
+    private data class Focus(val stop: Stop, val fromKeyboard: Boolean)
+    private var focus: Focus? = null
     private var pointer: Pair<Double, Double>? = null
 
     private data class Auxiliary(val groupId: String, var pageId: CarriedPageId, val stamp: Stamp,
@@ -114,7 +116,9 @@ internal class CarriedTabControls(
         val totalRows: Int, val scroll: Int)
 
     data class TabView(val page: Page, val cell: CarriedTabRow.Cell, val selected: Boolean,
-        val hovered: Boolean, val focused: Boolean, val closeFocused: Boolean)
+        val hovered: Boolean, val focused: Boolean, val closeFocused: Boolean) {
+        val showClose: Boolean get() = hovered || focused
+    }
     data class RowView(val group: Group, val tabs: List<TabView>)
 
     val narration: AbstractWidget = object : AbstractWidget(0, 0, 0, 0, Component.empty()) {
@@ -128,7 +132,7 @@ internal class CarriedTabControls(
             if (isFocused && event !is FocusNavigationEvent.TabNavigation) return null
             val reverse = event is FocusNavigationEvent.TabNavigation && !event.forward()
             val next = nextTabFocus(state, reverse, isFocused) ?: return null
-            focus = next.stop
+            focus = Focus(next.stop, fromKeyboard = true)
             return ComponentPath.leaf(this)
         }
         override fun getRectangle(): ScreenRectangle {
@@ -192,13 +196,14 @@ internal class CarriedTabControls(
     fun ownsRow(x: Double, y: Double): Boolean = tabAt(snapshot(), x, y) != null
 
     fun tooltipAt(x: Double, y: Double): List<Component>? = tabAt(live(), x, y)?.page?.let {
-        listOf(it.name, it.source, text("close_hint"))
+        listOf(it.name, text("close_hint"))
     }
 
     fun rowsAt(x: Double, y: Double): List<RowView> {
         val state = live()
         hovered = tabAt(state, x, y)
-        val focused = if (auxiliary == null && narration.isFocused) focusedTarget(state)?.stop else null
+        val focused = if (focus?.fromKeyboard == true && auxiliary == null && narration.isFocused && keyboardAvailable())
+            focusedTarget(state)?.stop else null
         return state.groups.mapNotNull { group ->
             val row = group.row ?: return@mapNotNull null
             RowView(group, row.cells.map { cell ->
@@ -236,7 +241,7 @@ internal class CarriedTabControls(
     }
 
     private fun focusedTarget(state: Snapshot, targets: List<FocusTarget> = focusTargets(state)): FocusTarget? {
-        val target = focus ?: return null
+        val target = focus?.stop ?: return null
         return targets.firstOrNull { it.stop == target }
             ?: targets.firstOrNull {
                 it.stop.groupId == target.groupId && !it.stop.close && it.tab.group.selected == it.stop.pageId &&
@@ -255,7 +260,7 @@ internal class CarriedTabControls(
     fun focusTabs(reverse: Boolean): Boolean {
         if (!keyboardAvailable()) return false
         val next = nextTabFocus(live(), reverse, narration.isFocused) ?: return false
-        focus = next.stop
+        focus = Focus(next.stop, fromKeyboard = true)
         focusNative(narration)
         return true
     }
@@ -311,7 +316,9 @@ internal class CarriedTabControls(
             retiredButtons += button
         } else {
             capture = Capture(button, tab.group, tab.page.id, action, x, y, state.stamp())
-            focus = Stop(tab.group.id, tab.page.id, action == Action.CLOSE_BUTTON)
+            // Keep native focus for Tab navigation, but only keyboard navigation can focus
+            // the close stop. An unmatched mouse release must never arm Enter/Space to close.
+            focus = Focus(Stop(tab.group.id, tab.page.id, close = false), fromKeyboard = false)
             focusNative(narration)
         }
         return true
@@ -447,7 +454,7 @@ internal class CarriedTabControls(
             }
         } else {
             val next = Math.floorMod(targets.indexOf(current) + if (backwards) -1 else 1, targets.size)
-            focus = targets[next].stop
+            focus = Focus(targets[next].stop, fromKeyboard = true)
         }
         return true
     }
@@ -465,6 +472,7 @@ internal class CarriedTabControls(
         val layout = auxiliaryLayout(state) ?: run { auxiliary = null; return false }
         if (layout.commands.indexOfFirst { it.action == menu.cursor } >= layout.rows)
             menu.scroll = layout.commands.indexOfFirst { it.action == menu.cursor } - layout.rows + 1
+        focus = null // The popup uses its own cursor, not the last tab navigation stop.
         focusNative(narration)
         return true
     }
@@ -599,7 +607,8 @@ internal class CarriedTabControls(
         cancelAuxiliaryPress()
         val old = auxiliary ?: return
         auxiliary = null
-        focus = Stop(old.groupId, old.pageId, false)
+        // Resume Tab navigation from this page without treating popup dismissal as tab navigation.
+        focus = Focus(Stop(old.groupId, old.pageId, close = false), fromKeyboard = false)
     }
 
     fun retire() {

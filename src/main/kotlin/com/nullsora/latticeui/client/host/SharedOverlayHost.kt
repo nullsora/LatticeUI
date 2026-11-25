@@ -16,6 +16,7 @@ import com.nullsora.latticeui.client.interaction.sharedOverlayNativeWidgetClick
 import com.nullsora.latticeui.client.interaction.sharedOverlayOwnsCloseKey
 import com.nullsora.latticeui.client.session.NativeScreenLifecycle
 import com.nullsora.latticeui.client.session.CarriedPresentationTransaction
+import com.nullsora.latticeui.client.actions.carried.RestoredCarriedViews
 import com.nullsora.latticeui.client.session.CarriedPresentationTransaction.OpenRequest
 import com.nullsora.latticeui.client.session.CarriedContainerTabs
 import com.nullsora.latticeui.client.session.CarriedPageId
@@ -157,15 +158,23 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         override val screen get() = this@SharedOverlayHost.screen
         override val interactions get() = this@SharedOverlayHost.interactions
         override fun mayAccept(requestId: Long, restoring: Boolean) = live() &&
-            if (restoring) pendingSavedRestore == requestId else protection.enabled && pending?.requestId == requestId
-        override fun prepare(grant: CarriedAccessModel.State, restoring: Boolean) = prepareState(grant, restoring)
+            protection.enabled && !cancellationPending() && (if (restoring) pendingSavedRestore == requestId else pending?.requestId == requestId)
+        override fun prepareOpen(grant: CarriedAccessModel.State) = prepareState(grant)
+        override fun prepareRestore(grants: List<CarriedAccessModel.State>) =
+            if (synchronizeGeometry()) carriedPresentation.prepareRestore(grants, ::sourceStack, ::mayPresentCarried) else null
         override fun reject(requestId: Long) = rejectRequest(requestId)
         override fun denied(grant: CarriedAccessModel.State) {
             rejectRequest(grant.requestId)
             if (grant.status != 0) showNotice(carriedGrantFailureKey(grant))
         }
         override fun invalidated(grant: CarriedAccessModel.State) = this@SharedOverlayHost.invalidated(grant)
-        override fun resolvedRestore(accepted: List<CarriedAccessModel.State>) = finishSavedRestore(accepted)
+        override fun resolvedOpen(grant: CarriedAccessModel.State) {
+            rejectRequest(grant.requestId)
+            editPersistence.rememberOpen(grant)
+            carriedTabs.retire()
+            rebuildWidgets()
+        }
+        override fun resolvedRestore(restored: RestoredCarriedViews) = finishSavedRestore(restored)
         override fun lifecycleEnded(lifecycleLoss: Boolean) = dispose(notifyServer = !lifecycleLoss)
     }
     private var rendering = false
@@ -189,10 +198,11 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     private val controlButtons = mutableListOf<Button>()
     private val panelButtons = mutableListOf<Button>()
     private val bridge get() = screen as CarriedScreenAccess
-    private val editPersistence = LayoutPresentationPersistence(session, { store }, { null }, {
+    private val editPersistence = LayoutPresentationPersistence(session, { store }, pageGroups, {
         cancelRestoration()
         endAll(false, notifyServer = false)
-    }, tabs = pageGroups, canSavePage = ::validCarriedPage)
+    }, canSavePage = ::validCarriedPage)
+    private val carriedPresentation = CarriedPresentationTransaction(session, editPersistence, pageGroups)
     private fun sourceStack(index: Int): ItemStack = player.inventory.getItem(index)
     private val panel: ManagementPanel = ManagementPanel(session, ::rebuildWidgets, ::clearNativeFocus,
         closeScreen = screen::onClose, resetLayout = ::resetLayout,
@@ -237,7 +247,6 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             busy = ::carriedTabBusy,
             inputRevision = { panel.ui.inputRevision },
             valid = ::validCarriedPage,
-            name = ::title,
             pointerOwner = { x, y ->
                 pointerSurface(x, y) ?: UiSurface.PROTECTION.takeIf { protection.effectiveRegions.any { it.contains(x, y) } }
             },
@@ -331,6 +340,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         player.isRemoved || player.isSpectator || client.gameMode?.hasInfiniteItems() != false
 
     fun inputBlocked(): Boolean = NativeScreenLifecycle.blocksInput(screen) || !live() || !nativeShapeValid ||
+        protection.enabled && (!savedRestoreQueried || cancellationPending()) ||
         pending != null || pendingSavedRestore != 0L || interactions.waitingStock || CarriedContainerClientState.awaitingOpen || CarriedContainerClientState.awaitingClose
 
     fun auxiliaryInputBlocked(): Boolean = routing.preInput { auxiliaryInputBlockedAttached() }
@@ -413,6 +423,8 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             panel.close()
             interactions.cancelNativeCallbacks()
             session.setMode(LayoutMode.USE)
+            // No global cancellation. A sent query still belongs to this Screen, so its
+            // reply can decline the whole batch without readying or closing each bank.
             endAll(true)
             cancelGesture()
             routing.attachedFrame()
@@ -423,7 +435,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         if (!force && !recoveringGeometry && viewportWidth == screen.width && viewportHeight == screen.height && nativeRegions == regions) {
             val previousPage = panel.page
             panel.syncGeometry(screen.width, screen.height)
-            if (previousPage != panel.page) rebuildWidgets()
+            if (collapseCarriedGroups() || previousPage != panel.page) rebuildWidgets()
             return true
         }
         pending = null // A pre-change grant must never activate against a stale placement.
@@ -439,7 +451,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         nativeRegions = regions
         viewportWidth = screen.width
         viewportHeight = screen.height
-        session.collapsedCarriedContainerIds.toList().forEach { endAccess(it, true, true, rebuild = false) }
+        collapseCarriedGroups()
         refreshDisplay()
         rebuildWidgets()
         return true
@@ -477,27 +489,38 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     private fun endAll(remember: Boolean, notifyServer: Boolean = true) {
         pending = null
         session.cancelInput()
-        pageGroups.accesses.keys.forEach { endPage(it, remember, notifyServer, rebuild = false) }
+        endPages(pageGroups.accesses.keys, remember, notifyServer, rebuild = false)
     }
 
-    private fun endAccess(id: String, remember: Boolean, notifyServer: Boolean, rebuild: Boolean = true) {
-        pageGroups.group(id)?.pages?.forEach { endPage(it, remember, notifyServer, rebuild = false) }
-        if (rebuild) rebuildWidgets()
+    private fun endAccess(id: String, remember: Boolean, notifyServer: Boolean) {
+        endPages(pageGroups.group(id)?.pages.orEmpty(), remember, notifyServer)
     }
 
-    private fun endPage(id: CarriedPageId, remember: Boolean, notifyServer: Boolean, cancelNative: Boolean = true, rebuild: Boolean = true,
-         preservePresentation: Boolean = false, restore: Boolean = false) {
-        val old = pageGroups.page(id) ?: return
-        if (!preservePresentation && !restore) editPersistence.forgetPresentation(old.sourceInventoryIndex)
-        // Authorization is revoked before the module becomes an idle position preference.
-        if (notifyServer && (!restore || !CarriedContainerClientState.retainForRestore(old.token))) CarriedContainerClientState.closeWithoutRestore(old.token)
-        else CarriedContainerClientState.invalidated(old.token)
+    private fun collapseCarriedGroups(): Boolean {
+        if (!carriedPresentation.collapse { grant, hasDisplay -> revokePage(grant, true, hasDisplay) }) return false
+        carriedTabs.retire()
+        cancelGesture()
+        return true
+    }
+
+    private fun endPage(id: CarriedPageId, remember: Boolean, notifyServer: Boolean, preservePresentation: Boolean = false) {
+        endPages(listOf(id), remember, notifyServer, preservePresentation = preservePresentation)
+    }
+
+    private fun endPages(ids: Iterable<CarriedPageId>, remember: Boolean, notifyServer: Boolean,
+        cancelNative: Boolean = true, rebuild: Boolean = true, preservePresentation: Boolean = false, restore: Boolean = false) {
+        if (!carriedPresentation.retire(ids, remember, preservePresentation) { grant, hasDisplay ->
+                revokePage(grant, notifyServer, restore && hasDisplay)
+            }) return
         carriedTabs.retire()
         if (cancelNative) cancelGesture()
-        pageGroups.remove(id, remember)
         refreshDisplay()
         if (rebuild) rebuildWidgets()
     }
+
+    private fun revokePage(grant: CarriedAccessModel.State, notifyServer: Boolean, restore: Boolean): Boolean =
+        CarriedContainerClientState.retirePage(grant, notifyServer,
+            restore && protection.enabled && CarriedPresentationTransaction.validSource(grant, ::sourceStack))
 
     fun performanceKey(keyCode: Int): Boolean {
         if (!UiPerformanceRecording.enabled() || keyCode != GLFW.GLFW_KEY_F8 || disposed || !NativeScreenLifecycle.mayAttach(screen) || client.screen !== screen) return false
@@ -877,15 +900,17 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         savedRestoreQueried = true
         pendingSavedRestore = request
         interactions.inventoryRequest({ host ->
-            if (CarriedContainerClientState.hostRequestSent(carriedView, request))
+            if (mayPresentCarried() && CarriedContainerClientState.hostRequestSent(carriedView, request))
                 ClientActionTransport.current.send(CarriedAccessModel.SavedRestore(request, menu.containerId, interactions.epoch, host))
             else CarriedContainerClientState.hostRequestDenied(carriedView, request)
         }, { CarriedContainerClientState.hostRequestDenied(carriedView, request) })
     }
 
-    private fun finishSavedRestore(accepted: List<CarriedAccessModel.State>) {
+    private fun finishSavedRestore(restored: RestoredCarriedViews) {
         pendingSavedRestore = 0L
-        editPersistence.saveCarriedPages(accepted.map { it.sourceInventoryIndex }.toSet())
+        editPersistence.finishRestore(restored.grants.map { it.sourceInventoryIndex }.toSet())
+        if (restored.noRoom) showNotice("screen.latticeui.carried_container.no_room")
+        carriedTabs.retire()
         rebuildWidgets()
     }
 
@@ -896,14 +921,15 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         pendingSavedRestore = 0L
         pending = null
         savedRestoreQueried = true
-        editPersistence.captureCarriedPages(retainSources = emptySet())
+        editPersistence.clearPresentations()
     }
 
-    private fun prepareState(state: CarriedAccessModel.State, restoring: Boolean): PreparedCarriedView? {
-        return CarriedPresentationTransaction(
-            session, editPersistence, pageGroups, carriedTabs::retire, { if (!disposed) rebuildWidgets() },
-        ).prepare(state, restoring, ::sourceStack, { pending },
-            { live() && synchronizeGeometry() && protection.enabled && !cancellationPending() && (restoring || mayAccept(state)) },
+    private fun mayPresentCarried() = live() && nativeShapeValid && protection.enabled && !cancellationPending()
+
+    private fun prepareState(state: CarriedAccessModel.State): PreparedCarriedView? {
+        if (!synchronizeGeometry()) return null
+        return carriedPresentation.prepareOpen(state, ::sourceStack, { pending },
+            { mayPresentCarried() && mayAccept(state) },
             { showNotice("screen.latticeui.carried_container.no_room") })
     }
 
@@ -911,7 +937,6 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         val id = CarriedPageId(state.epoch, state.token)
         if (pageGroups.page(id)?.let { it.containerId == state.containerId && it.bankId == state.bankId } != true) return
         val preserve = lifecycleLost()
-        if (preserve) editPersistence.captureCarriedPages()
         endPage(id, true, false, preservePresentation = preserve)
         showNotice(if (state.status == 7) "screen.latticeui.ender.redrag" else "screen.latticeui.carried_container.unavailable")
     }
@@ -1297,8 +1322,6 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             else session.mode == LayoutMode.USE && !inputBlocked() && !moduleOwnsPointer(pointerX, pointerY) }, render)
     }
 
-    private fun title(state: CarriedAccessModel.State): Component? = if (state.kind == CarriedKind.ENDER)
-        Component.translatable("container.enderchest") else player.inventory.getItem(state.sourceInventoryIndex).takeUnless { it.isEmpty }?.hoverName
     private fun showNotice(key: String) { notice = Component.translatable(key); noticeUntil = Util.getMillis() + 4000 }
 
     private fun rebuildWidgets() {
@@ -1378,12 +1401,6 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         if (disposed) return
         if (performance.isRecording)
             performance.stop("shared overlay disposed", measurementDimensions(), session.layoutMetrics, session.visibleModuleViews.size, session.mode)
-        val unconfirmedBatch = pendingSavedRestore
-        val retained = if (notifyServer && (pendingSavedRestore != 0L || !savedRestoreQueried)) {
-            // Pending grants have never become visible; keep only the committed live subset.
-            pageGroups.accesses.values.filter { it.requestId != unconfirmedBatch }.map { it.sourceInventoryIndex }.toSet()
-        } else null
-        editPersistence.captureCarriedPages(retained)
         carriedTabs.retire()
         if (preserveRestore || CarriedContainerAccess.ownsInteractions(menu)) cancelGesture()
         routing.close()
@@ -1398,14 +1415,8 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         pending = null
         pendingSavedRestore = 0L
         session.cancelInput()
-        pageGroups.accesses.forEach { (id, state) ->
-            val confirmed = state.requestId != unconfirmedBatch
-            val restore = preserveRestore && confirmed && notifyServer && protection.enabled &&
-                editPersistence.presentation(state.sourceInventoryIndex) != null &&
-                pageGroups.groupForPage(id)?.instanceId?.let(session::captureCarriedContainerPresentation) != null
-            endPage(id, true, notifyServer, cancelNative = false, rebuild = false,
-                preservePresentation = preserveRestore && (confirmed || !notifyServer), restore = restore)
-        }
+        endPages(pageGroups.accesses.keys, true, notifyServer, cancelNative = false, rebuild = false,
+            preservePresentation = preserveRestore && !notifyServer, restore = preserveRestore && notifyServer && nativeShapeValid)
         session.close()
         // Unowned relinquishment must not reset the native gesture/hover: this same key or
         // release may still need its original native target. Remove ONLY our widgets/focus.

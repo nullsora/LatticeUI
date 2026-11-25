@@ -10,6 +10,7 @@ import com.nullsora.latticeui.client.rendering.CarriedTabRow
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel.State
+import com.nullsora.latticeui.shared.carried.CarriedKind
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.shared.menu.NativeMenuAccess
 import net.minecraft.client.gui.components.AbstractWidget
@@ -26,7 +27,6 @@ internal class CarriedTabHost(
     private val busy: () -> Boolean,
     private val inputRevision: () -> Long,
     private val valid: (State) -> Boolean,
-    private val name: (State) -> Component?,
     pointerOwner: (Double, Double) -> UiSurface?,
     focus: (AbstractWidget) -> Unit,
     private val close: (CarriedPageId) -> Unit,
@@ -54,8 +54,11 @@ internal class CarriedTabHost(
             val variant = view.variantId ?: return@mapNotNull null
             val pages = group.pages.map { id ->
                 val state = requireNotNull(groups.page(id))
-                CarriedTabControls.Page(id, name(state) ?: Component.translatable(view.type.titleTranslationKey),
-                    sourceName(state.sourceInventoryIndex))
+                val source = state.sourceInventoryIndex
+                val stack = groups.sourceAppearance(id)
+                val name = if (state.kind == CarriedKind.ENDER) Component.translatable("container.enderchest")
+                    else stack?.hoverName ?: Component.translatable(view.type.titleTranslationKey)
+                CarriedTabControls.Page(id, name, sourceName(source), icon = stack)
             }
             val projectedTitle = if (variant != "titled")
                 layout.carriedTitledBounds(group.instanceId)?.copy(height = CarriedTabRow.HEIGHT) else null
@@ -67,7 +70,9 @@ internal class CarriedTabHost(
     private fun select(page: CarriedPageId) {
         if (!enabled() || busy() || groups.page(page)?.let(valid) != true ||
             groups.groupForPage(page)?.current == page) return
-        if (groups.select(page)) selected()
+        val group = groups.groupForPage(page) ?: return
+        if (groups.select(page) { persistence().saveTarget(group.instanceId) }) selected()
+        else organized(false)
     }
 
     private fun closePage(page: CarriedPageId) {

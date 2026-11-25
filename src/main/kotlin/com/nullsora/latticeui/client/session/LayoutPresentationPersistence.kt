@@ -1,7 +1,7 @@
 package com.nullsora.latticeui.client.session
 
 import com.nullsora.latticeui.layout.CarriedContainerPresentation
-import com.nullsora.latticeui.layout.CarriedContainerSourcePresentation
+import com.nullsora.latticeui.client.storage.layout.CarriedGroupPresentation
 import com.nullsora.latticeui.layout.CarriedContainerPosition
 import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.layout.ModuleView
@@ -20,24 +20,21 @@ import java.util.UUID
 internal class LayoutPresentationPersistence(
     private val session: LayoutSession,
     private val store: () -> LayoutStore?,
-    private val carriedSource: (String) -> Int?,
+    private val tabs: CarriedContainerTabs,
     // Called only after the store's joint layout/display replacement has committed.
     private val replaceActivities: () -> Unit = {},
-    private val tabs: CarriedContainerTabs? = null,
     private val canSavePage: (CarriedAccessModel.State) -> Boolean = { true },
 ) {
-    private val records = linkedMapOf<Int, CarriedContainerPresentation>().apply {
-        store()?.carriedContainerPresentations(session)?.forEach { put(it.sourceInventoryIndex, it.presentation) }
-    }
-    val presentations: List<CarriedContainerSourcePresentation>
-        get() = records.map { CarriedContainerSourcePresentation(it.key, it.value) }
-    fun presentation(source: Int): CarriedContainerPresentation? = records[source]
-    private var savedPresentations = presentations
+    private var records = store()?.carriedContainerPresentations(session).orEmpty()
+    val presentations: List<CarriedGroupPresentation>
+        get() {
+            synchronizeReset()
+            return records
+        }
+    fun groupForSource(source: Int): CarriedGroupPresentation? = presentations.firstOrNull { source in it.sources }
+    fun presentation(source: Int): CarriedContainerPresentation? = groupForSource(source)?.presentation
+    private var savedPresentations = records
     private var recordResetRevision = session.restoreResetRevision
-    private var recordGeneration = 0L
-    private var nextRecordVersion = 0L
-    private val recordVersions = mutableMapOf<Int, Long>()
-    private var enderVersion = 0L
     var savedRevision = session.layoutRevision
         private set
     private data class BaseState(val modules: List<SavedModule>, val shulkers: List<CarriedContainerPosition>, val ender: CarriedContainerPosition?)
@@ -45,7 +42,7 @@ internal class LayoutPresentationPersistence(
     private var savedBase = baseState()
     private var savedResetRevision = session.restoreResetRevision
     private data class PendingState(val base: BaseState, val resetRevision: Long,
-        val presentations: List<CarriedContainerSourcePresentation>)
+        val presentations: List<CarriedGroupPresentation>)
     private fun pendingState() = PendingState(baseState(), session.restoreResetRevision, presentations)
     private var failedPassiveState: PendingState? = null
 
@@ -53,17 +50,10 @@ internal class LayoutPresentationPersistence(
     fun saveTarget(id: String): Boolean {
         val target = session.visibleModuleViews.firstOrNull { it.instanceId == id && !it.isTemporarilyCollapsed } ?: return false
         val saved = if (!target.type.isCarried) store()?.saveEdit(session) == true else {
-            synchronizeReset()
-            val candidate = if (tabs != null) {
-                val group = tabs.group(id) ?: return false
-                if (group.pages.any { tabs.page(it)?.let(canSavePage) != true }) return false
-                independentTabRecords(records, include = canSavePage)
-            } else {
-                val source = carriedSource(id)?.takeIf { it in 0..35 } ?: return false
-                val presentation = session.captureCarriedContainerPresentation(id) ?: return false
-                LinkedHashMap(records).apply { putPresentation(source, presentation) }
-            }
-            saveRecordEdit(candidate)
+            val group = tabs.group(id) ?: return false
+            if (group.pages.any { tabs.page(it)?.let(canSavePage) != true }) return false
+            val candidate = capture(group) ?: return false
+            saveRecordEdit(merge(listOf(candidate)))
         }
         if (saved) {
             savedRevision = session.layoutRevision
@@ -75,70 +65,60 @@ internal class LayoutPresentationPersistence(
 
     /** Save the candidate created by CarriedContainerTabs.commitMove; false rolls back live organization. */
     fun saveCarriedTabEdit(): Boolean {
-        if (tabs == null) return false
-        synchronizeReset()
-        if (!saveRecordEdit(independentTabRecords(records, include = canSavePage))) return false
+        val changed = tabs.groups.filter { group -> group.pages.all { tabs.page(it)?.let(canSavePage) == true } }
+            .mapNotNull(::capture)
+        if (!saveRecordEdit(merge(changed))) return false
         savedRevision = session.layoutRevision
         failedPassiveState = null
         return true
     }
 
-    private fun saveRecordEdit(candidate: Map<Int, CarriedContainerPresentation>): Boolean {
-        val snapshot = candidate.map { CarriedContainerSourcePresentation(it.key, it.value) }
-        if (store()?.saveCarriedContainerPresentationsEdit(session, snapshot) != true) return false
-        replaceRecords(candidate)
-        savedPresentations = snapshot
+    private fun saveRecordEdit(candidate: List<CarriedGroupPresentation>): Boolean {
+        if (store()?.saveCarriedContainerPresentationsEdit(session, candidate) != true) return false
+        records = candidate
+        savedPresentations = candidate
         return true
     }
 
-    /**
-     * Issue 26 stores independent restoration hints, never the live tab arrangement. Preserve
-     * unchanged single-page geometry and prefer a grouped page's previous exact placement to its
-     * shared placement. If choices collide, keep only the independently restorable subset.
-     */
-    private fun independentTabRecords(
-        previous: Map<Int, CarriedContainerPresentation>,
-        retainSources: Set<Int>? = null,
-        include: (CarriedAccessModel.State) -> Boolean = { true },
-    ): Map<Int, CarriedContainerPresentation> {
-        val retained = previous.filterKeys { retainSources == null || it in retainSources }
-        val tabs = tabs ?: return retained
-        val singlePages = mutableListOf<CarriedContainerSourcePresentation>()
-        val groupedFallbacks = mutableListOf<CarriedContainerSourcePresentation>()
-        val activeTypes = mutableMapOf<Int, ModuleType>()
-        for (group in tabs.groups) {
-            val shared = session.captureCarriedContainerPresentation(group.instanceId) ?: continue
-            // Shared geometry is a last resort for only one page. Favor the current page.
-            for (id in listOf(group.current) + (group.pages - group.current)) {
-                val grant = tabs.page(id)?.takeIf(include) ?: continue
-                val source = grant.sourceInventoryIndex
-                if (source !in 0..35 || retainSources != null && source !in retainSources) continue
-                activeTypes[source] = shared.type
-                val entry = CarriedContainerSourcePresentation(source, shared)
-                if (group.pages.size == 1) singlePages += entry else groupedFallbacks += entry
+    private fun capture(group: CarriedContainerTabs.Group): CarriedGroupPresentation? {
+        val display = session.captureCarriedContainerPresentation(group.instanceId) ?: return null
+        val sources = group.pages.map { tabs.page(it)?.sourceInventoryIndex ?: return null }
+        val selected = tabs.page(group.current)?.sourceInventoryIndex ?: return null
+        return CarriedGroupPresentation(sources, selected, display).takeIf { it.validMembers() }
+    }
+
+    /** Replace affected records, preserving dormant members not involved in this edit or Open. */
+    private fun merge(updated: List<CarriedGroupPresentation>): List<CarriedGroupPresentation> {
+        val bySource = updated.flatMap { group -> group.sources.map { it to group } }.toMap()
+        val replacesEnder = updated.any { it.presentation.type == ModuleType.CARRIED_ENDER }
+        return buildSet {
+            for (old in presentations) {
+                if (!replacesEnder || old.presentation.type != ModuleType.CARRIED_ENDER)
+                    old.retaining { it !in bySource }?.let(::add)
+                old.sources.mapNotNullTo(this) { bySource[it] }
             }
-        }
-        if (activeTypes.isEmpty()) return retained
-        val originals = retained.mapNotNull { (source, presentation) ->
-            if (activeTypes[source]?.let { it != presentation.type } == true) null
-            else CarriedContainerSourcePresentation(source, presentation)
-        }
-        val accepted = session.independentCarriedPresentations(singlePages + originals + groupedFallbacks)
-            .associate { it.sourceInventoryIndex to it.presentation }
-        // Keep pre-existing order; it has never encoded tab order or which page was selected.
-        return (retained.keys + accepted.keys).mapNotNull { source -> accepted[source]?.let { source to it } }.toMap()
+            addAll(updated)
+        }.toList()
     }
 
-    /** Memory-only capture used during teardown, lifecycle changes and geometry-driven retirement. */
-    fun captureCarriedPages(retainSources: Set<Int>? = null) {
-        synchronizeReset()
-        if (retainSources != null) recordGeneration++
-        replaceRecords(independentTabRecords(records, retainSources))
-    }
-
-    fun saveCarriedPages(retainSources: Set<Int>? = null): Boolean {
-        captureCarriedPages(retainSources)
+    /** Once an Open has passed final owner and source checks, remember it as its own group. */
+    fun rememberOpen(grant: CarriedAccessModel.State): Boolean {
+        val page = CarriedPageId(grant.epoch, grant.token)
+        if (tabs.page(page) !== grant) return false
+        val record = tabs.groupForPage(page)?.let(::capture) ?: return false
+        records = merge(listOf(record))
         return persistPresentations()
+    }
+
+    /** Only a settled, owned batch may prune the catalog. Never reconstruct it from unaccepted pages. */
+    fun finishRestore(acceptedSources: Set<Int>): Boolean {
+        records = presentations.mapNotNull { it.retaining(acceptedSources::contains) }
+        return persistPresentations()
+    }
+
+    fun clearPresentations() {
+        synchronizeReset()
+        records = emptyList()
     }
 
     /** Structural actions use the validated pre-edit identity, including after removal/hiding. */
@@ -151,61 +131,16 @@ internal class LayoutPresentationPersistence(
         return true
     }
 
-    private fun MutableMap<Int, CarriedContainerPresentation>.putPresentation(source: Int, presentation: CarriedContainerPresentation) {
-        if (presentation.type == ModuleType.CARRIED_ENDER) entries.removeIf {
-            it.key != source && it.value.type == ModuleType.CARRIED_ENDER
-        }
-        put(source, presentation)
-    }
-
-    private fun replaceRecords(candidate: Map<Int, CarriedContainerPresentation>) {
-        val changed = (records.keys + candidate.keys).filter { records[it] != candidate[it] }
-        if (changed.isNotEmpty()) {
-            val version = ++nextRecordVersion
-            if (changed.any { records[it]?.type == ModuleType.CARRIED_ENDER || candidate[it]?.type == ModuleType.CARRIED_ENDER })
-                enderVersion = version
-            changed.forEach { recordVersions[it] = version }
-        }
-        records.clear()
-        records.putAll(candidate)
-    }
-
     private fun synchronizeReset() {
         if (recordResetRevision == session.restoreResetRevision) return
-        replaceRecords(emptyMap())
-        recordGeneration++
+        records = emptyList()
         recordResetRevision = session.restoreResetRevision
-    }
-
-    /** Pure memory capture, including during a geometry-triggered exit. Never captures preview. */
-    fun capturePresentations(bindings: Map<String, Int> = emptyMap(), retainSources: Set<Int>? = null) {
-        synchronizeReset()
-        val candidate = LinkedHashMap(records)
-        if (retainSources != null) {
-            recordGeneration++
-            candidate.keys.retainAll(retainSources)
-        }
-        bindings.forEach { (id, source) ->
-            if (retainSources == null || source in retainSources)
-                session.captureCarriedContainerPresentation(id)?.let { candidate.putPresentation(source, it) }
-        }
-        replaceRecords(candidate)
-    }
-
-    /** A safe explicit/network event may capture and save synchronously. */
-    fun savePresentations(bindings: Map<String, Int> = emptyMap(), retainSources: Set<Int>? = null): Boolean {
-        capturePresentations(bindings, retainSources)
-        return persistPresentations()
     }
 
     /** Geometry can retire a source during resize/render. Revoke its record immediately, but
      * leave file IO to the host's safe tick, explicit save or exit boundary. */
     fun forgetPresentation(source: Int) {
-        synchronizeReset()
-        replaceRecords(LinkedHashMap(records).apply { remove(source) })
-        // A removed deduplicated sibling can already be absent; retain its tombstone so an
-        // older candidate's rollback cannot bring that explicitly forgotten source back.
-        recordVersions[source] = ++nextRecordVersion
+        records = presentations.mapNotNull { it.retaining { member -> member != source } }
     }
 
     private fun persistPresentations(): Boolean {
@@ -220,47 +155,6 @@ internal class LayoutPresentationPersistence(
         return true
     }
 
-    /** Record bookkeeping only; the host owns activation and removal of the candidate. */
-    fun recordActivation(id: String, source: Int): () -> Unit {
-        synchronizeReset()
-        val previous = LinkedHashMap(records)
-        val previousVersions = recordVersions.toMap()
-        val previousEnderVersion = enderVersion
-        val generation = recordGeneration
-        val candidate = LinkedHashMap(records)
-        session.captureCarriedContainerPresentation(id)?.let { candidate.putPresentation(source, it) }
-        replaceRecords(independentTabRecords(candidate))
-        // A later grant owns this write even when its display value is identical. Without
-        // an activation version, an older failed candidate could delete that newer record.
-        if (source in candidate) {
-            val version = ++nextRecordVersion
-            recordVersions[source] = version
-            if (candidate[source]?.type == ModuleType.CARRIED_ENDER) enderVersion = version
-        }
-        val affected = (previous.keys + records.keys).filter { previous[it] != records[it] || it == source }
-        val affectsEnder = affected.any { previous[it]?.type == ModuleType.CARRIED_ENDER || records[it]?.type == ModuleType.CARRIED_ENDER }
-        val versions = recordVersions.toMap()
-        val appliedEnderVersion = enderVersion
-        var pending = true
-        persistPresentations()
-        return {
-            synchronizeReset()
-            if (pending && generation == recordGeneration && (!affectsEnder || enderVersion == appliedEnderVersion)) {
-                val restored = LinkedHashMap(records)
-                affected.filter { recordVersions[it] == versions[it] }.forEach { key ->
-                    previous[key]?.let { restored[key] = it } ?: restored.remove(key)
-                    previousVersions[key]?.let { recordVersions[key] = it } ?: recordVersions.remove(key)
-                }
-                // Restore former sibling order, but retain records from later successful grants.
-                records.clear()
-                (previous.keys + restored.keys).forEach { key -> restored[key]?.let { records[key] = it } }
-                if (appliedEnderVersion != previousEnderVersion) enderVersion = previousEnderVersion
-                persistPresentations()
-            }
-            pending = false
-        }
-    }
-
     fun resetLayout(): Boolean {
         if (store()?.resetLayout(session) != true) return false
         replacementSaved()
@@ -268,8 +162,7 @@ internal class LayoutPresentationPersistence(
     }
 
     private fun replacementSaved() {
-        replaceRecords(emptyMap())
-        recordGeneration++
+        records = emptyList()
         recordResetRevision = session.restoreResetRevision
         savedPresentations = emptyList()
         savedRevision = session.layoutRevision

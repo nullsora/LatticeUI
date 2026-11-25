@@ -32,8 +32,14 @@ class RepartitionDependencyTest {
             assertFalse(prepare.contains("ItemStack.matches"), "$name still matches grant sources")
             val compiled = readCompiledClass(root + "client/host/$name")
             val calls = compiled.methods.single { it.name == entry }.instructions.filterIsInstance<MethodInsnNode>()
-            assertTrue(calls.any { it.owner == root + "client/session/CarriedPresentationTransaction" && it.name == "prepare" &&
-                it.desc.startsWith("(L${root}shared/carried/CarriedAccessModel\$State;Z") }, "$name uses shared matching entry, not placement-only helper")
+            val shared = root + "client/session/CarriedPresentationTransaction"
+            assertTrue(calls.any { it.owner == shared && it.name == "prepareOpen" &&
+                it.desc.startsWith("(L${root}shared/carried/CarriedAccessModel\$State;") }, "$name uses shared matching entry, not placement-only helper")
+            val adapter = readCompiledClass(root + "client/host/$name\$carriedView\$1")
+            assertTrue(adapter.methods.single { it.name == "prepareRestore" }.instructions.filterIsInstance<MethodInsnNode>()
+                .any { it.owner == shared && it.name == "prepareRestore" }, "$name prepares a whole restore catalog via the shared seam")
+            assertTrue(compiled.methods.flatMap { it.instructions.filterIsInstance<MethodInsnNode>() }
+                .any { it.owner == shared && it.name == "collapse" }, "$name retires all pages through the shared collapse seam")
             val transaction = readCompiledClass(root + "client/session/CarriedPresentationTransaction")
             assertTrue(transaction.methods.single { it.name == "preparePlacement" }.access and org.objectweb.asm.Opcodes.ACC_PRIVATE != 0,
                 "placement-only implementation cannot bypass the common production matching seam")
@@ -43,6 +49,34 @@ class RepartitionDependencyTest {
             assertTrue(returned.instructions.filterIsInstance<MethodInsnNode>().any {
                 it.owner == root + "client/session/NativeScreenLifecycle" && it.name == "qualifyReturn"
             }, "$name uses the real lifecycle binding scheduler")
+        }
+    }
+
+    @Test fun `native adapters retire pages before the host while automatic fallback never cancels a different menu's catalog`() {
+        val backpack = readCompiledClass(root + "client/host/LatticeInventoryScreen")
+        val shared = readCompiledClass(root + "client/host/SharedOverlayHost")
+        fun assertOrder(calls: List<MethodInsnNode>, pages: String, exit: (MethodInsnNode) -> Boolean) {
+            assertTrue(calls.indexOfFirst { it.name.startsWith(pages) } in 0 until calls.indexOfFirst(exit))
+        }
+        val close = backpack.methods.single { it.name == "onClose" }.instructions.filterIsInstance<MethodInsnNode>()
+        assertOrder(close, "endCarriedPages") { it.name.startsWith("detach\$") }
+        assertTrue(close.indexOfFirst { it.name.startsWith("endCarriedPages") } in
+            0 until close.indexOfLast { it.name == "onClose" && it.owner.endsWith("AbstractContainerScreen") })
+        val departure = backpack.methods.singleOrNull { it.name.startsWith("retire\$") }
+            ?: backpack.methods.single { it.name == "removed" }
+        assertOrder(departure.instructions.filterIsInstance<MethodInsnNode>(), "endCarriedPages") { it.name.startsWith("detach\$") }
+        val dispose = shared.methods.single { it.name == "dispose" }.instructions.filterIsInstance<MethodInsnNode>()
+        assertOrder(dispose, "endPages") { it.name == "close" && it.owner == root + "client/actions/ClientHostInteraction" }
+        for (method in listOf("relinquishHost", "synchronizeGeometry", "dispose")) {
+            val calls = shared.methods.single { it.name == method }.instructions.filterIsInstance<MethodInsnNode>()
+            assertFalse(calls.any { it.name == "cancelRestoration" || it.name == "clearPresentations" }, method)
+        }
+        assertTrue(shared.methods.single { it.name == "protectionChanged" }.instructions.filterIsInstance<MethodInsnNode>()
+            .any { it.name == "cancelRestoration" }, "explicit policy withdrawal still cancels persisted intent")
+        val coordinator = readCompiledClass(root + "client/actions/carried/CarriedContainerClientState")
+        for ((method, call) in listOf("activateRestore" to "commit", "settleRestoreReply" to "confirmation")) {
+            assertTrue(coordinator.methods.single { it.name == method }.instructions.filterIsInstance<MethodInsnNode>()
+                .any { it.owner.endsWith("/CarriedRestoreBatch") && it.name == call })
         }
     }
 

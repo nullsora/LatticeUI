@@ -1,47 +1,91 @@
 package com.nullsora.latticeui.client.session
-
-
+import com.nullsora.latticeui.client.actions.carried.PreparedCarriedRestore
 import com.nullsora.latticeui.client.actions.carried.PreparedCarriedView
+import com.nullsora.latticeui.client.actions.carried.RestoredCarriedViews
 import com.nullsora.latticeui.layout.CarriedContainerPlacement
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel
 import com.nullsora.latticeui.shared.carried.CarriedKind
 import com.nullsora.latticeui.shared.menu.NativeMenuAccess
+import net.minecraft.core.component.DataComponents
 import net.minecraft.world.item.ItemStack
 
 /** Local presentation only. The action owner alone decides Ready/BatchReady/Close.
- * Each rollback owns only its exact binding and versioned presentation write. */
+ * A tentative candidate owns exact live bindings, never a durable presentation write. */
 internal class CarriedPresentationTransaction(
     private val session: LayoutSession,
     private val persistence: LayoutPresentationPersistence,
     private val tabs: CarriedContainerTabs,
-    private val changed: () -> Unit,
-    private val rebuild: () -> Unit,
 ) {
     data class OpenRequest(val requestId: Long, val source: Int, val stack: ItemStack,
         val kind: CarriedKind, val placement: CarriedContainerPlacement)
 
     /** Facts are read lazily: neither prepare nor a cached source check grants future validity. */
-    fun prepare(grant: CarriedAccessModel.State, restoring: Boolean, source: (Int) -> ItemStack?,
+    fun prepareOpen(grant: CarriedAccessModel.State, source: (Int) -> ItemStack?,
         request: () -> OpenRequest?, available: () -> Boolean, noRoom: () -> Unit): PreparedCarriedView? {
         if (!available() || !validSource(grant, source) || !tabs.canActivate(grant)) return null
-        val type = grant.kind.moduleType()
-        val opening = if (restoring) null else request() ?: return null
+        val opening = request() ?: return null
         val sourceAtPrepare = source(grant.sourceInventoryIndex)?.copy() ?: return null
-        fun requestMatches(): Boolean = restoring || opening != null && request() === opening &&
+        fun requestMatches(): Boolean = request() === opening &&
             opening.requestId == grant.requestId && opening.source == grant.sourceInventoryIndex &&
-            opening.kind == grant.kind && opening.placement.type == type &&
+            opening.kind == grant.kind && opening.placement.type == grant.kind.moduleType() &&
             ItemStack.matches(opening.stack, source(grant.sourceInventoryIndex) ?: ItemStack.EMPTY)
         if (!requestMatches()) return null
-        val record = if (restoring) persistence.presentation(grant.sourceInventoryIndex)?.takeIf { it.type == type }
-            ?: return null else null
-        val placement = if (restoring) session.planCarriedContainerRestore(requireNotNull(record)) ?: return null
-            else requireNotNull(opening).placement
         fun current(): Boolean = available() && validSource(grant, source) && requestMatches() &&
             ItemStack.matches(sourceAtPrepare, source(grant.sourceInventoryIndex) ?: ItemStack.EMPTY)
-        return preparePlacement(placement, grant, {
-            current() && (!restoring || persistence.presentation(grant.sourceInventoryIndex) == record)
-        }, ::current, noRoom)
+        return preparePlacement(opening.placement, grant, tabAppearance(sourceAtPrepare), ::current, noRoom)
+    }
+
+    /** Match only fresh grants at their original direct source, then place the valid subset as one group. */
+    fun prepareRestore(grants: List<CarriedAccessModel.State>, source: (Int) -> ItemStack?,
+        available: () -> Boolean): PreparedCarriedRestore {
+        val records = persistence.presentations
+        val revision = session.restoreResetRevision
+        val sourceAtPrepare = grants.filter { it.status == 0 && validSource(it, source) }
+            .mapNotNull { grant -> source(grant.sourceInventoryIndex)?.copy()?.let { grant to it } }
+        val added = mutableListOf<CarriedAccessModel.State>()
+        var attempted = false
+        return PreparedCarriedRestore(commit = {
+            if (attempted) RestoredCarriedViews() else {
+                attempted = true
+                if (!available() || revision != session.restoreResetRevision) RestoredCarriedViews() else {
+                    val stillSaved = records.filter { it in persistence.presentations }
+                    val eligible = sourceAtPrepare.filter { (grant, stack) ->
+                        tabs.canActivate(grant) && validSource(grant, source) &&
+                            ItemStack.matches(stack, source(grant.sourceInventoryIndex) ?: ItemStack.EMPTY)
+                    }.map { (grant, stack) -> CarriedContainerTabs.Page(grant, tabAppearance(stack)) }
+                    var noRoom = false
+                    try {
+                        RestoredCarriedViews(tabs.restore(stillSaved, eligible) { noRoom = true }, noRoom)
+                    } finally {
+                        // Also own any exact pages placed before a later group failed to project.
+                        added += eligible.mapNotNull { page -> page.access.takeIf { tabs.page(page.id) === it } }
+                    }
+                }
+            }
+        }, rollback = {
+            attempted = true
+            for (grant in added) removeCandidate(grant)
+            added.clear()
+        })
+    }
+
+    fun collapse(revoke: (CarriedAccessModel.State, Boolean) -> Boolean): Boolean =
+        retire(session.collapsedCarriedContainerIds.flatMap { tabs.group(it)?.pages.orEmpty() },
+            rememberPosition = true, revoke = revoke)
+
+    /** Revoke each access before it becomes an idle position. Disk writes belong to the caller's safe boundary. */
+    fun retire(ids: Iterable<CarriedPageId>, rememberPosition: Boolean, preserveDisplay: Boolean = false,
+        revoke: (CarriedAccessModel.State, Boolean) -> Boolean): Boolean {
+        var retired = false
+        for (id in ids) {
+            val grant = tabs.page(id) ?: continue
+            val hasDisplay = persistence.presentation(grant.sourceInventoryIndex)?.type == grant.kind.moduleType()
+            val retained = revoke(grant, hasDisplay)
+            if (!retained && !preserveDisplay) persistence.forgetPresentation(grant.sourceInventoryIndex)
+            retired = tabs.remove(id, rememberPosition) != null || retired
+        }
+        return retired
     }
 
     companion object {
@@ -54,31 +98,25 @@ internal class CarriedPresentationTransaction(
     }
 
     private fun preparePlacement(placement: CarriedContainerPlacement, grant: CarriedAccessModel.State,
-        mayCommit: () -> Boolean, remainsVisible: () -> Boolean, noRoom: () -> Unit): PreparedCarriedView {
+        sourceAppearance: ItemStack, current: () -> Boolean, noRoom: () -> Unit): PreparedCarriedView {
         var id: CarriedPageId? = null
-        var rollbackRecord: (() -> Unit)? = null
         var attempted = false
         var rolledBack = false
         return PreparedCarriedView(commit = {
             if (attempted) false else {
                 attempted = true
-                val view = if (mayCommit() && tabs.canActivate(grant)) session.activateCarriedContainer(placement) else null
+                val view = if (current() && tabs.canActivate(grant)) session.activateCarriedContainer(placement) else null
                 if (view == null) { noRoom(); false } else {
-                    id = tabs.activate(view.instanceId, grant)
+                    id = tabs.activate(view.instanceId, grant, sourceAppearance)
                     if (id == null) {
                         session.endCarriedContainer(view.instanceId, rememberPosition = false)
                         noRoom()
                         false
-                    } else {
-                        rollbackRecord = persistence.recordActivation(view.instanceId, grant.sourceInventoryIndex)
-                        changed()
-                        rebuild()
-                        true
-                    }
+                    } else true
                 }
             }
         }, visible = {
-            !rolledBack && remainsVisible() && id?.let {
+            !rolledBack && current() && id?.let {
                 tabs.page(it) === grant && tabs.groupForPage(it)?.let { group ->
                     group.current == it && session.captureCarriedContainerPresentation(group.instanceId) != null
                 } == true
@@ -87,12 +125,18 @@ internal class CarriedPresentationTransaction(
             if (!rolledBack) {
                 rolledBack = true
                 attempted = true
-                id?.takeIf { tabs.page(it) === grant }?.let { tabs.remove(it, rememberPosition = false) }
-                rollbackRecord?.invoke()
-                rollbackRecord = null
-                changed()
-                rebuild()
+                removeCandidate(grant)
             }
         })
+    }
+
+    private fun removeCandidate(grant: CarriedAccessModel.State) {
+        val id = CarriedPageId(grant.epoch, grant.token)
+        if (tabs.page(id) === grant) tabs.remove(id, rememberPosition = false)
+    }
+
+    /** Keep appearance components but not the source's container contents. This copy is never used for access checks. */
+    private fun tabAppearance(source: ItemStack): ItemStack = source.copyWithCount(1).apply {
+        remove(DataComponents.CONTAINER)
     }
 }

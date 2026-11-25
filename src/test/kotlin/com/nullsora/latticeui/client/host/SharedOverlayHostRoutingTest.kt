@@ -4,6 +4,13 @@ package com.nullsora.latticeui.client.host
 import com.nullsora.latticeui.client.interaction.UiSurfaceOrder
 import com.nullsora.latticeui.client.actions.carried.CarriedContainerClientState
 import com.nullsora.latticeui.client.actions.HostActionQueue
+import com.nullsora.latticeui.api.LayoutKind
+import com.nullsora.latticeui.client.session.CarriedContainerTabs
+import com.nullsora.latticeui.client.session.CarriedPresentationTransaction
+import com.nullsora.latticeui.client.session.LayoutPresentationPersistence
+import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.storage.layout.CarriedGroupPresentation
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
 import com.nullsora.latticeui.client.rendering.NativeUiPath
 import com.nullsora.latticeui.client.rendering.SharedOverlayRenderFrame
 import com.nullsora.latticeui.client.host.NativeProtectionRegions.supportedSharedOverlayGeometry
@@ -11,6 +18,10 @@ import com.nullsora.latticeui.client.rendering.UiLayers
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.shared.geometry.UiSurfaceHit
 import com.nullsora.latticeui.layout.UiRect
+import com.nullsora.latticeui.layout.CarriedContainerPosition
+import com.nullsora.latticeui.layout.CarriedContainerPresentation
+import com.nullsora.latticeui.layout.GridOffset
+import com.nullsora.latticeui.layout.LayoutAnchor
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -22,6 +33,7 @@ import com.nullsora.latticeui.shared.menu.CarriedContainerSlots
 import com.nullsora.latticeui.shared.menu.MenuState
 import com.nullsora.latticeui.client.actions.carried.ClientBankMirror
 import com.nullsora.latticeui.shared.carried.CarriedKind
+import com.nullsora.latticeui.shared.catalog.ModuleType
 import net.minecraft.SharedConstants
 import net.minecraft.server.Bootstrap
 import net.minecraft.world.SimpleContainer
@@ -32,8 +44,39 @@ import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.neoforged.fml.loading.LoadingModList
 import com.mojang.blaze3d.vertex.PoseStack
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+import java.util.UUID
 
 class SharedOverlayHostRoutingTest {
+    @Test fun `an unsupported unowned menu can relinquish without erasing a different menu's dormant group`(@TempDir root: Path) {
+        val scope = LayoutEnvironment.multiplayer("relinquish.example")
+        val player = UUID(0, 27)
+        val kind = LayoutKind.SHARED_OVERLAY
+        val store = LayoutStore(root)
+        val earlier = store.open(scope, kind, playerId = player)
+        val dormant = CarriedGroupPresentation(listOf(9, 11), 11, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+            CarriedContainerPosition(LayoutAnchor.TOP_RIGHT, GridOffset(-1, 10)), "titled"))
+        assertTrue(store.saveCarriedContainerPresentationsEdit(earlier, listOf(dormant)))
+        val foreign = store.open(scope, kind, playerId = player)
+        val tabs = CarriedContainerTabs(foreign)
+        val persistence = LayoutPresentationPersistence(foreign, { store }, tabs)
+        val presentation = CarriedPresentationTransaction(foreign, persistence, tabs)
+        var validShape = true
+        var relinquished = false
+        val routing = SharedOverlayHostRouting({ SharedOverlayHostRouting.Context(true, validShape, false, false) }, {
+            relinquished = true
+            assertFalse(presentation.retire(tabs.accesses.keys, true) { _, _ -> error("this host has no grants") })
+            assertTrue(persistence.saveOnExit())
+        })
+        assertTrue(routing.attachedFrame())
+        validShape = false
+        assertFalse(routing.attachedFrame())
+        assertTrue(relinquished)
+        val newStore = LayoutStore(root)
+        assertEquals(listOf(dormant), newStore.carriedContainerPresentations(newStore.open(scope, kind, playerId = player)))
+    }
+
     @Test
     fun `native source background preserves native origin below item and count without lowering module stages`() {
         // Real PoseStack / pinned native offsets, not GPU pixels or a woven Screen.
@@ -321,7 +364,7 @@ class SharedOverlayHostRoutingTest {
             }
             assertFalse(accepted)
             // Same public receipt/barrier operations as acceptShared's denied-success path.
-            CarriedContainerClientState.openResolved(late.requestId)
+            CarriedContainerClientState.accept(late)
             assertTrue(CarriedContainerClientState.beginClosing(late.token))
             calls += "Close ${late.token}"
             assertTrue(CarriedContainerClientState.readyTokens.isEmpty())

@@ -31,7 +31,8 @@ class CarriedTabControlsTest {
         assertTrue(f.controls.release(80.0, 6.0, 2))
         assertEquals(listOf(f.a.id, f.b.id), f.closed)
         assertFalse(f.controls.press(150.0, 6.0, 0))
-        assertEquals(listOf("Second", "Slot two"), f.controls.tooltipAt(70.0, 6.0)?.take(2)?.map { it.string })
+        assertEquals(listOf(Component.literal("Second"), Component.translatable("screen.latticeui.carried_tabs.close_hint")),
+            f.controls.tooltipAt(70.0, 6.0))
     }
 
     @Test
@@ -184,20 +185,58 @@ class CarriedTabControlsTest {
     }
 
     @Test
+    fun `a mouse selected tab gives its name the full width again when the pointer leaves`() {
+        val f = Fixture()
+        assertTrue(f.controls.press(70.0, 6.0, GLFW_MOUSE_BUTTON_LEFT))
+        assertTrue(f.controls.release(70.0, 6.0, GLFW_MOUSE_BUTTON_LEFT))
+        assertEquals(listOf(f.b.id), f.selected)
+        assertTrue(f.controls.narration.isFocused)
+        assertTrue(f.controls.rowsAt(70.0, 6.0).single().tabs[1].showClose)
+        assertTrue(f.controls.rowsAt(-1.0, -1.0).single().tabs.none { it.showClose })
+    }
+
+    @Test
+    fun `a cancelled close click cannot arm an invisible keyboard close`() {
+        val f = Fixture()
+        val controls = f.controls
+        assertTrue(controls.press(60.0, 6.0, GLFW_MOUSE_BUTTON_LEFT))
+        assertTrue(controls.release(60.0, 22.0, GLFW_MOUSE_BUTTON_LEFT))
+        assertTrue(controls.rowsAt(60.0, 22.0).single().tabs.none { it.showClose })
+        controls.keyPressed(GLFW_KEY_ENTER, 2, 0)
+        controls.keyReleased(GLFW_KEY_ENTER, 2, 0)
+        controls.keyPressed(GLFW_KEY_SPACE, 4, 0)
+        controls.keyReleased(GLFW_KEY_SPACE, 4, 0)
+        assertTrue(f.closed.isEmpty(), "neither mouse press nor unmatched release transfers keyboard focus to X")
+
+        controls.narration.nextFocusPath(FocusNavigationEvent.TabNavigation(true))!!.applyFocus(true)
+        assertTrue(controls.rowsAt(60.0, 22.0).single().tabs.first().closeFocused)
+        assertTrue(controls.keyPressed(GLFW_KEY_ENTER, 2, 0))
+        assertEquals(listOf(f.a.id), f.closed, "real keyboard navigation can still reach and activate X")
+    }
+
+    @Test
     fun `native tab navigation focuses real page and close stops without swallowing unrelated keys`() {
         val f = Fixture()
         val widget = f.controls.narration
         val tab = FocusNavigationEvent.TabNavigation(true)
         assertFalse(f.controls.keyPressed(GLFW_KEY_ENTER, 2, 0))
+        assertTrue(f.controls.rowsAt(-1.0, -1.0).single().tabs.none { it.showClose })
         widget.nextFocusPath(tab)!!.applyFocus(true)
         assertTrue(widget.isFocused)
+        val focused = f.controls.rowsAt(-1.0, -1.0).single().tabs
+        assertTrue(focused[0].showClose, "keyboard focus reveals X without pointer hover")
+        assertFalse(focused[1].showClose)
         assertTrue(widget.keyPressed(GLFW_KEY_ENTER, 2, 0))
         assertTrue(widget.keyPressed(GLFW_KEY_ENTER, 2, 0)) // Repeated key-down.
         assertTrue(widget.keyReleased(GLFW_KEY_ENTER, 2, 0))
         assertEquals(listOf(f.a.id), f.selected)
         assertFalse(widget.keyPressed(GLFW_KEY_E, 3, 0))
         widget.nextFocusPath(tab)!!.applyFocus(true)
+        assertTrue(f.controls.rowsAt(-1.0, -1.0).single().tabs.first().closeFocused)
         f.keyboardAvailable = false
+        assertTrue(f.controls.rowsAt(-1.0, -1.0).single().tabs.none { it.showClose },
+            "text input can take over without clearing the native widget's focus")
+        assertTrue(f.controls.rowsAt(70.0, 6.0).single().tabs[1].showClose, "mouse hover still reveals its own X")
         assertFalse(widget.keyPressed(GLFW_KEY_SPACE, 4, 0), "External text input outranks even a still-focused X")
         assertNull(widget.nextFocusPath(tab))
         assertTrue(f.closed.isEmpty())
@@ -244,6 +283,29 @@ class CarriedTabControlsTest {
         assertTrue(f.controls.release(close.bounds.left + 1, close.bounds.top + 1, 0))
         assertEquals(listOf(f.a.id), f.closed)
         assertNull(f.controls.popupBounds)
+    }
+
+    @Test
+    fun `dismissing a different group's auxiliary popup does not transfer old keyboard focus`() {
+        val f = Fixture()
+        f.editing = true
+        val target = f.target.copy(titled = true, variantId = "titled")
+        f.groups = listOf(f.group, target)
+        val controls = f.controls
+        val tab = FocusNavigationEvent.TabNavigation(true)
+        val widget = controls.narration
+        widget.nextFocusPath(tab)!!.applyFocus(true)
+        assertTrue(controls.rowsAt(-1.0, -1.0).first().tabs.first().showClose)
+
+        assertTrue(controls.openAuxiliary(target.id))
+        assertTrue(controls.press(400.0, 10.0, GLFW_MOUSE_BUTTON_LEFT))
+        assertTrue(controls.release(400.0, 10.0, GLFW_MOUSE_BUTTON_LEFT))
+        assertNull(controls.popupBounds)
+        assertTrue(controls.rowsAt(-1.0, -1.0).flatMap { it.tabs }.none { it.showClose })
+
+        widget.nextFocusPath(tab)!!.applyFocus(true)
+        assertTrue(controls.rowsAt(-1.0, -1.0).last().tabs.single().closeFocused,
+            "keyboard navigation still resumes at the popup's page")
     }
 
     @Test

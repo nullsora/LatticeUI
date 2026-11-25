@@ -1,7 +1,6 @@
 package com.nullsora.latticeui.client.storage.layout
 import com.nullsora.latticeui.layout.CarriedContainerPosition
 import com.nullsora.latticeui.layout.CarriedContainerPresentation
-import com.nullsora.latticeui.layout.CarriedContainerSourcePresentation
 import com.nullsora.latticeui.layout.GridOffset
 import com.nullsora.latticeui.layout.LayoutAnchor
 import com.nullsora.latticeui.layout.LayoutSession
@@ -12,6 +11,7 @@ import com.nullsora.latticeui.layout.SavedModule
 import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.shared.catalog.supports
 import com.nullsora.latticeui.shared.layout.LayoutScope
+import com.nullsora.latticeui.shared.menu.NativeMenuAccess.SOURCE_SLOT_COUNT
 
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonArray
@@ -87,16 +87,16 @@ class LayoutStore(
         return changed
     }
 
-    fun carriedContainerPresentations(session: LayoutSession): List<CarriedContainerSourcePresentation> =
+    internal fun carriedContainerPresentations(session: LayoutSession): List<CarriedGroupPresentation> =
         presentations[session]?.baseline?.toList() ?: emptyList()
 
     /** Only committed display preferences; this API cannot create a module or grant access. */
-    fun saveCarriedContainerPresentations(session: LayoutSession, records: List<CarriedContainerSourcePresentation>): Boolean =
+    internal fun saveCarriedContainerPresentations(session: LayoutSession, records: List<CarriedGroupPresentation>): Boolean =
         savePresentations(session, records, acceptUnchanged = false)
 
     private fun savePresentations(
         session: LayoutSession,
-        records: List<CarriedContainerSourcePresentation>,
+        records: List<CarriedGroupPresentation>,
         acceptUnchanged: Boolean,
         commitLayout: (() -> Boolean)? = null,
     ): Boolean {
@@ -175,7 +175,7 @@ class LayoutStore(
     fun clearCarriedContainerPresentations(session: LayoutSession): Boolean = saveCarriedContainerPresentations(session, emptyList())
 
     /** Explicit edit result, including a verified already-saved presentation. */
-    fun saveCarriedContainerPresentationsEdit(session: LayoutSession, records: List<CarriedContainerSourcePresentation>): Boolean =
+    internal fun saveCarriedContainerPresentationsEdit(session: LayoutSession, records: List<CarriedGroupPresentation>): Boolean =
         savePresentations(session, records, acceptUnchanged = true)
 
     /** Base layouts remain shared. Only restoration display preferences are player-isolated. */
@@ -183,7 +183,8 @@ class LayoutStore(
         val hash = MessageDigest.getInstance("SHA-256")
             .digest("${scope.type}:${scope.identity}:$playerId".toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
-        return directory.resolve("restore-$hash-${kind.fileId}.json")
+        // The old independent-page cache is not migrated and must not lock out new group edits.
+        return directory.resolve("restore-groups-$hash-${kind.fileId}.json")
     }
 
     /** Sharing is restricted to direct children of this fixed directory. */
@@ -388,12 +389,13 @@ class LayoutStore(
         return readBounded(file, MAX_PRESENTATION_BYTES.toLong())
     }
 
-    private fun encodePresentations(records: List<CarriedContainerSourcePresentation>, kind: LayoutKind): JsonObject = JsonObject().apply {
-        addProperty("version", VERSION)
+    private fun encodePresentations(records: List<CarriedGroupPresentation>, kind: LayoutKind): JsonObject = JsonObject().apply {
+        addProperty("version", PRESENTATION_VERSION)
         addProperty("kind", kind.fileId)
-        add("presentations", JsonArray().also { array -> records.forEach { record ->
+        add("groups", JsonArray().also { array -> records.forEach { record ->
             array.add(JsonObject().apply {
-                addProperty("sourceInventoryIndex", record.sourceInventoryIndex)
+                add("sources", JsonArray().apply { record.sources.forEach { add(it) } })
+                addProperty("selectedSource", record.selectedSource)
                 addProperty("type", record.presentation.type.stableId)
                 addProperty("anchor", record.presentation.position.anchor.name)
                 addProperty("gridX", record.presentation.position.gridOffset.x)
@@ -403,22 +405,23 @@ class LayoutStore(
         } })
     }
 
-    private fun decodePresentations(bytes: ByteArray, kind: LayoutKind): List<CarriedContainerSourcePresentation> {
+    private fun decodePresentations(bytes: ByteArray, kind: LayoutKind): List<CarriedGroupPresentation> {
         require(bytes.size <= MAX_PRESENTATION_BYTES)
         val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
         require(nestingWithinLimit(text))
         val root = JsonParser.parseString(text).asJsonObject
-        require(root.keySet() == setOf("version", "kind", "presentations"))
-        require(root.int("version") == VERSION && root.string("kind") == kind.fileId)
-        val entries = root.getAsJsonArray("presentations")
-        require(entries.size() <= 36)
+        require(root.keySet() == setOf("version", "kind", "groups"))
+        require(root.int("version") == PRESENTATION_VERSION && root.string("kind") == kind.fileId)
+        val entries = root.getAsJsonArray("groups")
+        require(entries.size() <= SOURCE_SLOT_COUNT)
         val slots = mutableSetOf<Int>()
         var ender = false
         return entries.map { element ->
             val record = element.asJsonObject
-            require(record.keySet() == setOf("sourceInventoryIndex", "type", "anchor", "gridX", "gridY", "variant"))
-            val slot = record.int("sourceInventoryIndex")
-            require(slot in 0..35 && slots.add(slot))
+            require(record.keySet() == setOf("sources", "selectedSource", "type", "anchor", "gridX", "gridY", "variant"))
+            val members = record.getAsJsonArray("sources")
+            require(members.size() in 1..MAX_CARRIED_TAB_PAGES)
+            val sources = members.map { (it as? JsonPrimitive ?: error("Invalid source")).strictInt("source") }
             val type = ModuleType.entries.single { it.stableId == record.string("type") && it.isCarried }
             if (type == ModuleType.CARRIED_ENDER) { require(!ender); ender = true }
             val variant = record.string("variant")
@@ -426,8 +429,10 @@ class LayoutStore(
             val x = record.int("gridX")
             val y = record.int("gridY")
             require(x in -MAX_OFFSET..MAX_OFFSET && y in -MAX_OFFSET..MAX_OFFSET)
-            CarriedContainerSourcePresentation(slot, CarriedContainerPresentation(type,
-                CarriedContainerPosition(LayoutAnchor.valueOf(record.string("anchor")), GridOffset(x, y)), variant))
+            CarriedGroupPresentation(sources, record.int("selectedSource"), CarriedContainerPresentation(type,
+                CarriedContainerPosition(LayoutAnchor.valueOf(record.string("anchor")), GridOffset(x, y)), variant)).also {
+                require(it.validMembers() && it.sources.all(slots::add))
+            }
         }
     }
 
@@ -790,8 +795,12 @@ class LayoutStore(
 
     private fun JsonObject.int(field: String): Int {
         val value = get(field) as? JsonPrimitive ?: error("Missing $field")
-        require(value.isNumber && value.asString.matches(INTEGER)) { "Invalid $field" }
-        return value.asString.toIntOrNull() ?: error("Out of range $field")
+        return value.strictInt(field)
+    }
+
+    private fun JsonPrimitive.strictInt(field: String): Int {
+        require(isNumber && asString.matches(INTEGER)) { "Invalid $field" }
+        return asString.toIntOrNull() ?: error("Out of range $field")
     }
 
     private fun JsonObject.boolean(field: String): Boolean {
@@ -828,7 +837,7 @@ class LayoutStore(
     private data class OpenedPresentations(
         val file: Path,
         val kind: LayoutKind,
-        var baseline: List<CarriedContainerSourcePresentation> = emptyList(),
+        var baseline: List<CarriedGroupPresentation> = emptyList(),
         var source: ByteArray? = null,
         var writable: Boolean = true,
         var warning: LayoutWarning? = null,
@@ -844,6 +853,7 @@ class LayoutStore(
 
     private companion object {
         const val VERSION = 1
+        const val PRESENTATION_VERSION = 2
         const val MAX_MODULES = MAX_LAYOUT_MODULES
         const val MAX_FILE_BYTES = 4L * 1024 * 1024
         const val MAX_PRESENTATION_BYTES = 64 * 1024

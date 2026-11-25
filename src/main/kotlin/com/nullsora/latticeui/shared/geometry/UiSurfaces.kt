@@ -12,7 +12,8 @@ enum class UiLayer(val number: Int, val firstZ: Int, val lastZ: Int) {
 enum class UiSurface(val layer: UiLayer, val z: Int, val acceptsPointer: Boolean = false) {
     NATIVE_SOURCE_BACKGROUND(UiLayer.NATIVE, 0), GRID(UiLayer.GRID, 1000),
     MODULE(UiLayer.MODULE, 2000, true), SLOT(UiLayer.MODULE, 2200), AVATAR(UiLayer.MODULE, 2300),
-    SLOT_HIGHLIGHT(UiLayer.MODULE, 2450), MODULE_LABEL(UiLayer.MODULE, 2500), CONTROLS(UiLayer.MODULE, 2600, true),
+    SLOT_HIGHLIGHT(UiLayer.MODULE, 2450), MODULE_LABEL(UiLayer.MODULE, 2500), MODULE_LABEL_ITEM(UiLayer.MODULE, 2550),
+    CONTROLS(UiLayer.MODULE, 2600, true),
     MODULE_PREVIEW(UiLayer.EDIT, 3100), EDIT_OUTLINE(UiLayer.EDIT, 3200),
     PROTECTION(UiLayer.EDIT, 3300, true), IN_PLACE(UiLayer.IN_PLACE, 4000, true),
     MANAGEMENT(UiLayer.MANAGEMENT, 5200, true), BANNER(UiLayer.MANAGEMENT, 5500, true),

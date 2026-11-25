@@ -19,12 +19,6 @@ data class CarriedContainerPresentation(
     val variantId: String,
 )
 
-/** Original direct slot mapping; never an authorization or an item identity. */
-data class CarriedContainerSourcePresentation(
-    val sourceInventoryIndex: Int,
-    val presentation: CarriedContainerPresentation,
-)
-
 class CarriedContainerPlacement internal constructor(
     val position: CarriedContainerPosition,
     val variantId: String,
@@ -268,43 +262,6 @@ class LayoutSession(
         val instance = instanceById(instanceId)?.takeIf { it.type.isCarried } ?: return null
         val titled = instance.type.variants.firstOrNull { it.stableId == "titled" } ?: return null
         return LayoutGeometry.bounds(viewportWidth, viewportHeight, instance.gridOffset, titled.size, instance.anchor)
-    }
-
-    /**
-     * Validate possible independent next-screen slots without reserving space or creating modules.
-     * Ignore this screen's carried groups, which won't exist when restoration starts.
-     */
-    internal fun independentCarriedPresentations(
-        candidates: List<CarriedContainerSourcePresentation>,
-    ): List<CarriedContainerSourcePresentation> {
-        val base = moduleInstances.filterNot { it.type.isCarried }.map { it.toLayoutParticipant() }
-        val expanded = LayoutGeometry.resolve(viewportWidth, viewportHeight, base, protectedRegions)
-        val blockers = expanded.accepted.mapTo(mutableListOf()) { it.bounds }
-        if (kind == LayoutKind.SHARED_OVERLAY) base.firstOrNull { participant ->
-            !expanded.isAccepted(participant.instanceId) &&
-                instanceById(participant.instanceId)?.let(::isRequiredControl) == true
-        }?.let { blockers += UiRect(0.0, 0.0, it.size.width.toDouble(), it.size.height.toDouble()) }
-        val sources = mutableSetOf<Int>()
-        val singletons = mutableSetOf<ModuleType>()
-        val capacity = MAX_LAYOUT_MODULES - base.size - dormantModules.size
-        return buildList {
-            for (candidate in candidates) {
-                if (size >= capacity) break
-                val presentation = candidate.presentation
-                val type = presentation.type
-                if (!type.isCarried || type !in availableTypes || !permitsCarried(type) ||
-                    candidate.sourceInventoryIndex in sources || type in singletons) continue
-                val variant = type.variants.firstOrNull { it.stableId == presentation.variantId } ?: continue
-                val (anchor, offset) = presentation.position
-                val bounds = LayoutGeometry.bounds(viewportWidth, viewportHeight, offset, variant.size, anchor)
-                if (!LayoutGeometry.isFullyInViewport(bounds, viewportWidth, viewportHeight) ||
-                    protectedRegions.any(bounds::intersects) || blockers.any(bounds::intersects)) continue
-                add(candidate)
-                sources += candidate.sourceInventoryIndex
-                if (type.singleton) singletons += type
-                blockers += bounds
-            }
-        }
     }
 
     /** An opaque edit of committed carried-module geometry, separate from tab membership. */

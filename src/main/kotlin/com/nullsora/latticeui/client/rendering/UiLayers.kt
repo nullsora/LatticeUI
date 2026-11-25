@@ -7,7 +7,7 @@ import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.network.chat.Component
 
 /** Pinned 1.21.1 method-origin offsets. Item +150 / count +200 remain inside each band. */
-enum class NativeUiPath(val implicitZ: Int) { NONE(0), SLOT(100), TOOLTIP(400), FLOATING(232), AVATAR(50) }
+enum class NativeUiPath(val implicitZ: Int) { NONE(0), SLOT(100), ITEM(150), TOOLTIP(400), FLOATING(232), AVATAR(50) }
 
 object UiLayers {
     @JvmStatic fun place(pose: PoseStack, surface: UiSurface, native: NativeUiPath) {

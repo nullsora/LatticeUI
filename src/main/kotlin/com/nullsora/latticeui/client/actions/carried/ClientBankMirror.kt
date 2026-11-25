@@ -50,6 +50,11 @@ object ClientBankMirror {
     @JvmStatic fun ensureSlots(menu: AbstractContainerMenu) =
         (NativeMenuAccess.state(menu).clientMirror as? MirrorState)?.banks?.isNotEmpty() == true
 
+    internal fun removeClientBank(menu: AbstractContainerMenu, bankId: Int, token: Long, epoch: Long) {
+        val mirror = NativeMenuAccess.state(menu).clientMirror as? MirrorState ?: return
+        if (mirror.epoch == epoch && mirror.banks[bankId]?.token == token) mirror.banks.remove(bankId)?.retire()
+    }
+
     private class MirrorState : MenuProjection {
         override var epoch = 0L
         override val banks = sortedMapOf<Int, MirrorBank>()

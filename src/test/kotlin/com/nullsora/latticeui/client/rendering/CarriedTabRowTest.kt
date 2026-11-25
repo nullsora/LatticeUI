@@ -24,7 +24,7 @@ class CarriedTabRowTest {
     }
 
     @Test
-    fun `two pages do not claim the title gap and all titles reserve an internal close region`() {
+    fun `two pages do not claim the title gap and close only takes text width when shown`() {
         val module = UiRect(9.5, 4.5, 162.0, 63.0)
         val row = CarriedTabRow(module, 2)
         assertEquals(listOf(63.5, 117.5), row.cells.map { it.bounds.right })
@@ -33,7 +33,8 @@ class CarriedTabRowTest {
         assertEquals(171.5, CarriedTabRow(module, 1).cells.single().bounds.right)
         val last = CarriedTabRow(module, 5).cells.last()
         assertEquals(171.5, last.bounds.right)
-        assertFalse(last.text.intersects(last.close))
+        assertTrue(last.label(showClose = false).text.intersects(last.close))
+        assertFalse(last.label(showClose = true).text.intersects(last.close))
         assertTrue(last.close.contains(171.499, 5.0))
         assertFalse(last.close.contains(171.5, 5.0))
     }

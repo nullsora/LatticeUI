@@ -9,6 +9,7 @@ import net.minecraft.client.renderer.RenderType
 import net.minecraft.locale.Language
 import net.minecraft.network.chat.Component
 import net.minecraft.network.chat.FormattedText
+import net.minecraft.world.item.ItemStack
 import kotlin.math.ceil
 import kotlin.math.floor
 
@@ -81,29 +82,63 @@ internal object CarriedTabRenderer {
         }
         if (tab.focused) outline(gui, if (tab.closeFocused) cell.close else cell.bounds,
             FOCUS_LINE)
-        drawName(gui, font, tab.page.name, cell.text, if (tab.selected || tab.hovered || !multiPage) ACTIVE_TEXT else INACTIVE_TEXT)
-        if ((tab.hovered || tab.focused) && cell.close.width >= font.width(CLOSE_TEXT)) {
+        val stack = tab.page.icon?.takeIf { multiPage && !it.isEmpty }
+        val layout = cell.label(tab.showClose, hasIcon = stack != null)
+        val icon = layout.icon
+        if (stack != null && icon != null) drawItem(gui, stack, icon)
+        drawName(gui, font, tab.page.name, layout.text,
+            if (tab.selected || tab.hovered || !multiPage) ACTIVE_TEXT else INACTIVE_TEXT, layout.scale, allowIconOnly = icon != null)
+        if (tab.showClose && cell.close.width >= font.width(CLOSE_TEXT)) {
             val x = cell.close.left + (cell.close.width - font.width(CLOSE_TEXT)) / 2.0
             gui.drawString(font, CLOSE_TEXT, x.toFloat(), cell.close.top.toFloat(), if (tab.closeFocused) ACTIVE_TEXT else CLOSE_COLOR, false)
         }
     }
 
-    private fun drawName(gui: GuiGraphics, font: Font, label: Component, text: UiRect, color: Int) {
-        val budget = floor(text.width).toInt()
+    private fun drawItem(gui: GuiGraphics, stack: ItemStack, bounds: UiRect) = clippedTo(gui, bounds) {
+        val pose = gui.pose()
+        pose.pushPose()
+        try {
+            UiLayers.place(pose, UiSurface.MODULE_LABEL_ITEM, NativeUiPath.ITEM)
+            pose.translate(bounds.left.toFloat(), bounds.top.toFloat(), 0f)
+            val scale = (bounds.width / 16.0).toFloat()
+            pose.scale(scale, scale, 1f) // Do not scale vanilla's native Z offset.
+            gui.renderItem(stack, 0, 0) // No count, durability bar or other slot decorations.
+        } finally {
+            pose.popPose()
+        }
+    }
+
+    private fun drawName(gui: GuiGraphics, font: Font, label: Component, text: UiRect, color: Int,
+        scale: Float = 1f, allowIconOnly: Boolean = false) {
+        val budget = floor(text.width / scale).toInt()
         if (budget <= 0) return
         val clipped: FormattedText = if (font.width(label) <= budget) label else {
             val ellipsis = font.width(ELLIPSIS)
             if (ellipsis > budget) return
-            FormattedText.composite(font.substrByWidth(label, budget - ellipsis), ELLIPSIS)
+            val prefix = font.substrByWidth(label, budget - ellipsis)
+            if (allowIconOnly && font.width(prefix) == 0) return
+            FormattedText.composite(prefix, ELLIPSIS)
         }
-        // Vanilla accepts integer GUI scissors only. This envelope rounds just the already
-        // inset text region (not the hit/cell bounds), and the glyph budget never rounds up.
-        gui.enableScissor(floor(text.left).toInt(), floor(text.top).toInt(), ceil(text.right).toInt(), ceil(text.bottom).toInt())
-        try {
-            gui.drawString(font, Language.getInstance().getVisualOrder(clipped), text.left.toFloat(), text.top.toFloat(), color, false)
-        } finally {
-            gui.disableScissor()
+        clippedTo(gui, text) {
+            val pose = gui.pose()
+            pose.pushPose()
+            try {
+                pose.translate(text.left.toFloat(), text.top.toFloat(), 0f)
+                pose.scale(scale, scale, 1f)
+                gui.drawString(font, Language.getInstance().getVisualOrder(clipped), 0f, 0f, color, false)
+            } finally {
+                pose.popPose()
+            }
         }
+    }
+
+    private inline fun clippedTo(gui: GuiGraphics, bounds: UiRect, draw: () -> Unit) {
+        // Keep pending tab fills out of the new scissor, and flush the clipped draw before
+        // restoring the caller's scissor. Only the inset content region rounds to pixels.
+        gui.flush()
+        gui.enableScissor(floor(bounds.left).toInt(), floor(bounds.top).toInt(), ceil(bounds.right).toInt(), ceil(bounds.bottom).toInt())
+        try { draw() }
+        finally { try { gui.flush() } finally { gui.disableScissor() } }
     }
 
     private fun outline(gui: GuiGraphics, bounds: UiRect, color: Int) {

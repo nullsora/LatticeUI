@@ -201,7 +201,7 @@ class CarriedContainerClientStateTest {
             CarriedContainerClientState.acceptSaved(CarriedAccessModel.SavedState(4000, emptyList(), containerId = 7))
             assertTrue(CarriedContainerClientState.awaitingOpen)
             assertFalse(CarriedContainerClientState.maySendVanillaClick)
-            CarriedContainerClientState.openResolved(4000)
+            CarriedContainerClientState.accept(CarriedAccessModel.State(4000, 0, -1, 4, containerId = 7))
             assertTrue(CarriedContainerClientState.maySendVanillaClick)
             CarriedContainerClientState.opened(CarriedAccessModel.State(4000, 4001, 9, 0, bankId = 0, containerId = 7))
             assertTrue(CarriedContainerClientState.beginClosing(4001))
@@ -326,9 +326,9 @@ class CarriedContainerClientStateTest {
                 assertTrue(CarriedContainerClientState.openRequested(state.requestId))
                 assertFalse(CarriedContainerClientState.openRequested(state.requestId + 10))
                 assertTrue(CarriedContainerClientState.awaitingOpen)
-                CarriedContainerClientState.openResolved(state.requestId - 1)
+                CarriedContainerClientState.accept(state.copy(requestId = state.requestId - 1))
                 assertTrue(CarriedContainerClientState.awaitingOpen)
-                CarriedContainerClientState.openResolved(state.requestId)
+                CarriedContainerClientState.accept(state)
                 CarriedContainerClientState.opened(state)
             }
             assertEquals(listOf(a, b, ender), CarriedContainerClientState.accesses)
@@ -351,7 +351,7 @@ class CarriedContainerClientStateTest {
 
             val reused = CarriedAccessModel.State(204, 304, 12, 0, CarriedKind.SHULKER, 0)
             assertTrue(CarriedContainerClientState.openRequested(reused.requestId))
-            CarriedContainerClientState.openResolved(reused.requestId)
+            CarriedContainerClientState.accept(reused)
             CarriedContainerClientState.opened(reused)
             CarriedContainerClientState.invalidated(a.token) // delayed State for the old bank occupant
             CarriedContainerClientState.acceptClosed(CarriedAccessModel.Closed(a.token))
@@ -389,9 +389,9 @@ class CarriedContainerClientStateTest {
             assertFalse(CarriedContainerClientState.maySendVanillaClick)
             CarriedContainerClientState.invalidated(91) // unrelated server invalidation cannot release an in-flight Open
             assertFalse(CarriedContainerClientState.maySendVanillaClick)
-            CarriedContainerClientState.openResolved(122)
+            CarriedContainerClientState.accept(CarriedAccessModel.State(122, 0, -1, 4))
             assertFalse(CarriedContainerClientState.maySendVanillaClick)
-            CarriedContainerClientState.openResolved(123)
+            CarriedContainerClientState.accept(CarriedAccessModel.State(123, 0, -1, 4))
             assertTrue(CarriedContainerClientState.maySendVanillaClick)
         } finally { CarriedContainerClientState.reset() }
     }
@@ -402,7 +402,7 @@ class CarriedContainerClientStateTest {
         try {
             assertTrue(CarriedContainerClientState.openRequested(124))
             // The State has arrived: even if local slot attachment fails, this Open is answered.
-            CarriedContainerClientState.openResolved(124)
+            CarriedContainerClientState.accept(CarriedAccessModel.State(124, 93, 9, 0, bankId = 0))
             assertTrue(CarriedContainerClientState.beginClosing(93))
             assertFalse(CarriedContainerClientState.maySendVanillaClick)
             CarriedContainerClientState.closed(93)

@@ -4,18 +4,24 @@ import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.LayoutSession.CarriedLayoutEdit
 import com.nullsora.latticeui.layout.ModuleSize
 import com.nullsora.latticeui.layout.UiRect
+import com.nullsora.latticeui.client.storage.layout.CarriedGroupPresentation
+import com.nullsora.latticeui.client.storage.layout.MAX_CARRIED_TAB_PAGES
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel.State
 import com.nullsora.latticeui.shared.carried.CarriedKind
 import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.shared.catalog.supports
+import net.minecraft.world.item.ItemStack
 
 /** A page names an access, not its module, slot index, bank index or position within a group. */
 internal data class CarriedPageId(val epoch: Long, val token: Long)
 
-internal const val MAX_CARRIED_TAB_PAGES = 5
-
 internal class CarriedContainerTabs(private val session: LayoutSession) {
     data class Group(val instanceId: String, val pages: List<CarriedPageId>, val current: CarriedPageId)
+
+    /** Client-only appearance of the source matched when this access was placed. */
+    data class Page(val access: State, val sourceAppearance: ItemStack?) {
+        val id = CarriedPageId(access.epoch, access.token)
+    }
 
     sealed interface MoveSource {
         data class Page(val pageId: CarriedPageId) : MoveSource
@@ -43,7 +49,7 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
         val bounds: UiRect get() = layout.bounds
     }
 
-    private val pages = linkedMapOf<CarriedPageId, State>() // access opening order, never tab order
+    private val pages = linkedMapOf<CarriedPageId, Page>() // access opening order, never tab order
     private val groupByPage = mutableMapOf<CarriedPageId, String>()
     private val groupByInstance = linkedMapOf<String, Group>()
     var revision: Long = 0
@@ -56,15 +62,17 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
         }
     }
 
-    val accesses: Map<CarriedPageId, State> get() = pages.toMap()
+    val accesses: Map<CarriedPageId, State> get() = pages.mapValues { it.value.access }
     val groups: List<Group> get() = groupByInstance.values.toList()
     val currentAccesses: Map<String, State>
         get() = groupByInstance.values.mapNotNull { group ->
-            if (session.isCarriedExpanded(group.instanceId)) group.instanceId to pages.getValue(group.current) else null
+            if (session.isCarriedExpanded(group.instanceId)) group.instanceId to pages.getValue(group.current).access else null
         }.toMap()
 
-    fun page(id: CarriedPageId): State? = pages[id]
-    fun pageForSource(source: Int): CarriedPageId? = pages.entries.firstOrNull { it.value.sourceInventoryIndex == source }?.key
+    fun page(id: CarriedPageId): State? = pages[id]?.access
+    fun sourceAppearance(id: CarriedPageId): ItemStack? = pages[id]?.sourceAppearance
+    fun pageForSource(source: Int): CarriedPageId? =
+        pages.entries.firstOrNull { it.value.access.sourceInventoryIndex == source }?.key
     fun group(instanceId: String): Group? = groupByInstance[instanceId]
     fun groupForPage(id: CarriedPageId): Group? = groupByPage[id]?.let(::group)
 
@@ -73,11 +81,15 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
         id.token.takeIf { (includeBackground || group.current == id) && session.isCarriedExpanded(group.instanceId) }
     }
 
-    fun select(id: CarriedPageId): Boolean {
+    fun select(id: CarriedPageId, persist: () -> Boolean): Boolean {
         val group = groupForPage(id) ?: return false
         if (session.isClosed || !session.isCarriedExpanded(group.instanceId)) return false
         if (group.current != id) {
             groupByInstance[group.instanceId] = group.copy(current = id)
+            if (!persist()) {
+                groupByInstance[group.instanceId] = group
+                return false
+            }
             revision++
         }
         return true
@@ -87,22 +99,60 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
         !session.isClosed && CarriedPageId(grant.epoch, grant.token) !in pages &&
             (pages.isEmpty() || pages.keys.first().epoch == grant.epoch) &&
             pageForSource(grant.sourceInventoryIndex) == null &&
-            (grant.kind != CarriedKind.ENDER || pages.values.none { it.kind == CarriedKind.ENDER })
+            (grant.kind != CarriedKind.ENDER || pages.values.none { it.access.kind == CarriedKind.ENDER })
 
-    fun activate(instanceId: String, grant: State): CarriedPageId? {
+    fun activate(instanceId: String, grant: State, sourceAppearance: ItemStack? = null): CarriedPageId? {
         if (!canActivate(grant) || instanceId in groupByInstance ||
             session.captureCarriedContainerPresentation(instanceId)?.type != grant.kind.moduleType()) return null
-        val id = CarriedPageId(grant.epoch, grant.token)
-        pages[id] = grant
-        groupByInstance[instanceId] = Group(instanceId, listOf(id), id)
-        groupByPage[id] = instanceId
+        return bindGroup(instanceId, listOf(Page(grant, sourceAppearance)), grant.sourceInventoryIndex).current
+    }
+
+    /** Try each matching group once, without moving old modules or publishing independent fallback boxes. */
+    fun restore(records: List<CarriedGroupPresentation>, candidates: List<Page>, noRoom: () -> Unit): List<State> {
+        val pagesBySource = candidates.associateBy { it.access.sourceInventoryIndex }
+        val recordsBySource = records.filter { it.validMembers() }
+            .flatMap { group -> group.sources.map { it to group } }.toMap()
+        val restored = mutableSetOf<CarriedPageId>()
+        for (record in candidates.mapNotNull { recordsBySource[it.access.sourceInventoryIndex] }.distinct()) {
+            val display = record.presentation
+            val variant = display.type.variants.firstOrNull { it.stableId == display.variantId } ?: continue
+            val group = record.retaining { source ->
+                pagesBySource[source]?.access?.let { grant ->
+                    grant.kind.moduleType() == display.type && canActivate(grant) &&
+                        supportsDisplay(grant, display.variantId, variant.size)
+                } == true
+            } ?: continue
+            val placement = session.planCarriedContainerRestore(display)
+            val view = placement?.let(session::activateCarriedContainer)
+            if (view == null) {
+                noRoom()
+                continue
+            }
+            restored += bindGroup(view.instanceId, group.sources.map(pagesBySource::getValue), group.selectedSource).pages
+        }
+        // Registration above follows layout priority and tab order, not bank opening order.
+        // Append the new grants in their original catalog order for native batch operations.
+        val ordered = candidates.filter { it.id in restored }
+        restored.forEach(pages::remove)
+        ordered.forEach { pages[it.id] = it }
+        return ordered.map(Page::access)
+    }
+
+    private fun bindGroup(instanceId: String, members: List<Page>, selectedSource: Int): Group {
+        val ids = members.map { page ->
+            pages[page.id] = page
+            groupByPage[page.id] = instanceId
+            page.id
+        }
+        val group = Group(instanceId, ids, ids[members.indexOfFirst { it.access.sourceInventoryIndex == selectedSource }])
+        groupByInstance[instanceId] = group
         revision++
-        return id
+        return group
     }
 
     fun remove(pageId: CarriedPageId, rememberPosition: Boolean = true): State? {
         val group = groupForPage(pageId) ?: return null
-        val grant = pages.remove(pageId) ?: return null
+        val grant = pages.remove(pageId)?.access ?: return null
         groupByPage.remove(pageId)
         val remaining = withoutPage(group, pageId)
         if (remaining == null) {
@@ -144,7 +194,7 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
                     val layout = session.previewCarriedInsertion(from.instanceId, into.instanceId, "titled", false) ?: return null
                     MovePlan(this, revision, from, null, from.copy(pages = order), null, null, layout, addsTitle = false)
                 } else {
-                    if (into.pages.size >= MAX_CARRIED_TAB_PAGES || (into.pages + pageId).any { pages[it]?.kind != CarriedKind.SHULKER })
+                    if (into.pages.size >= MAX_CARRIED_TAB_PAGES || (into.pages + pageId).any { page(it)?.kind != CarriedKind.SHULKER })
                         return null
                     val targetView = session.captureCarriedContainerPresentation(into.instanceId) ?: return null
                     val insert = if (source is MoveSource.Module) into.pages.size else destination.index
@@ -205,9 +255,10 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
 
     private fun supportsDisplay(members: List<CarriedPageId>, variant: String?, size: ModuleSize): Boolean =
         (members.size <= 1 || variant == "titled") &&
-            members.all { id ->
-                pages[id]?.kind?.moduleType()?.variants?.any { it.stableId == variant && it.supports(size) } == true
-            }
+            members.all { id -> page(id)?.let { supportsDisplay(it, variant, size) } == true }
+
+    private fun supportsDisplay(grant: State, variant: String?, size: ModuleSize): Boolean =
+        grant.kind.moduleType().variants.any { it.stableId == variant && it.supports(size) }
 
     private fun withoutPage(group: Group, pageId: CarriedPageId): Group? {
         val index = group.pages.indexOf(pageId)

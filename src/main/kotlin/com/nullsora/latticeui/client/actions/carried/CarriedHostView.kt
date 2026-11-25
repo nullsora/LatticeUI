@@ -18,13 +18,19 @@ internal interface CarriedHostView {
     val menu: AbstractContainerMenu get() = screen.menu
     val interactions: ClientHostInteraction
     fun mayAccept(requestId: Long, restoring: Boolean): Boolean
-    fun prepare(grant: CarriedAccessModel.State, restoring: Boolean): PreparedCarriedView?
+    fun prepareOpen(grant: CarriedAccessModel.State): PreparedCarriedView?
+    fun prepareRestore(grants: List<CarriedAccessModel.State>): PreparedCarriedRestore?
     fun reject(requestId: Long)
     fun denied(grant: CarriedAccessModel.State) { reject(grant.requestId) }
-    fun resolvedRestore(accepted: List<CarriedAccessModel.State>) {}
+    fun resolvedOpen(grant: CarriedAccessModel.State)
+    fun resolvedRestore(restored: RestoredCarriedViews)
     fun invalidated(grant: CarriedAccessModel.State)
     fun lifecycleEnded(lifecycleLoss: Boolean)
 }
 
 /** One-use, rollback-capable presentation. Preparation never expands a module. */
 internal class PreparedCarriedView(val commit: () -> Boolean, val visible: () -> Boolean, val rollback: () -> Unit)
+
+/** A whole restore catalog settles once; no widget or file callbacks during tentative placement. */
+internal class PreparedCarriedRestore(val commit: () -> RestoredCarriedViews, val rollback: () -> Unit)
+internal data class RestoredCarriedViews(val grants: List<CarriedAccessModel.State> = emptyList(), val noRoom: Boolean = false)
