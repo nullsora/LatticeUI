@@ -7,6 +7,7 @@ import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
 import com.nullsora.latticeui.client.LatticeUIClientEvents
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel
 import com.nullsora.latticeui.shared.carried.CarriedKind
+import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain
 import com.nullsora.latticeui.shared.carried.RestoreScope
 import com.nullsora.latticeui.shared.carried.RestoreScope.SHARED_OVERLAY
 import com.nullsora.latticeui.api.LayoutKind
@@ -201,9 +202,9 @@ class CarriedContainerClientStateTest {
             CarriedContainerClientState.acceptSaved(CarriedAccessModel.SavedState(4000, emptyList(), containerId = 7))
             assertTrue(CarriedContainerClientState.awaitingOpen)
             assertFalse(CarriedContainerClientState.maySendVanillaClick)
-            CarriedContainerClientState.accept(CarriedAccessModel.State(4000, 0, -1, 4, containerId = 7))
+            CarriedContainerClientState.accept(CarriedAccessModel.State(4000, 0, playerMain(9), 4, containerId = 7))
             assertTrue(CarriedContainerClientState.maySendVanillaClick)
-            CarriedContainerClientState.opened(CarriedAccessModel.State(4000, 4001, 9, 0, bankId = 0, containerId = 7))
+            CarriedContainerClientState.opened(CarriedAccessModel.State(4000, 4001, playerMain(9), 0, bankId = 0, containerId = 7))
             assertTrue(CarriedContainerClientState.beginClosing(4001))
             CarriedContainerClientState.acceptSaved(CarriedAccessModel.SavedState(4000, emptyList(), containerId = 7))
             assertTrue(CarriedContainerClientState.awaitingClose)
@@ -222,7 +223,7 @@ class CarriedContainerClientStateTest {
             val identity = HostOwnerIdentity(Any(), Any(), Any(), java.util.UUID.randomUUID(), Any(), current, 1)
             assertFalse(identity.sameEnvironment(HostOwnerIdentity(identity.screen, identity.menu, identity.player,
                 identity.playerId, identity.world, old, 1)))
-            val grant = CarriedAccessModel.State(3100, 3101, 9, 0, bankId = 0, containerId = 7, epoch = 41)
+            val grant = CarriedAccessModel.State(3100, 3101, playerMain(9), 0, bankId = 0, containerId = 7, epoch = 41)
             CarriedContainerClientState.opened(grant)
             assertTrue(CarriedContainerClientState.beginClosing(grant.token))
             assertDoesNotThrow { LatticeUIClientEvents.loggedOut(ClientPlayerNetworkEvent.LoggingOut(null, null, null)) }
@@ -253,7 +254,7 @@ class CarriedContainerClientStateTest {
     fun `Close acknowledgement and invalidation qualify the exact grant epoch not just container or token`() {
         CarriedContainerClientState.reset()
         try {
-            val grant = CarriedAccessModel.State(2000, 2001, 9, 0, bankId = 0, containerId = 7, epoch = 30)
+            val grant = CarriedAccessModel.State(2000, 2001, playerMain(9), 0, bankId = 0, containerId = 7, epoch = 30)
             CarriedContainerClientState.opened(grant)
             assertFalse(CarriedContainerClientState.invalidated(grant.copy(requestId = 0, status = 5, epoch = 29)))
             assertEquals(listOf(grant), CarriedContainerClientState.accesses)
@@ -276,9 +277,9 @@ class CarriedContainerClientStateTest {
     fun `shared host accepts separate shulker banks and one ender but cannot grant a duplicate ender view`() {
         CarriedContainerClientState.reset()
         try {
-            val a = CarriedAccessModel.State(1000, 1001, 9, 0, CarriedKind.SHULKER, 0, 7)
-            val b = CarriedAccessModel.State(1002, 1003, 10, 0, CarriedKind.SHULKER, 35, 7)
-            val ender = CarriedAccessModel.State(1004, 1005, 11, 0, CarriedKind.ENDER, 2, 7)
+            val a = CarriedAccessModel.State(1000, 1001, playerMain(9), 0, CarriedKind.SHULKER, 0, 7)
+            val b = CarriedAccessModel.State(1002, 1003, playerMain(10), 0, CarriedKind.SHULKER, 35, 7)
+            val ender = CarriedAccessModel.State(1004, 1005, playerMain(11), 0, CarriedKind.ENDER, 2, 7)
             for (grant in listOf(a, b, ender)) {
                 assertTrue(CarriedContainerClientState.mayActivateBatchGrant(grant))
                 CarriedContainerClientState.opened(grant)
@@ -288,9 +289,9 @@ class CarriedContainerClientStateTest {
                 CarriedContainerClientState.opened(b.copy(requestId = 1008, token = 1009, bankId = 36))
             }
             assertFalse(CarriedContainerClientState.mayActivateBatchGrant(ender.copy(requestId = 1006, token = 1007,
-                sourceInventoryIndex = 12, bankId = 3)))
+                source = playerMain(12), bankId = 3)))
             assertTrue(CarriedContainerClientState.mayActivateBatchGrant(ender.copy(requestId = 1006, token = 1007,
-                sourceInventoryIndex = 12, bankId = 3, containerId = 8)))
+                source = playerMain(12), bankId = 3, containerId = 8)))
             assertTrue(CarriedContainerClientState.beginClosing(ender.token))
             assertEquals(listOf(a.token, b.token), CarriedContainerClientState.readyTokens(7))
         } finally { CarriedContainerClientState.reset() }
@@ -300,13 +301,14 @@ class CarriedContainerClientStateTest {
     fun `chest and inventory banks keep separate receipts and stale host invalidation cannot revoke either`() {
         CarriedContainerClientState.reset()
         try {
-            val inventory = CarriedAccessModel.State(800, 801, 9, 0, bankId = 0)
-            val chest = CarriedAccessModel.State(802, 803, 10, 0, bankId = 0, containerId = 7)
+            val inventory = CarriedAccessModel.State(800, 801, playerMain(9), 0, bankId = 0)
+            val chest = CarriedAccessModel.State(802, 803, playerMain(10), 0, bankId = 0, containerId = 7)
             CarriedContainerClientState.opened(inventory)
             CarriedContainerClientState.opened(chest)
             assertEquals(listOf(803L), CarriedContainerClientState.readyTokens(7))
             assertFalse(CarriedContainerClientState.invalidated(chest.copy(requestId = 0, status = 5, containerId = 8)))
             assertFalse(CarriedContainerClientState.invalidated(chest.copy(requestId = 0, status = 5, bankId = 1)))
+            assertFalse(CarriedContainerClientState.invalidated(chest.copy(requestId = 0, status = 5, source = playerMain(9))))
             assertEquals(listOf(inventory, chest), CarriedContainerClientState.accesses)
             assertTrue(CarriedContainerClientState.invalidated(chest.copy(requestId = 0, status = 5)))
             val reused = chest.copy(requestId = 804, token = 805)
@@ -319,9 +321,9 @@ class CarriedContainerClientStateTest {
     fun `parallel accesses keep siblings through exact multiple Close receipts and stale invalidation after bank reuse`() {
         CarriedContainerClientState.reset()
         try {
-            val a = CarriedAccessModel.State(201, 301, 9, 0, CarriedKind.SHULKER, 0)
-            val b = CarriedAccessModel.State(202, 302, 10, 0, CarriedKind.SHULKER, 1)
-            val ender = CarriedAccessModel.State(203, 303, 11, 0, CarriedKind.ENDER, 2)
+            val a = CarriedAccessModel.State(201, 301, playerMain(9), 0, CarriedKind.SHULKER, 0)
+            val b = CarriedAccessModel.State(202, 302, playerMain(10), 0, CarriedKind.SHULKER, 1)
+            val ender = CarriedAccessModel.State(203, 303, playerMain(11), 0, CarriedKind.ENDER, 2)
             for (state in listOf(a, b, ender)) {
                 assertTrue(CarriedContainerClientState.openRequested(state.requestId))
                 assertFalse(CarriedContainerClientState.openRequested(state.requestId + 10))
@@ -349,7 +351,7 @@ class CarriedContainerClientStateTest {
             assertFalse(CarriedContainerClientState.awaitingClose)
             assertFalse(CarriedContainerClientState.maySendVanillaClick) // ender still authorizes the whole menu
 
-            val reused = CarriedAccessModel.State(204, 304, 12, 0, CarriedKind.SHULKER, 0)
+            val reused = CarriedAccessModel.State(204, 304, playerMain(12), 0, CarriedKind.SHULKER, 0)
             assertTrue(CarriedContainerClientState.openRequested(reused.requestId))
             CarriedContainerClientState.accept(reused)
             CarriedContainerClientState.opened(reused)
@@ -374,7 +376,7 @@ class CarriedContainerClientStateTest {
     fun `server invalidation without a requested close can release input immediately`() {
         CarriedContainerClientState.reset()
         try {
-            CarriedContainerClientState.opened(CarriedAccessModel.State(41, 92, 8, 0, bankId = 0))
+            CarriedContainerClientState.opened(CarriedAccessModel.State(41, 92, playerMain(8), 0, bankId = 0))
             CarriedContainerClientState.invalidated(92)
             assertTrue(CarriedContainerClientState.accesses.isEmpty())
             assertTrue(CarriedContainerClientState.maySendVanillaClick)
@@ -389,9 +391,9 @@ class CarriedContainerClientStateTest {
             assertFalse(CarriedContainerClientState.maySendVanillaClick)
             CarriedContainerClientState.invalidated(91) // unrelated server invalidation cannot release an in-flight Open
             assertFalse(CarriedContainerClientState.maySendVanillaClick)
-            CarriedContainerClientState.accept(CarriedAccessModel.State(122, 0, -1, 4))
+            CarriedContainerClientState.accept(CarriedAccessModel.State(122, 0, playerMain(9), 4))
             assertFalse(CarriedContainerClientState.maySendVanillaClick)
-            CarriedContainerClientState.accept(CarriedAccessModel.State(123, 0, -1, 4))
+            CarriedContainerClientState.accept(CarriedAccessModel.State(123, 0, playerMain(9), 4))
             assertTrue(CarriedContainerClientState.maySendVanillaClick)
         } finally { CarriedContainerClientState.reset() }
     }
@@ -402,7 +404,7 @@ class CarriedContainerClientStateTest {
         try {
             assertTrue(CarriedContainerClientState.openRequested(124))
             // The State has arrived: even if local slot attachment fails, this Open is answered.
-            CarriedContainerClientState.accept(CarriedAccessModel.State(124, 93, 9, 0, bankId = 0))
+            CarriedContainerClientState.accept(CarriedAccessModel.State(124, 93, playerMain(9), 0, bankId = 0))
             assertTrue(CarriedContainerClientState.beginClosing(93))
             assertFalse(CarriedContainerClientState.maySendVanillaClick)
             CarriedContainerClientState.closed(93)

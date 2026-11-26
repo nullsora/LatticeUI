@@ -9,6 +9,7 @@ import com.nullsora.latticeui.client.actions.carried.CarriedRequestBarrier.Reque
 import com.nullsora.latticeui.api.client.UiDiagnosticEvent
 import com.nullsora.latticeui.api.client.ClientUiDiagnostics
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel
+import com.nullsora.latticeui.shared.carried.CarriedLocations
 import com.nullsora.latticeui.shared.menu.NativeMenuAccess as CarriedContainerAccess
 import com.nullsora.latticeui.client.actions.carried.ClientBankMirror
 import com.nullsora.latticeui.shared.carried.CarriedKind
@@ -248,7 +249,8 @@ object CarriedContainerClientState {
         return true
     }
     fun opened(state: CarriedAccessModel.State) {
-        check(state.status == 0 && state.token > 0 && state.bankId in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT)
+        check(state.status == 0 && state.token > 0 && state.bankId in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT &&
+            CarriedLocations.isKnown(state.source) && state.kind.allowsSource(state.source))
         check(state.token !in closing && state.token !in active && active.values.none { it.containerId == state.containerId && it.bankId == state.bankId })
         active[state.token] = state
     }
@@ -259,7 +261,8 @@ object CarriedContainerClientState {
     }
     fun invalidated(state: CarriedAccessModel.State): Boolean {
         val grant = active[state.token] ?: return false
-        if (state.requestId != 0L || state.status == 0 || grant.containerId != state.containerId || grant.bankId != state.bankId || grant.epoch != state.epoch) return false
+        if (state.requestId != 0L || state.status == 0 || grant.containerId != state.containerId ||
+            grant.bankId != state.bankId || grant.epoch != state.epoch || grant.source != state.source) return false
         invalidated(state.token)
         return true
     }
@@ -276,8 +279,9 @@ object CarriedContainerClientState {
 
     internal fun mayActivateBatchGrant(state: CarriedAccessModel.State): Boolean =
         state.status == 0 && state.token > 0 && state.token !in closing && state.token !in active &&
-            state.bankId in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT && state.sourceInventoryIndex in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT &&
-            active.values.none { it.containerId == state.containerId && (it.bankId == state.bankId || it.sourceInventoryIndex == state.sourceInventoryIndex || it.kind == CarriedKind.ENDER && it.kind == state.kind) }
+            state.bankId in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT &&
+            CarriedLocations.isKnown(state.source) && state.kind.allowsSource(state.source) &&
+            active.values.none { it.containerId == state.containerId && (it.bankId == state.bankId || it.source == state.source || it.kind == CarriedKind.ENDER && it.kind == state.kind) }
 
     /** One activation coordinator, with exact-owner final validation before the sole Ready. */
     private fun activateOpen(grant: CarriedAccessModel.State, request: Request<Owner>): Boolean {
@@ -422,9 +426,15 @@ object CarriedContainerClientState {
         val results = state.results
         val successes = results.filter { it.status == 0 }
         return state.requestId > 0 && state.epoch >= 0 && (successes.isEmpty() || state.epoch > 0) && results.size <= CarriedContainerAccess.SOURCE_SLOT_COUNT &&
-            results.map { it.sourceInventoryIndex }.distinct().size == results.size && results.count { it.kind == CarriedKind.ENDER } <= 1 &&
-            results.all { it.sourceInventoryIndex in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT &&
-                if (it.status == 0) it.token > 0 && it.bankId in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT else it.status == 4 && it.token == 0L && it.bankId == -1 } &&
+            results.map { it.source }.distinct().size == results.size && results.count { it.kind == CarriedKind.ENDER } <= 1 &&
+            results.all { result ->
+                CarriedLocations.isKnown(result.source) && when (result.status) {
+                    0 -> result.token > 0 && result.bankId in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT &&
+                        result.kind.allowsSource(result.source)
+                    4 -> result.token == 0L && result.bankId == -1
+                    else -> false
+                }
+            } &&
             successes.map { it.token }.distinct().size == successes.size && successes.map { it.bankId }.distinct().size == successes.size
     }
     @JvmStatic @JvmOverloads fun acceptSnapshot(snapshot: HostStockReceipt, connection: Connection? = null) {

@@ -19,6 +19,7 @@ import com.nullsora.latticeui.shared.carried.CarriedAccessModel.SavedRestoreResu
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel.SavedState
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel.State
 import com.nullsora.latticeui.shared.carried.CarriedKind
+import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain
 import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.shared.menu.CarriedContainerSlots
 import com.nullsora.latticeui.shared.menu.MenuState
@@ -68,7 +69,7 @@ class CarriedRestoreBatchTest {
                     assertTrue(f.requests.blocks { true }, "the old request owns input until callback/confirmation completes")
                     assertTrue(fifo.waitingStock, "the catalog and confirmation are not stock")
                     assertInstanceOf(CarriedRestoreBatch.Settlement.Placed::class.java, settled).let { placed ->
-                        f.persistence.finishRestore(placed.views.grants.map { it.sourceInventoryIndex }.toSet())
+                        f.persistence.finishRestore(placed.views.grants.map { it.source }.toSet())
                     }
                 }
             }
@@ -77,7 +78,7 @@ class CarriedRestoreBatchTest {
             assertFalse(f.requests.blocks { true })
             assertEquals(listOf(BatchReady(7, if (fits) listOf(101L, 104L) else emptyList(), 7, 81)), wire)
             assertEquals(if (fits) 54 else 0, NativeMenuAccess.externalSlots(f.menu).size)
-            assertEquals(if (fits) listOf(9, 12) else emptyList(), f.persistence.presentations.flatMap { it.sources })
+            assertEquals(if (fits) listOf(playerMain(9), playerMain(12)) else emptyList(), f.persistence.presentations.flatMap { it.sources })
             fifo.submit("native")
             assertFalse(fifo.receive(HostActionQueue.Receipt(80, 4, 0, f.menu.stateId, 0)) {})
             assertTrue(inputs.isEmpty())
@@ -156,7 +157,7 @@ class CarriedRestoreBatchTest {
         val layout = store.open(LayoutEnvironment.multiplayer("reply.example"), kind, listOf(ModuleType.CARRIED_SHULKER), UUID(0, 27))
             .also { it.resize(900, 600) }
         val tabs = CarriedContainerTabs(layout)
-        val record = CarriedGroupPresentation(listOf(9, 11, 12), 11, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+        val record = CarriedGroupPresentation(listOf(playerMain(9), playerMain(11), playerMain(12)), playerMain(11), CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
             CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(12, 12)), "titled"))
         init { assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(record))) }
         val persistence = LayoutPresentationPersistence(layout, { store }, tabs)
@@ -166,9 +167,9 @@ class CarriedRestoreBatchTest {
             pending!!.sent = true
         }
         val batch = CarriedRestoreBatch(SavedState(7, listOf(
-            SavedRestoreResult(12, 101, 0, CarriedKind.SHULKER, 0),
-            SavedRestoreResult(9, 104, 0, CarriedKind.SHULKER, 1),
-            SavedRestoreResult(11, 0, 4, CarriedKind.SHULKER, -1),
+            SavedRestoreResult(playerMain(12), 101, 0, CarriedKind.SHULKER, 0),
+            SavedRestoreResult(playerMain(9), 104, 0, CarriedKind.SHULKER, 1),
+            SavedRestoreResult(playerMain(11), 0, 4, CarriedKind.SHULKER, -1),
         ), epoch = 81, containerId = 7))
         val menu: AbstractContainerMenu = object : AbstractContainerMenu(null, 7), CarriedContainerSlots {
             private val access = MenuState()
@@ -179,7 +180,7 @@ class CarriedRestoreBatchTest {
         }
 
         fun prepare(grants: List<State>) =
-            transaction.prepareRestore(grants, { if (it == 11) null else ItemStack(Items.BLUE_SHULKER_BOX) }, { true })
+            transaction.prepareRestore(grants, { if (it == playerMain(11)) null else ItemStack(Items.BLUE_SHULKER_BOX) }, { true })
 
         fun install(grant: State) =
             ClientBankMirror.setClientBank(menu, grant.bankId, grant.kind, grant.token)

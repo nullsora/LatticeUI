@@ -9,6 +9,9 @@ import com.nullsora.latticeui.server.CarriedContainerConfig
 import com.nullsora.latticeui.protocol.interaction.CarriedInteractionPackets
 import com.nullsora.latticeui.server.actions.HostInventoryActions
 import com.nullsora.latticeui.server.carriedStockSnapshot
+import com.nullsora.latticeui.shared.carried.CarriedLocations
+import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain as mainSource
+import com.nullsora.latticeui.shared.carried.SourceAddress
 import com.nullsora.latticeui.mixin.MenuSlotAccess
 import io.netty.buffer.Unpooled
 import net.minecraft.core.BlockPos
@@ -125,8 +128,8 @@ object OriginalGuiCoexistenceGameTests {
             player.inventory.setItem(9, source)
             player.inventory.setItem(10, ItemStack(Items.APPLE, 8))
             val opened = open(player)
-            val appleSlot = menu.slots.single { CarriedContainerAccess.sourceInventoryIndex(it, player.inventory) == 10 }.index
-            val destination = menu.slots.single { CarriedContainerAccess.sourceInventoryIndex(it, player.inventory) == 11 }.index
+            val appleSlot = menu.slots.single { CarriedLocations.addressOf(player, it) == mainSource(10) }.index
+            val destination = menu.slots.single { CarriedLocations.addressOf(player, it) == mainSource(11) }.index
             val bankDestination = CarriedContainerAccess.nativeSlotCount(menu) + 1
             val dropsBefore = helper.level.getEntitiesOfClass(ItemEntity::class.java, player.boundingBox.inflate(4.0)).map { it.uuid }.toSet()
             val fifo = GameTestCarriedAccess.Fifo(player)
@@ -369,6 +372,27 @@ object OriginalGuiCoexistenceGameTests {
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun sharedBankShiftCannotBorrowAnAlteredBackpackSlotTable(helper: GameTestHelper) {
+        withChest(helper) { player, menu, _ ->
+            player.inventory.setItem(9, box(0 to ItemStack(Items.CARROT, 6)))
+            val opened = open(player)
+            val original = player.inventoryMenu.slots
+            val removed = original.removeAt(44)
+            try {
+                click(player, opened.token, 63, 0, ClickType.QUICK_MOVE)
+                check(player.offhandItem.isEmpty && item(menu, 63).count == 6 && menu.carried.isEmpty,
+                    "the shifted offhand slot is not accepted as a main/hotbar destination")
+            } finally {
+                original.add(44, removed)
+            }
+            click(player, opened.token, 63, 0, ClickType.QUICK_MOVE)
+            check(player.offhandItem.isEmpty && player.inventory.getItem(8).count == 6 && item(menu, 63).isEmpty,
+                "restoring the exact native table restores ordinary bank Shift without touching the offhand")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
     fun numberKeysThrowAndEveryNativeSourceMovementRevokeBeforeTheRealMove(helper: GameTestHelper) {
         for (action in 0..3) withChest(helper) { player, menu, chest ->
             val source = box(0 to ItemStack(Items.CARROT, 6))
@@ -427,7 +451,7 @@ object OriginalGuiCoexistenceGameTests {
         withChest(helper) { player, menu, chest ->
             player.containerMenu = player.inventoryMenu
             player.inventory.setItem(11, box(0 to ItemStack(Items.DIAMOND, 5)))
-            val inventoryToken = CarriedContainerAccess.open(player, 11)
+            val inventoryToken = CarriedContainerAccess.open(player, mainSource(11))
             CarriedContainerAccess.close(player, inventoryToken, true)
             player.containerMenu = menu
             player.inventory.setItem(9, box(0 to ItemStack(Items.APPLE, 6)))
@@ -444,9 +468,9 @@ object OriginalGuiCoexistenceGameTests {
             check((0..35).sumOf { player.inventory.getItem(it).let { item -> if (item.`is`(Items.APPLE)) item.count else 0 } } == 3 &&
                 !GameTestCarriedAccess.readyOnServer(player, opened.token), "duplicate cleanup cannot duplicate cursor or revive old authority")
             val restored = GameTestCarriedAccess.savedRestoreOnServer(player, 2)
-            check(restored.results.map { it.sourceInventoryIndex } == listOf(11) &&
+            check(restored.results.map { it.source } == listOf(mainSource(11)) &&
                 GameTestCarriedAccess.batchReadyOnServer(player, 2, restored.results.map { it.token }) &&
-                CarriedContainerAccess.accesses(player).single().sourceInventoryIndex == 11,
+                CarriedContainerAccess.accesses(player).single().source == mainSource(11),
                 "current scoped SavedRestore retains unrelated backpack intent without importing the shared layout source")
         }
         helper.succeed()
@@ -631,10 +655,92 @@ object OriginalGuiCoexistenceGameTests {
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun nativeHostAliasesSharePlayerAddressesWithoutBorrowingAnotherPlayersAuthority(helper: GameTestHelper) =
+        GameTestPlayers.run(helper) { fixture ->
+            val player = fixture.create()
+            val other = fixture.create()
+            val inventory = player.inventory
+            val desktop = player.inventoryMenu
+            val chestStock = SimpleContainer(27).apply { setItem(9, box(0 to ItemStack(Items.APPLE, 6))) }
+            val chest = ChestMenu.threeRows(7, inventory, chestStock)
+            val foreignChest = ChestMenu.threeRows(7, other.inventory, SimpleContainer(27))
+            val domain = ResourceLocation.parse("latticeui:player_main")
+            val expectedMain = SourceAddress(domain, 9)
+            val expectedHotbar = SourceAddress(domain, 0)
+            val mainStack = box(0 to ItemStack(Items.APPLE, 6))
+            val hotbarStack = box(0 to ItemStack(Items.CARROT, 8))
+            val foreignHotbarStack = box(0 to ItemStack(Items.DIAMOND, 4))
+            inventory.setItem(9, mainStack)
+            inventory.setItem(0, hotbarStack)
+            inventory.setItem(40, mainStack.copy())
+            other.inventory.setItem(0, foreignHotbarStack)
+
+            val mainOnDesktop = CarriedLocations.addressOf(player, desktop.getSlot(9))
+            val hotbarOnDesktop = CarriedLocations.addressOf(player, desktop.getSlot(36))
+            check(mainOnDesktop == expectedMain && hotbarOnDesktop == expectedHotbar &&
+                CarriedLocations.addressOf(player, desktop.getSlot(1)) == null &&
+                CarriedLocations.addressOf(player, desktop.getSlot(5)) == null &&
+                CarriedLocations.addressOf(player, desktop.getSlot(45)) == null,
+                "native InventoryMenu resolves main and hotbar, not crafting, armor or even a matching offhand stack")
+            val discovered = CarriedLocations.discover(player)
+            check(discovered.map { it.address }.toSet() == (0..35).map { SourceAddress(domain, it) }.toSet() &&
+                discovered.size == 36 && discovered.single { it.address == expectedMain }.stack === mainStack &&
+                discovered.single { it.address == expectedHotbar }.stack === hotbarStack,
+                "discovery reports exactly the current 36 real cells independently of GUI indexes and aliases")
+            val beforeChest = GameTestCarriedAccess.openOnServer(player,
+                CarriedContainerPackets.Open(requireNotNull(mainOnDesktop), 1, host = GameTestCarriedAccess.host(player)))
+            check(beforeChest.status == 0 && beforeChest.source == expectedMain &&
+                GameTestCarriedAccess.readyOnServer(player, beforeChest.token), "InventoryMenu Open/Ready uses the normalized source")
+            click(player, beforeChest.token, 46, 1, ClickType.PICKUP)
+            click(player, beforeChest.token, 10, 0, ClickType.PICKUP)
+            check(mainStack.get(DataComponents.CONTAINER)?.getStackInSlot(0)?.count == 3 && inventory.getItem(10).count == 3 &&
+                desktop.carried.isEmpty, "InventoryMenu Intent writes through the bank and its sole native cursor")
+            player.doCloseContainer()
+
+            player.containerMenu = chest
+            other.containerMenu = foreignChest
+            val mainOnChest = CarriedLocations.addressOf(player, chest.getSlot(27))
+            val hotbarOnChest = CarriedLocations.addressOf(player, chest.getSlot(54))
+            check(mainOnChest == mainOnDesktop && hotbarOnChest == hotbarOnDesktop &&
+                CarriedLocations.addressOf(player, chest.getSlot(9)) == null &&
+                CarriedLocations.addressOf(player, foreignChest.getSlot(54)) == null &&
+                CarriedLocations.addressOf(other, foreignChest.getSlot(54)) == expectedHotbar,
+                "the same location normalizes in ChestMenu; its own lookalike stock and another player's native Slot are not sources")
+            val shared = GameTestCarriedAccess.openOnServer(player,
+                CarriedContainerPackets.Open(requireNotNull(mainOnChest), 2, 7, host = GameTestCarriedAccess.host(player)))
+            check(shared.status == 0 && shared.source == expectedMain && shared.token != beforeChest.token &&
+                shared.epoch != beforeChest.epoch && GameTestCarriedAccess.readyOnServer(player, shared.token) &&
+                item(chest, 63).count == 3, "the ChestMenu alias starts fresh authority over the latest real box contents")
+            val legitimate = CarriedContainerPackets.Open(requireNotNull(hotbarOnChest), 3, 7, shared.epoch, GameTestCarriedAccess.host(player))
+            val forged = legitimate.copy(host = GameTestCarriedAccess.host(other))
+            val denied = GameTestCarriedAccess.openOnServer(player, forged)
+            check(denied.status == 4 && denied.source == expectedHotbar && denied.token == 0L &&
+                CarriedContainerAccess.accesses(player).single().token == shared.token &&
+                CarriedContainerAccess.accesses(other).isEmpty(),
+                "matching IDs/epoch/address cannot borrow another player's host qualification or harm the existing bank")
+            val hotbarGrant = GameTestCarriedAccess.openOnServer(player, legitimate)
+            check(hotbarGrant.status == 0 && hotbarGrant.source == expectedHotbar &&
+                GameTestCarriedAccess.readyOnServer(player, hotbarGrant.token),
+                "a denied foreign qualification does not consume the identical request ID on its rightful host")
+            check(GameTestCarriedAccess.intent(player, listOf(shared.token, hotbarGrant.token), 54, 0, ClickType.PICKUP, 7) &&
+                chest.carried.`is`(Items.SHULKER_BOX) && chest.carried.get(DataComponents.CONTAINER)?.getStackInSlot(0)?.count == 8 &&
+                inventory.getItem(0).isEmpty && other.inventory.getItem(0) === foreignHotbarStack &&
+                CarriedContainerAccess.accesses(player).single().source == expectedMain,
+                "picking up the native hotbar alias revokes only that address and never touches another player's cell")
+            check(CarriedLocations.discover(player).single { it.address == expectedHotbar }.stack.isEmpty &&
+                CarriedLocations.discover(other).single { it.address == expectedHotbar }.stack === foreignHotbarStack,
+                "discovery reads the current owner-local stock for the same address after a real movement")
+        }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
     fun nonzeroHostWireRoundTripsAndIllegalClicksCannotChangeRealStocksOrAuthority(helper: GameTestHelper) {
         withChest(helper) { player, menu, chest ->
             player.inventory.setItem(9, box(0 to ItemStack(Items.APPLE, 6)))
             player.inventory.setItem(10, box(0 to ItemStack(Items.CARROT, 8)))
+            val chestEquipment = box(0 to ItemStack(Items.CARROT, 2))
+            val offhand = box(0 to ItemStack(Items.APPLE, 4))
+            player.inventory.setItem(38, chestEquipment)
+            player.inventory.setItem(40, offhand)
             chest.setItem(0, ItemStack(Items.DIAMOND, 4))
             val buf = RegistryFriendlyByteBuf(Unpooled.buffer(), player.registryAccess(), ConnectionType.NEOFORGE)
             try {
@@ -642,12 +748,13 @@ object OriginalGuiCoexistenceGameTests {
                     buf.clear(); codec.encode(buf, value)
                     return codec.decode(buf).also { check(buf.readableBytes() == 0, "codec consumes its full nonzero-ID payload") }
                 }
-                val request = CarriedContainerPackets.Open(9, 1, 7, host = GameTestCarriedAccess.host(player))
+                val request = CarriedContainerPackets.Open(mainSource(9), 1, 7, host = GameTestCarriedAccess.host(player))
                 val decodedOpen = roundTrip(CarriedContainerPackets.Open.CODEC, request)
                 check(decodedOpen == request && decodedOpen.containerId == 7, "Open wire retains the real nonzero host ID")
                 val accepted = GameTestCarriedAccess.openOnServer(player, decodedOpen)
                 val decodedState = roundTrip(CarriedContainerPackets.State.CODEC, accepted)
-                check(decodedState == accepted && decodedState.status == 0 && decodedState.containerId == 7 && decodedState.token > 0,
+                check(decodedState == accepted && decodedState.status == 0 && decodedState.containerId == 7 &&
+                    decodedState.source == request.source && decodedState.token > 0,
                     "State wire retains the chest ID, accepted source, token and bank")
                 check(GameTestCarriedAccess.readyOnServer(player, decodedState.token), "wire-accepted session becomes Ready")
                 val stock = carriedStockSnapshot(player)
@@ -699,16 +806,30 @@ object OriginalGuiCoexistenceGameTests {
                 check(runCatching { CarriedInteractionPackets.Intent.CODEC.decode(buf) }.exceptionOrNull() is IndexOutOfBoundsException,
                     "an unknown wire action is rejected by the actual Intent decoder")
                 var requestId = 2L
-                for ((source, id) in listOf(10 to 0, 10 to 8, -1 to 7, 36 to 7, 40 to 7)) {
+                val unknown = SourceAddress(ResourceLocation.parse("latticeui_test:player_main"), 10)
+                val badPositions = listOf(-1, 12, 36, 38, 40).map { SourceAddress(request.source.domain, it) }
+                val invalidOpens = listOf(mainSource(10) to 0, mainSource(10) to 8) +
+                    (listOf(unknown) + badPositions).map { it to 7 }
+                for ((source, id) in invalidOpens) {
                     val invalid = roundTrip(CarriedContainerPackets.Open.CODEC,
-                        CarriedContainerPackets.Open(source, requestId++, id, carriedStockSnapshot(player).epoch))
-                    check(GameTestCarriedAccess.openOnServer(player, invalid).token == 0L, "wrong-ID or non-direct-source Open cannot authorize")
+                        CarriedContainerPackets.Open(source, requestId++, id, carriedStockSnapshot(player).epoch, request.host))
+                    val denied = roundTrip(CarriedContainerPackets.State.CODEC, GameTestCarriedAccess.openOnServer(player, invalid))
+                    check(invalid.source == source && denied.source == source && denied.status == (if (id == 7) 2 else 4),
+                        "validly qualified bad source reaches source validation; wrong-ID Open is stale")
+                    check(denied.token == 0L && denied.bankId == -1 && denied.epoch == 0L,
+                        "failed Open echoes the complete request address, but cannot authorize")
                 }
                 check(before.indices.all { ItemStack.matches(before[it], menu.getSlot(it).item) } &&
                     bankBefore.indices.all { ItemStack.matches(bankBefore[it], CarriedContainerAccess.externalSlots(menu)[it].item) } &&
-                    ItemStack.matches(cursor, menu.carried) &&
+                    ItemStack.matches(cursor, menu.carried) && player.inventory.getItem(38) === chestEquipment &&
+                    player.inventory.getItem(40) === offhand &&
                     CarriedContainerAccess.accesses(player).single().token == decodedState.token,
                     "all illegal wire/API intents leave every real chest/player/bank stack, source components, cursor and binding unchanged")
+                val sibling = GameTestCarriedAccess.openOnServer(player, 10, requestId, 7)
+                check(sibling.source == mainSource(10) && sibling.status == 0 &&
+                    GameTestCarriedAccess.readyOnServer(player, sibling.token) &&
+                    carriedStockSnapshot(player).banks.map { it.token }.toSet() == setOf(decodedState.token, sibling.token),
+                    "an illegal domain naming the sibling's position never prevents a subsequent qualified Open")
             } finally { buf.release() }
         }
         helper.succeed()
@@ -828,7 +949,7 @@ object OriginalGuiCoexistenceGameTests {
             player.closeContainer()
             val capture = Capture(); player.inventoryMenu.setSynchronizer(capture); capture.snapshots.clear(); capture.cursors.clear()
             val restored = GameTestCarriedAccess.savedRestoreOnServer(player, 4)
-            check(restored.results.map { it.sourceInventoryIndex } == listOf(9, 10) && restored.results.all { it.status == 0 && it.token > 0 },
+            check(restored.results.map { it.source } == listOf(9, 10).map(::mainSource) && restored.results.all { it.status == 0 && it.token > 0 },
                 "same-source overlay open/write/host close preserves A then unaffected B in their original backpack order")
             val tokens = restored.results.map { it.token }
             check(tokens.none { it == overlay.token || it in backpack.map { old -> old.token } } && capture.snapshots.isEmpty(),
@@ -872,7 +993,7 @@ object OriginalGuiCoexistenceGameTests {
             val capture = Capture(); player.inventoryMenu.setSynchronizer(capture); capture.snapshots.clear()
             val saved = GameTestCarriedAccess.savedRestoreOnServer(player, 4)
             val expectedSources = when (path) { 1 -> emptyList(); 2 -> listOf(10); else -> listOf(9, 10) }
-            check(saved.results.map { it.sourceInventoryIndex } == expectedSources && saved.results.all { it.status == 0 },
+            check(saved.results.map { it.source } == expectedSources.map(::mainSource) && saved.results.all { it.status == 0 },
                 "ending an overlay preserves eligible history, creates no overlay-only history, and cannot revive explicitly cancelled backpack A")
             if (saved.results.isNotEmpty()) {
                 check(GameTestCarriedAccess.batchReadyOnServer(player, 4, saved.results.map { it.token }) &&
@@ -936,7 +1057,7 @@ object OriginalGuiCoexistenceGameTests {
             GameTestCarriedAccess.closeOnServer(player, overlay.token)
             player.closeContainer()
             val saved = GameTestCarriedAccess.savedRestoreOnServer(player, 5)
-            check(saved.results.map { it.sourceInventoryIndex } == listOf(10) && saved.results.single().status == 0 &&
+            check(saved.results.map { it.source } == listOf(mainSource(10)) && saved.results.single().status == 0 &&
                 !GameTestCarriedAccess.intent(player, backpack.map { it.token }, 46, 0, ClickType.PICKUP),
                 "move-back and an immediate overlay reopen/write cannot resurrect cancelled A; unaffected B keeps its backpack intent")
             check(GameTestCarriedAccess.batchReadyOnServer(player, 5, saved.results.map { it.token }) &&
@@ -978,7 +1099,7 @@ object OriginalGuiCoexistenceGameTests {
             GameTestCarriedAccess.closeOnServer(player, explicit.token)
             player.closeContainer()
             val saved = GameTestCarriedAccess.savedRestoreOnServer(player, 5)
-            check(saved.results.map { it.sourceInventoryIndex } == if (path == 2) emptyList<Int>() else listOf(10),
+            check(saved.results.map { it.source } == if (path == 2) emptyList() else listOf(mainSource(10)),
                 "re-enabling/reopening and legal writes cannot reconstruct cancelled or externally mismatched A history; disable also cancels B of the same kind")
             check(source.get(DataComponents.CONTAINER)!!.getStackInSlot(2).count == 1 &&
                 player.inventory.getItem(10).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 7,
@@ -1018,7 +1139,7 @@ object OriginalGuiCoexistenceGameTests {
                 player.closeContainer()
                 val capture = Capture(); player.inventoryMenu.setSynchronizer(capture); capture.snapshots.clear()
                 val saved = GameTestCarriedAccess.savedRestoreOnServer(player, 5)
-                check(saved.results.map { it.sourceInventoryIndex } == listOf(9) && saved.results.single().token != backpack.token &&
+                check(saved.results.map { it.source } == listOf(mainSource(9)) && saved.results.single().token != backpack.token &&
                     GameTestCarriedAccess.batchReadyOnServer(player, 5, saved.results.map { it.token }) &&
                     capture.snapshots.size == 1 && item(player.inventoryMenu, 46).`is`(Items.APPLE) &&
                     item(player.inventoryMenu, 46).count == 3 && item(player.inventoryMenu, 47).`is`(Items.APPLE) &&
@@ -1026,7 +1147,7 @@ object OriginalGuiCoexistenceGameTests {
                     "foreign Close/write and pending reopen leave owner's original intent and latest two three-apple stacks intact")
                 other.closeContainer()
                 val otherSaved = GameTestCarriedAccess.savedRestoreOnServer(other, 4)
-                check(otherSaved.results.map { it.sourceInventoryIndex } == listOf(9) &&
+                check(otherSaved.results.map { it.source } == listOf(mainSource(9)) &&
                     GameTestCarriedAccess.batchReadyOnServer(other, 4, otherSaved.results.map { it.token }) &&
                     item(other.inventoryMenu, 46).count == 8 && item(other.inventoryMenu, 47).`is`(Items.DIAMOND) &&
                     item(other.inventoryMenu, 47).count == 2 && other.inventoryMenu.carried.isEmpty,
@@ -1066,7 +1187,7 @@ object OriginalGuiCoexistenceGameTests {
                 "native reload creates a new equivalent original-slot source with literal latest contents and full preserved name/custom data, but no cursor copy")
             val capture = Capture(); player.inventoryMenu.setSynchronizer(capture); capture.snapshots.clear(); capture.cursors.clear()
             val saved = GameTestCarriedAccess.savedRestoreOnServer(player, 4)
-            check(saved.results.map { it.sourceInventoryIndex } == listOf(9, 10) && saved.results.all { it.status == 0 && it.token > 0 } &&
+            check(saved.results.map { it.source } == listOf(9, 10).map(::mainSource) && saved.results.all { it.status == 0 && it.token > 0 } &&
                 saved.results.none { it.token == overlay.token || it.token in backpack.map { old -> old.token } } && capture.snapshots.isEmpty(),
                 "updated full native expected-source records survive reload in original A/B order and issue only new pending authority")
             check(GameTestCarriedAccess.batchReadyOnServer(player, 4, saved.results.map { it.token }) &&

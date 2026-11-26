@@ -1,6 +1,5 @@
 package com.nullsora.latticeui.client.host
 
-
 import com.nullsora.latticeui.client.interaction.UiSurfaceOrder
 import com.nullsora.latticeui.client.actions.carried.CarriedContainerClientState
 import com.nullsora.latticeui.client.actions.HostActionQueue
@@ -23,6 +22,7 @@ import com.nullsora.latticeui.layout.CarriedContainerPresentation
 import com.nullsora.latticeui.layout.GridOffset
 import com.nullsora.latticeui.layout.LayoutAnchor
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel
+import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -55,7 +55,7 @@ class SharedOverlayHostRoutingTest {
         val kind = LayoutKind.SHARED_OVERLAY
         val store = LayoutStore(root)
         val earlier = store.open(scope, kind, playerId = player)
-        val dormant = CarriedGroupPresentation(listOf(9, 11), 11, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+        val dormant = CarriedGroupPresentation(listOf(playerMain(9), playerMain(11)), playerMain(11), CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
             CarriedContainerPosition(LayoutAnchor.TOP_RIGHT, GridOffset(-1, 10)), "titled"))
         assertTrue(store.saveCarriedContainerPresentationsEdit(earlier, listOf(dormant)))
         val foreign = store.open(scope, kind, playerId = player)
@@ -219,7 +219,7 @@ class SharedOverlayHostRoutingTest {
             assertTrue(ClientBankMirror.ensureSlots(menu))
             val bank = CarriedContainerAccess.externalSlots(menu).first()
             assertTrue(bank.mayPlace(ItemStack(Items.STONE)))
-            CarriedContainerClientState.opened(CarriedAccessModel.State(63, 62, 9, 0, bankId = 0, epoch = 61, containerId = 7))
+            CarriedContainerClientState.opened(CarriedAccessModel.State(63, 62, playerMain(9), 0, bankId = 0, epoch = 61, containerId = 7))
             val sent = mutableListOf<HostActionQueue.Command<Slot>>()
             val fifo = HostActionQueue<Slot>({ menu.stateId }, { sent += it }, {})
             fifo.bind(61)
@@ -355,7 +355,7 @@ class SharedOverlayHostRoutingTest {
             assertTrue(routing.preInput { calls += "overlay press"; false })
             assertTrue(routing.nativeCallback({ calls += "native press"; false }, { it() }))
             assertTrue(routing.attachedFrame())
-            val late = CarriedAccessModel.State(2001, 2002, 9, 0, bankId = 0, containerId = 7)
+            val late = CarriedAccessModel.State(2001, 2002, playerMain(9), 0, bankId = 0, containerId = 7)
             val accepted = routing.grant {
                 calls += "append bank"
                 CarriedContainerClientState.opened(late)

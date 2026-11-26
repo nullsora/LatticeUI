@@ -11,10 +11,14 @@ import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel.State
 import com.nullsora.latticeui.shared.carried.CarriedKind
+import com.nullsora.latticeui.shared.carried.CarriedLocations
+import com.nullsora.latticeui.shared.carried.SourceAddress
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.shared.menu.NativeMenuAccess
 import net.minecraft.client.gui.components.AbstractWidget
 import net.minecraft.network.chat.Component
+import net.minecraft.world.entity.player.Inventory
+import net.minecraft.world.level.block.ShulkerBoxBlock
 
 /** The same live geometry, group operations and collection projection for both native Screens. */
 internal class CarriedTabHost(
@@ -45,6 +49,13 @@ internal class CarriedTabHost(
     fun firstSlots(nativeSlotCount: Int): Map<String, Int> =
         groups.currentAccesses.mapValues { (_, state) -> nativeSlotCount + state.bankId * NativeMenuAccess.SLOT_COUNT }
 
+    /** Match the bound tab appearance even if native stock arrives ahead of its access invalidation. */
+    fun shulkerColors(): Map<String, Int> = groups.currentAccesses.filterValues { it.kind == CarriedKind.SHULKER }
+        .mapValues { (_, access) ->
+            val appearance = groups.sourceAppearance(CarriedPageId(access.epoch, access.token))
+            (appearance?.let { ShulkerBoxBlock.getColorFromItem(it.item) }?.textureDiffuseColor ?: 0x9966B3) or 0xFF000000.toInt()
+        }
+
     private fun snapshot(): CarriedTabControls.Snapshot {
         val available = enabled()
         val views = if (available) layout.visibleModuleViews else emptyList()
@@ -54,11 +65,10 @@ internal class CarriedTabHost(
             val variant = view.variantId ?: return@mapNotNull null
             val pages = group.pages.map { id ->
                 val state = requireNotNull(groups.page(id))
-                val source = state.sourceInventoryIndex
                 val stack = groups.sourceAppearance(id)
                 val name = if (state.kind == CarriedKind.ENDER) Component.translatable("container.enderchest")
                     else stack?.hoverName ?: Component.translatable(view.type.titleTranslationKey)
-                CarriedTabControls.Page(id, name, sourceName(source), icon = stack)
+                CarriedTabControls.Page(id, name, sourceName(state.source), icon = stack)
             }
             val projectedTitle = if (variant != "titled")
                 layout.carriedTitledBounds(group.instanceId)?.copy(height = CarriedTabRow.HEIGHT) else null
@@ -106,7 +116,12 @@ internal class CarriedTabHost(
         organized(groups.commitMove(candidate, persistence()::saveCarriedTabEdit, ::visible))
     }
 
-    private fun sourceName(index: Int): Component = if (index < 9)
-        Component.translatable("screen.latticeui.carried_tabs.source.hotbar", index + 1)
-    else Component.translatable("screen.latticeui.carried_tabs.source.inventory", index / 9, index % 9 + 1)
+    private fun sourceName(source: SourceAddress): Component {
+        // These are labels for the vanilla player-main layout, not menu slot IDs.
+        if (source.domain != CarriedLocations.PLAYER_MAIN) return Component.literal("${source.domain} #${source.position}")
+        val position = source.position
+        val width = Inventory.getSelectionSize()
+        return if (Inventory.isHotbarSlot(position)) Component.translatable("screen.latticeui.carried_tabs.source.hotbar", position + 1)
+        else Component.translatable("screen.latticeui.carried_tabs.source.inventory", position / width, position % width + 1)
+    }
 }

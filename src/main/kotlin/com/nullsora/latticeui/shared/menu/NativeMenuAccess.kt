@@ -1,6 +1,5 @@
 package com.nullsora.latticeui.shared.menu
 
-import com.nullsora.latticeui.shared.carried.CarriedKind
 import net.minecraft.world.Container
 import net.minecraft.world.entity.player.Inventory
 import net.minecraft.world.entity.player.Player
@@ -80,7 +79,4 @@ object NativeMenuAccess {
         else -> slot
     }
     @JvmStatic fun sameStockCell(a: Slot, b: Slot) = stockIdentity(a) === stockIdentity(b) && a.containerSlot == b.containerSlot
-    @JvmStatic fun sourceInventoryIndex(slot: Slot, inventory: Inventory): Int? =
-        slot.containerSlot.takeIf { it in 0 until SOURCE_SLOT_COUNT && stockIdentity(slot) === inventory }
-    @JvmStatic fun hasUnmaterializedLoot(stack: net.minecraft.world.item.ItemStack) = CarriedKind.hasUnmaterializedLoot(stack)
 }

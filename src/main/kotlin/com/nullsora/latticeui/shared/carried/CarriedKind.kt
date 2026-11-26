@@ -10,6 +10,14 @@ import net.minecraft.world.level.block.ShulkerBoxBlock
 enum class CarriedKind {
     SHULKER, ENDER;
 
+    internal fun allowsSource(address: SourceAddress): Boolean = when (this) {
+        SHULKER, ENDER -> address.domain == CarriedLocations.PLAYER_MAIN
+    }
+
+    internal fun acceptsSource(address: SourceAddress, stack: ItemStack): Boolean =
+        allowsSource(address) && of(stack) == this &&
+            (this == ENDER || stack.count == 1 && !hasUnmaterializedLoot(stack))
+
     companion object {
         @JvmStatic fun isShulker(stack: ItemStack): Boolean =
             (stack.item as? BlockItem)?.block is ShulkerBoxBlock

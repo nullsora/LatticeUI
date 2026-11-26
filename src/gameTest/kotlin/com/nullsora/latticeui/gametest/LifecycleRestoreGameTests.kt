@@ -5,7 +5,9 @@ import com.nullsora.latticeui.gametest.GameTestCarriedAccess.box
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.protocol.carried.CarriedContainerPackets
 import com.nullsora.latticeui.server.actions.CarriedRequests
+import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain as mainSource
 import com.nullsora.latticeui.shared.carried.RestoreScope
+import com.nullsora.latticeui.shared.carried.SourceAddress
 import com.nullsora.latticeui.server.CarriedContainerConfig
 import com.nullsora.latticeui.shared.carried.RestoreScope.SHARED_OVERLAY
 import io.netty.buffer.Unpooled
@@ -111,7 +113,7 @@ object LifecycleRestoreGameTests {
                 items.indices.all { ItemStack.matches(items[it], player.inventory.getItem(it)) }, "target cancellation preserves native slots, every source and the sole cursor")
             player.containerMenu = ChestMenu.threeRows(8, player.inventory)
             val shared = GameTestCarriedAccess.savedRestoreOnServer(player, 10)
-            check(shared.results.map { it.sourceInventoryIndex } == listOf(9) && GameTestCarriedAccess.batchReadyOnServer(player, 10, shared.results.map { it.token }) &&
+            check(shared.results.map { it.source } == listOf(mainSource(9)) && GameTestCarriedAccess.batchReadyOnServer(player, 10, shared.results.map { it.token }) &&
                 GameTestCarriedAccess.stockItem(player, 63).count == 5 && menu.carried.count == 2 && player.containerMenu.carried.isEmpty,
                 "backpack cancellation never removes the same player's shared sibling intent or alters either native cursor")
         }
@@ -156,12 +158,12 @@ object LifecycleRestoreGameTests {
             val next = fixture.own(helper.level.server.playerList.respawn(old, false, Entity.RemovalReason.KILLED))
             next.containerMenu = FurnaceMenu(8, next.inventory)
             val sharedAfterClone = GameTestCarriedAccess.savedRestoreOnServer(next, 1)
-            check(sharedAfterClone.results.map { it.sourceInventoryIndex } == (if (target == SHARED_OVERLAY) emptyList() else listOf(9, 10)),
+            check(sharedAfterClone.results.map { it.source } == (if (target == SHARED_OVERLAY) emptyList() else listOf(9, 10).map(::mainSource)),
                 "actual native Clone retains only the uncancelled shared scope")
             if (sharedAfterClone.results.isNotEmpty()) check(GameTestCarriedAccess.batchReadyOnServer(next, 1, sharedAfterClone.results.map { it.token }), "surviving shared intent receives fresh clone authority")
             next.closeContainer()
             val desktop = GameTestCarriedAccess.savedRestoreOnServer(next, 2)
-            check(desktop.results.map { it.sourceInventoryIndex } == (if (target == SHARED_OVERLAY) listOf(9) else emptyList()),
+            check(desktop.results.map { it.source } == (if (target == SHARED_OVERLAY) listOf(mainSource(9)) else emptyList()),
                 "actual handoff retains only the uncancelled backpack scope")
             if (desktop.results.isNotEmpty()) check(GameTestCarriedAccess.batchReadyOnServer(next, 2, desktop.results.map { it.token }), "untouched five-apple backpack preference restores")
             next.doCloseContainer()
@@ -182,7 +184,7 @@ object LifecycleRestoreGameTests {
             next.closeContainer()
             next.containerMenu = ChestMenu.threeRows(10, next.inventory)
             val batch = GameTestCarriedAccess.savedRestoreOnServer(next, 6)
-            check(batch.results.map { it.sourceInventoryIndex } == listOf(9) &&
+            check(batch.results.map { it.source } == listOf(mainSource(9)) &&
                 !GameTestCarriedAccess.cancelRestoreOnServer(next, CarriedContainerPackets.CancelRestore(5, SHARED_OVERLAY)).accepted &&
                 GameTestCarriedAccess.batchReadyOnServer(next, 6, batch.results.map { it.token }),
                 "global monotonic IDs also protect newer SavedRestore pending grants and their once-only BatchReady")
@@ -235,12 +237,12 @@ object LifecycleRestoreGameTests {
                 "actual logout/reconnect loads the native inventory archive into a new owner")
             next.containerMenu = FurnaceMenu(8, next.inventory)
             val sharedAfterLogin = GameTestCarriedAccess.savedRestoreOnServer(next, 1)
-            check(sharedAfterLogin.results.map { it.sourceInventoryIndex } == (if (target == SHARED_OVERLAY) emptyList() else listOf(10, 9)),
+            check(sharedAfterLogin.results.map { it.source } == (if (target == SHARED_OVERLAY) emptyList() else listOf(10, 9).map(::mainSource)),
                 "actual login preserves only the uncancelled shared catalog and original order")
             if (sharedAfterLogin.results.isNotEmpty()) check(GameTestCarriedAccess.batchReadyOnServer(next, 1, sharedAfterLogin.results.map { it.token }), "surviving shared records restore after login")
             next.closeContainer()
             val desktop = GameTestCarriedAccess.savedRestoreOnServer(next, 2)
-            check(desktop.results.map { it.sourceInventoryIndex } == (if (target == SHARED_OVERLAY) listOf(9) else emptyList()), "actual login preserves only uncancelled backpack records")
+            check(desktop.results.map { it.source } == (if (target == SHARED_OVERLAY) listOf(mainSource(9)) else emptyList()), "actual login preserves only uncancelled backpack records")
             if (desktop.results.isNotEmpty()) check(GameTestCarriedAccess.batchReadyOnServer(next, 2, desktop.results.map { it.token }) &&
                 GameTestCarriedAccess.stockItem(next, 46).count == 2, "remaining backpack record reads latest committed source")
             check(next.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 2 && next.inventory.getItem(12).count == 3 && next.inventoryMenu.carried.isEmpty,
@@ -301,7 +303,7 @@ object LifecycleRestoreGameTests {
                     "new equivalent references are accepted only after native handoff; old menu/entity stays retired")
                 val desktopReply = GameTestCarriedAccess.savedRestoreOnServer(next, 1)
                 val desktopSlots = when (path) { 2 -> listOf(11); 3 -> listOf(9); else -> listOf(9, 11) }
-                check(desktopReply.results.map { it.sourceInventoryIndex } == desktopSlots && desktopReply.results.all { it.token > 0 } &&
+                check(desktopReply.results.map { it.source } == desktopSlots.map(::mainSource) && desktopReply.results.all { it.token > 0 } &&
                     GameTestCarriedAccess.batchReadyOnServer(next, 1, desktopReply.results.map { it.token }),
                     "actual logout/clone keeps only valid original-slot desktop intent, path=$path")
                 next.doCloseContainer()
@@ -310,7 +312,7 @@ object LifecycleRestoreGameTests {
                 val reply = GameTestCarriedAccess.savedRestoreOnServer(next, 2)
                 val sharedSlots = when (path) { 2 -> listOf(10, 11); 3 -> listOf(10, 9); else -> listOf(10, 11, 9) }
                 val oldTokens = (desktop + shared).map { it.token }
-                check(reply.containerId == 8 && reply.results.map { it.sourceInventoryIndex } == sharedSlots &&
+                check(reply.containerId == 8 && reply.results.map { it.source } == sharedSlots.map(::mainSource) &&
                     reply.results.all { it.token > 0 && it.token !in oldTokens } && capture.snapshots.isEmpty() &&
                     CarriedContainerAccess.externalSlots(furnace).isEmpty(),
                     "shared catalog survives independent desktop consumption, in original shared order with fresh pending tokens")
@@ -344,7 +346,7 @@ object LifecycleRestoreGameTests {
         helper.level.server.playerList.remove(old)
         val next = fixture.create(old.gameProfile)
         val desktopReply = GameTestCarriedAccess.savedRestoreOnServer(next, 1)
-        check(desktopReply.results.map { it.sourceInventoryIndex } == desktopOrder &&
+        check(desktopReply.results.map { it.source } == desktopOrder.map(::mainSource) &&
             GameTestCarriedAccess.batchReadyOnServer(next, 1, desktopReply.results.map { it.token }),
             "native login accepts one ender and 35 boxes per scope without treating cross-scope slots as corrupt duplicates")
         next.doCloseContainer()
@@ -353,7 +355,7 @@ object LifecycleRestoreGameTests {
         val capture = Capture(); furnace.setSynchronizer(capture); capture.clear()
         val reply = GameTestCarriedAccess.savedRestoreOnServer(next, 2)
         val tokens = reply.results.map { it.token }
-        check(reply.results.map { it.sourceInventoryIndex } == sharedOrder && tokens.all { token -> token > 0 &&
+        check(reply.results.map { it.source } == sharedOrder.map(::mainSource) && tokens.all { token -> token > 0 &&
             token !in (desktop + shared).map { it.token } } && capture.snapshots.isEmpty() &&
             CarriedContainerAccess.externalSlots(furnace).isEmpty() &&
             !GameTestCarriedAccess.readyOnServer(next, tokens.first()) &&
@@ -374,7 +376,7 @@ object LifecycleRestoreGameTests {
         next.closeContainer()
         next.containerMenu = ChestMenu.threeRows(9, next.inventory)
         val remaining = GameTestCarriedAccess.savedRestoreOnServer(next, 3)
-        check(remaining.results.map { it.sourceInventoryIndex } == sharedOrder.drop(1) &&
+        check(remaining.results.map { it.source } == sharedOrder.drop(1).map(::mainSource) &&
             remaining.results.none { it.token in tokens } &&
             !GameTestCarriedAccess.batchReadyOnServer(next, CarriedContainerPackets.BatchReady(2, tokens, 8, reply.epoch)),
             "omitted source is permanently cancelled only for shared intent and stale partial batch cannot revive it on a new host")
@@ -400,7 +402,7 @@ object LifecycleRestoreGameTests {
         val capture = Capture()
         next.inventoryMenu.setSynchronizer(capture)
         val reply = GameTestCarriedAccess.savedRestoreOnServer(next, 1)
-        check(reply.results.map { it.sourceInventoryIndex } == listOf(10, 9, 11) && reply.results.all { it.status == 0 && it.token > 0 } &&
+        check(reply.results.map { it.source } == listOf(10, 9, 11).map(::mainSource) && reply.results.all { it.status == 0 && it.token > 0 } &&
             reply.results.none { result -> result.token in states.map { it.token } }, "new login queries only previously displayed sources in original open order with fresh pending tokens")
         next.inventoryMenu.broadcastFullState()
         check(capture.snapshots.last().size == 46 && CarriedContainerAccess.accesses(next).none { it.ready } &&
@@ -444,7 +446,7 @@ object LifecycleRestoreGameTests {
             val next = fixture.create(old.gameProfile)
             next.load(archive)
             val reply = GameTestCarriedAccess.savedRestoreOnServer(next, 1)
-            check(reply.results.map { it.sourceInventoryIndex } == listOf(9, 10) && reply.results.map { it.status } == listOf(4, 0) &&
+            check(reply.results.map { it.source } == listOf(9, 10).map(::mainSource) && reply.results.map { it.status } == listOf(4, 0) &&
                 reply.results.first().token == 0L && reply.results.first().bankId == -1, "full native saved data mismatch returns original source key denial without affecting seven-apple sibling, path=$path")
             check(GameTestCarriedAccess.batchReadyOnServer(next, 1, listOf(reply.results[1].token)) &&
                 GameTestCarriedAccess.item(next.inventoryMenu, 46).count == 7 && next.inventoryMenu.carried.isEmpty, "only the valid sibling gets fresh authority")
@@ -487,7 +489,7 @@ object LifecycleRestoreGameTests {
                 val capture = Capture(); next.inventoryMenu.setSynchronizer(capture); capture.clear()
                 val reply = GameTestCarriedAccess.savedRestoreOnServer(next, 1)
                 if (path == 0) {
-                    check(next.inventory.getItem(9) === source && reply.results.map { it.sourceInventoryIndex } == listOf(9, 10, 11) &&
+                    check(next.inventory.getItem(9) === source && reply.results.map { it.source } == listOf(9, 10, 11).map(::mainSource) &&
                         reply.results.all { it.token > 0 }, "native keepInventory actually hands off original references and only recorded sources")
                     check(GameTestCarriedAccess.batchReadyOnServer(next, 1, reply.results.map { it.token }) &&
                         capture.snapshots.size == 1 && capture.snapshots.single().size == 46 &&
@@ -529,7 +531,7 @@ object LifecycleRestoreGameTests {
             val archive = player.saveWithoutId(CompoundTag())
             player.load(archive)
             val reply = GameTestCarriedAccess.savedRestoreOnServer(player, 3)
-            check(reply.results.map { it.sourceInventoryIndex } == if (path == 3) emptyList<Int>() else listOf(9),
+            check(reply.results.map { it.source } == if (path == 3) emptyList() else listOf(mainSource(9)),
                 "native equivalence cannot revive intent already cancelled by online guards, path=$path")
             if (path != 3) check(GameTestCarriedAccess.batchReadyOnServer(player, 3, reply.results.map { it.token }) &&
                 GameTestCarriedAccess.item(player.inventoryMenu, 46).count == 7, "untouched sibling restores independently")
@@ -556,19 +558,21 @@ object LifecycleRestoreGameTests {
             val state = GameTestCarriedAccess.savedRestoreOnServer(player, query)
             buf.clear(); CarriedContainerPackets.SavedState.CODEC.encode(buf, state)
             val reply = CarriedContainerPackets.SavedState.CODEC.decode(buf)
-            check(reply == state && reply.results.map { it.sourceInventoryIndex } == listOf(9, 10) && buf.readableBytes() == 0,
-                "wire preserves original ordered direct slot keys and fresh grants")
+            check(reply == state && reply.results.map { it.source } == listOf(9, 10).map(::mainSource) && buf.readableBytes() == 0,
+                "wire preserves original ordered source addresses and fresh grants")
             val mixed = reply.copy(results = listOf(reply.results[0].copy(token = 0, status = 4, bankId = -1), reply.results[1]))
             buf.clear(); CarriedContainerPackets.SavedState.CODEC.encode(buf, mixed)
-            check(CarriedContainerPackets.SavedState.CODEC.decode(buf) == mixed && buf.readableBytes() == 0, "denial retains slot nine for client presentation matching, never auth")
+            check(CarriedContainerPackets.SavedState.CODEC.decode(buf) == mixed && buf.readableBytes() == 0,
+                "denial retains the complete source address for client presentation matching, never auth")
             for (count in listOf(-1, 37, Int.MAX_VALUE)) {
                 buf.clear(); buf.writeLong(4); buf.writeVarInt(count)
                 check(rejects { CarriedContainerPackets.SavedState.CODEC.decode(buf) }, "read count is bounded BEFORE allocating entries")
                 buf.clear(); buf.writeLong(4); buf.writeVarInt(count)
                 check(rejects { CarriedContainerPackets.BatchReady.CODEC.decode(buf) }, "Ready bounds its list BEFORE allocating tokens")
             }
+            val outsideMain = SourceAddress(reply.results.first().source.domain, 36)
             for (results in listOf(List(37) { reply.results.first() }, listOf(reply.results[0], reply.results[0]),
-                listOf(reply.results[0].copy(token = 0)), listOf(reply.results[0].copy(sourceInventoryIndex = 36)),
+                listOf(reply.results[0].copy(token = 0)), listOf(reply.results[0].copy(source = outsideMain)),
                 listOf(reply.results[0].copy(status = 4)), listOf(reply.results[0], reply.results[1].copy(bankId = reply.results[0].bankId)))) {
                 buf.clear()
                 check(rejects { CarriedContainerPackets.SavedState.CODEC.encode(buf, reply.copy(results = results)) }, "wire rejects oversized, duplicate or malformed grants")
@@ -630,7 +634,7 @@ object LifecycleRestoreGameTests {
             val next = fixture.own(helper.level.server.playerList.respawn(stillDead, false, Entity.RemovalReason.KILLED))
             val capture = Capture(); next.inventoryMenu.setSynchronizer(capture); capture.clear()
             val reply = GameTestCarriedAccess.savedRestoreOnServer(next, 1)
-            check(reply.results.map { it.sourceInventoryIndex } == listOf(9, 10, 11) && reply.results.all { it.token > 0 } &&
+            check(reply.results.map { it.source } == listOf(9, 10, 11).map(::mainSource) && reply.results.all { it.token > 0 } &&
                 reply.results.none { it.token in previous.map { oldState -> oldState.token } }, "dead tick/save/logout/reload must retain equivalent inventory intent for the actual new respawn entity")
             check(GameTestCarriedAccess.batchReadyOnServer(next, 1, reply.results.map { it.token }) &&
                 capture.snapshots.size == 1 && capture.snapshots.single().size == 46 &&
@@ -642,7 +646,7 @@ object LifecycleRestoreGameTests {
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
     fun nativeArchiveMissingForeignDuplicateCorruptAndOversizedRecordsFailClosedIndependently(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
-        for (path in 0..10) {
+        for (path in 0..15) {
             val player = fixture.create()
             player.inventory.setItem(9, box(5).apply {
                 if (path == 10) set(DataComponents.CUSTOM_DATA, CustomData.of(CompoundTag().apply { putByteArray("large", ByteArray(1024 * 1024)) }))
@@ -654,29 +658,48 @@ object LifecycleRestoreGameTests {
             val archive = player.saveWithoutId(CompoundTag())
             val data = archive.getCompound("NeoForgeData").getCompound(CarriedContainerAccess.RESTORE_DATA_KEY)
             val entries = data.getList("sources", Tag.TAG_COMPOUND.toInt())
+            val expectedPositions = if (path == 10) listOf(10, 11) else listOf(9, 10, 11)
+            check(data.getInt("version") == 3 && entries.size == expectedPositions.size &&
+                expectedPositions.withIndex().all { (i, position) ->
+                    val entry = entries.getCompound(i)
+                    val source = entry.getCompound("source")
+                    !entry.contains("slot") && source.getString("domain") == "latticeui:player_main" &&
+                        source.contains("position", Tag.TAG_INT.toInt()) && source.getInt("position") == position
+                }, "native writer records ordered v3 domain/position addresses and drops only oversized comparison data")
             when (path) {
                 0 -> archive.remove("NeoForgeData")
                 1 -> archive.getCompound("NeoForgeData").remove(CarriedContainerAccess.RESTORE_DATA_KEY)
                 2 -> data.putUUID("owner", UUID.randomUUID())
                 3 -> entries.add(entries.getCompound(0).copy())
-                4 -> entries.add(entries.getCompound(2).copy().apply { putInt("slot", 12) })
+                4 -> entries.add(entries.getCompound(2).copy().apply { getCompound("source").putInt("position", 12) })
                 5 -> data.put("sources", ListTag().apply { repeat(37) { add(entries.getCompound(0).copy()) } })
                 6 -> entries.getCompound(0).put("expected", StringTag.valueOf("corrupt"))
                 7 -> entries.getCompound(0).getCompound("expected").putByteArray("large", ByteArray(1024 * 1024))
                 8 -> data.putByteArray("oversized-root", ByteArray(8 * 1024 * 1024))
                 9 -> entries.add(entries.getCompound(0).copy().apply { put("expected", StringTag.valueOf("duplicate-corrupt")) })
-                else -> check(entries.size == 2 && entries.getCompound(0).getInt("slot") == 10,
-                    "native writer uses the same per-source data bound as the reader without losing smaller sibling intents")
+                11 -> entries.getCompound(0).getCompound("source").putString("domain", "latticeui_test:player_main")
+                12 -> entries.getCompound(0).putString("scope", "UNKNOWN")
+                13 -> {
+                    data.putInt("version", 2)
+                    expectedPositions.forEachIndexed { i, position ->
+                        entries.getCompound(i).apply { remove("source"); putInt("slot", position) }
+                    }
+                }
+                14 -> entries.getCompound(0).getCompound("source").putShort("position", 9)
+                15 -> entries.add(entries.getCompound(0).copy().apply {
+                    getCompound("source").putString("domain", "latticeui_test:player_main")
+                })
             }
             player.load(archive) // SAME entity: absent data must not reuse its previous persistent key.
             val reply = GameTestCarriedAccess.savedRestoreOnServer(player, 12)
             val slots = when (path) {
-                0, 1, 2, 5, 8 -> emptyList()
+                0, 1, 2, 5, 8, 13 -> emptyList()
                 4 -> listOf(9, 10)
+                15 -> listOf(9, 10, 11)
                 else -> listOf(10, 11)
             }
-            check(reply.results.map { it.sourceInventoryIndex } == slots && reply.results.all { it.token > 0 },
-                "native record corruption rejects only valid-shape siblings it compromises, path=$path slots=${reply.results.map { it.sourceInventoryIndex }}")
+            check(reply.results.map { it.source } == slots.map(::mainSource) && reply.results.all { it.token > 0 },
+                "native record corruption rejects only siblings it compromises, path=$path addresses=${reply.results.map { it.source }}")
             check(states.all { !GameTestCarriedAccess.readyOnServer(player, it.token) }, "controlled read revoked every old access token")
             if (slots.isNotEmpty()) check(GameTestCarriedAccess.batchReadyOnServer(player, 12, reply.results.map { it.token }), "remaining valid source subset may Ready once")
             check(player.inventory.getItem(9).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 5 &&
@@ -698,7 +721,7 @@ object LifecycleRestoreGameTests {
         player.load(input.copy())
         player.inventory.setItem(12, box(9))
         val manual = open(player, 12, 12)
-        check(GameTestCarriedAccess.savedRestoreOnServer(player, 13).results.none { it.sourceInventoryIndex == 12 },
+        check(GameTestCarriedAccess.savedRestoreOnServer(player, 13).results.none { it.source == mainSource(12) },
             "an active Ready record is saved preference but never another pending bank while already visible")
         player.doCloseContainer() // Retains only the actual displayed manual source; query consumed old eligible sources.
         // Reload the original catalog; the new manual preference is then established beside it.
@@ -716,7 +739,7 @@ object LifecycleRestoreGameTests {
         GameTestCarriedAccess.closeOnServer(player, superseded.token)
         val capture = Capture(); player.inventoryMenu.setSynchronizer(capture); capture.clear()
         val reply = GameTestCarriedAccess.savedRestoreOnServer(player, 18)
-        check(reply.results.map { it.sourceInventoryIndex } == listOf(9, 11, 12) && reply.results.map { it.status } == listOf(4, 0, 0),
+        check(reply.results.map { it.source } == listOf(9, 11, 12).map(::mainSource) && reply.results.map { it.status } == listOf(4, 0, 0),
             "loaded denied keys stay ordered, authoritative newer eligible intent appends once, pending/explicit end/supersession never appear")
         GameTestCarriedAccess.closeOnServer(player, latest.token)
         GameTestCarriedAccess.closeOnServer(player, manual.token)
@@ -728,7 +751,7 @@ object LifecycleRestoreGameTests {
         val archive = player.saveWithoutId(CompoundTag())
         player.load(archive)
         val restored = GameTestCarriedAccess.savedRestoreOnServer(player, 19)
-        check(restored.results.map { it.sourceInventoryIndex } == listOf(11, 12) && restored.results.all { it.token > 0 } &&
+        check(restored.results.map { it.source } == listOf(11, 12).map(::mainSource) && restored.results.all { it.token > 0 } &&
             player.inventory.getItem(12).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 4 && player.inventory.getItem(15).count == 5 &&
             player.inventory.getItem(13).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 11 && player.inventory.getItem(14)
                 .get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 13 && player.inventoryMenu.carried.isEmpty,
@@ -767,8 +790,8 @@ object LifecycleRestoreGameTests {
                 val next = fixture.own(helper.level.server.playerList.respawn(old, false, Entity.RemovalReason.KILLED))
                 val reply = GameTestCarriedAccess.savedRestoreOnServer(next, 1)
                 val expected = when (path) { 4 -> emptyList(); 5 -> listOf(0, 9); else -> listOf(9, 10) }
-                check(reply.results.map { it.sourceInventoryIndex } == expected && reply.results.all { it.token > 0 },
-                    "native retired-owner movement/copy/count round trips cannot be forgiven by equivalent clone data, path=$path actual=${reply.results.map { it.sourceInventoryIndex }}")
+                check(reply.results.map { it.source } == expected.map(::mainSource) && reply.results.all { it.token > 0 },
+                    "native retired-owner movement/copy/count round trips cannot be forgiven by equivalent clone data, path=$path actual=${reply.results.map { it.source }}")
                 if (expected.isNotEmpty()) check(GameTestCarriedAccess.batchReadyOnServer(next, 1, reply.results.map { it.token }), "unmoved frozen siblings rebind only to the actual clone")
                 check(states.all { !GameTestCarriedAccess.readyOnServer(old, it.token) } &&
                     next.inventory.getItem(0).get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 5 && next.inventory.getItem(9)
@@ -804,7 +827,7 @@ object LifecycleRestoreGameTests {
         val ar = GameTestCarriedAccess.savedRestoreOnServer(a, 1)
         val br = GameTestCarriedAccess.savedRestoreOnServer(b, 1)
         val at = ar.results.map { it.token }; val bt = br.results.map { it.token }
-        check(ar.results.map { it.sourceInventoryIndex } == aOrder && br.results.map { it.sourceInventoryIndex } == bOrder &&
+        check(ar.results.map { it.source } == aOrder.map(::mainSource) && br.results.map { it.source } == bOrder.map(::mainSource) &&
             (ar.results + br.results).all { it.status == 0 } && (at + bt).toSet().size == 72 &&
             (at + bt).none { it in oldATokens || it in oldBTokens } && aCapture.snapshots.isEmpty() && bCapture.snapshots.isEmpty(),
             "native 36-source capacity has independent original open order and fresh pending authority, with no early full snapshots")
@@ -865,7 +888,7 @@ object LifecycleRestoreGameTests {
                 val capture = Capture(); player.inventoryMenu.setSynchronizer(capture); capture.clear()
                 val reply = GameTestCarriedAccess.savedRestoreOnServer(player, 4)
                 val tokens = reply.results.map { it.token }
-                check(reply.results.map { it.sourceInventoryIndex } == if (path == 7) listOf(9) else listOf(9, 10),
+                check(reply.results.map { it.source } == (if (path == 7) listOf(9) else listOf(9, 10)).map(::mainSource),
                     "native cursor count mutation cannot be resurrected by a saved query")
                 check(tokens.all { it > 0 } && capture.snapshots.isEmpty(),
                     "saved catalog retains first Open order, not Ready arrival or bank allocation order")
@@ -975,7 +998,7 @@ object LifecycleRestoreGameTests {
                         "an ineligible controlled handoff/query cancels live intent, rather than deferring authority until survival returns, path=$path")
                 } else {
                     val statuses = when (path) { 1 -> listOf(4, 0, 0); 2 -> listOf(4, 4, 0); 5 -> listOf(0, 0, 4); else -> listOf(0, 0, 0) }
-                    check(reply.results.map { it.sourceInventoryIndex } == listOf(9, 10, 11) && reply.results.map { it.status } == statuses,
+                    check(reply.results.map { it.source } == listOf(9, 10, 11).map(::mainSource) && reply.results.map { it.status } == statuses,
                         "actual clone equality and current per-kind configuration deny only the affected original sources, path=$path")
                     check(GameTestCarriedAccess.batchReadyOnServer(next, 1, reply.results.filter { it.status == 0 }.map { it.token }) &&
                         capture.snapshots.size == 1 && next.inventoryMenu.carried.isEmpty && states.all {

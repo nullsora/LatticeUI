@@ -6,7 +6,8 @@ import com.nullsora.latticeui.layout.CarriedContainerPlacement
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel
 import com.nullsora.latticeui.shared.carried.CarriedKind
-import com.nullsora.latticeui.shared.menu.NativeMenuAccess
+import com.nullsora.latticeui.shared.carried.CarriedLocations
+import com.nullsora.latticeui.shared.carried.SourceAddress
 import net.minecraft.core.component.DataComponents
 import net.minecraft.world.item.ItemStack
 
@@ -17,32 +18,32 @@ internal class CarriedPresentationTransaction(
     private val persistence: LayoutPresentationPersistence,
     private val tabs: CarriedContainerTabs,
 ) {
-    data class OpenRequest(val requestId: Long, val source: Int, val stack: ItemStack,
+    data class OpenRequest(val requestId: Long, val source: SourceAddress, val stack: ItemStack,
         val kind: CarriedKind, val placement: CarriedContainerPlacement)
 
     /** Facts are read lazily: neither prepare nor a cached source check grants future validity. */
-    fun prepareOpen(grant: CarriedAccessModel.State, source: (Int) -> ItemStack?,
+    fun prepareOpen(grant: CarriedAccessModel.State, source: (SourceAddress) -> ItemStack?,
         request: () -> OpenRequest?, available: () -> Boolean, noRoom: () -> Unit): PreparedCarriedView? {
         if (!available() || !validSource(grant, source) || !tabs.canActivate(grant)) return null
         val opening = request() ?: return null
-        val sourceAtPrepare = source(grant.sourceInventoryIndex)?.copy() ?: return null
+        val sourceAtPrepare = source(grant.source)?.copy() ?: return null
         fun requestMatches(): Boolean = request() === opening &&
-            opening.requestId == grant.requestId && opening.source == grant.sourceInventoryIndex &&
+            opening.requestId == grant.requestId && opening.source == grant.source &&
             opening.kind == grant.kind && opening.placement.type == grant.kind.moduleType() &&
-            ItemStack.matches(opening.stack, source(grant.sourceInventoryIndex) ?: ItemStack.EMPTY)
+            ItemStack.matches(opening.stack, source(grant.source) ?: ItemStack.EMPTY)
         if (!requestMatches()) return null
         fun current(): Boolean = available() && validSource(grant, source) && requestMatches() &&
-            ItemStack.matches(sourceAtPrepare, source(grant.sourceInventoryIndex) ?: ItemStack.EMPTY)
+            ItemStack.matches(sourceAtPrepare, source(grant.source) ?: ItemStack.EMPTY)
         return preparePlacement(opening.placement, grant, tabAppearance(sourceAtPrepare), ::current, noRoom)
     }
 
     /** Match only fresh grants at their original direct source, then place the valid subset as one group. */
-    fun prepareRestore(grants: List<CarriedAccessModel.State>, source: (Int) -> ItemStack?,
+    fun prepareRestore(grants: List<CarriedAccessModel.State>, source: (SourceAddress) -> ItemStack?,
         available: () -> Boolean): PreparedCarriedRestore {
         val records = persistence.presentations
         val revision = session.restoreResetRevision
         val sourceAtPrepare = grants.filter { it.status == 0 && validSource(it, source) }
-            .mapNotNull { grant -> source(grant.sourceInventoryIndex)?.copy()?.let { grant to it } }
+            .mapNotNull { grant -> source(grant.source)?.copy()?.let { grant to it } }
         val added = mutableListOf<CarriedAccessModel.State>()
         var attempted = false
         return PreparedCarriedRestore(commit = {
@@ -52,7 +53,7 @@ internal class CarriedPresentationTransaction(
                     val stillSaved = records.filter { it in persistence.presentations }
                     val eligible = sourceAtPrepare.filter { (grant, stack) ->
                         tabs.canActivate(grant) && validSource(grant, source) &&
-                            ItemStack.matches(stack, source(grant.sourceInventoryIndex) ?: ItemStack.EMPTY)
+                            ItemStack.matches(stack, source(grant.source) ?: ItemStack.EMPTY)
                     }.map { (grant, stack) -> CarriedContainerTabs.Page(grant, tabAppearance(stack)) }
                     var noRoom = false
                     try {
@@ -80,20 +81,19 @@ internal class CarriedPresentationTransaction(
         var retired = false
         for (id in ids) {
             val grant = tabs.page(id) ?: continue
-            val hasDisplay = persistence.presentation(grant.sourceInventoryIndex)?.type == grant.kind.moduleType()
+            val hasDisplay = persistence.presentation(grant.source)?.type == grant.kind.moduleType()
             val retained = revoke(grant, hasDisplay)
-            if (!retained && !preserveDisplay) persistence.forgetPresentation(grant.sourceInventoryIndex)
+            if (!retained && !preserveDisplay) persistence.forgetPresentation(grant.source)
             retired = tabs.remove(id, rememberPosition) != null || retired
         }
         return retired
     }
 
     companion object {
-        fun validSource(grant: CarriedAccessModel.State, source: (Int) -> ItemStack?): Boolean {
-            if (grant.sourceInventoryIndex !in 0 until NativeMenuAccess.SOURCE_SLOT_COUNT) return false
-            val stack = source(grant.sourceInventoryIndex) ?: return false
-            return CarriedKind.of(stack) == grant.kind && stack.count > 0 &&
-                (grant.kind != CarriedKind.SHULKER || stack.count == 1 && !NativeMenuAccess.hasUnmaterializedLoot(stack))
+        fun validSource(grant: CarriedAccessModel.State, source: (SourceAddress) -> ItemStack?): Boolean {
+            if (!CarriedLocations.isKnown(grant.source) || !grant.kind.allowsSource(grant.source)) return false
+            val stack = source(grant.source) ?: return false
+            return grant.kind.acceptsSource(grant.source, stack)
         }
     }
 

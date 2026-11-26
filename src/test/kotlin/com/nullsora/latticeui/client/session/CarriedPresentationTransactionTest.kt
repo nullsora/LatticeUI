@@ -1,6 +1,7 @@
 package com.nullsora.latticeui.client.session
 
 
+import com.google.gson.JsonParser
 import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
 import com.nullsora.latticeui.client.storage.layout.CarriedGroupPresentation
@@ -9,13 +10,17 @@ import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.layout.*
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel.State
 import com.nullsora.latticeui.shared.carried.CarriedKind
+import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain
+import com.nullsora.latticeui.shared.carried.SourceAddress
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
+import java.nio.file.Files
 import java.util.UUID
 import net.minecraft.SharedConstants
 import net.minecraft.server.Bootstrap
+import net.minecraft.resources.ResourceLocation
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import com.nullsora.latticeui.client.session.CarriedPresentationTransaction.OpenRequest
@@ -42,7 +47,7 @@ class CarriedPresentationTransactionTest {
         live: () -> Boolean = { true }, noRoom: () -> Unit = {}) : com.nullsora.latticeui.client.actions.carried.PreparedCarriedView {
         SharedConstants.tryDetectVersion(); Bootstrap.bootStrap()
         val stack = ItemStack(if (grant.kind == CarriedKind.ENDER) Items.ENDER_CHEST else Items.SHULKER_BOX)
-        val request = OpenRequest(grant.requestId, grant.sourceInventoryIndex, stack.copy(), grant.kind, placement)
+        val request = OpenRequest(grant.requestId, grant.source, stack.copy(), grant.kind, placement)
         return requireNotNull(transaction.prepareOpen(grant, { stack }, { request }, live, noRoom))
     }
 
@@ -54,12 +59,15 @@ class CarriedPresentationTransactionTest {
             val persistence = LayoutPresentationPersistence(layout, { null }, tabs)
             val transaction = CarriedPresentationTransaction(layout, persistence, tabs)
             var stack = ItemStack(Items.SHULKER_BOX)
-            val grant = State(1, 2, 4, 0)
-            var request = OpenRequest(1, 4, stack.copy(), CarriedKind.SHULKER, layout.planCarriedContainerOpen(true)!!)
+            val grant = State(1, 2, playerMain(4), 0)
+            var request = OpenRequest(1, grant.source, stack.copy(), CarriedKind.SHULKER, layout.planCarriedContainerOpen(true)!!)
             var available = true
             fun prepare() = transaction.prepareOpen(grant, { stack }, { request }, { available }, {})
             assertNull(transaction.prepareOpen(grant.copy(requestId = 99), { stack }, { request }, { true }, {}))
-            assertNull(transaction.prepareOpen(grant.copy(sourceInventoryIndex = 36), { stack }, { request }, { true }, {}))
+            assertNull(transaction.prepareOpen(grant.copy(source = grant.source.copy(position = 36)), { stack }, { request }, { true }, {}))
+            assertNull(transaction.prepareOpen(grant.copy(source = playerMain(5)), { stack }, { request }, { true }, {}))
+            val unknown = grant.source.copy(domain = ResourceLocation.parse("example:unregistered"))
+            assertNull(transaction.prepareOpen(grant.copy(source = unknown), { stack }, { request }, { true }, {}))
             val before = requireNotNull(prepare())
             assertTrue(tabs.accesses.isEmpty()); assertFalse(before.visible())
             fun change() { when (change) {
@@ -89,29 +97,33 @@ class CarriedPresentationTransactionTest {
         // A real scoped store is needed for persisted restore preferences.
         val scope = LayoutEnvironment.multiplayer("restore.example")
         val scoped = store.open(scope, LayoutKind.BACKPACK, playerId = player).also { it.resize(1000, 800) }
-        assertTrue(store.saveCarriedContainerPresentationsEdit(scoped, listOf(CarriedGroupPresentation(4, record))))
+        assertTrue(store.saveCarriedContainerPresentationsEdit(scoped, listOf(CarriedGroupPresentation(playerMain(4), record))))
         val tabs = CarriedContainerTabs(scoped)
         val persistence = LayoutPresentationPersistence(scoped, { store }, tabs)
         val transaction = CarriedPresentationTransaction(scoped, persistence, tabs)
-        val grant = State(1, 2, 4, 0, epoch = 2)
-        val sources = mutableMapOf(4 to ItemStack(Items.SHULKER_BOX), 5 to ItemStack(Items.SHULKER_BOX))
+        val grant = State(1, 2, playerMain(4), 0, epoch = 2)
+        val sources = mutableMapOf(playerMain(4) to ItemStack(Items.SHULKER_BOX), playerMain(5) to ItemStack(Items.SHULKER_BOX))
         fun prepare(state: State) = transaction.prepareRestore(listOf(state), { sources[it] }, { true })
-        assertTrue(prepare(grant.copy(sourceInventoryIndex = 5)).commit().grants.isEmpty(), "missing record is rejected, not guessed")
+        assertTrue(prepare(grant.copy(source = playerMain(5))).commit().grants.isEmpty(), "missing record is rejected, not guessed")
         assertTrue(prepare(grant.copy(kind = CarriedKind.ENDER)).commit().grants.isEmpty(), "wrong source kind")
         val candidate = prepare(grant)
         assertTrue(tabs.accesses.isEmpty())
-        persistence.forgetPresentation(4)
+        persistence.forgetPresentation(playerMain(4))
         assertTrue(candidate.commit().grants.isEmpty(), "a removed restore record must not be resurrected")
         candidate.rollback()
-        assertTrue(store.saveCarriedContainerPresentationsEdit(scoped, listOf(CarriedGroupPresentation(4, record))))
+        assertTrue(store.saveCarriedContainerPresentationsEdit(scoped, listOf(CarriedGroupPresentation(playerMain(4), record))))
         // Reopen reads the saved record; a second catalog item still cannot borrow this source.
         val reopened = LayoutPresentationPersistence(scoped, { store }, tabs)
         val next = CarriedPresentationTransaction(scoped, reopened, tabs)
         val stale = next.prepareRestore(listOf(grant), { sources[it] }, { true })
-        sources[4] = ItemStack.EMPTY
+        sources[playerMain(4)] = ItemStack.EMPTY
         assertTrue(stale.commit().grants.isEmpty(), "the source must still match at commit")
-        sources[4] = ItemStack(Items.SHULKER_BOX)
-        val fresh = next.prepareRestore(listOf(grant), { sources[it] }, { true })
+        sources[playerMain(4)] = ItemStack(Items.SHULKER_BOX)
+        val unknown = grant.copy(token = 3, source = grant.source.copy(domain = ResourceLocation.parse("example:unregistered")))
+        val fresh = next.prepareRestore(listOf(unknown, grant), {
+            assertNotEquals(unknown.source, it, "an unregistered domain is not resolved even at the same position")
+            sources[it]
+        }, { true })
         assertEquals(listOf(grant), fresh.commit().grants)
         assertTrue(fresh.commit().grants.isEmpty(), "a prepared catalog settles at most once")
         fresh.rollback()
@@ -119,27 +131,62 @@ class CarriedPresentationTransactionTest {
         scoped.close(); layout.close()
     }
 
+    @Test fun `a missing domain or invalid address in the stored group leaves its valid sibling pages restorable`() {
+        for (kind in LayoutKind.entries) for (position in listOf("unknown-domain", "out-of-range")) {
+            val store = LayoutStore(root.resolve("${kind.name}-$position"))
+            val scope = LayoutEnvironment.multiplayer("partial-address.example")
+            val layout = store.open(scope, kind, playerId = player).also { it.resize(1200, 900) }
+            val group = CarriedGroupPresentation(listOf(playerMain(9), playerMain(10), playerMain(11)), playerMain(10),
+                CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+                    CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(6, 6)), "titled"))
+            assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(group)))
+            val file = store.presentationPath(scope, player, kind)
+            val document = JsonParser.parseString(Files.readString(file)).asJsonObject
+            val stored = document.getAsJsonArray("groups").single().asJsonObject
+            val unavailable = stored.getAsJsonObject("selectedSource").deepCopy()
+            if (position == "unknown-domain") unavailable.addProperty("domain", "example:unavailable")
+            else unavailable.addProperty("position", 36)
+            stored.getAsJsonArray("sources").set(1, unavailable)
+            stored.add("selectedSource", unavailable)
+            val originalBytes = document.toString()
+            Files.writeString(file, originalBytes)
+
+            val reload = LayoutStore(file.parent)
+            val next = reload.open(scope, kind, playerId = player).also { it.resize(1200, 900) }
+            val tabs = CarriedContainerTabs(next)
+            val persistence = LayoutPresentationPersistence(next, { reload }, tabs)
+            val transaction = CarriedPresentationTransaction(next, persistence, tabs)
+            val grants = listOf(State(1, 2, playerMain(9), 0, epoch = 4), State(1, 3, playerMain(11), 0, bankId = 1, epoch = 4))
+            val result = transaction.prepareRestore(grants, { ItemStack(Items.SHULKER_BOX) }, { true }).commit()
+            assertEquals(grants, result.grants, "unavailable $position is not a failure of its valid sibling pages")
+            val restored = tabs.groups.single()
+            assertEquals(listOf(CarriedPageId(4, 2), CarriedPageId(4, 3)), restored.pages)
+            assertEquals(CarriedPageId(4, 3), restored.current, "the selected missing page falls back to its right neighbor")
+            assertEquals(originalBytes, Files.readString(file), "reading and activating does not rewrite the user's file")
+        }
+    }
+
     @Test fun `a tentative open never writes and a confirmed open remains available after a preference write fails`() {
         val scope = LayoutEnvironment.multiplayer("save-failure.example")
         val store = LayoutStore(root)
         val layout = store.open(scope, LayoutKind.BACKPACK, playerId = player).also { it.resize(1000, 800) }
         val old = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true)!!)!!
-        val record = CarriedGroupPresentation(4, layout.captureCarriedContainerPresentation(old.instanceId)!!)
+        val record = CarriedGroupPresentation(playerMain(4), layout.captureCarriedContainerPresentation(old.instanceId)!!)
         assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(record)))
         layout.endCarriedContainer(old.instanceId, false)
         val tabs = CarriedContainerTabs(layout)
         val persistence = LayoutPresentationPersistence(layout, { store }, tabs)
         val transaction = CarriedPresentationTransaction(layout, persistence, tabs)
-        val grant = State(1, 2, 4, 0)
+        val grant = State(1, 2, playerMain(4), 0)
         val candidate = prepare(transaction, layout.planCarriedContainerOpen(false)!!, grant)
         val path = store.presentationPath(scope, player)
         FileChannel.open(path.resolveSibling("${path.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->
             channel.lock().use {
                 assertTrue(candidate.commit())
-                assertEquals(record.presentation, persistence.presentation(4), "tentative activation never rewrites the old preference")
+                assertEquals(record.presentation, persistence.presentation(playerMain(4)), "tentative activation never rewrites the old preference")
                 assertTrue(candidate.visible())
                 assertFalse(persistence.rememberOpen(grant))
-                assertNotEquals(record.presentation, persistence.presentation(4))
+                assertNotEquals(record.presentation, persistence.presentation(playerMain(4)))
                 assertTrue(candidate.visible(), "passive preference save failure does not revoke a confirmed open")
             }
         }
@@ -155,12 +202,12 @@ class CarriedPresentationTransactionTest {
             val layout = store.open(scope, kind, playerId = player).also { it.resize(1000, 800) }
             val old = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
             val original = layout.captureCarriedContainerPresentation(old.instanceId)!!
-            assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(CarriedGroupPresentation(12, original))))
+            assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(CarriedGroupPresentation(playerMain(12), original))))
             assertTrue(layout.endCarriedContainer(old.instanceId, false))
             val tabs = CarriedContainerTabs(layout)
             val persistence = LayoutPresentationPersistence(layout, { store }, tabs)
             val transaction = CarriedPresentationTransaction(layout, persistence, tabs)
-            val grant = State(1, 2, 4, 0, CarriedKind.ENDER, 0, 7, 9)
+            val grant = State(1, 2, playerMain(4), 0, CarriedKind.ENDER, 0, 7, 9)
             var live = true
             val candidate = prepare(transaction, layout.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!,
                 grant, { live }, { fail<Unit>("placement must fit") })
@@ -169,21 +216,21 @@ class CarriedPresentationTransactionTest {
             assertTrue(candidate.commit())
             assertFalse(candidate.commit(), "one prepared transaction cannot activate twice")
             assertTrue(candidate.visible())
-            assertEquals(original, persistence.presentation(12))
-            val later = grant.copy(requestId = 3, token = 4, sourceInventoryIndex = 23, kind = CarriedKind.SHULKER, bankId = 1)
+            assertEquals(original, persistence.presentation(playerMain(12)))
+            val later = grant.copy(requestId = 3, token = 4, source = playerMain(23), kind = CarriedKind.SHULKER, bankId = 1)
             val sibling = prepare(transaction, layout.planCarriedContainerOpen(false)!!, later)
             assertTrue(sibling.commit())
             assertTrue(persistence.rememberOpen(later))
             val siblingId = CarriedPageId(later.epoch, later.token)
-            val expectedLater = persistence.presentation(23)
+            val expectedLater = persistence.presentation(playerMain(23))
             live = false
             assertFalse(candidate.visible(), "the host's current gate still owns visibility")
             candidate.rollback()
             assertEquals(mapOf(siblingId to later), tabs.accesses)
             assertTrue(sibling.visible())
-            assertEquals(original, persistence.presentation(12))
-            assertNull(persistence.presentation(4))
-            assertEquals(expectedLater, persistence.presentation(23))
+            assertEquals(original, persistence.presentation(playerMain(12)))
+            assertNull(persistence.presentation(playerMain(4)))
+            assertEquals(expectedLater, persistence.presentation(playerMain(23)))
             candidate.rollback()
             assertEquals(mapOf(siblingId to later), tabs.accesses, "rollback settles once")
             val reload = LayoutStore(root.resolve(kind.name))
@@ -198,7 +245,7 @@ class CarriedPresentationTransactionTest {
             val tabs = CarriedContainerTabs(layout)
             val persistence = LayoutPresentationPersistence(layout, { null }, tabs)
             val transaction = CarriedPresentationTransaction(layout, persistence, tabs)
-            val grant = State(1, 2, 4, 0)
+            val grant = State(1, 2, playerMain(4), 0)
             val candidate = prepare(transaction, layout.planCarriedContainerOpen(true)!!, grant)
             assertTrue(candidate.commit())
             val pageId = tabs.accesses.keys.single()
@@ -208,12 +255,12 @@ class CarriedPresentationTransactionTest {
             assertTrue(newer.commit())
             assertFalse(persistence.rememberOpen(replacement), "there is no disk scope in this fixture")
             val instanceId = tabs.groupForPage(pageId)!!.instanceId
-            val newRecord = persistence.presentation(4)
+            val newRecord = persistence.presentation(playerMain(4))
             candidate.rollback()
             assertSame(replacement, tabs.page(pageId))
             assertNotNull(layout.instanceById(instanceId), "old rollback does not remove a replacement's layout instance")
             assertTrue(newer.visible())
-            assertEquals(newRecord, persistence.presentation(4))
+            assertEquals(newRecord, persistence.presentation(playerMain(4)))
             assertFalse(candidate.visible())
             layout.close()
         }
@@ -227,14 +274,14 @@ class CarriedPresentationTransactionTest {
             val tabs = CarriedContainerTabs(layout)
             val persistence = LayoutPresentationPersistence(layout, { store }, tabs)
             val transaction = CarriedPresentationTransaction(layout, persistence, tabs)
-            val first = State(1, 5, 4, 0, epoch = 8)
-            val second = State(2, 3, 9, 0, epoch = 8)
+            val first = State(1, 5, playerMain(4), 0, epoch = 8)
+            val second = State(2, 3, playerMain(9), 0, epoch = 8)
             val firstPage = CarriedPageId(8, 5)
             val secondPage = CarriedPageId(8, 3)
             assertTrue(prepare(transaction, layout.planCarriedContainerOpen(true)!!, first).commit())
             assertTrue(persistence.rememberOpen(first))
             val blue = ItemStack(Items.BLUE_SHULKER_BOX)
-            val open = OpenRequest(2, 9, blue.copy(), CarriedKind.SHULKER, layout.planCarriedContainerOpen(true)!!)
+            val open = OpenRequest(2, second.source, blue.copy(), CarriedKind.SHULKER, layout.planCarriedContainerOpen(true)!!)
             assertTrue(transaction.prepareOpen(second, { blue }, { open }, { true }, {})!!.commit())
             assertTrue(persistence.rememberOpen(second))
             val source = tabs.groupForPage(firstPage)!!.instanceId
@@ -254,14 +301,14 @@ class CarriedPresentationTransactionTest {
             assertFalse(layout.setVariant(target, "untitled"), "active multi-page group must retain its title row")
 
             val display = requireNotNull(layout.captureCarriedContainerPresentation(target))
-            assertEquals(CarriedGroupPresentation(listOf(9, 4), 4, display), persistence.presentations.single())
+            assertEquals(CarriedGroupPresentation(listOf(playerMain(9), playerMain(4)), playerMain(4), display), persistence.presentations.single())
             val reopenedStore = LayoutStore(root.resolve(kind.name))
             val reopened = reopenedStore.open(scope, kind, playerId = player).also { it.resize(1000, 800) }
             val reopenedTabs = CarriedContainerTabs(reopened)
             val reopenedPersistence = LayoutPresentationPersistence(reopened, { reopenedStore }, reopenedTabs)
             val reopenedTransaction = CarriedPresentationTransaction(reopened, reopenedPersistence, reopenedTabs)
             val grants = listOf(first.copy(requestId = 90, token = 31, epoch = 9), second.copy(requestId = 90, token = 32, epoch = 9))
-            val restored = reopenedTransaction.prepareRestore(grants, { if (it == 9) blue else ItemStack(Items.SHULKER_BOX) }, { true }).commit()
+            val restored = reopenedTransaction.prepareRestore(grants, { if (it == playerMain(9)) blue else ItemStack(Items.SHULKER_BOX) }, { true }).commit()
             assertEquals(grants, restored.grants)
             val group = reopenedTabs.groups.single()
             assertEquals(display, reopened.captureCarriedContainerPresentation(group.instanceId))
@@ -294,7 +341,7 @@ class CarriedPresentationTransactionTest {
             val display = CarriedContainerPresentation(kind.moduleType(), CarriedContainerPosition(LayoutAnchor.TOP_LEFT, offset),
                 if (title) "titled" else "untitled")
             val placement = layout.planCarriedContainerRestore(display)!!
-            val grant = State(token, token, token.toInt(), 0, kind, epoch = 7)
+            val grant = State(token, token, playerMain(token.toInt()), 0, kind, epoch = 7)
             assertTrue(prepare(transaction, placement, grant).commit())
             return CarriedPageId(7, token)
         }
@@ -361,7 +408,7 @@ class CarriedPresentationTransactionTest {
             val display = CarriedContainerPresentation(type,
                 CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(18 * (token.toInt() - 1), 0)), "titled")
             assertTrue(prepare(transaction, layout.planCarriedContainerRestore(display)!!,
-                State(token, token, token.toInt(), 0, epoch = 1)).commit())
+                State(token, token, playerMain(token.toInt()), 0, epoch = 1)).commit())
             CarriedPageId(1, token)
         }
         val target = tabs.groupForPage(pages.first())!!.instanceId
@@ -388,8 +435,8 @@ class CarriedPresentationTransactionTest {
         val tabs = CarriedContainerTabs(layout)
         val persistence = LayoutPresentationPersistence(layout, { store }, tabs)
         val transaction = CarriedPresentationTransaction(layout, persistence, tabs)
-        val a = State(1, 1, 4, 0)
-        val b = State(2, 2, 8, 0)
+        val a = State(1, 1, playerMain(4), 0)
+        val b = State(2, 2, playerMain(8), 0)
         val aId = CarriedPageId(0, 1)
         val bId = CarriedPageId(0, 2)
         fun open(grant: State, offset: GridOffset, title: Boolean) {
@@ -427,7 +474,7 @@ class CarriedPresentationTransactionTest {
         assertTrue(layout.commitEdit({ persistence.saveTarget(target) }) { layout.setAnchor(target, LayoutAnchor.TOP_RIGHT) })
         val committed = persistence.presentations.single()
         assertEquals(CarriedContainerPosition(LayoutAnchor.TOP_RIGHT, GridOffset(-26, 0)), committed.presentation.position)
-        assertEquals(listOf(4, 8), committed.sources)
+        assertEquals(listOf(playerMain(4), playerMain(8)), committed.sources)
         assertEquals("titled", committed.presentation.variantId)
         val protection = UiRect(324.0, 0.0, 162.0, 63.0)
         val retired = mutableListOf<Long>()
@@ -475,8 +522,8 @@ class CarriedPresentationTransactionTest {
                 .also { it.resize(1000, 800) }
             val display = CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
                 CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(12, 12)), "titled")
-            val grouped = CarriedGroupPresentation(listOf(12, 11, 4, 19, 15), 4, display)
-            val solo = CarriedGroupPresentation(9, display.copy(position = display.position.copy(gridOffset = GridOffset(40, 12))))
+            val grouped = CarriedGroupPresentation(listOf(12, 11, 4, 19, 15).map(::playerMain), playerMain(4), display)
+            val solo = CarriedGroupPresentation(playerMain(9), display.copy(position = display.position.copy(gridOffset = GridOffset(40, 12))))
             assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(grouped, solo)))
             val tabs = CarriedContainerTabs(layout)
             val persistence = LayoutPresentationPersistence(layout, { store }, tabs)
@@ -486,30 +533,30 @@ class CarriedPresentationTransactionTest {
                 "left" -> setOf(12, 11)
                 "only" -> setOf(11)
                 else -> emptySet()
-            }
+            }.map(::playerMain).toSet()
             val grants = listOf(15, 9, 19, 11, 12, 4, 31).mapIndexed { index, source ->
-                State(77, 300L + index, source, if (source == 4) 4 else 0,
+                State(77, 300L + index, playerMain(source), if (source == 4) 4 else 0,
                     if (source == 19) CarriedKind.ENDER else CarriedKind.SHULKER, bankId = index, epoch = 88)
             }
-            val source: (Int) -> ItemStack? = {
+            val source: (SourceAddress) -> ItemStack? = {
                 when (it) {
-                    19 -> ItemStack(Items.ENDER_CHEST) // Legal grant, wrong recorded family.
-                    in goodSources, 9, 31 -> ItemStack(Items.BLUE_SHULKER_BOX)
+                    playerMain(19) -> ItemStack(Items.ENDER_CHEST) // Legal grant, wrong recorded family.
+                    in goodSources, playerMain(9), playerMain(31) -> ItemStack(Items.BLUE_SHULKER_BOX)
                     else -> null
                 }
             }
             val accepted = tx.prepareRestore(grants, source, { true }).commit().grants
-            assertEquals(grants.filter { it.sourceInventoryIndex in goodSources + 9 }, accepted)
+            assertEquals(grants.filter { it.source in goodSources + playerMain(9) }, accepted)
             assertEquals(accepted.map { it.token }, tabs.eligibleTokens(true))
-            assertNull(tabs.pageForSource(31), "an unrecorded source cannot take another page's place")
-            val survivors = tabs.pageForSource(11)?.let(tabs::groupForPage)
+            assertNull(tabs.pageForSource(playerMain(31)), "an unrecorded source cannot take another page's place")
+            val survivors = tabs.pageForSource(playerMain(11))?.let(tabs::groupForPage)
             if (goodSources.isEmpty()) assertNull(survivors) else {
                 requireNotNull(survivors)
-                assertEquals(grouped.sources.filter { it in goodSources }, survivors.pages.map { tabs.page(it)!!.sourceInventoryIndex })
-                assertEquals(if (case == "right") 15 else 11, tabs.page(survivors.current)!!.sourceInventoryIndex)
+                assertEquals(grouped.sources.filter { it in goodSources }, survivors.pages.map { tabs.page(it)!!.source })
+                assertEquals(playerMain(if (case == "right") 15 else 11), tabs.page(survivors.current)!!.source)
                 assertEquals(display, layout.captureCarriedContainerPresentation(survivors.instanceId), "even one page keeps the titled group geometry")
             }
-            assertTrue(persistence.finishRestore(accepted.map { it.sourceInventoryIndex }.toSet()))
+            assertTrue(persistence.finishRestore(accepted.map { it.source }.toSet()))
             assertEquals(listOfNotNull(grouped.retaining(goodSources::contains), solo), persistence.presentations)
         }
     }

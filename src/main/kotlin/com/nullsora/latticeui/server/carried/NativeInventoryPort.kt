@@ -2,6 +2,7 @@ package com.nullsora.latticeui.server.carried
 
 
 import com.nullsora.latticeui.shared.carried.CarriedKind
+import com.nullsora.latticeui.shared.carried.SourceAddress
 import com.nullsora.latticeui.shared.menu.MenuBank
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.server.level.ServerPlayer
@@ -17,12 +18,13 @@ import net.minecraft.world.item.component.ItemContainerContents
 interface NativeInventoryPort {
     fun backing(player: ServerPlayer, kind: CarriedKind, contents: ItemContainerContents): Container
     fun slots(bank: MenuBank, kind: () -> CarriedKind?, usable: () -> Boolean, first: Int): List<Slot>
+    fun guardSlotTable(menu: AbstractContainerMenu, beforeChange: () -> Unit): Boolean
     fun resetQuickCraft(menu: AbstractContainerMenu)
     fun click(menu: AbstractContainerMenu, bank: Boolean, slot: Int, button: Int, type: ClickType, player: Player)
     fun moveToPlayer(menu: AbstractContainerMenu, player: Player, item: ItemStack): Boolean
     fun fullState(menu: AbstractContainerMenu)
     fun contents(bank: Container): ItemContainerContents
     fun writeContents(source: ItemStack, contents: ItemContainerContents)
-    fun refreshSource(player: ServerPlayer, index: Int, source: ItemStack)
+    fun markSourceChanged(player: ServerPlayer, source: SourceAddress, stack: ItemStack)
     fun archive(player: ServerPlayer): CompoundTag
 }

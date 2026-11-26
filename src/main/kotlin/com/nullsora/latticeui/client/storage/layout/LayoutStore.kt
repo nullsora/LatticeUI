@@ -8,10 +8,11 @@ import com.nullsora.latticeui.layout.MAX_LAYOUT_MODULES
 import com.nullsora.latticeui.layout.ModuleSize
 import com.nullsora.latticeui.layout.SHULKER_POSITION_HISTORY_CAPACITY
 import com.nullsora.latticeui.layout.SavedModule
+import com.nullsora.latticeui.shared.carried.CarriedLocations
+import com.nullsora.latticeui.shared.carried.SourceAddress
 import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.shared.catalog.supports
 import com.nullsora.latticeui.shared.layout.LayoutScope
-import com.nullsora.latticeui.shared.menu.NativeMenuAccess.SOURCE_SLOT_COUNT
 
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonArray
@@ -20,6 +21,7 @@ import com.google.gson.JsonParser
 import com.google.gson.JsonPrimitive
 import com.nullsora.latticeui.api.*
 import com.mojang.logging.LogUtils
+import net.minecraft.resources.ResourceLocation
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -101,12 +103,14 @@ class LayoutStore(
         commitLayout: (() -> Boolean)? = null,
     ): Boolean {
         val loaded = presentations[session] ?: return false
-        if (!loaded.writable || (!acceptUnchanged && records == loaded.baseline)) return false
+        val clearingUnavailable = records.isEmpty() && loaded.hasUnavailableAddresses
+        if (!loaded.writable || !acceptUnchanged && records == loaded.baseline && !clearingUnavailable) return false
         var temporary: Path? = null
         var committed = false
         try {
             val bytes = gson.toJson(encodePresentations(records, loaded.kind)).toByteArray(Charsets.UTF_8)
-            val validated = decodePresentations(bytes, loaded.kind) // The writer must produce reader-valid data.
+            val validated = decodePresentations(bytes, loaded.kind).groups
+            require(validated == records) { "Cannot save unavailable source addresses" }
             require(safeTransferPath(loaded.file)) { "Unsafe presentation path" }
             Files.createDirectories(directory)
             require(safeTransferPath(loaded.file)) { "Unsafe presentation path" }
@@ -122,7 +126,8 @@ class LayoutStore(
                         return false
                     }
                     require(current == null || Files.isWritable(loaded.file)) { "Read-only presentation file" }
-                    if (acceptUnchanged && validated == loaded.baseline && current != null) {
+                    // Reset/import is also a disk clear, not just an empty in-memory projection.
+                    if (acceptUnchanged && validated == loaded.baseline && current != null && !clearingUnavailable) {
                         if (commitLayout?.invoke() == false) return false
                         loaded.warning = null
                         loaded.resetRevision = session.restoreResetRevision
@@ -145,6 +150,7 @@ class LayoutStore(
                         if (!layoutSaved) return false
                         loaded.source = bytes
                         loaded.baseline = validated
+                        loaded.hasUnavailableAddresses = false
                         loaded.warning = null
                         // A post-reset save replaces the old intent too; close must not clear it later.
                         loaded.resetRevision = session.restoreResetRevision
@@ -183,8 +189,8 @@ class LayoutStore(
         val hash = MessageDigest.getInstance("SHA-256")
             .digest("${scope.type}:${scope.identity}:$playerId".toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
-        // The old independent-page cache is not migrated and must not lock out new group edits.
-        return directory.resolve("restore-groups-$hash-${kind.fileId}.json")
+        // Development formats are not migrated and must not lock out current preferences.
+        return directory.resolve("restore-groups-v$PRESENTATION_VERSION-$hash-${kind.fileId}.json")
     }
 
     /** Sharing is restricted to direct children of this fixed directory. */
@@ -369,7 +375,9 @@ class LayoutStore(
                 require(safeTransferPath(presentationFile)) { "Unsafe presentation path" }
                 if (Files.exists(presentationFile, LinkOption.NOFOLLOW_LINKS)) {
                     loaded.source = readPresentations(presentationFile)
-                    loaded.baseline = decodePresentations(loaded.source!!, kind)
+                    val decoded = decodePresentations(loaded.source!!, kind)
+                    loaded.baseline = decoded.groups
+                    loaded.hasUnavailableAddresses = decoded.hasUnavailableAddresses
                     require(Files.isWritable(presentationFile)) { "Read-only presentation file" }
                 }
             } catch (exception: Exception) {
@@ -394,8 +402,8 @@ class LayoutStore(
         addProperty("kind", kind.fileId)
         add("groups", JsonArray().also { array -> records.forEach { record ->
             array.add(JsonObject().apply {
-                add("sources", JsonArray().apply { record.sources.forEach { add(it) } })
-                addProperty("selectedSource", record.selectedSource)
+                add("sources", JsonArray().apply { record.sources.forEach { add(encodeSourceAddress(it)) } })
+                add("selectedSource", encodeSourceAddress(record.selectedSource))
                 addProperty("type", record.presentation.type.stableId)
                 addProperty("anchor", record.presentation.position.anchor.name)
                 addProperty("gridX", record.presentation.position.gridOffset.x)
@@ -405,7 +413,7 @@ class LayoutStore(
         } })
     }
 
-    private fun decodePresentations(bytes: ByteArray, kind: LayoutKind): List<CarriedGroupPresentation> {
+    private fun decodePresentations(bytes: ByteArray, kind: LayoutKind): DecodedPresentations {
         require(bytes.size <= MAX_PRESENTATION_BYTES)
         val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
         require(nestingWithinLimit(text))
@@ -413,27 +421,48 @@ class LayoutStore(
         require(root.keySet() == setOf("version", "kind", "groups"))
         require(root.int("version") == PRESENTATION_VERSION && root.string("kind") == kind.fileId)
         val entries = root.getAsJsonArray("groups")
-        require(entries.size() <= SOURCE_SLOT_COUNT)
-        val slots = mutableSetOf<Int>()
+        require(entries.size() <= MAX_PRESENTATION_GROUPS)
+        val seenSources = mutableSetOf<SourceAddress>()
         var ender = false
-        return entries.map { element ->
+        var hasUnavailableAddresses = false
+        val groups = entries.mapNotNull { element ->
             val record = element.asJsonObject
             require(record.keySet() == setOf("sources", "selectedSource", "type", "anchor", "gridX", "gridY", "variant"))
             val members = record.getAsJsonArray("sources")
             require(members.size() in 1..MAX_CARRIED_TAB_PAGES)
-            val sources = members.map { (it as? JsonPrimitive ?: error("Invalid source")).strictInt("source") }
+            val sources = members.map { decodeSourceAddress(it.asJsonObject) }
             val type = ModuleType.entries.single { it.stableId == record.string("type") && it.isCarried }
-            if (type == ModuleType.CARRIED_ENDER) { require(!ender); ender = true }
             val variant = record.string("variant")
             require(type.variantsFor(kind).any { it.stableId == variant })
             val x = record.int("gridX")
             val y = record.int("gridY")
             require(x in -MAX_OFFSET..MAX_OFFSET && y in -MAX_OFFSET..MAX_OFFSET)
-            CarriedGroupPresentation(sources, record.int("selectedSource"), CarriedContainerPresentation(type,
-                CarriedContainerPosition(LayoutAnchor.valueOf(record.string("anchor")), GridOffset(x, y)), variant)).also {
-                require(it.validMembers() && it.sources.all(slots::add))
-            }
+            val group = CarriedGroupPresentation(sources, decodeSourceAddress(record.getAsJsonObject("selectedSource")),
+                CarriedContainerPresentation(type, CarriedContainerPosition(LayoutAnchor.valueOf(record.string("anchor")), GridOffset(x, y)), variant))
+            require(group.validShape())
+            // A well-formed address can still be unavailable. Keep the other pages and
+            // their order without inferring a new binding for the missing address.
+            val retained = group.retaining(CarriedLocations::isKnown)
+            if (retained != group) hasUnavailableAddresses = true
+            if (retained == null) return@mapNotNull null
+            require(retained.sources.all(seenSources::add))
+            if (type == ModuleType.CARRIED_ENDER) { require(!ender); ender = true }
+            retained
         }
+        return DecodedPresentations(groups, hasUnavailableAddresses)
+    }
+
+    private fun encodeSourceAddress(source: SourceAddress): JsonObject = JsonObject().apply {
+        addProperty("domain", source.domain.toString())
+        addProperty("position", source.position)
+    }
+
+    private fun decodeSourceAddress(raw: JsonObject): SourceAddress {
+        require(raw.keySet() == setOf("domain", "position"))
+        val domain = raw.string("domain")
+        val id = requireNotNull(ResourceLocation.tryParse(domain))
+        require(id.toString() == domain)
+        return SourceAddress(id, raw.int("position"))
     }
 
     /** Call after session.close() on screen removal; returns false for unchanged or protected layouts. */
@@ -839,10 +868,13 @@ class LayoutStore(
         val kind: LayoutKind,
         var baseline: List<CarriedGroupPresentation> = emptyList(),
         var source: ByteArray? = null,
+        var hasUnavailableAddresses: Boolean = false,
         var writable: Boolean = true,
         var warning: LayoutWarning? = null,
         var resetRevision: Long = 0L,
     )
+
+    private data class DecodedPresentations(val groups: List<CarriedGroupPresentation>, val hasUnavailableAddresses: Boolean)
 
     private data class LoadedLayout(
         val modules: List<SavedModule>, val nextInstanceNumber: Int?, val shulkerPositionHistory: List<CarriedContainerPosition>,
@@ -853,7 +885,8 @@ class LayoutStore(
 
     private companion object {
         const val VERSION = 1
-        const val PRESENTATION_VERSION = 2
+        const val PRESENTATION_VERSION = 3
+        const val MAX_PRESENTATION_GROUPS = 36
         const val MAX_MODULES = MAX_LAYOUT_MODULES
         const val MAX_FILE_BYTES = 4L * 1024 * 1024
         const val MAX_PRESENTATION_BYTES = 64 * 1024

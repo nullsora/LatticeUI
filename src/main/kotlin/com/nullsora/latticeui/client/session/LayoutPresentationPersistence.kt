@@ -13,6 +13,7 @@ import com.nullsora.latticeui.client.storage.layout.LayoutTransferFailure
 import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
 import com.nullsora.latticeui.layout.SavedModule
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel
+import com.nullsora.latticeui.shared.carried.SourceAddress
 import java.util.UUID
 
 /** One layout/player's display records. Hosts retain bindings and all access/visibility gates.
@@ -31,8 +32,8 @@ internal class LayoutPresentationPersistence(
             synchronizeReset()
             return records
         }
-    fun groupForSource(source: Int): CarriedGroupPresentation? = presentations.firstOrNull { source in it.sources }
-    fun presentation(source: Int): CarriedContainerPresentation? = groupForSource(source)?.presentation
+    fun groupForSource(source: SourceAddress): CarriedGroupPresentation? = presentations.firstOrNull { source in it.sources }
+    fun presentation(source: SourceAddress): CarriedContainerPresentation? = groupForSource(source)?.presentation
     private var savedPresentations = records
     private var recordResetRevision = session.restoreResetRevision
     var savedRevision = session.layoutRevision
@@ -82,8 +83,8 @@ internal class LayoutPresentationPersistence(
 
     private fun capture(group: CarriedContainerTabs.Group): CarriedGroupPresentation? {
         val display = session.captureCarriedContainerPresentation(group.instanceId) ?: return null
-        val sources = group.pages.map { tabs.page(it)?.sourceInventoryIndex ?: return null }
-        val selected = tabs.page(group.current)?.sourceInventoryIndex ?: return null
+        val sources = group.pages.map { tabs.page(it)?.source ?: return null }
+        val selected = tabs.page(group.current)?.source ?: return null
         return CarriedGroupPresentation(sources, selected, display).takeIf { it.validMembers() }
     }
 
@@ -111,7 +112,7 @@ internal class LayoutPresentationPersistence(
     }
 
     /** Only a settled, owned batch may prune the catalog. Never reconstruct it from unaccepted pages. */
-    fun finishRestore(acceptedSources: Set<Int>): Boolean {
+    fun finishRestore(acceptedSources: Set<SourceAddress>): Boolean {
         records = presentations.mapNotNull { it.retaining(acceptedSources::contains) }
         return persistPresentations()
     }
@@ -139,7 +140,7 @@ internal class LayoutPresentationPersistence(
 
     /** Geometry can retire a source during resize/render. Revoke its record immediately, but
      * leave file IO to the host's safe tick, explicit save or exit boundary. */
-    fun forgetPresentation(source: Int) {
+    fun forgetPresentation(source: SourceAddress) {
         records = presentations.mapNotNull { it.retaining { member -> member != source } }
     }
 

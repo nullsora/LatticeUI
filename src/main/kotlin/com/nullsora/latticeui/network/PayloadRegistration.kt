@@ -17,7 +17,7 @@ import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent
  * never initialized by common startup on a dedicated server. */
 object PayloadRegistration {
     @JvmStatic fun register(event: RegisterPayloadHandlersEvent) {
-        val r = event.registrar("17")
+        val r = event.registrar("18")
         r.playToServer(Commands.CatalogQuery.TYPE, Commands.CatalogQuery.CODEC) { query, c ->
             c.reply(Commands.Catalog(query.request, ServerCommands.definitions().map {
                 Commands.Capability(it.id, it.moduleType, it.schemaVersion, it.hosts, it.parameters.maximumBytes, it.reply.maximumBytes)

@@ -8,6 +8,7 @@ import com.nullsora.latticeui.protocol.interaction.CarriedInteractionPackets
 import com.nullsora.latticeui.server.actions.CarriedRequests
 import com.nullsora.latticeui.server.actions.HostInventoryActions
 import com.nullsora.latticeui.shared.actions.HostCommandModel
+import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain as mainSource
 import com.nullsora.latticeui.server.carriedStockSnapshot
 import com.nullsora.latticeui.client.actions.HostActionQueue
 import com.nullsora.latticeui.client.actions.HostActionSession
@@ -64,7 +65,9 @@ internal object GameTestCarriedAccess {
 
     fun openReadyOnServer(player: ServerPlayer, source: Int, requestId: Long): CarriedContainerAccess.Access {
         val grant = openOnServer(player, source, requestId)
-        check(grant.status == 0 && grant.token > 0) { "Current qualified host must prepare the real source" }
+        check(grant.status == 0 && grant.token > 0 && grant.source == mainSource(source)) {
+            "Current qualified host must prepare the real source"
+        }
         check(readyOnServer(player, grant.token)) { "Production Ready must establish its associated stock" }
         return CarriedContainerAccess.accesses(player).single { it.token == grant.token }
     }
@@ -73,7 +76,7 @@ internal object GameTestCarriedAccess {
     // and below forward unchanged, including deliberate foreign/stale qualifications.
     fun openOnServer(player: ServerPlayer, source: Int, requestId: Long, containerId: Int = player.containerMenu.containerId,
                      epoch: Long = carriedStockSnapshot(player).epoch) =
-        openOnServer(player, CarriedContainerPackets.Open(source, requestId, containerId, epoch, host(player)))
+        openOnServer(player, CarriedContainerPackets.Open(mainSource(source), requestId, containerId, epoch, host(player)))
 
     fun savedRestoreOnServer(player: ServerPlayer, requestId: Long, containerId: Int = player.containerMenu.containerId,
                              epoch: Long = carriedStockSnapshot(player).epoch) =

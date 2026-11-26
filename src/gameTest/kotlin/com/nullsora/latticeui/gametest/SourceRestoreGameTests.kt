@@ -4,6 +4,7 @@ import com.nullsora.latticeui.gametest.GameTestCarriedAccess.box
 import com.nullsora.latticeui.protocol.carried.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.carriedStockSnapshot
+import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain as mainSource
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.NonNullList
@@ -18,6 +19,7 @@ import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.SimpleContainer
 import net.minecraft.world.entity.Entity
+import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.entity.item.ItemEntity
 import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.inventory.ChestMenu
@@ -90,7 +92,7 @@ object SourceRestoreGameTests {
             }
             val reply = GameTestCarriedAccess.savedRestoreOnServer(player, 3)
             val expected = if (path in 5..6) emptyList() else listOf(10)
-            check(reply.results.map { it.sourceInventoryIndex } == expected && reply.results.all { it.status == 0 },
+            check(reply.results.map { it.source } == expected.map(::mainSource) && reply.results.all { it.status == 0 },
                 "online move/copy/count/pick/clear/load/native Shift cannot regain SavedRestore eligibility from a round trip, path=$path")
             if (expected.isNotEmpty()) check(GameTestCarriedAccess.batchReadyOnServer(player, 3, reply.results.map { it.token }), "untouched ender sibling restores")
             old.forEach { GameTestCarriedAccess.closeOnServer(player, it.token, true) }
@@ -105,7 +107,8 @@ object SourceRestoreGameTests {
     @JvmStatic @GameTest(template = "inventory_menu_empty")
     fun inWorldFSwapRevokesActiveAndPendingMainHandSourcesWithoutTouchingSiblingOrCursor(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
         for (ender in listOf(false, true)) for (ready in listOf(false, true)) {
-            val player = fixture.create()
+            var observeOffhand: (() -> Unit)? = null
+            val player = fixture.create(onEquip = { _, slot -> if (slot == EquipmentSlot.OFFHAND) observeOffhand?.invoke() })
             player.inventory.selected = 0
             val source = if (ender) ItemStack(Items.ENDER_CHEST, 3) else box(5)
             val siblingSource = box(7)
@@ -124,8 +127,19 @@ object SourceRestoreGameTests {
                 siblingSource.get(DataComponents.CONTAINER)!!.getStackInSlot(0).count == 3,
                 "real sibling pickup commits three apples and retains four in the sole menu cursor")
             val slots = player.inventoryMenu.slots.toList()
+            var offhandWriteSeen = false
+            observeOffhand = {
+                offhandWriteSeen = true
+                check(player.mainHandItem === source && player.offhandItem === source,
+                    "the native equip hook observes the destination write while the origin still holds the source")
+                check(!CarriedContainerAccess.hasPendingToken(player, selected.token) &&
+                    CarriedContainerAccess.externalSlots(player.inventoryMenu).all { it.index >= 73 },
+                    "both active and pending authority must be withdrawn before the first F write")
+            }
             swapHands(player)
-            check(player.mainHandItem === offhand && player.offhandItem === source, "first production F packet moves the exact selected source")
+            observeOffhand = null
+            check(offhandWriteSeen && player.mainHandItem === offhand && player.offhandItem === source,
+                "first production F packet moves the exact selected source")
             swapHands(player)
             check(player.mainHandItem === source && player.offhandItem === offhand &&
                 CarriedContainerAccess.accesses(player).map { it.token } == listOf(sibling.token) &&
@@ -169,7 +183,7 @@ object SourceRestoreGameTests {
             fulls.clear()
             val saved = GameTestCarriedAccess.savedRestoreOnServer(player, 13)
             val tokens = saved.results.map { it.token }
-            check(saved.results.map { it.sourceInventoryIndex } == listOf(9, 10, 11) && tokens.all { it > 0 && it !in old.map { previous -> previous.token } } &&
+            check(saved.results.map { it.source } == listOf(mainSource(9), mainSource(10), mainSource(11)) && tokens.all { it > 0 && it !in old.map { previous -> previous.token } } &&
                 fulls.isEmpty() && carriedStockSnapshot(player).banks.isEmpty() && CarriedContainerAccess.externalSlots(player.inventoryMenu).isEmpty(),
                 "current SavedRestore issues ordered fresh reservations beside manual pending, never Slots or stock")
             check(!GameTestCarriedAccess.readyOnServer(player, tokens.first()) &&
@@ -233,7 +247,7 @@ object SourceRestoreGameTests {
             })
             fulls.clear()
             val saved = GameTestCarriedAccess.savedRestoreOnServer(player, 20)
-            check(saved.results.map { it.sourceInventoryIndex } == listOf(9, 12) && saved.epoch != old.getValue(9).epoch &&
+            check(saved.results.map { it.source } == listOf(mainSource(9), mainSource(12)) && saved.epoch != old.getValue(9).epoch &&
                 saved.results.all { grant -> grant.status == 0 && old.values.none { it.token == grant.token } } &&
                 CarriedContainerAccess.externalSlots(next).isEmpty(),
                 "next host rechecks each original source and preserves opening order, never reopening the closed or moved page")

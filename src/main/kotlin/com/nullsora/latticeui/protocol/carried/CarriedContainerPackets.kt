@@ -3,7 +3,9 @@ package com.nullsora.latticeui.protocol.carried
 
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel
 import com.nullsora.latticeui.shared.carried.CarriedKind
+import com.nullsora.latticeui.shared.carried.CarriedLocations
 import com.nullsora.latticeui.shared.carried.RestoreScope
+import com.nullsora.latticeui.shared.carried.SourceAddress
 
 import com.nullsora.latticeui.LatticeUI
 import net.minecraft.network.RegistryFriendlyByteBuf
@@ -16,14 +18,22 @@ object CarriedContainerPackets {
     // Wire IDs and the user key ID retain their original names; internal APIs are container-generic.
     private fun id(name: String) = ResourceLocation.fromNamespaceAndPath(LatticeUI.MODID, name)
 
-    data class Open @JvmOverloads constructor(val sourceInventoryIndex: Int, val requestId: Long, val containerId: Int = 0, val epoch: Long = 0, val host: Long = 0) : CustomPacketPayload {
-        constructor(value: CarriedAccessModel.Open) : this(value.sourceInventoryIndex, value.requestId, value.containerId, value.epoch, value.host)
-        fun model() = CarriedAccessModel.Open(sourceInventoryIndex, requestId, containerId, epoch, host)
+    private const val MAX_DOMAIN_LENGTH = 128
+    private fun RegistryFriendlyByteBuf.writeSource(source: SourceAddress) {
+        writeUtf(source.domain.toString(), MAX_DOMAIN_LENGTH)
+        writeVarInt(source.position)
+    }
+    private fun RegistryFriendlyByteBuf.readSource() =
+        SourceAddress(ResourceLocation.parse(readUtf(MAX_DOMAIN_LENGTH)), readVarInt())
+
+    data class Open @JvmOverloads constructor(val source: SourceAddress, val requestId: Long, val containerId: Int = 0, val epoch: Long = 0, val host: Long = 0) : CustomPacketPayload {
+        constructor(value: CarriedAccessModel.Open) : this(value.source, value.requestId, value.containerId, value.epoch, value.host)
+        fun model() = CarriedAccessModel.Open(source, requestId, containerId, epoch, host)
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<Open>(id("shulker_open"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, Open> = StreamCodec.of(
-                { buf, value -> buf.writeVarInt(value.sourceInventoryIndex); buf.writeLong(value.requestId); buf.writeVarInt(value.containerId); buf.writeLong(value.epoch); buf.writeLong(value.host) },
-                { buf -> Open(buf.readVarInt(), buf.readLong(), buf.readVarInt(), buf.readLong(), buf.readLong()) })
+                { buf, value -> buf.writeSource(value.source); buf.writeLong(value.requestId); buf.writeVarInt(value.containerId); buf.writeLong(value.epoch); buf.writeLong(value.host) },
+                { buf -> Open(buf.readSource(), buf.readLong(), buf.readVarInt(), buf.readLong(), buf.readLong()) })
         }
         override fun type() = TYPE
     }
@@ -70,21 +80,21 @@ object CarriedContainerPackets {
      * 3=duplicate source/already-open ender, 4=unavailable/stale (also spectator), 5=closed,
      * 6=unmaterialized container loot: must be placed and opened normally first,
      * 7=ender source enrolled in a cancelled drag: retain cursor and drag again.
-     * Invalidation carries the revoked token, never a sibling token. */
-    data class State @JvmOverloads constructor(val requestId: Long, val token: Long, val sourceInventoryIndex: Int, val status: Int,
+     * A denied Open echoes its address without granting access. Invalidation carries only the revoked token. */
+    data class State @JvmOverloads constructor(val requestId: Long, val token: Long, val source: SourceAddress, val status: Int,
                       val kind: CarriedKind = CarriedKind.SHULKER, val bankId: Int = -1, val containerId: Int = 0, val epoch: Long = 0) : CustomPacketPayload {
-        constructor(value: CarriedAccessModel.State) : this(value.requestId, value.token, value.sourceInventoryIndex, value.status, value.kind, value.bankId, value.containerId, value.epoch)
-        fun model() = CarriedAccessModel.State(requestId, token, sourceInventoryIndex, status, kind, bankId, containerId, epoch)
+        constructor(value: CarriedAccessModel.State) : this(value.requestId, value.token, value.source, value.status, value.kind, value.bankId, value.containerId, value.epoch)
+        fun model() = CarriedAccessModel.State(requestId, token, source, status, kind, bankId, containerId, epoch)
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<State>(id("shulker_state"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, State> = StreamCodec.of(
                 { buf, value ->
                     buf.writeLong(value.requestId); buf.writeLong(value.token)
-                    buf.writeVarInt(value.sourceInventoryIndex); buf.writeVarInt(value.status)
+                    buf.writeSource(value.source); buf.writeVarInt(value.status)
                     buf.writeEnum(value.kind); buf.writeVarInt(value.bankId); buf.writeVarInt(value.containerId)
                     buf.writeLong(value.epoch)
                 },
-                { buf -> State(buf.readLong(), buf.readLong(), buf.readVarInt(), buf.readVarInt(), buf.readEnum(CarriedKind::class.java), buf.readVarInt(), buf.readVarInt(), buf.readLong()) })
+                { buf -> State(buf.readLong(), buf.readLong(), buf.readSource(), buf.readVarInt(), buf.readEnum(CarriedKind::class.java), buf.readVarInt(), buf.readVarInt(), buf.readLong()) })
         }
         override fun type() = TYPE
     }
@@ -129,14 +139,14 @@ object CarriedContainerPackets {
         }
         override fun type() = TYPE
     }
-    data class SavedRestoreResult(val sourceInventoryIndex: Int, val token: Long, val status: Int,
+    data class SavedRestoreResult(val source: SourceAddress, val token: Long, val status: Int,
                                   val kind: CarriedKind, val bankId: Int)
     private fun validSavedResults(results: List<SavedRestoreResult>): Boolean {
         if (results.size > 36 ||
-            results.map { it.sourceInventoryIndex }.toSet().size != results.size ||
+            results.map { it.source }.toSet().size != results.size ||
             results.count { it.kind == CarriedKind.ENDER } > 1) return false
         val successes = results.filter { it.status == 0 }
-        return results.all { it.sourceInventoryIndex in 0 until 36 &&
+        return results.all { CarriedLocations.isKnown(it.source) &&
             if (it.status == 0) it.token > 0 && it.bankId in 0 until 36
             else it.status == 4 && it.token == 0L && it.bankId == -1
         } && successes.map { it.token }.toSet().size == successes.size &&
@@ -144,8 +154,8 @@ object CarriedContainerPackets {
     }
 
     data class SavedState(val requestId: Long, val results: List<SavedRestoreResult>, val epoch: Long = 0, val containerId: Int = 0) : CustomPacketPayload {
-        constructor(value: CarriedAccessModel.SavedState) : this(value.requestId, value.results.map { SavedRestoreResult(it.sourceInventoryIndex, it.token, it.status, it.kind, it.bankId) }, value.epoch, value.containerId)
-        fun model() = CarriedAccessModel.SavedState(requestId, results.map { CarriedAccessModel.SavedRestoreResult(it.sourceInventoryIndex, it.token, it.status, it.kind, it.bankId) }, epoch, containerId)
+        constructor(value: CarriedAccessModel.SavedState) : this(value.requestId, value.results.map { SavedRestoreResult(it.source, it.token, it.status, it.kind, it.bankId) }, value.epoch, value.containerId)
+        fun model() = CarriedAccessModel.SavedState(requestId, results.map { CarriedAccessModel.SavedRestoreResult(it.source, it.token, it.status, it.kind, it.bankId) }, epoch, containerId)
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<SavedState>(id("container_saved_state"))
             @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, SavedState> = StreamCodec.of(
@@ -153,7 +163,7 @@ object CarriedContainerPackets {
                     require(value.requestId > 0 && validSavedResults(value.results))
                     buf.writeLong(value.requestId); buf.writeVarInt(value.results.size)
                     value.results.forEach {
-                        buf.writeVarInt(it.sourceInventoryIndex); buf.writeLong(it.token); buf.writeVarInt(it.status)
+                        buf.writeSource(it.source); buf.writeLong(it.token); buf.writeVarInt(it.status)
                         buf.writeEnum(it.kind); buf.writeVarInt(it.bankId)
                     }
                     buf.writeLong(value.epoch); buf.writeVarInt(value.containerId)
@@ -161,7 +171,7 @@ object CarriedContainerPackets {
                 { buf ->
                     val requestId = buf.readLong(); val count = buf.readVarInt()
                     require(requestId > 0 && count in 0..36)
-                    val results = List(count) { SavedRestoreResult(buf.readVarInt(), buf.readLong(), buf.readVarInt(),
+                    val results = List(count) { SavedRestoreResult(buf.readSource(), buf.readLong(), buf.readVarInt(),
                         buf.readEnum(CarriedKind::class.java), buf.readVarInt()) }
                     require(validSavedResults(results))
                     SavedState(requestId, results, buf.readLong(), buf.readVarInt())

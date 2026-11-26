@@ -26,6 +26,7 @@ import com.nullsora.latticeui.client.rendering.UiLayers
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.shared.geometry.UiSurfaceHit
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel.State
+import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain
 import com.nullsora.latticeui.shared.carried.CarriedKind
 import com.nullsora.latticeui.client.support.chooseInPlace
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
@@ -51,7 +52,7 @@ class HostInPlaceEditingTest {
     private val player = UUID.fromString("00000000-0000-0000-0000-000000000025")
 
     private fun bind(tabs: CarriedContainerTabs, view: ModuleView, source: Int): State {
-        val grant = State(source + 1L, source + 1L, source, 0,
+        val grant = State(source + 1L, source + 1L, playerMain(source), 0,
             if (view.type == ModuleType.CARRIED_ENDER) CarriedKind.ENDER else CarriedKind.SHULKER, bankId = source, epoch = 1)
         assertNotNull(tabs.activate(view.instanceId, grant))
         return grant
@@ -166,7 +167,7 @@ class HostInPlaceEditingTest {
                 }
                 assertTrue(store.saveEdit(layout))
                 assertTrue(store.saveCarriedContainerPresentationsEdit(layout,
-                    listOf(CarriedGroupPresentation(4, requireNotNull(layout.captureCarriedContainerPresentation(carriedId))))))
+                    listOf(CarriedGroupPresentation(playerMain(4), requireNotNull(layout.captureCarriedContainerPresentation(carriedId))))))
                 val tabs = CarriedContainerTabs(layout)
                 bind(tabs, carried, 4)
                 val persistence = LayoutPresentationPersistence(layout, { store }, tabs)
@@ -302,7 +303,7 @@ class HostInPlaceEditingTest {
             val store = LayoutStore(root.resolve("joint-$kind-$operation"))
             val layout = store.open(scope, kind, playerId = player).also { it.resize(900, 600) }
             val box = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true)!!)!!
-            val records = listOf(CarriedGroupPresentation(20, layout.captureCarriedContainerPresentation(box.instanceId)!!))
+            val records = listOf(CarriedGroupPresentation(playerMain(20), layout.captureCarriedContainerPresentation(box.instanceId)!!))
             assertTrue(store.saveCarriedContainerPresentationsEdit(layout, records))
             assertTrue(store.saveEdit(layout))
             val otherKind = LayoutKind.entries.single { it != kind }
@@ -361,7 +362,7 @@ class HostInPlaceEditingTest {
             val layout = store.open(scope, kind, playerId = player).also { it.resize(900, 600) }
             val exported = store.exportLayout(layout) as LayoutTransferResult.Exported
             val box = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true)!!)!!
-            val records = listOf(CarriedGroupPresentation(20, layout.captureCarriedContainerPresentation(box.instanceId)!!))
+            val records = listOf(CarriedGroupPresentation(playerMain(20), layout.captureCarriedContainerPresentation(box.instanceId)!!))
             assertTrue(store.saveCarriedContainerPresentationsEdit(layout, records))
             assertTrue(store.saveEdit(layout))
             val other = store.open(scope, LayoutKind.entries.single { it != kind }, playerId = player)
@@ -511,7 +512,7 @@ class HostInPlaceEditingTest {
         assertTrue(layout.endCarriedContainer(idle.instanceId))
         assertTrue(layout.endCarriedContainer(ender.instanceId))
         val presentation = layout.captureCarriedContainerPresentation(box.instanceId)!!
-        val records = listOf(CarriedGroupPresentation(20, presentation))
+        val records = listOf(CarriedGroupPresentation(playerMain(20), presentation))
         assertTrue(store.saveCarriedContainerPresentationsEdit(layout, records))
         layout.setMode(LayoutMode.EDIT)
         assertTrue(layout.setVariant(layout.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }.instanceId, "standard_horizontal"))
@@ -552,7 +553,7 @@ class HostInPlaceEditingTest {
             val idle = layout.activateCarriedContainer(layout.planCarriedContainerOpen(false)!!)!!
             assertTrue(layout.endCarriedContainer(idle.instanceId))
             val presentation = layout.captureCarriedContainerPresentation(box.instanceId)!!
-            val records = listOf(CarriedGroupPresentation(20, presentation))
+            val records = listOf(CarriedGroupPresentation(playerMain(20), presentation))
             assertTrue(store.saveCarriedContainerPresentationsEdit(layout, records))
             val transfer = store.exportLayout(layout) as LayoutTransferResult.Exported
             layout.setMode(LayoutMode.EDIT)
@@ -750,7 +751,7 @@ class HostInPlaceEditingTest {
                 val sibling = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true, siblingType)!!)!!
                 assertTrue(persistence.rememberOpen(bind(tabs, sibling, 21)))
                 layout.setMode(LayoutMode.EDIT)
-                val siblingRecord = persistence.presentations.single { it.sources == listOf(21) }
+                val siblingRecord = persistence.presentations.single { it.sources == listOf(playerMain(21)) }
                 val other = store.open(scope, LayoutKind.entries.single { it != kind }, types, player)
                 assertTrue(store.saveCarriedContainerPresentationsEdit(other, persistence.presentations))
                 val otherRecords = store.carriedContainerPresentations(other)
@@ -901,7 +902,8 @@ class HostInPlaceEditingTest {
         val second = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(true))))
         val firstPresentation = requireNotNull(layout.captureCarriedContainerPresentation(first.instanceId))
         val secondPresentation = requireNotNull(layout.captureCarriedContainerPresentation(second.instanceId))
-        val initial = listOf(CarriedGroupPresentation(20, secondPresentation), CarriedGroupPresentation(1, firstPresentation), CarriedGroupPresentation(12, secondPresentation))
+        val initial = listOf(CarriedGroupPresentation(playerMain(20), secondPresentation),
+            CarriedGroupPresentation(playerMain(1), firstPresentation), CarriedGroupPresentation(playerMain(12), secondPresentation))
         assertTrue(store.saveCarriedContainerPresentationsEdit(layout, initial))
         assertTrue(store.saveEdit(layout))
         val baseBytes = Files.readAllBytes(store.path(scope, LayoutKind.BACKPACK))
@@ -926,9 +928,10 @@ class HostInPlaceEditingTest {
         assertArrayEquals(baseBytes, Files.readAllBytes(store.path(scope, LayoutKind.BACKPACK)))
 
         chooseInPlace(panel, Component.translatable("screen.latticeui.carried_container.untitled"))
-        assertEquals("untitled", persistence.presentation(1)!!.variantId)
-        assertEquals(listOf(20, 1, 12), persistence.presentations.flatMap { it.sources })
-        assertEquals(secondPresentation, persistence.presentation(20)); assertEquals(secondPresentation, persistence.presentation(12))
+        assertEquals("untitled", persistence.presentation(playerMain(1))!!.variantId)
+        assertEquals(listOf(20, 1, 12).map(::playerMain), persistence.presentations.flatMap { it.sources })
+        assertEquals(secondPresentation, persistence.presentation(playerMain(20)))
+        assertEquals(secondPresentation, persistence.presentation(playerMain(12)))
         assertEquals(persistence.presentations, store.carriedContainerPresentations(layout))
         assertFalse(persistence.savePending())
         assertArrayEquals(baseBytes, Files.readAllBytes(store.path(scope, LayoutKind.BACKPACK)))
@@ -937,7 +940,7 @@ class HostInPlaceEditingTest {
         assertTrue(panel.mouseClicked(dragBounds.left + 3, dragBounds.top + 3, 0))
         assertTrue(panel.mouseDragged(dragBounds.left + 3, dragBounds.top + 12, 0))
         assertTrue(panel.mouseReleased(dragBounds.left + 3, dragBounds.top + 12, 0))
-        assertEquals(CarriedContainerPosition(beforeDrag.anchor, GridOffset(beforeDrag.gridOffset.x, beforeDrag.gridOffset.y + 1)), persistence.presentation(1)!!.position)
+        assertEquals(CarriedContainerPosition(beforeDrag.anchor, GridOffset(beforeDrag.gridOffset.x, beforeDrag.gridOffset.y + 1)), persistence.presentation(playerMain(1))!!.position)
         assertEquals(persistence.presentations, store.carriedContainerPresentations(layout))
         assertFalse(persistence.savePending())
         assertArrayEquals(baseBytes, Files.readAllBytes(store.path(scope, LayoutKind.BACKPACK)))
@@ -956,7 +959,7 @@ class HostInPlaceEditingTest {
         val layout = store.open(scope, LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CONTROLS, ModuleType.CARRIED_SHULKER), player)
             .also { it.resize(801, 601) }
         val box = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(true))))
-        assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(CarriedGroupPresentation(1, requireNotNull(layout.captureCarriedContainerPresentation(box.instanceId))))))
+        assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(CarriedGroupPresentation(playerMain(1), requireNotNull(layout.captureCarriedContainerPresentation(box.instanceId))))))
         assertTrue(store.saveEdit(layout))
         val tabs = CarriedContainerTabs(layout)
         bind(tabs, box, 1)
@@ -984,8 +987,8 @@ class HostInPlaceEditingTest {
             val persistence = LayoutPresentationPersistence(layout, { store }, tabs)
             assertTrue(persistence.rememberOpen(bind(tabs, first, 4)))
             assertTrue(persistence.rememberOpen(bind(tabs, second, 23)))
-            assertTrue(persistence.finishRestore(setOf(4)))
-            val expected = listOf(CarriedGroupPresentation(4, layout.captureCarriedContainerPresentation(first.instanceId)!!))
+            assertTrue(persistence.finishRestore(setOf(playerMain(4))))
+            val expected = listOf(CarriedGroupPresentation(playerMain(4), layout.captureCarriedContainerPresentation(first.instanceId)!!))
             assertEquals(expected, persistence.presentations)
             val reload = LayoutStore(directory)
             assertEquals(expected, reload.carriedContainerPresentations(reload.open(scope, kind, playerId = player)))
@@ -1001,16 +1004,16 @@ class HostInPlaceEditingTest {
             val ender = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
             val oldEnder = layout.captureCarriedContainerPresentation(ender.instanceId)!!
             val oldBox = layout.captureCarriedContainerPresentation(box.instanceId)!!
-            val initial = listOf(CarriedGroupPresentation(12, oldEnder), CarriedGroupPresentation(20, oldBox))
+            val initial = listOf(CarriedGroupPresentation(playerMain(12), oldEnder), CarriedGroupPresentation(playerMain(20), oldBox))
             assertTrue(store.saveCarriedContainerPresentationsEdit(layout, initial))
             val tabs = CarriedContainerTabs(layout)
             val persistence = LayoutPresentationPersistence(layout, { store }, tabs)
             assertTrue(persistence.rememberOpen(bind(tabs, ender, 4)))
-            assertNull(persistence.presentation(12))
+            assertNull(persistence.presentation(playerMain(12)))
             val laterBox = layout.activateCarriedContainer(layout.planCarriedContainerOpen(false)!!)!!
             assertTrue(persistence.rememberOpen(bind(tabs, laterBox, 23)))
             val later = layout.captureCarriedContainerPresentation(laterBox.instanceId)!!
-            val expected = listOf(initial[1], CarriedGroupPresentation(4, oldEnder), CarriedGroupPresentation(23, later))
+            val expected = listOf(initial[1], CarriedGroupPresentation(playerMain(4), oldEnder), CarriedGroupPresentation(playerMain(23), later))
             assertEquals(expected, persistence.presentations)
             val reload = LayoutStore(directory)
             assertEquals(expected, reload.carriedContainerPresentations(reload.open(scope, kind, playerId = player)))
@@ -1025,7 +1028,7 @@ class HostInPlaceEditingTest {
             val layout = store.open(scope, kind, types, player).also { it.resize(801, 601) }
             val oldBox = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(true))))
             val oldPresentation = requireNotNull(layout.captureCarriedContainerPresentation(oldBox.instanceId))
-            assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(CarriedGroupPresentation(12, oldPresentation))))
+            assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(CarriedGroupPresentation(playerMain(12), oldPresentation))))
             assertTrue(store.saveEdit(layout))
             val exported = store.exportLayout(layout) as LayoutTransferResult.Exported
             val tabs = CarriedContainerTabs(layout)
@@ -1047,7 +1050,7 @@ class HostInPlaceEditingTest {
             assertTrue(persistence.rememberOpen(bind(tabs, first, 23)))
             assertTrue(persistence.rememberOpen(bind(tabs, second, 4)))
             val expected = persistence.presentations
-            assertEquals(listOf(23, 4), expected.flatMap { it.sources })
+            assertEquals(listOf(playerMain(23), playerMain(4)), expected.flatMap { it.sources })
             assertEquals(listOf("untitled", "titled"), expected.map { it.presentation.variantId })
             assertFalse(persistence.rememberOpen(old))
             assertEquals(expected, persistence.presentations, "an old grant cannot overwrite a newer binding at the same source")
@@ -1067,7 +1070,7 @@ class HostInPlaceEditingTest {
             val store = LayoutStore(directory)
             val layout = store.open(scope, kind, ModuleType.entries, player).also { it.resize(1000, 800) }
             val box = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true)!!)!!
-            val records = listOf(CarriedGroupPresentation(4, layout.captureCarriedContainerPresentation(box.instanceId)!!))
+            val records = listOf(CarriedGroupPresentation(playerMain(4), layout.captureCarriedContainerPresentation(box.instanceId)!!))
             assertTrue(store.saveCarriedContainerPresentationsEdit(layout, records))
             assertTrue(store.saveEdit(layout))
             val tabs = CarriedContainerTabs(layout)
@@ -1085,7 +1088,7 @@ class HostInPlaceEditingTest {
                             layout.resize(45, 45)
                             assertTrue(box.instanceId in layout.collapsedCarriedContainerIds)
                             assertTrue(transaction.collapse { _, _ -> false })
-                            assertNull(persistence.presentation(4))
+                            assertNull(persistence.presentation(playerMain(4)))
                             assertTrue(layout.moduleViews.none { it.type.isCarried })
                             assertNull(store.warning(layout), "geometry retirement must not even attempt locked-file IO")
                             repeat(3) { layout.resize(1000 + it, 800) }
@@ -1141,7 +1144,7 @@ class HostInPlaceEditingTest {
             newLayout.resize(1000, 800)
             val newTabs = CarriedContainerTabs(newLayout)
             val newPersistence = LayoutPresentationPersistence(newLayout, { newStore }, newTabs)
-            assertEquals(if (blockedExit == "display") listOf(4) else emptyList<Int>(),
+            assertEquals(if (blockedExit == "display") listOf(playerMain(4)) else emptyList(),
                 newPersistence.presentations.flatMap { it.sources })
             if (blockedExit == "base") assertTrue(newLayout.shulkerPositions.isEmpty())
             else assertEquals(oldLayout.shulkerPositions, newLayout.shulkerPositions)
@@ -1194,7 +1197,7 @@ class HostInPlaceEditingTest {
             val layout = store.open(scope, kind, ModuleType.entries, player).also { it.resize(1000, 800) }
             val box = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true)!!)!!
             val original = layout.captureCarriedContainerPresentation(box.instanceId)!!
-            assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(CarriedGroupPresentation(4, original))))
+            assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(CarriedGroupPresentation(playerMain(4), original))))
             assertTrue(store.saveEdit(layout))
             val tabs = CarriedContainerTabs(layout)
             val grant = bind(tabs, box, 4)
@@ -1207,7 +1210,7 @@ class HostInPlaceEditingTest {
             assertTrue(layout.mouseDragged(rect.left + 21, rect.top + 12, 0))
             val file = store.presentationPath(scope, player, kind)
             val bytes = Files.readAllBytes(file)
-            val expected = listOf(CarriedGroupPresentation(4, committed))
+            val expected = listOf(CarriedGroupPresentation(playerMain(4), committed))
             FileChannel.open(file.resolveSibling("${file.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->
                 channel.lock().use {
                     assertFalse(persistence.rememberOpen(grant))
@@ -1239,7 +1242,7 @@ class HostInPlaceEditingTest {
             val layout = store.open(scope, kind, types, player).also { it.resize(801, 601) }
             val box = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(true))))
             val presentation = requireNotNull(layout.captureCarriedContainerPresentation(box.instanceId))
-            val old = listOf(CarriedGroupPresentation(12, presentation))
+            val old = listOf(CarriedGroupPresentation(playerMain(12), presentation))
             assertTrue(store.saveCarriedContainerPresentationsEdit(layout, old))
             assertTrue(store.saveEdit(layout))
             val persistence = LayoutPresentationPersistence(layout, { store }, CarriedContainerTabs(layout))
@@ -1276,7 +1279,7 @@ class HostInPlaceEditingTest {
         val store = LayoutStore(root.resolve("reset-before-property"))
         val layout = store.open(scope, LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CONTROLS), player)
             .also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
-        val old = listOf(CarriedGroupPresentation(12, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+        val old = listOf(CarriedGroupPresentation(playerMain(12), CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
             CarriedContainerPosition(LayoutAnchor.BOTTOM_RIGHT, GridOffset(-30, -20)), "untitled")))
         assertTrue(store.saveCarriedContainerPresentationsEdit(layout, old))
         assertTrue(store.saveEdit(layout))
@@ -1299,7 +1302,7 @@ class HostInPlaceEditingTest {
         val store = LayoutStore(directory)
         val types = listOf(ModuleType.INVENTORY_CONTROLS, ModuleType.CARRIED_SHULKER)
         val layout = store.open(scope, LayoutKind.BACKPACK, types, player).also { it.resize(801, 601) }
-        val old = listOf(CarriedGroupPresentation(12, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+        val old = listOf(CarriedGroupPresentation(playerMain(12), CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
             CarriedContainerPosition(LayoutAnchor.BOTTOM_RIGHT, GridOffset(-30, -20)), "titled")))
         assertTrue(store.saveCarriedContainerPresentationsEdit(layout, old))
         assertTrue(store.saveEdit(layout))
@@ -1329,7 +1332,7 @@ class HostInPlaceEditingTest {
             .also { it.resize(801, 601) }
         val box = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(true))))
         val original = requireNotNull(layout.captureCarriedContainerPresentation(box.instanceId))
-        assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(CarriedGroupPresentation(4, original))))
+        assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(CarriedGroupPresentation(playerMain(4), original))))
         assertTrue(store.saveEdit(layout))
         val bytes = Files.readAllBytes(store.path(scope, LayoutKind.SHARED_OVERLAY))
         layout.setMode(LayoutMode.EDIT)
@@ -1345,14 +1348,14 @@ class HostInPlaceEditingTest {
             channel.lock().use { chooseInPlace(panel, Component.translatable("screen.latticeui.carried_container.untitled")) }
         }
         assertEquals(original, layout.captureCarriedContainerPresentation(box.instanceId))
-        assertEquals(original, persistence.presentation(4))
+        assertEquals(original, persistence.presentation(playerMain(4)))
         assertArrayEquals(originalBytes, Files.readAllBytes(file))
         chooseInPlace(panel, Component.translatable("screen.latticeui.carried_container.untitled"))
         assertEquals("untitled", layout.moduleViews.single { it.instanceId == box.instanceId }.variantId)
         assertFalse(persistence.savePending())
         assertArrayEquals(bytes, Files.readAllBytes(store.path(scope, LayoutKind.SHARED_OVERLAY)))
         val reload = LayoutStore(directory)
-        val expected = listOf(CarriedGroupPresentation(4, original.copy(variantId = "untitled")))
+        val expected = listOf(CarriedGroupPresentation(playerMain(4), original.copy(variantId = "untitled")))
         assertEquals(expected, reload.carriedContainerPresentations(reload.open(scope, LayoutKind.SHARED_OVERLAY, playerId = player)))
         assertTrue(reload.carriedContainerPresentations(reload.open(scope, LayoutKind.BACKPACK, playerId = player)).isEmpty())
         val savedBytes = Files.readAllBytes(file)

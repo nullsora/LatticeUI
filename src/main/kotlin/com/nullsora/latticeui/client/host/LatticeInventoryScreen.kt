@@ -66,6 +66,8 @@ import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
 import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel
+import com.nullsora.latticeui.shared.carried.CarriedLocations
+import com.nullsora.latticeui.shared.carried.SourceAddress
 import com.nullsora.latticeui.shared.menu.NativeMenuAccess as CarriedContainerAccess
 import com.nullsora.latticeui.shared.carried.CarriedKind
 import java.nio.file.Path
@@ -86,7 +88,6 @@ import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.inventory.Slot
 import net.minecraft.world.inventory.ClickType
 import net.minecraft.world.item.ItemStack
-import net.minecraft.world.level.block.ShulkerBoxBlock
 import com.nullsora.latticeui.client.actions.ClientActionTransport
 import java.util.UUID
 import org.lwjgl.glfw.GLFW
@@ -439,14 +440,13 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         val modules = session.visibleModuleViews
         if (panel.modulesEditable) LatticeModuleRenderer.renderGridGuide(gui, width, height, session.editGridGuide(panel.gridReferenceInstanceId))
         LatticeModuleRenderer.renderContent(gui, width, height, drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, modules),
-            pageGroups.currentAccesses.filterValues { it.kind == CarriedKind.SHULKER }.mapValues { shulkerColor(it.value) })
+            tabHost.shulkerColors())
         moduleContent?.render(GuiModuleRenderTarget(gui), pointerX, pointerY, partialTick)
         CarriedTabRenderer.render(gui, font, carriedTabs, pointerX, pointerY)
         UiLayers.render(gui, UiSurface.MODULE, NativeUiPath.NONE) {
-            pageGroups.accesses.values.forEach { state ->
-                val sourceInventoryIndex = state.sourceInventoryIndex
-                val index = if (sourceInventoryIndex < 9) sourceInventoryIndex + 36 else sourceInventoryIndex
-                display.rect(index)?.let { rect ->
+            val sources = pageGroups.accesses.values.map { it.source }.toSet()
+            menu.carriedSourceViews(openedPlayer, sources).filter { it.isActive }.forEach { slot ->
+                display.rect(slot.index)?.let { rect ->
                     val pose = gui.pose()
                     pose.pushPose()
                     try {
@@ -512,7 +512,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                 val modules = session.visibleModuleViews
                 LatticeModuleRenderer.renderEditing(gui, width, height, modules,
                     drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, modules),
-                    pageGroups.currentAccesses.filterValues { it.kind == CarriedKind.SHULKER }.mapValues { shulkerColor(it.value) })
+                    tabHost.shulkerColors())
                 CarriedTabRenderer.renderPreview(gui, carriedTabs)
             }
             val owner = pointerSurface(pointerX, pointerY)
@@ -856,13 +856,11 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         // Vanilla enrolls its drag preview here, before emitting the batched protocol on release.
         // Cancel before enrollment, so the entire cursor survives and no selected slot is written.
         val ender = pageGroups.accesses.entries.firstOrNull { it.value.kind == CarriedKind.ENDER }
-        val sourceInventoryIndex = ender?.value?.sourceInventoryIndex ?: -1
-        val sourceMenuSlot = if (sourceInventoryIndex < 9) sourceInventoryIndex + 36 else sourceInventoryIndex
-        if (ender != null && isQuickCrafting &&
-            sourceInventoryIndex in 0..35 && display.hits(sourceMenuSlot, mouseX, mouseY) && !menu.carried.isEmpty &&
-            menu.carried.count > quickCraftSlots.size &&
-            AbstractContainerMenu.canItemQuickReplace(menu.getSlot(sourceMenuSlot), menu.carried, true) &&
-            menu.getSlot(sourceMenuSlot).mayPlace(menu.carried) && menu.canDragTo(menu.getSlot(sourceMenuSlot))) {
+        val target = if (ender != null && isQuickCrafting) {
+            externalSlotAt(mouseX, mouseY) ?: display.activeSlotAt(menu.slots, mouseX, mouseY)
+        } else null
+        if (ender != null && target != null && CarriedLocations.addressOf(openedPlayer, target) == ender.value.source &&
+            nativeBridge.`latticeui$sharedMayEnroll`(target)) {
             endCarriedPage(ender.key, true)
             showCarriedContainerNotice("screen.latticeui.ender.redrag")
             return true
@@ -897,13 +895,10 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         if (interactions.busy && !carriedInputBlocked && session.mode == LayoutMode.USE && overlayCapturedButton == null)
             return super.mouseReleased(mouseX, mouseY, button)
         val ender = pageGroups.accesses.entries.firstOrNull { it.value.kind == CarriedKind.ENDER }
-        if (ender != null && isQuickCrafting) {
-            val sourceInventoryIndex = ender.value.sourceInventoryIndex
-            val sourceMenuSlot = if (sourceInventoryIndex < 9) sourceInventoryIndex + 36 else sourceInventoryIndex
-            if (quickCraftSlots.any { it.index == sourceMenuSlot }) {
-                endCarriedPage(ender.key, true)
-                showCarriedContainerNotice("screen.latticeui.ender.redrag")
-            }
+        if (ender != null && isQuickCrafting &&
+            quickCraftSlots.any { CarriedLocations.addressOf(openedPlayer, it) == ender.value.source }) {
+            endCarriedPage(ender.key, true)
+            showCarriedContainerNotice("screen.latticeui.ender.redrag")
         }
         if (carriedInputBlocked) {
             if (overlayCapturedButton == button) overlayCapturedButton = null
@@ -982,20 +977,23 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         refreshDisplay()
         if (carriedInputBlocked || isOverlayAt(pointerX, pointerY)) return
         val slot = externalSlotAt(pointerX, pointerY) ?: display.activeSlotAt(menu.slots, pointerX, pointerY) ?: return
-        val sourceInventoryIndex = CarriedContainerAccess.sourceInventoryIndex(slot, openedPlayer.inventory)
-        if (sourceInventoryIndex == null) {
+        val address = CarriedLocations.addressOf(openedPlayer, slot)
+        if (address == null) {
             if (CarriedKind.of(slot.item) != null) showCarriedContainerNotice("screen.latticeui.carried_container.illegal_source")
             return
         }
-        val source = openedPlayer.inventory.getItem(sourceInventoryIndex)
+        val source = sourceStack(address) ?: return
         val kind = CarriedKind.of(source) ?: return
-        pageGroups.pageForSource(sourceInventoryIndex)?.let {
+        pageGroups.pageForSource(address)?.let {
             endCarriedPage(it, true)
             editPersistence.saveAfterCarriedAction()
             return
         }
         if (pendingCarriedContainerOpen != null || CarriedContainerClientState.awaitingOpen) {
             showCarriedContainerNotice("screen.latticeui.carried_container.pending"); return
+        }
+        if (!kind.allowsSource(address)) {
+            showCarriedContainerNotice("screen.latticeui.carried_container.illegal_source"); return
         }
         if (kind == CarriedKind.ENDER && pageGroups.accesses.values.any { it.kind == kind }) {
             showCarriedContainerNotice("screen.latticeui.carried_container.already_open"); return
@@ -1005,11 +1003,11 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         if (placement == null) { showCarriedContainerNotice("screen.latticeui.carried_container.no_room"); return }
         val request = CarriedContainerClientState.nextRequestId()
         if (!CarriedContainerClientState.openRequested(request)) return
-        pendingCarriedContainerOpen = OpenRequest(request, sourceInventoryIndex, source.copy(), kind, placement)
+        pendingCarriedContainerOpen = OpenRequest(request, address, source.copy(), kind, placement)
         CarriedContainerClientState.ownOpen(request, carriedView)
         interactions.inventoryRequest({ host ->
             if (CarriedContainerClientState.hostRequestSent(carriedView, request))
-                ClientActionTransport.current.send(CarriedAccessModel.Open(sourceInventoryIndex, request, menu.containerId, interactions.epoch, host))
+                ClientActionTransport.current.send(CarriedAccessModel.Open(address, request, menu.containerId, interactions.epoch, host))
             else CarriedContainerClientState.hostRequestDenied(carriedView, request)
         }, { CarriedContainerClientState.hostRequestDenied(carriedView, request) })
     }
@@ -1058,7 +1056,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private fun finishSavedRestore(restored: RestoredCarriedViews) {
         pendingSavedRestore = 0L
         // An owned authoritative empty/denied catalog prunes stale preferences, not a stale reply.
-        editPersistence.finishRestore(restored.grants.map { it.sourceInventoryIndex }.toSet())
+        editPersistence.finishRestore(restored.grants.map { it.source }.toSet())
         if (restored.noRoom) showCarriedContainerNotice("screen.latticeui.carried_container.no_room")
         carriedDisplaysChanged()
     }
@@ -1068,13 +1066,13 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             { showCarriedContainerNotice("screen.latticeui.carried_container.no_room") })
     }
 
-    private fun sourceStack(index: Int): ItemStack? = minecraft?.player?.inventory?.getItem(index)
+    private fun sourceStack(address: SourceAddress): ItemStack? = CarriedLocations.resolve(openedPlayer, address)?.stack
 
     /** Called on the client network handler thread's main-thread task; a stale success is explicitly closed. */
     fun acceptCarriedContainerState(state: CarriedAccessModel.State): Boolean {
         if (state.requestId == 0L) {
             val id = CarriedPageId(state.epoch, state.token)
-            if (pageGroups.page(id)?.bankId != state.bankId) return false
+            if (pageGroups.page(id)?.let { it.bankId == state.bankId && it.source == state.source } != true) return false
             // State(0) does not distinguish death from online source failure. Keep non-authoritative
             // display preferences; the next server catalog prunes entries it cannot resume.
             endCarriedPage(id, true, notifyServer = false, preservePresentation = true)
@@ -1128,12 +1126,6 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         if (!retiredNativeHost) rebuildInventoryWidgets()
     }
 
-    private fun shulkerColor(state: CarriedAccessModel.State): Int {
-        val sourceInventoryIndex = state.sourceInventoryIndex
-        val item = if (sourceInventoryIndex in 0..35) minecraft?.player?.inventory?.getItem(sourceInventoryIndex) else null
-        return (item?.let { ShulkerBoxBlock.getColorFromItem(it.item) }?.textureDiffuseColor ?: 0x9966B3) or 0xFF000000.toInt()
-    }
-
     override fun slotClicked(slot: Slot?, slotId: Int, mouseButton: Int, type: ClickType) {
         if (session.mode == LayoutMode.EDIT || carriedInputBlocked || !mayAcceptCarriedContainerState()) return
         val index = slot?.index ?: slotId
@@ -1143,17 +1135,15 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             return
         }
         if (type == ClickType.CLONE) return
-        val sources = pageGroups.accesses.values.filter { state ->
-            val sourceMenuSlot = if (state.sourceInventoryIndex < 9) state.sourceInventoryIndex + 36 else state.sourceInventoryIndex
-            index == sourceMenuSlot || type == ClickType.SWAP && mouseButton == state.sourceInventoryIndex
+        if (type == ClickType.QUICK_CRAFT && AbstractContainerMenu.getQuickcraftHeader(mouseButton) == 1) {
+            val address = menu.carriedAddressAt(openedPlayer, index)
+            if (address != null && pageGroups.pageForSource(address)?.let(pageGroups::page)?.kind == CarriedKind.SHULKER) {
+                // The source is full (a shulker cannot stack); omit it from both drag previews.
+                // Sending its stage-1 enrollment would make the server invalidate mid-batch.
+                return
+            }
         }
-        if (type == ClickType.QUICK_CRAFT && AbstractContainerMenu.getQuickcraftHeader(mouseButton) == 1 &&
-            sources.any { it.kind == CarriedKind.SHULKER }) {
-            // The source is full (a shulker cannot stack); omit it from both drag previews.
-            // Sending its stage-1 enrollment would make the server invalidate mid-batch.
-            return
-        }
-        // Managed native and bank clicks share the authority FIFO; no client stock prediction.
+        // Managed clicks (including both targets of SWAP) go to the authority FIFO without prediction.
         interactions.submit(index, mouseButton, type)
     }
 

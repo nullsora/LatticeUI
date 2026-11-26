@@ -5,6 +5,7 @@ import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.HostCommands
 import com.nullsora.latticeui.server.carried.enabled
 import com.nullsora.latticeui.shared.carried.CarriedKind
+import com.nullsora.latticeui.shared.carried.CarriedLocations
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel.Open
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel.Close
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel.Ready
@@ -21,29 +22,35 @@ import net.minecraft.server.level.ServerPlayer
 internal object CarriedRequests {
     fun openOnServer(player: ServerPlayer, request: Open): State {
         val menu = player.containerMenu
-        val matchingHost = HostCommands.acceptsHostRequest(player, request.containerId, request.epoch, request.host)
-        val fresh = matchingHost && CarriedContainerAccess.acceptRequest(player, request.requestId)
-        if (fresh && matchingHost) CarriedContainerAccess.cancelRestoreBatch(menu)
-        if (fresh && matchingHost) CarriedContainerAccess.supersedeRestoreSource(player, request.sourceInventoryIndex)
-        val accesses = CarriedContainerAccess.accesses(player)
-        val kind = if (request.sourceInventoryIndex in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT)
-            CarriedKind.of(player.inventory.getItem(request.sourceInventoryIndex)) else null
-        var status = when {
-            !fresh -> 4
-            kind != null && !kind.enabled() -> 1
-            player.isSpectator -> 4
-            !matchingHost -> 4
-            kind == null -> 2
-            kind == CarriedKind.SHULKER && CarriedContainerAccess.hasUnmaterializedLoot(player.inventory.getItem(request.sourceInventoryIndex)) -> 6
-            accesses.any { it.sourceInventoryIndex == request.sourceInventoryIndex || kind == CarriedKind.ENDER && it.kind == kind } -> 3
-            else -> 0
+        fun denied(status: Int = 4, kind: CarriedKind = CarriedKind.SHULKER) =
+            State(request.requestId, 0, request.source, status, kind, containerId = request.containerId)
+        fun matchingHost() = player.containerMenu === menu &&
+            HostCommands.acceptsHostRequest(player, request.containerId, request.epoch, request.host) && player.containerMenu === menu
+
+        // An unrelated host must not consume freshness, inspect a source, or supersede restore.
+        if (!matchingHost() || !CarriedContainerAccess.acceptRequest(player, request.requestId)) return denied()
+        if (!CarriedLocations.isKnown(request.source)) return denied(2)
+        CarriedContainerAccess.check(player)
+        if (!matchingHost()) return denied()
+        val located = CarriedLocations.resolve(player, request.source) ?: return denied()
+
+        // A deliberate Open supersedes this host's pending restore and the matching eligible
+        // intent; it never supersedes an already active grant or alters another scope's intent.
+        CarriedContainerAccess.cancelRestoreBatch(menu)
+        CarriedContainerAccess.supersedeRestoreSource(player, menu, located)
+        val kind = CarriedKind.of(located.stack) ?: return denied(2)
+        when {
+            !kind.allowsSource(located.address) -> return denied(2, kind)
+            !kind.enabled() -> return denied(1, kind)
+            kind == CarriedKind.SHULKER && CarriedKind.hasUnmaterializedLoot(located.stack) -> return denied(6, kind)
+            CarriedContainerAccess.sourceInUse(menu, located, kind) -> return denied(3, kind)
+            !kind.acceptsSource(located.address, located.stack) -> return denied(kind = kind)
         }
-        val token = if (status == 0) CarriedContainerAccess.prepareOpen(player, request.sourceInventoryIndex) else 0L
-        if (status == 0 && token == 0L) status = 4
-        val opened = CarriedContainerAccess.accesses(player).firstOrNull { it.token == token }
-        return State(request.requestId, token, opened?.sourceInventoryIndex ?: -1, status,
-            kind ?: CarriedKind.SHULKER, opened?.bankId ?: -1, request.containerId,
-            if (opened != null) CarriedContainerAccess.controller(menu).epoch else 0)
+        val token = CarriedContainerAccess.reserveOpen(player, menu, located)
+        val opened = CarriedContainerAccess.controller(menu).banks.values.firstNotNullOfOrNull {
+            it.session?.takeIf { session -> session.token == token }
+        } ?: return denied(kind = kind)
+        return State(request.requestId, token, opened.source, 0, opened.kind, opened.bankId, request.containerId, opened.epoch)
     }
 
     fun readyOnServer(player: ServerPlayer, ready: Ready): Boolean {
@@ -76,12 +83,13 @@ internal object CarriedRequests {
 
     fun savedRestoreOnServer(player: ServerPlayer, request: SavedRestore): SavedState {
         val menu = player.containerMenu
-        if (!HostCommands.acceptsHostRequest(player, request.containerId, request.epoch, request.host) ||
-            !CarriedContainerAccess.acceptRequest(player, request.requestId))
-            return SavedState(request.requestId, emptyList(), containerId = request.containerId)
-        CarriedContainerAccess.cancelRestoreBatch(menu)
+        fun denied() = SavedState(request.requestId, emptyList(), containerId = request.containerId)
+        fun matchingHost() = player.containerMenu === menu &&
+            HostCommands.acceptsHostRequest(player, request.containerId, request.epoch, request.host) && player.containerMenu === menu
+        if (!matchingHost() || !CarriedContainerAccess.acceptRequest(player, request.requestId)) return denied()
         CarriedContainerAccess.check(player)
-        if (!CarriedContainerAccess.mayRestoreSaved(player)) return SavedState(request.requestId, emptyList(), containerId = menu.containerId)
+        if (!matchingHost()) return denied()
+        CarriedContainerAccess.cancelRestoreBatch(menu)
         val results = CarriedContainerAccess.prepareSavedRestoreBatch(player, request.requestId)
         return SavedState(request.requestId, results, if (results.any { it.token > 0 }) CarriedContainerAccess.controller(menu).epoch else 0, menu.containerId)
     }

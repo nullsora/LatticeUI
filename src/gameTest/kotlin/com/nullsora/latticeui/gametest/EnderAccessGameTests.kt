@@ -6,6 +6,7 @@ import com.nullsora.latticeui.server.CarriedContainerConfig
 import com.nullsora.latticeui.protocol.carried.CarriedContainerPackets
 import com.nullsora.latticeui.protocol.interaction.CarriedInteractionPackets
 import com.nullsora.latticeui.shared.carried.CarriedKind
+import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain as mainSource
 import com.nullsora.latticeui.server.actions.HostInventoryActions
 import com.nullsora.latticeui.server.carriedStockSnapshot
 import net.minecraft.core.NonNullList
@@ -59,7 +60,7 @@ object EnderAccessGameTests {
             GameTestPlayers(helper).use { fixture ->
                 failed = fixture.create()
                 failed.inventory.setItem(9, ItemStack(Items.ENDER_CHEST))
-                check(CarriedContainerAccess.open(failed, 9) > 0, "exception probe begins with live authority")
+                check(CarriedContainerAccess.open(failed, mainSource(9)) > 0, "exception probe begins with live authority")
                 throw assertion
             }
         } catch (error: GameTestAssertException) {
@@ -75,7 +76,7 @@ object EnderAccessGameTests {
                 helper.level.server.playerList.remove(old)
                 val next = replacementFixture.create(old.gameProfile)
                 next.inventory.setItem(9, ItemStack(Items.ENDER_CHEST))
-                val token = CarriedContainerAccess.open(next, 9)
+                val token = CarriedContainerAccess.open(next, mainSource(9))
                 oldFixture.close()
                 check(helper.level.server.playerList.getPlayer(next.uuid) === next &&
                     CarriedContainerAccess.accesses(next).single().token == token && next.connection.connection.isConnected && !next.hasDisconnected(),
@@ -328,7 +329,7 @@ object EnderAccessGameTests {
         player.inventory.setItem(0, source)
         player.enderChestInventory.setItem(0, ItemStack(Items.ENDER_CHEST, 5))
         player.inventoryMenu.carried = ItemStack(Items.CARROT, 2)
-        val token = CarriedContainerAccess.open(player, 0)
+        val token = CarriedContainerAccess.open(player, mainSource(0))
         val finishingSlot = requireNotNull(CarriedContainerAccess.interactionSlot(player.inventoryMenu, 46))
         var callbacks = 0
         val listener = ContainerListener {
@@ -352,17 +353,17 @@ object EnderAccessGameTests {
         val source = ItemStack(Items.ENDER_CHEST, 4)
         player.inventory.setItem(0, source)
         player.enderChestInventory.setItem(0, ItemStack(Items.APPLE, 5))
-        val opened = CarriedContainerAccess.open(player, 0)
+        val opened = CarriedContainerAccess.open(player, mainSource(0))
         source.setCount(4)
         check(CarriedContainerAccess.accesses(player).single().token == opened, "setting the same count is not a mutation")
         check(player.inventory.add(ItemStack(Items.ENDER_CHEST, 2)) && source.count == 6, "vanilla Inventory.addResource merges into original source")
         source.shrink(2)
         check(CarriedContainerAccess.accesses(player).isEmpty() && player.inventory.getItem(0) === source, "automatic merge revokes before a restoring count change")
-        CarriedContainerAccess.open(player, 0)
+        CarriedContainerAccess.open(player, mainSource(0))
         check(ContainerHelper.clearOrCountMatchingItems(player.inventory, { it.`is`(Items.ENDER_CHEST) }, 1, false) == 1 && source.count == 3, "native partial clear shrinks in place")
         source.grow(1)
         check(CarriedContainerAccess.accesses(player).isEmpty() && player.enderChestInventory.getItem(0).count == 5, "partial clear revokes immediately")
-        CarriedContainerAccess.open(player, 0)
+        CarriedContainerAccess.open(player, mainSource(0))
         val split = source.split(1)
         check(split.count == 1 && source.count == 3 && CarriedContainerAccess.accesses(player).isEmpty(), "direct split conserves both portions and ends access")
     }
@@ -372,7 +373,7 @@ object EnderAccessGameTests {
         val player = fixture.create()
         val source = ItemStack(Items.ENDER_CHEST, 4)
         player.inventory.setItem(9, source); player.inventory.setItem(10, ItemStack(Items.APPLE, 3))
-        val token = CarriedContainerAccess.open(player, 9)
+        val token = CarriedContainerAccess.open(player, mainSource(9))
         player.inventoryMenu.carried = ItemStack(Items.ENDER_CHEST, 8)
         check(GameTestCarriedAccess.intent(player, listOf(token), -999, AbstractContainerMenu.getQuickcraftMask(0, 0), ClickType.QUICK_CRAFT) &&
             GameTestCarriedAccess.intent(player, listOf(token), 47, AbstractContainerMenu.getQuickcraftMask(1, 0), ClickType.QUICK_CRAFT), "drag enrolls real ender cell")

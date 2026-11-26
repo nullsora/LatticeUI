@@ -71,7 +71,9 @@ import com.nullsora.latticeui.client.storage.protection.ScreenProtectionStore
 import com.nullsora.latticeui.mixin.RecipeBookProtectionAccess
 import com.nullsora.latticeui.shared.menu.NativeMenuAccess as CarriedContainerAccess
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel
+import com.nullsora.latticeui.shared.carried.CarriedLocations
 import com.nullsora.latticeui.shared.carried.CarriedKind
+import com.nullsora.latticeui.shared.carried.SourceAddress
 import net.minecraft.Util
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphics
@@ -90,7 +92,6 @@ import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.inventory.ClickType
 import net.minecraft.world.inventory.Slot
 import net.minecraft.world.item.ItemStack
-import net.minecraft.world.level.block.ShulkerBoxBlock
 import com.nullsora.latticeui.client.actions.ClientActionTransport
 import org.lwjgl.glfw.GLFW
 import java.util.function.BooleanSupplier
@@ -206,7 +207,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         endAll(false, notifyServer = false)
     }, canSavePage = ::validCarriedPage)
     private val carriedPresentation = CarriedPresentationTransaction(session, editPersistence, pageGroups)
-    private fun sourceStack(index: Int): ItemStack = player.inventory.getItem(index)
+    private fun sourceStack(address: SourceAddress): ItemStack? = CarriedLocations.resolve(player, address)?.stack
     private val panel: ManagementPanel = ManagementPanel(session, ::rebuildWidgets, ::clearNativeFocus,
         closeScreen = screen::onClose, resetLayout = ::resetLayout,
         exportFileName = { store?.exportPath(session)?.fileName?.toString() },
@@ -638,18 +639,21 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             showNotice("screen.latticeui.carried_container.finish_drag"); return true
         }
         val slot = menu.slots.firstOrNull { it.isActive && slotHit(it, pointerX, pointerY) } ?: return true
-        val sourceIndex = CarriedContainerAccess.sourceInventoryIndex(slot, player.inventory)
-        if (sourceIndex == null) {
+        val address = CarriedLocations.addressOf(player, slot)
+        if (address == null) {
             if (CarriedKind.of(slot.item) != null) showNotice("screen.latticeui.carried_container.illegal_source")
             return true
         }
-        pageGroups.pageForSource(sourceIndex)?.let {
+        pageGroups.pageForSource(address)?.let {
             endPage(it, true, true)
             editPersistence.saveAfterCarriedAction()
             return true
         }
-        val sourceStack = player.inventory.getItem(sourceIndex)
-        val kind = CarriedKind.of(sourceStack) ?: return true
+        val source = sourceStack(address) ?: return true
+        val kind = CarriedKind.of(source) ?: return true
+        if (!kind.allowsSource(address)) {
+            showNotice("screen.latticeui.carried_container.illegal_source"); return true
+        }
         if (kind == CarriedKind.ENDER && pageGroups.accesses.values.any { it.kind == kind }) {
             showNotice("screen.latticeui.carried_container.already_open"); return true
         }
@@ -661,11 +665,11 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         if (placement == null) { showNotice("screen.latticeui.carried_container.no_room"); return true }
         val requestId = CarriedContainerClientState.nextRequestId()
         if (!CarriedContainerClientState.openSharedRequested(requestId, carriedView)) return true
-        pending = OpenRequest(requestId, sourceIndex, sourceStack.copy(), kind, placement)
+        pending = OpenRequest(requestId, address, source.copy(), kind, placement)
         cancelGesture()
         interactions.inventoryRequest({ host ->
             if (CarriedContainerClientState.hostRequestSent(carriedView, requestId))
-                ClientActionTransport.current.send(CarriedAccessModel.Open(sourceIndex, requestId, menu.containerId, interactions.epoch, host))
+                ClientActionTransport.current.send(CarriedAccessModel.Open(address, requestId, menu.containerId, interactions.epoch, host))
             else CarriedContainerClientState.hostRequestDenied(carriedView, requestId)
         }, { CarriedContainerClientState.hostRequestDenied(carriedView, requestId) })
         return true
@@ -799,8 +803,11 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         if (inputBlocked() || session.mode == LayoutMode.EDIT || capturedButton != null || overlayAt(x, y)) return true
         if (interactions.busy) return false // Defer the complete native callback, not its item commands alone.
         val ender = pageGroups.accesses.entries.firstOrNull { it.value.kind == CarriedKind.ENDER }
-        val source = ender?.let { sourceSlot(it.value) }
-        if (ender != null && source != null && slotHit(source, x, y) && bridge.`latticeui$sharedMayEnroll`(source)) {
+        val target = ender?.let {
+            externalSlotAt(x, y) ?: menu.slots.firstOrNull { it.isActive && slotHit(it, x, y) }
+        }
+        if (ender != null && target != null && CarriedLocations.addressOf(player, target) == ender.value.source &&
+            bridge.`latticeui$sharedMayEnroll`(target)) {
             endPage(ender.key, true, true)
             showNotice("screen.latticeui.ender.redrag")
             return true
@@ -846,7 +853,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         if (session.mode == LayoutMode.EDIT) return true
         if (interactions.busy) return false // Preserve release/double-click bookkeeping in the same FIFO.
         val ender = pageGroups.accesses.entries.firstOrNull { it.value.kind == CarriedKind.ENDER }
-        if (ender != null && sourceSlot(ender.value)?.let { bridge.`latticeui$sharedEnrolled`(it) } == true) {
+        if (ender != null && menu.carriedSourceViews(player, setOf(ender.value.source)).any { bridge.`latticeui$sharedEnrolled`(it) }) {
             endPage(ender.key, true, true)
             showNotice("screen.latticeui.ender.redrag")
             return true
@@ -911,7 +918,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
 
     private fun finishSavedRestore(restored: RestoredCarriedViews) {
         pendingSavedRestore = 0L
-        editPersistence.finishRestore(restored.grants.map { it.sourceInventoryIndex }.toSet())
+        editPersistence.finishRestore(restored.grants.map { it.source }.toSet())
         if (restored.noRoom) showNotice("screen.latticeui.carried_container.no_room")
         carriedTabs.retire()
         rebuildWidgets()
@@ -938,7 +945,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
 
     internal fun invalidated(state: CarriedAccessModel.State) {
         val id = CarriedPageId(state.epoch, state.token)
-        if (pageGroups.page(id)?.let { it.containerId == state.containerId && it.bankId == state.bankId } != true) return
+        if (pageGroups.page(id)?.let { it.containerId == state.containerId && it.bankId == state.bankId && it.source == state.source } != true) return
         val preserve = lifecycleLost()
         endPage(id, true, false, preservePresentation = preserve)
         showNotice(if (state.status == 7) "screen.latticeui.ender.redrag" else "screen.latticeui.carried_container.unavailable")
@@ -955,12 +962,10 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         if (!protection.enabled && index >= firstSlot) return true
         if (protection.enabled && !renderFrame.stockInputAllowed) { showNotice("screen.latticeui.shared.unavailable_surface"); return true }
         if (type == ClickType.CLONE) return true
-        val touched = pageGroups.accesses.values.filter { state ->
-            slot?.let { CarriedContainerAccess.sourceInventoryIndex(it, player.inventory) == state.sourceInventoryIndex } == true ||
-                type == ClickType.SWAP && button == state.sourceInventoryIndex
+        if (type == ClickType.QUICK_CRAFT && AbstractContainerMenu.getQuickcraftHeader(button) == 1) {
+            val address = menu.carriedAddressAt(player, index)
+            if (address != null && pageGroups.pageForSource(address)?.let(pageGroups::page)?.kind == CarriedKind.SHULKER) return true
         }
-        if (type == ClickType.QUICK_CRAFT && AbstractContainerMenu.getQuickcraftHeader(button) == 1 &&
-            touched.any { it.kind == CarriedKind.SHULKER }) return true
         // Both native and external intents are authoritative once this exact host is confirmed.
         // Never hand a bank index to machine prediction, and never predict newer native cursor
         // changes while an older bank snapshot can still arrive. One wire intent at a time.
@@ -1028,9 +1033,6 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     fun isBankSlot(slot: Slot): Boolean = slot.index >= firstSlot
     fun externalSlots(): List<Slot> = if (protection.enabled) CarriedContainerAccess.externalSlots(menu) else emptyList()
     fun externalSlotAt(x: Double, y: Double): Slot? = externalSlots().firstOrNull { it.isActive && slotHit(it, x, y) }
-    private fun sourceSlot(state: CarriedAccessModel.State): Slot? = menu.slots.firstOrNull {
-        it.index < firstSlot && CarriedContainerAccess.sourceInventoryIndex(it, player.inventory) == state.sourceInventoryIndex
-    }
     fun slotRect(slot: Slot): UiRect? = if (isBankSlot(slot)) display.rect(slot.index) else
         UiRect((screen.guiLeft + slot.x).toDouble(), (screen.guiTop + slot.y).toDouble(), 16.0, 16.0)
 
@@ -1187,12 +1189,14 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         // This decorates the native source slot, not a public module. Retain L00 and flush
         // before vanilla slots/highlights; never depth-write an L10 cover over native stock.
         UiLayers.render(gui, UiSurface.NATIVE_SOURCE_BACKGROUND, NativeUiPath.NONE) {
-            pageGroups.accesses.values.forEach { state ->
-                sourceSlot(state)?.takeUnless { nativeBodyHidden() }?.let { slot -> slotRect(slot)?.let { rect ->
+            if (nativeBodyHidden()) return@render
+            val sources = pageGroups.accesses.values.map { it.source }.toSet()
+            menu.carriedSourceViews(player, sources).filter { it.isActive }.forEach { slot ->
+                slotRect(slot)?.let { rect ->
                     gui.pose().pushPose()
                     try { gui.pose().translate((rect.left - 1).toFloat(), (rect.top - 1).toFloat(), 0f); gui.fill(0, 0, 18, 18, 0xA080D998.toInt()) }
                     finally { gui.pose().popPose() }
-                } }
+                }
             }
         }
     }
@@ -1202,10 +1206,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         val modules = panel.sharedDisplayModules()
         if (panel.modulesEditable) LatticeModuleRenderer.renderGridGuide(gui, screen.width, screen.height, session.editGridGuide(panel.gridReferenceInstanceId))
         LatticeModuleRenderer.renderContent(gui, screen.width, screen.height, drawingPlan.forLayout(session.layoutMetrics.calculationCount, modules, protection.effectiveRegions),
-            pageGroups.currentAccesses.filterValues { it.kind == CarriedKind.SHULKER }.mapValues { (_, state) ->
-                (ShulkerBoxBlock.getColorFromItem(player.inventory.getItem(state.sourceInventoryIndex).item)
-                    ?.textureDiffuseColor ?: 0x9966B3) or 0xFF000000.toInt()
-            })
+            tabHost.shulkerColors())
         moduleContent?.render(GuiModuleRenderTarget(gui), pointerX, pointerY, partialTick)
         CarriedTabRenderer.render(gui, client.font, carriedTabs, pointerX, pointerY)
     }
@@ -1237,9 +1238,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
                 val modules = panel.sharedDisplayModules()
                 LatticeModuleRenderer.renderEditing(gui, screen.width, screen.height, modules,
                     drawingPlan.forLayout(session.layoutMetrics.calculationCount, modules, protection.effectiveRegions),
-                    pageGroups.currentAccesses.filterValues { it.kind == CarriedKind.SHULKER }.mapValues { (_, state) ->
-                        (ShulkerBoxBlock.getColorFromItem(player.inventory.getItem(state.sourceInventoryIndex).item)?.textureDiffuseColor ?: 0x9966B3) or 0xFF000000.toInt()
-                    })
+                    tabHost.shulkerColors())
                 CarriedTabRenderer.renderPreview(gui, carriedTabs)
             }
             nativeRegions["body"]?.let { panel.renderProtectionRegions(gui, client.font, it) }

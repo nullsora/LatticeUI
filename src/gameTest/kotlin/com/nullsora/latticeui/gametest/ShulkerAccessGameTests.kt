@@ -1,9 +1,12 @@
 package com.nullsora.latticeui.gametest
 
 import com.nullsora.latticeui.gametest.GameTestCarriedAccess.box
+import com.nullsora.latticeui.protocol.carried.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.shared.menu.NativeMenuAccess
 import com.nullsora.latticeui.shared.carried.CarriedKind
+import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain as mainSource
+import com.nullsora.latticeui.shared.carried.SourceAddress
 import com.nullsora.latticeui.client.actions.carried.ClientBankMirror
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
@@ -121,7 +124,10 @@ object ShulkerAccessGameTests {
     fun rejectsIllegalSourcesAndNestedBoxesAndShiftsToPlayer(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
         val player = fixture.create()
         player.inventory.setItem(40, box(1))
-        check(GameTestCarriedAccess.openOnServer(player, 40, 1).token == 0L, "offhand cannot authorize a source")
+        val offhand = SourceAddress(mainSource(0).domain, 40)
+        val denied = GameTestCarriedAccess.openOnServer(player,
+            CarriedContainerPackets.Open(offhand, 1, host = GameTestCarriedAccess.host(player)))
+        check(denied.source == offhand && denied.status == 2 && denied.token == 0L, "offhand cannot authorize a source")
         val oversized = box(8).apply { count = 2 }
         player.inventory.setItem(8, oversized)
         check(GameTestCarriedAccess.openOnServer(player, 8, 2).token == 0L && oversized.count == 2 && appleCount(oversized) == 8,
@@ -152,7 +158,7 @@ object ShulkerAccessGameTests {
         val player = fixture.create()
         val original = box(4)
         player.inventory.setItem(9, original)
-        val token = CarriedContainerAccess.open(player, 9)
+        val token = CarriedContainerAccess.open(player, mainSource(9))
         player.inventoryMenu.carried = ItemStack(Items.CARROT, 2)
         player.inventory.setItem(9, box(6))
         check(CarriedContainerAccess.accesses(player).isEmpty() && !GameTestCarriedAccess.intent(player, listOf(token), 46, 0, ClickType.PICKUP) &&
@@ -160,7 +166,7 @@ object ShulkerAccessGameTests {
         player.doCloseContainer()
         check((0..35).sumOf { if (player.inventory.getItem(it).`is`(Items.CARROT)) player.inventory.getItem(it).count else 0 } == 2, "native close returns cursor once")
         player.inventory.setItem(9, original)
-        val next = CarriedContainerAccess.open(player, 9)
+        val next = CarriedContainerAccess.open(player, mainSource(9))
         val extracted = player.inventory.removeItem(9, 1)
         check(next > token && CarriedContainerAccess.accesses(player).isEmpty() &&
             !GameTestCarriedAccess.intent(player, listOf(next), 46, 0, ClickType.PICKUP) && appleCount(extracted) == 4,

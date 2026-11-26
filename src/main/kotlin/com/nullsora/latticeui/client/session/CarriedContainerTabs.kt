@@ -8,6 +8,7 @@ import com.nullsora.latticeui.client.storage.layout.CarriedGroupPresentation
 import com.nullsora.latticeui.client.storage.layout.MAX_CARRIED_TAB_PAGES
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel.State
 import com.nullsora.latticeui.shared.carried.CarriedKind
+import com.nullsora.latticeui.shared.carried.SourceAddress
 import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.shared.catalog.supports
 import net.minecraft.world.item.ItemStack
@@ -71,8 +72,8 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
 
     fun page(id: CarriedPageId): State? = pages[id]?.access
     fun sourceAppearance(id: CarriedPageId): ItemStack? = pages[id]?.sourceAppearance
-    fun pageForSource(source: Int): CarriedPageId? =
-        pages.entries.firstOrNull { it.value.access.sourceInventoryIndex == source }?.key
+    fun pageForSource(source: SourceAddress): CarriedPageId? =
+        pages.entries.firstOrNull { it.value.access.source == source }?.key
     fun group(instanceId: String): Group? = groupByInstance[instanceId]
     fun groupForPage(id: CarriedPageId): Group? = groupByPage[id]?.let(::group)
 
@@ -98,22 +99,22 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
     fun canActivate(grant: State): Boolean =
         !session.isClosed && CarriedPageId(grant.epoch, grant.token) !in pages &&
             (pages.isEmpty() || pages.keys.first().epoch == grant.epoch) &&
-            pageForSource(grant.sourceInventoryIndex) == null &&
+            pageForSource(grant.source) == null &&
             (grant.kind != CarriedKind.ENDER || pages.values.none { it.access.kind == CarriedKind.ENDER })
 
     fun activate(instanceId: String, grant: State, sourceAppearance: ItemStack? = null): CarriedPageId? {
         if (!canActivate(grant) || instanceId in groupByInstance ||
             session.captureCarriedContainerPresentation(instanceId)?.type != grant.kind.moduleType()) return null
-        return bindGroup(instanceId, listOf(Page(grant, sourceAppearance)), grant.sourceInventoryIndex).current
+        return bindGroup(instanceId, listOf(Page(grant, sourceAppearance)), grant.source).current
     }
 
     /** Try each matching group once, without moving old modules or publishing independent fallback boxes. */
     fun restore(records: List<CarriedGroupPresentation>, candidates: List<Page>, noRoom: () -> Unit): List<State> {
-        val pagesBySource = candidates.associateBy { it.access.sourceInventoryIndex }
+        val pagesBySource = candidates.associateBy { it.access.source }
         val recordsBySource = records.filter { it.validMembers() }
             .flatMap { group -> group.sources.map { it to group } }.toMap()
         val restored = mutableSetOf<CarriedPageId>()
-        for (record in candidates.mapNotNull { recordsBySource[it.access.sourceInventoryIndex] }.distinct()) {
+        for (record in candidates.mapNotNull { recordsBySource[it.access.source] }.distinct()) {
             val display = record.presentation
             val variant = display.type.variants.firstOrNull { it.stableId == display.variantId } ?: continue
             val group = record.retaining { source ->
@@ -138,13 +139,13 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
         return ordered.map(Page::access)
     }
 
-    private fun bindGroup(instanceId: String, members: List<Page>, selectedSource: Int): Group {
+    private fun bindGroup(instanceId: String, members: List<Page>, selectedSource: SourceAddress): Group {
         val ids = members.map { page ->
             pages[page.id] = page
             groupByPage[page.id] = instanceId
             page.id
         }
-        val group = Group(instanceId, ids, ids[members.indexOfFirst { it.access.sourceInventoryIndex == selectedSource }])
+        val group = Group(instanceId, ids, ids[members.indexOfFirst { it.access.source == selectedSource }])
         groupByInstance[instanceId] = group
         revision++
         return group

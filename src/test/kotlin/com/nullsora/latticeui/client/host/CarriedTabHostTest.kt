@@ -16,12 +16,15 @@ import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel.State
+import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain
+import com.nullsora.latticeui.shared.carried.SourceAddress
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.shared.geometry.UiSurfaceHit
 import net.minecraft.core.component.DataComponents
 import net.minecraft.network.chat.Component
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
+import net.minecraft.world.item.DyeColor
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -41,11 +44,12 @@ class CarriedTabHostTest {
             val screen = Fixture(kind)
             val red = ItemStack(Items.RED_SHULKER_BOX).apply { set(DataComponents.CUSTOM_NAME, Component.literal("红色物品")) }
             val blue = ItemStack(Items.BLUE_SHULKER_BOX)
-            screen.sources[9] = red
-            screen.sources[10] = blue
+            val redTint = DyeColor.RED.textureDiffuseColor or 0xFF000000.toInt()
+            screen.sources[playerMain(9)] = red
+            screen.sources[playerMain(10)] = blue
             val (box, _, target) = screen.openPair()
             // A new native slot update can arrive before the access invalidation, even before the first render.
-            screen.sources[9] = ItemStack(Items.GREEN_SHULKER_BOX)
+            screen.sources[playerMain(9)] = ItemStack(Items.GREEN_SHULKER_BOX)
             val from = screen.bounds(box)
             val into = screen.bounds(target)
             val controls = screen.host.controls
@@ -57,18 +61,20 @@ class CarriedTabHostTest {
             val expectedItems = listOf(Items.RED_SHULKER_BOX, Items.BLUE_SHULKER_BOX)
             assertEquals(expectedItems, pages(screen).map { it.icon?.item })
             assertEquals(Component.literal("红色物品"), pages(screen).first().name)
+            assertEquals(redTint, screen.host.shulkerColors()[target])
             assertEquals(listOf(Component.literal("红色物品"), Component.translatable("screen.latticeui.carried_tabs.close_hint")),
                 controls.tooltipAt(into.left + 5, into.top + 4))
 
             val reopened = Fixture(kind)
-            reopened.sources[9] = red.copy()
-            reopened.sources[10] = blue.copy()
-            val grants = listOf(State(110, 201, 9, 0, bankId = 0, epoch = 4),
-                State(110, 202, 10, 0, bankId = 1, epoch = 4))
+            reopened.sources[playerMain(9)] = red.copy()
+            reopened.sources[playerMain(10)] = blue.copy()
+            val grants = listOf(State(110, 201, playerMain(9), 0, bankId = 0, epoch = 4),
+                State(110, 202, playerMain(10), 0, bankId = 1, epoch = 4))
             val restored = reopened.transaction.prepareRestore(grants, reopened.sources::get, { true }).commit()
             assertEquals(grants, restored.grants)
-            reopened.sources[10] = ItemStack(Items.GREEN_SHULKER_BOX)
+            reopened.sources[playerMain(9)] = ItemStack(Items.GREEN_SHULKER_BOX)
             assertEquals(expectedItems, pages(reopened).map { it.icon?.item }, "a restored tab is not rebound to a replacement")
+            assertEquals(redTint, reopened.host.shulkerColors().values.single())
         }
     }
 
@@ -106,7 +112,7 @@ class CarriedTabHostTest {
             }
             assertEquals(1, screen.failedEdits)
             assertEquals(listOf(101L), screen.host.collectionTokens(), "failed selection leaves the committed page active")
-            assertEquals(9, screen.store.carriedContainerPresentations(screen.layout).single().selectedSource)
+            assertEquals(playerMain(9), screen.store.carriedContainerPresentations(screen.layout).single().selectedSource)
 
             switch()
             val slots = InventorySlotDisplay(screen.layout.visibleModuleViews, screen.host.firstSlots(46))
@@ -114,14 +120,14 @@ class CarriedTabHostTest {
             assertNull(slots.rect(46))
             assertNotNull(slots.rect(46 + 27 + 26), "all 27 slots of the selected bank are presented")
             assertEquals(2, screen.tabs.accesses.size, "selection itself never revokes either access")
-            assertEquals(10, screen.store.carriedContainerPresentations(screen.layout).single().selectedSource)
+            assertEquals(playerMain(10), screen.store.carriedContainerPresentations(screen.layout).single().selectedSource)
 
             assertTrue(controls.press(secondTabX, into.top + 4, GLFW_MOUSE_BUTTON_MIDDLE))
             assertTrue(controls.release(secondTabX, into.top + 4, GLFW_MOUSE_BUTTON_MIDDLE))
             assertNull(screen.tabs.page(red))
             assertEquals(listOf(101L), screen.host.collectionTokens())
             assertEquals(into, screen.bounds(target))
-            assertEquals(listOf(9), screen.store.carriedContainerPresentations(screen.layout).single().sources,
+            assertEquals(listOf(playerMain(9)), screen.store.carriedContainerPresentations(screen.layout).single().sources,
                 "a closed member is no longer eligible for automatic presentation")
         }
     }
@@ -188,7 +194,7 @@ class CarriedTabHostTest {
         val transaction = CarriedPresentationTransaction(layout, persistence, tabs)
         var busy = false
         var failedEdits = 0
-        val sources = mutableMapOf<Int, ItemStack>()
+        val sources = mutableMapOf<SourceAddress, ItemStack>()
         val panel: ManagementPanel = ManagementPanel(layout, {}, {}, inputFont = { null },
             organizeCarriedTabs = { host.controls.openAuxiliary(it) })
         val host: CarriedTabHost = CarriedTabHost(layout, tabs, { persistence },
@@ -210,9 +216,9 @@ class CarriedTabHostTest {
 
         fun openPair(): Triple<String, CarriedPageId, String> = withNativeWidgetAudio {
             fun open(token: Long, bank: Int): String {
-                val grant = State(token, token, bank + 9, 0, bankId = bank, epoch = 3)
-                val source = sources.getOrPut(grant.sourceInventoryIndex) { ItemStack(Items.SHULKER_BOX) }
-                val request = OpenRequest(token, grant.sourceInventoryIndex, source.copy(), grant.kind,
+                val grant = State(token, token, playerMain(bank + 9), 0, bankId = bank, epoch = 3)
+                val source = sources.getOrPut(grant.source) { ItemStack(Items.SHULKER_BOX) }
+                val request = OpenRequest(token, grant.source, source.copy(), grant.kind,
                     requireNotNull(layout.planCarriedContainerOpen(true)))
                 val prepared = requireNotNull(transaction.prepareOpen(grant, sources::get, { request }, { true }) {
                     fail<Unit>("opening a tab fixture should fit")

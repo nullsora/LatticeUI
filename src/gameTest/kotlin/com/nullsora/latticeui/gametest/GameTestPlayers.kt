@@ -10,9 +10,11 @@ import net.minecraft.network.protocol.PacketFlow
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.server.network.CommonListenerCookie
 import net.minecraft.world.entity.Entity
+import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.SimpleContainer
 import net.minecraft.world.inventory.FurnaceMenu
 import net.minecraft.world.inventory.SimpleContainerData
+import net.minecraft.world.item.ItemStack
 import net.minecraft.world.level.GameType
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.entity.FurnaceBlockEntity
@@ -53,9 +55,16 @@ internal class GameTestPlayers(private val helper: GameTestHelper) : AutoCloseab
     private val players = mutableListOf<ServerPlayer>()
     private val channels = mutableListOf<EmbeddedChannel>()
 
-    fun create(profile: GameProfile = GameProfile(UUID.randomUUID(), "lattice-fixture")): ServerPlayer {
+    fun create(profile: GameProfile = GameProfile(UUID.randomUUID(), "lattice-fixture"),
+               onEquip: ((ServerPlayer, EquipmentSlot) -> Unit)? = null): ServerPlayer {
         val cookie = CommonListenerCookie.createInitial(profile, false)
-        val player = own(ServerPlayer(helper.level.server, helper.level, profile, cookie.clientInformation()))
+        val player = own(if (onEquip == null) ServerPlayer(helper.level.server, helper.level, profile, cookie.clientInformation())
+            else object : ServerPlayer(helper.level.server, helper.level, profile, cookie.clientInformation()) {
+                override fun onEquipItem(slot: EquipmentSlot, oldItem: ItemStack, newItem: ItemStack) {
+                    super.onEquipItem(slot, oldItem, newItem)
+                    onEquip(this, slot)
+                }
+            })
         val connection = Connection(PacketFlow.SERVERBOUND)
         channels += EmbeddedChannel(connection)
         helper.level.server.playerList.placeNewPlayer(connection, player, cookie)

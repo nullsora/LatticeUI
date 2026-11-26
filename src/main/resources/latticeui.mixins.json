@@ -2,7 +2,7 @@
   "required": true,
   "package": "com.nullsora.latticeui.mixin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": ["InventoryCarriedContainerMixin", "GenericMenuAccessMixin", "MenuSlotAccess", "MenuClickGuardMixin", "InventorySourceGuardMixin", "PlayerSourceGuardMixin", "ItemStackSourceCountMixin", "PlayerRestoreArchiveMixin", "GenericMenuClickMixin", "ServerPlayerMenuCloseMixin", "ManagedMenuPacketGuardMixin"],
+  "mixins": ["InventoryCarriedContainerMixin", "GenericMenuAccessMixin", "MenuSlotAccess", "MenuClickGuardMixin", "InventorySourceGuardMixin", "NonNullListMutationMixin", "ItemStackSourceCountMixin", "PlayerRestoreArchiveMixin", "GenericMenuClickMixin", "ServerPlayerMenuCloseMixin", "ManagedMenuPacketGuardMixin"],
   "client": ["ClientScreenLifecycleMixin", "ModuleScreenGeometryMixin", "ModuleGraphicsMixin", "ModuleRenderSystemAccess", "ConnectScreenTransferLayoutMixin", "InventorySlotDisplayMixin", "CarriedScreenIntegrationMixin", "SharedOverlayFurnaceScreenMixin", "SharedOverlayCraftingScreenMixin", "SharedOverlayTooltipMixin", "RecipeBookProtectionAccess", "RecipeBookPageTooltipMixin", "RecipeBookGhostTooltipMixin", "ClientPacketListenerRespawnMixin"],
   "injectors": {
     "defaultRequire": 1

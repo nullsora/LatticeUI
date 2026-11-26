@@ -47,6 +47,7 @@ import com.nullsora.latticeui.server.carriedStockSnapshot
 import com.nullsora.latticeui.shared.actions.HostInventoryIntent
 import com.nullsora.latticeui.shared.actions.HostStockReceipt
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel
+import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain as mainSource
 import com.nullsora.latticeui.server.carried.ServerReplyPort
 
 @GameTestHolder("latticeui")
@@ -526,7 +527,7 @@ object MultiContainerInteractionGameTests {
             check(fresh.host > 0 && fresh.host != old.epoch, "return qualifies a new host on the same Menu")
             val saved = CarriedRequests.savedRestoreOnServer(player, CarriedAccessModel.SavedRestore(4, menu.containerId, 0, fresh.host))
             val candidate = saved.results.single { it.status == 0 }
-            check(candidate.sourceInventoryIndex == 9 && candidate.token != retained.token &&
+            check(candidate.source == mainSource(9) && candidate.token != retained.token &&
                 saved.epoch > 0 && saved.epoch != epoch, "fresh SavedRestore cannot revive a closed-without-restore or moved source")
             check(CarriedContainerAccess.externalSlots(menu).isEmpty() &&
                 !CarriedRequests.readyOnServer(player, CarriedAccessModel.Ready(retained.token, menu.containerId, epoch)),
@@ -641,7 +642,7 @@ object MultiContainerInteractionGameTests {
             val fresh = HostCommands.bind(player, menu.containerId, 22)
             check(fresh.host > 0 && fresh.host != old.host, "reused menu has a new command-only host")
             val denied = GameTestCarriedAccess.openOnServer(player,
-                com.nullsora.latticeui.protocol.carried.CarriedContainerPackets.Open(9, 1, menu.containerId, 0))
+                com.nullsora.latticeui.protocol.carried.CarriedContainerPackets.Open(mainSource(9), 1, menu.containerId, 0))
             check(denied.status != 0 && CarriedContainerAccess.accesses(player).isEmpty() && !CarriedContainerAccess.ownsInteractions(menu),
                 "epoch-zero Open cannot enter the replacement host without its H")
         }
@@ -755,7 +756,7 @@ object MultiContainerInteractionGameTests {
     }
 
     private fun open(player: ServerPlayer, source: Int): CarriedContainerAccess.Access {
-        val token = CarriedContainerAccess.open(player, source)
+        val token = CarriedContainerAccess.open(player, mainSource(source))
         check(token != 0L, "source $source authorizes")
         return CarriedContainerAccess.accesses(player).single { it.token == token }
     }

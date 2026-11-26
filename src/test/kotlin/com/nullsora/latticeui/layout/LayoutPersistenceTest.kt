@@ -1,11 +1,13 @@
 package com.nullsora.latticeui.layout
 import com.nullsora.latticeui.client.session.importLayout
+import com.nullsora.latticeui.client.session.resetLayout
 import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
 import com.nullsora.latticeui.client.storage.layout.CarriedGroupPresentation
 import com.nullsora.latticeui.client.storage.layout.LayoutStore
 import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
 import com.nullsora.latticeui.client.storage.layout.LayoutWarning
 import com.nullsora.latticeui.client.support.withReadOnlyFile
+import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain
 import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.shared.layout.LayoutScope
 import com.nullsora.latticeui.client.interaction.*
@@ -17,6 +19,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.util.UUID
+import net.minecraft.resources.ResourceLocation
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -40,7 +43,7 @@ class LayoutPersistenceTest {
         val world = scope("reset-clear-retry")
         val player = UUID.fromString("00000000-0000-0000-0000-000000000025")
         val session = store.open(world, LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CONTROLS), player)
-        val old = listOf(CarriedGroupPresentation(12, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+        val old = listOf(CarriedGroupPresentation(playerMain(12), CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
             CarriedContainerPosition(LayoutAnchor.BOTTOM_RIGHT, GridOffset(-30, -20)), "untitled")))
         assertTrue(store.saveCarriedContainerPresentationsEdit(session, old))
         assertTrue(store.saveEdit(session))
@@ -120,7 +123,7 @@ class LayoutPersistenceTest {
         assertTrue(store.saveEdit(session))
         val layoutFile = store.path(world, LayoutKind.BACKPACK)
         val layoutBytes = Files.readAllBytes(layoutFile)
-        fun records() = listOf(CarriedGroupPresentation(27,
+        fun records() = listOf(CarriedGroupPresentation(playerMain(27),
             requireNotNull(session.captureCarriedContainerPresentation(module.instanceId))))
         assertTrue(store.saveCarriedContainerPresentations(session, records()))
         assertTrue(store.saveCarriedContainerPresentationsEdit(session, records()), "already-saved presentation is a successful edit save")
@@ -223,7 +226,7 @@ class LayoutPersistenceTest {
         session.setProtectedRegions(listOf(UiRect(300.0, 100.0, 50.0, 50.0)))
         val module = requireNotNull(session.activateCarriedContainer(requireNotNull(session.planCarriedContainerOpen(true))))
         session.setMode(LayoutMode.EDIT)
-        fun records() = listOf(CarriedGroupPresentation(27,
+        fun records() = listOf(CarriedGroupPresentation(playerMain(27),
             requireNotNull(session.captureCarriedContainerPresentation(module.instanceId))))
         assertTrue(session.commitEdit(persist = { store.saveCarriedContainerPresentationsEdit(session, records()) }) {
             session.setVariant(module.instanceId, "untitled")
@@ -494,13 +497,19 @@ class LayoutPersistenceTest {
         val player = UUID.fromString("00000000-0000-0000-0000-000000000001")
         val store = LayoutStore(directory)
         val session = store.open(world, LayoutKind.BACKPACK, playerId = player).also { it.resize(1800, 1200) }
-        val ender = CarriedGroupPresentation(35, CarriedContainerPresentation(ModuleType.CARRIED_ENDER,
+        val ender = CarriedGroupPresentation(playerMain(35), CarriedContainerPresentation(ModuleType.CARRIED_ENDER,
             CarriedContainerPosition(LayoutAnchor.BOTTOM_RIGHT, GridOffset(-20, -10)), "untitled"))
         val records = listOf(ender) + (0..34).reversed().chunked(5).mapIndexed { index, sources ->
-            CarriedGroupPresentation(sources, sources[2], CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+            CarriedGroupPresentation(sources.map(::playerMain), playerMain(sources[2]), CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
                 CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(index * 20, 10)), "titled"))
         }
         assertTrue(store.saveCarriedContainerPresentations(session, records))
+        val json = JsonParser.parseString(Files.readString(store.presentationPath(world, player))).asJsonObject
+        assertEquals(3, json.get("version").asInt)
+        val group = json.getAsJsonArray("groups")[1].asJsonObject
+        assertEquals(JsonParser.parseString("""{"domain":"latticeui:player_main","position":34}"""),
+            group.getAsJsonArray("sources")[0])
+        assertEquals(JsonParser.parseString("""{"domain":"latticeui:player_main","position":32}"""), group.get("selectedSource"))
         val newStore = LayoutStore(directory)
         val reopened = newStore.open(world, LayoutKind.BACKPACK, playerId = player)
         assertEquals(records, newStore.carriedContainerPresentations(reopened))
@@ -510,7 +519,7 @@ class LayoutPersistenceTest {
     }
 
     @Test
-    fun `pre-group development cache does not prevent saving new groups and is not migrated or modified`() {
+    fun `previous development caches do not block edits or reset and are not migrated or modified`() {
         val world = scope("pre-group-cache")
         val player = UUID(0, 27)
         val store = LayoutStore(directory)
@@ -520,14 +529,52 @@ class LayoutPersistenceTest {
             .digest("${world.type}:${world.identity}:$player".toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
         val legacy = directory.resolve("restore-$hash-backpack.json")
+        val oldGroup = directory.resolve("restore-groups-$hash-backpack.json")
         val old = """{"version":1,"kind":"backpack","presentations":[{"sourceInventoryIndex":9,"type":"carried_shulker","anchor":"TOP_LEFT","gridX":9,"gridY":9,"variant":"titled"}]}"""
+        val positional = """{"version":2,"kind":"backpack","groups":[{"sources":[9,4],"selectedSource":4,"type":"carried_shulker","anchor":"TOP_LEFT","gridX":9,"gridY":9,"variant":"titled"}]}"""
         Files.writeString(legacy, old)
+        Files.writeString(oldGroup, positional)
         val session = store.open(world, LayoutKind.BACKPACK, playerId = player)
         assertTrue(store.carriedContainerPresentations(session).isEmpty())
-        val groups = listOf(CarriedGroupPresentation(listOf(9, 4), 4, footprint))
+        val groups = listOf(CarriedGroupPresentation(listOf(playerMain(9), playerMain(4)), playerMain(4), footprint))
         assertTrue(store.saveCarriedContainerPresentationsEdit(session, groups))
         assertEquals(groups, store.carriedContainerPresentations(session))
+        assertTrue(store.resetLayout(session))
+        assertTrue(store.carriedContainerPresentations(session).isEmpty())
         assertEquals(old, Files.readString(legacy))
+        assertEquals(positional, Files.readString(oldGroup))
+    }
+
+    @Test
+    fun `explicit clear reset and import remove unavailable groups from disk not just from the in memory projection`() {
+        val player = UUID(0, 28)
+        val record = CarriedGroupPresentation(playerMain(9), CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+            CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(9, 9)), "titled"))
+        for (action in listOf("clear", "reset", "import")) {
+            val world = scope("unavailable-$action")
+            val store = LayoutStore(directory)
+            val session = store.open(world, LayoutKind.BACKPACK, playerId = player)
+            assertTrue(store.saveCarriedContainerPresentationsEdit(session, listOf(record)))
+            val file = store.presentationPath(world, player)
+            val unavailable = Files.readString(file).replace("latticeui:player_main", "example:unavailable")
+            Files.writeString(file, unavailable)
+
+            val reload = LayoutStore(directory)
+            val current = reload.open(world, LayoutKind.BACKPACK, playerId = player)
+                .also { it.resize(1200, 900); it.setMode(LayoutMode.EDIT) }
+            assertTrue(reload.carriedContainerPresentations(current).isEmpty())
+            assertEquals(unavailable, Files.readString(file), "reading unavailable preferences preserves the original bytes")
+            when (action) {
+                "clear" -> assertTrue(reload.clearCarriedContainerPresentations(current))
+                "reset" -> assertTrue(reload.resetLayout(current))
+                else -> {
+                    val exported = reload.exportLayout(current) as LayoutTransferResult.Exported
+                    assertTrue(reload.importLayout(current, exported.path.fileName.toString()) is LayoutTransferResult.Imported)
+                }
+            }
+            assertEquals(0, JsonParser.parseString(Files.readString(file)).asJsonObject.getAsJsonArray("groups").size(),
+                "$action must remove the records even if no known group was loaded")
+        }
     }
 
     @Test
@@ -536,7 +583,7 @@ class LayoutPersistenceTest {
         val alice = UUID.fromString("00000000-0000-0000-0000-000000000001")
         val bob = UUID.fromString("00000000-0000-0000-0000-000000000002")
         val store = LayoutStore(directory)
-        val record = listOf(CarriedGroupPresentation(listOf(9, 17), 17, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+        val record = listOf(CarriedGroupPresentation(listOf(playerMain(9), playerMain(17)), playerMain(17), CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
             CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(1, 10)), "titled")))
         val first = store.open(world, LayoutKind.BACKPACK, playerId = alice)
         val second = store.open(world, LayoutKind.BACKPACK, playerId = bob)
@@ -558,7 +605,7 @@ class LayoutPersistenceTest {
         val session = store.open(world, LayoutKind.BACKPACK, listOf(ModuleType.CARRIED_SHULKER), player).also { it.resize(800, 600) }
         val module = requireNotNull(session.activateCarriedContainer(requireNotNull(session.planCarriedContainerOpen(true))))
         val original = requireNotNull(session.captureCarriedContainerPresentation(module.instanceId))
-        assertTrue(store.saveCarriedContainerPresentations(session, listOf(CarriedGroupPresentation(27, original))))
+        assertTrue(store.saveCarriedContainerPresentations(session, listOf(CarriedGroupPresentation(playerMain(27), original))))
         session.setMode(LayoutMode.EDIT)
         assertTrue(session.setAnchor(module.instanceId, LayoutAnchor.TOP_LEFT))
         assertTrue(session.setVariant(module.instanceId, "untitled"))
@@ -573,7 +620,7 @@ class LayoutPersistenceTest {
         val moved = session.moduleViews.single().displayBounds!!
         assertTrue(session.mouseClicked(moved.left + 1, moved.top + 1, 0))
         assertTrue(session.mouseDragged(moved.left + 91, moved.top + 1, 0))
-        val records = listOf(CarriedGroupPresentation(27, requireNotNull(session.captureCarriedContainerPresentation(module.instanceId))))
+        val records = listOf(CarriedGroupPresentation(playerMain(27), requireNotNull(session.captureCarriedContainerPresentation(module.instanceId))))
         assertEquals(committed, records.single().presentation)
         assertTrue(store.saveCarriedContainerPresentations(session, records))
         assertFalse(store.saveCarriedContainerPresentations(session, records))
@@ -593,7 +640,7 @@ class LayoutPersistenceTest {
         val module = requireNotNull(session.activateCarriedContainer(requireNotNull(session.planCarriedContainerOpen(false))))
         session.setMode(LayoutMode.EDIT)
         assertTrue(session.setAnchor(module.instanceId, LayoutAnchor.TOP_LEFT))
-        val records = listOf(CarriedGroupPresentation(27,
+        val records = listOf(CarriedGroupPresentation(playerMain(27),
             requireNotNull(session.captureCarriedContainerPresentation(module.instanceId))))
         assertTrue(store.saveCarriedContainerPresentations(session, records))
         assertTrue(session.endCarriedContainer(module.instanceId))
@@ -618,36 +665,46 @@ class LayoutPersistenceTest {
         val world = scope("restore-invalid")
         val store = LayoutStore(directory)
         val session = store.open(world, LayoutKind.BACKPACK, playerId = player)
-        val records = listOf(CarriedGroupPresentation(listOf(9, 3), 3, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+        val records = listOf(CarriedGroupPresentation(listOf(playerMain(9), playerMain(3)), playerMain(3), CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
             CarriedContainerPosition(LayoutAnchor.CENTER, GridOffset(1, 10)), "titled")))
         assertTrue(store.saveCarriedContainerPresentations(session, records))
         val file = store.presentationPath(world, player)
         val valid = Files.readString(file)
-        fun withSources(json: String) = JsonParser.parseString(valid).asJsonObject.also {
-            it.getAsJsonArray("groups").first().asJsonObject.add("sources", JsonParser.parseString(json))
+        fun address(position: Int) = """{"domain":"latticeui:player_main","position":$position}"""
+        fun members(vararg positions: Int) = positions.joinToString(prefix = "[", postfix = "]", transform = ::address)
+        fun withField(field: String, json: String) = JsonParser.parseString(valid).asJsonObject.also {
+            it.getAsJsonArray("groups").first().asJsonObject.add(field, JsonParser.parseString(json))
         }.toString()
+        val positionalV2 = """{"version":2,"kind":"backpack","groups":[{"sources":[9,3],"selectedSource":3,"type":"carried_shulker","anchor":"CENTER","gridX":1,"gridY":10,"variant":"titled"}]}"""
         val invalid = listOf(
-            "not json", valid.replace("\"version\": 2", "\"version\": 1"),
+            "not json", positionalV2,
             valid.replace("backpack", "shared_overlay"), valid.replace("carried_shulker", "inventory_main"),
             valid.replace("titled", "unknown"), valid.replace("titled", "untitled"),
             valid.replace("carried_shulker", "carried_ender"), valid.replace("CENTER", "NOWHERE"),
             valid.replace("\"gridX\": 1", "\"gridX\": 1000001"),
             valid.replace("\"gridX\": 1", "\"gridX\": 1.5"),
-            valid.replace("\"selectedSource\": 3", "\"selectedSource\": 36"),
-            withSources("[]"), withSources("[3,3]"), withSources("[9,\"3\"]"), withSources("[9,3.0]"),
-            withSources("[9,3,36]"), withSources("[9,3,4,5,6,7]"),
+            withField("selectedSource", address(36)), withField("selectedSource", address(10)),
+            withField("selectedSource", "3"), withField("selectedSource", address(3).replace("latticeui:player_main", "latticeui:unknown")),
+            withField("sources", members()), withField("sources", members(3, 3)), withField("sources", "[9,3]"),
+            withField("sources", members(9, 3, 4, 5, 6, 7)),
+            withField("sources", members(9, 3).replace("\"position\":9", "\"position\":\"9\"")),
+            withField("sources", members(9, 3).replace("\"position\":9", "\"position\":9.0")),
+            withField("sources", members(9, 3).replace("latticeui:player_main", "latticeui:unknown")),
+            withField("sources", members(9, 3).replace("latticeui:player_main", "Invalid Domain")),
+            withField("sources", members(9, 3).replace("\"position\":9", "\"position\":9,\"token\":999")),
             valid.replace("\"variant\":", "\"token\": 999, \"variant\":"),
             JsonParser.parseString(valid).asJsonObject.also { root ->
                 val entries = root.getAsJsonArray("groups")
-                entries.add(entries.first().deepCopy().asJsonObject.also { it.add("sources", JsonParser.parseString("[8,3]")) })
+                entries.add(entries.first().deepCopy().asJsonObject.also { it.add("sources", JsonParser.parseString(members(8, 3))) })
             }.toString(),
             JsonParser.parseString(valid).asJsonObject.also { root ->
                 val entries = root.getAsJsonArray("groups")
                 val first = entries.first().asJsonObject
                 first.addProperty("type", "carried_ender")
-                first.add("sources", JsonParser.parseString("[3]"))
+                first.add("sources", JsonParser.parseString(members(3)))
                 entries.add(first.deepCopy().also {
-                    it.add("sources", JsonParser.parseString("[10]")); it.addProperty("selectedSource", 10)
+                    it.add("sources", JsonParser.parseString(members(10)))
+                    it.add("selectedSource", JsonParser.parseString(address(10)))
                 })
             }.toString(),
             "x".repeat(64 * 1024 + 1), "[".repeat(2000) + "0" + "]".repeat(2000),
@@ -676,16 +733,17 @@ class LayoutPersistenceTest {
         val player = UUID.fromString("00000000-0000-0000-0000-000000000001")
         val store = LayoutStore(directory)
         val session = store.open(world, LayoutKind.BACKPACK, playerId = player)
-        val record = CarriedGroupPresentation(9, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+        val record = CarriedGroupPresentation(playerMain(9), CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
             CarriedContainerPosition(LayoutAnchor.CENTER, GridOffset(1, 10)), "untitled"))
         assertTrue(store.saveCarriedContainerPresentations(session, listOf(record)))
         val file = store.presentationPath(world, player)
         val original = Files.readString(file)
         for (invalid in listOf(
-            listOf(record, record), (0..36).map { CarriedGroupPresentation(it, record.presentation) },
-            listOf(CarriedGroupPresentation(-1, record.presentation)),
-            listOf(record.copy(sources = listOf(9, 12))),
-            listOf(record.copy(selectedSource = 12)),
+            listOf(record, record), (0..36).map { CarriedGroupPresentation(record.selectedSource.copy(position = it), record.presentation) },
+            listOf(CarriedGroupPresentation(record.selectedSource.copy(position = -1), record.presentation)),
+            listOf(CarriedGroupPresentation(record.selectedSource.copy(domain = ResourceLocation.parse("latticeui:unknown")), record.presentation)),
+            listOf(record.copy(sources = listOf(playerMain(9), playerMain(12)))),
+            listOf(record.copy(selectedSource = playerMain(12))),
             listOf(record.copy(presentation = record.presentation.copy(type = ModuleType.INVENTORY_MAIN))),
             listOf(record.copy(presentation = record.presentation.copy(variantId = "unknown"))),
             listOf(record.copy(presentation = record.presentation.copy(position = CarriedContainerPosition(LayoutAnchor.CENTER, GridOffset(Int.MAX_VALUE, 0))))),
@@ -696,7 +754,7 @@ class LayoutPersistenceTest {
         }
         val competingStore = LayoutStore(directory)
         val competing = competingStore.open(world, LayoutKind.BACKPACK, playerId = player)
-        val changed = listOf(CarriedGroupPresentation(12, record.presentation))
+        val changed = listOf(CarriedGroupPresentation(playerMain(12), record.presentation))
         assertTrue(competingStore.saveCarriedContainerPresentations(competing, changed))
         assertFalse(store.saveCarriedContainerPresentationsEdit(session, listOf(record)), "unchanged live records still require disk verification")
         assertFalse(store.clearCarriedContainerPresentations(session))
@@ -711,7 +769,7 @@ class LayoutPersistenceTest {
         val player = UUID.fromString("00000000-0000-0000-0000-000000000001")
         val store = LayoutStore(directory)
         val session = store.open(world, LayoutKind.BACKPACK, playerId = player)
-        val record = listOf(CarriedGroupPresentation(9, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+        val record = listOf(CarriedGroupPresentation(playerMain(9), CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
             CarriedContainerPosition(LayoutAnchor.CENTER, GridOffset(1, 10)), "untitled")))
         assertTrue(store.saveCarriedContainerPresentations(session, record))
         val file = store.presentationPath(world, player)
@@ -739,7 +797,7 @@ class LayoutPersistenceTest {
         try { Files.createSymbolicLink(file, target) } catch (_: java.nio.file.FileSystemException) {
             assumeTrue(false, "Windows symlink privilege unavailable")
         }
-        val record = listOf(CarriedGroupPresentation(9, CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+        val record = listOf(CarriedGroupPresentation(playerMain(9), CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
             CarriedContainerPosition(LayoutAnchor.CENTER, GridOffset(1, 10)), "untitled")))
         val opened = store.open(world, LayoutKind.BACKPACK, playerId = player)
         assertEquals(LayoutWarning.READ_ONLY, store.warning(opened))

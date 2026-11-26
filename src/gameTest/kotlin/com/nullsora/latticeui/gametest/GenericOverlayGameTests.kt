@@ -2,10 +2,13 @@ package com.nullsora.latticeui.gametest
 
 
 import com.nullsora.latticeui.gametest.GameTestPlayers.Companion.withPlayer
+import com.nullsora.latticeui.protocol.carried.CarriedContainerPackets
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.carriedStockSnapshot
 import com.nullsora.latticeui.protocol.interaction.CarriedInteractionPackets
 import com.nullsora.latticeui.server.actions.HostInventoryActions
+import com.nullsora.latticeui.shared.carried.CarriedLocations
+import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain as mainSource
 import io.netty.buffer.Unpooled
 import net.minecraft.core.NonNullList
 import net.minecraft.core.component.DataComponents
@@ -29,6 +32,7 @@ import net.neoforged.neoforge.gametest.GameTestHolder
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate
 import net.neoforged.neoforge.items.ItemStackHandler
 import net.neoforged.neoforge.items.SlotItemHandler
+import net.neoforged.neoforge.items.wrapper.InvWrapper
 import net.neoforged.neoforge.items.wrapper.PlayerMainInvWrapper
 
 @GameTestHolder("latticeui") @PrefixGameTestTemplate(false)
@@ -99,7 +103,7 @@ object GenericOverlayGameTests {
                         player.connection.handleContainerClick(ServerboundContainerClickPacket(7, stateId, 0, 0, ClickType.PICKUP, ItemStack.EMPTY, Int2ObjectOpenHashMap()))
                     }
                     if (slot == 2) {
-                        check(CarriedContainerAccess.accesses(player).none { it.sourceInventoryIndex == 10 } && player.inventory.getItem(10).`is`(Items.SHULKER_BOX),
+                        check(CarriedContainerAccess.accesses(player).none { it.source == mainSource(10) } && player.inventory.getItem(10).`is`(Items.SHULKER_BOX),
                             "source authority is withdrawn BEFORE the no-super virtual override moves its actual reference")
                         carried = player.inventory.removeItem(10, 64)
                     } else carried = stock.removeItem(0, 64)
@@ -180,23 +184,48 @@ object GenericOverlayGameTests {
     @JvmStatic @GameTest(template = "inventory_menu_empty", batch = "generic_overlay")
     fun realPlayerHandlerSourceViewNeverUsesItsPlaceholderContainer(helper: GameTestHelper) {
         withPlayer(helper) { player ->
+            val unrelatedStack = box(5)
+            val unrelated = ItemStackHandler(10).apply { setStackInSlot(9, unrelatedStack) }
             val menu = object : AbstractContainerMenu(null, 7) {
                 init {
                     addSlot(SlotItemHandler(PlayerMainInvWrapper(player.inventory), 9, 21, 17))
-                    addSlot(SlotItemHandler(ItemStackHandler(1), 0, 43, 17))
+                    addSlot(SlotItemHandler(InvWrapper(player.inventory), 9, 43, 17))
+                    addSlot(SlotItemHandler(unrelated, 9, 65, 17))
+                    addSlot(SlotItemHandler(object : InvWrapper(player.inventory) {}, 9, 87, 17))
+                    addSlot(object : Slot(player.inventory, 9, 109, 17) {
+                        override fun isActive() = true
+                    })
+                    addSlot(object : Slot(player.inventory, 10, 131, 17) {
+                        override fun getContainerSlot() = 9
+                    })
                 }
                 override fun stillValid(player: Player) = true
                 override fun quickMoveStack(player: Player, index: Int) = ItemStack.EMPTY
             }
-            player.containerMenu = menu; player.inventory.setItem(9, box(5))
-            check(CarriedContainerAccess.sourceInventoryIndex(menu.getSlot(0), player.inventory) == 9 &&
-                CarriedContainerAccess.sourceInventoryIndex(menu.getSlot(1), player.inventory) == null,
-                "source UI resolves exact real player stock identity through standard handler view, never guesses from placeholder")
-            val grant = GameTestCarriedAccess.openOnServer(player, 9, 1, 7)
-            check(GameTestCarriedAccess.readyOnServer(player, grant.token), "handler source Ready")
+            val real = box(5)
+            player.containerMenu = menu; player.inventory.setItem(9, real)
+            val mainView = CarriedLocations.addressOf(player, menu.getSlot(0))
+            val invView = CarriedLocations.addressOf(player, menu.getSlot(1))
+            check(mainView == mainSource(9) && invView == mainView && menu.getSlot(0).item === real &&
+                menu.getSlot(1).item === real && CarriedLocations.addressOf(player, menu.getSlot(4)) == mainView,
+                "both NeoForge wrappers and a presentation-only native Slot subclass resolve to the same real player location")
+            check(CarriedLocations.addressOf(player, menu.getSlot(2)) == null &&
+                CarriedLocations.addressOf(player, menu.getSlot(3)) == null &&
+                CarriedLocations.addressOf(player, menu.getSlot(5)) == null,
+                "matching index/data, a wrapper subtype and a misleading backing index do not prove source identity")
+            val request = CarriedContainerPackets.Open(requireNotNull(invView), 1, 7, host = GameTestCarriedAccess.host(player))
+            val grant = GameTestCarriedAccess.openOnServer(player, request)
+            check(grant.source == mainView && GameTestCarriedAccess.readyOnServer(player, grant.token), "handler source Ready")
+            val duplicate = GameTestCarriedAccess.openOnServer(player, request.copy(source = requireNotNull(mainView), requestId = 2, epoch = grant.epoch))
+            check(duplicate.status == 3 && duplicate.source == grant.source && duplicate.token == 0L &&
+                CarriedContainerAccess.accesses(player).single().token == grant.token,
+                "the second exact wrapper cannot allocate another bank for this address")
             check(GameTestCarriedAccess.intent(player, listOf(grant.token), 0, 0, ClickType.PICKUP, 7) &&
-                menu.carried.`is`(Items.SHULKER_BOX) && CarriedContainerAccess.accesses(player).isEmpty() && CarriedContainerAccess.externalSlots(menu).isEmpty(),
-                "native handler source pickup withdraws access and does not move an unrelated placeholder stock")
+                menu.carried.get(DataComponents.CONTAINER)?.getStackInSlot(0)?.count == 5 &&
+                player.inventory.getItem(9).isEmpty && unrelated.getStackInSlot(9) === unrelatedStack &&
+                unrelatedStack.count == 1 &&
+                CarriedContainerAccess.accesses(player).isEmpty() && CarriedContainerAccess.externalSlots(menu).isEmpty(),
+                "picking up through the first wrapper withdraws the second-wrapper access and leaves unrelated stock alone")
         }; helper.succeed()
     }
     @JvmStatic @GameTest(template = "inventory_menu_empty", batch = "generic_overlay")

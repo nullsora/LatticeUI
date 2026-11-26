@@ -3,6 +3,9 @@ package com.nullsora.latticeui.server.nativeinventory
 
 import com.nullsora.latticeui.server.carried.NativeInventoryPort
 import com.nullsora.latticeui.shared.carried.CarriedKind
+import com.nullsora.latticeui.shared.carried.CarriedLocations
+import com.nullsora.latticeui.shared.carried.SourceAddress
+import com.nullsora.latticeui.shared.menu.GuardedCellList
 import com.nullsora.latticeui.shared.menu.MenuBank
 import com.nullsora.latticeui.mixin.MenuSlotAccess
 import net.minecraft.core.NonNullList
@@ -14,6 +17,7 @@ import net.minecraft.world.entity.player.Player
 import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.inventory.InventoryMenu
 import net.minecraft.world.inventory.ShulkerBoxSlot
+import net.minecraft.world.inventory.Slot
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.component.ItemContainerContents
 
@@ -29,6 +33,13 @@ object MinecraftInventory : NativeInventoryPort {
             override fun mayPickup(player: Player) = usable() && super.mayPickup(player)
         }.also { it.index = first + local }
     }
+    @Suppress("UNCHECKED_CAST")
+    override fun guardSlotTable(menu: AbstractContainerMenu, beforeChange: () -> Unit): Boolean {
+        val table = menu.slots as? GuardedCellList<Slot> ?: return false
+        if (table.`latticeui$isGuarded`()) return false
+        table.`latticeui$guard` { _, _ -> beforeChange() }
+        return true
+    }
     override fun resetQuickCraft(menu: AbstractContainerMenu) = (menu as MenuSlotAccess).`latticeui$resetQuickCraft`()
     override fun click(menu: AbstractContainerMenu, bank: Boolean, slot: Int, button: Int, type: net.minecraft.world.inventory.ClickType, player: Player) {
         if (bank) (menu as MenuSlotAccess).`latticeui$doClick`(slot, button, type, player) else menu.clicked(slot, button, type, player)
@@ -41,6 +52,7 @@ object MinecraftInventory : NativeInventoryPort {
             for (i in 0 until 27) items[i] = bank.getItem(i).copy()
         })
     override fun writeContents(source: ItemStack, contents: ItemContainerContents) { source.set(DataComponents.CONTAINER, contents) }
-    override fun refreshSource(player: ServerPlayer, index: Int, source: ItemStack) = player.inventory.setItem(index, source)
+    override fun markSourceChanged(player: ServerPlayer, source: SourceAddress, stack: ItemStack) =
+        CarriedLocations.markChanged(player, source, stack)
     override fun archive(player: ServerPlayer) = player.persistentData
 }
