@@ -21,7 +21,9 @@ import net.minecraft.gametest.framework.GameTest
 import net.minecraft.gametest.framework.GameTestAssertException
 import net.minecraft.gametest.framework.GameTestHelper
 import net.minecraft.network.RegistryFriendlyByteBuf
-import net.minecraft.network.VarInt
+import com.nullsora.latticeui.api.server.inventory.ServerModuleSlots
+import com.nullsora.latticeui.shared.actions.DynamicSlotGroupRef
+import com.nullsora.latticeui.shared.actions.DynamicSlotTarget
 import net.minecraft.network.codec.StreamCodec
 import net.minecraft.network.chat.Component
 import net.minecraft.nbt.CompoundTag
@@ -779,6 +781,7 @@ object OriginalGuiCoexistenceGameTests {
                 val before = menu.slots.map { it.item.copy() }
                 val bankBefore = CarriedContainerAccess.externalSlots(menu).map { it.item.copy() }
                 val cursor = menu.carried.copy()
+                val neverExpanded = DynamicSlotTarget("latticeui:fixture", 1, "function/0")
                 val illegal = listOf(0, 8, -1).map { intent.copy(containerId = it) } +
                     listOf(0L, stock.epoch + 1).map { intent.copy(epoch = it) } +
                     listOf(-1000, -998, -1, 90).map { intent.copy(slot = it) } + listOf(
@@ -787,6 +790,9 @@ object OriginalGuiCoexistenceGameTests {
                         intent.copy(tokens = listOf(decodedState.token, Long.MAX_VALUE)),
                         intent.copy(button = 2), intent.copy(action = ClickType.SWAP, button = 9),
                         intent.copy(action = ClickType.THROW, button = 2), intent.copy(action = ClickType.CLONE),
+                        intent.copy(slot = -999, dynamicTarget = neverExpanded),
+                        intent.copy(slot = 0, action = ClickType.PICKUP_ALL, dynamicCollectionScope =
+                            listOf(DynamicSlotGroupRef(neverExpanded.moduleType, neverExpanded.generation, listOf(neverExpanded.key)))),
                         intent.copy(slot = -999, action = ClickType.QUICK_MOVE, button = 0),
                         intent.copy(action = ClickType.QUICK_CRAFT, button = AbstractContainerMenu.getQuickcraftMask(3, 0)),
                         intent.copy(slot = -999, action = ClickType.QUICK_CRAFT, button = AbstractContainerMenu.getQuickcraftMask(1, 0)))
@@ -799,12 +805,36 @@ object OriginalGuiCoexistenceGameTests {
                 }
                 // Corrupt only the enum byte of a real encoded Intent. An unknown action
                 // must fail the production decoder; it cannot reach an inventory handler.
+                fun seekAction() {
+                    buf.readVarInt(); buf.skipBytes(3 * Long.SIZE_BYTES)
+                    repeat(buf.readVarInt()) { buf.readLong() } // Ready set
+                    repeat(buf.readVarInt()) { buf.readLong() } // Carried collection scope
+                    buf.readVarInt(); buf.readVarInt()           // Address and button
+                }
                 buf.clear()
                 CarriedInteractionPackets.Intent.CODEC.encode(buf, intent)
-                val actionOffset = buf.writerIndex() - VarInt.getByteSize(intent.nativeStateId) - VarInt.getByteSize(intent.action.ordinal)
-                buf.setByte(actionOffset, ClickType.values().size)
+                seekAction()
+                buf.setByte(buf.readerIndex(), ClickType.values().size)
+                buf.readerIndex(0)
                 check(runCatching { CarriedInteractionPackets.Intent.CODEC.decode(buf) }.exceptionOrNull() is IndexOutOfBoundsException,
-                    "an unknown wire action is rejected by the actual Intent decoder")
+                     "an unknown wire action is rejected by the actual Intent decoder")
+                buf.clear()
+                CarriedInteractionPackets.Intent.CODEC.encode(buf, intent.copy(slot = -999, dynamicTarget = neverExpanded))
+                seekAction(); buf.readVarInt(); buf.readVarInt()
+                check(buf.readBoolean(), "encoded dynamic target is present")
+                buf.readUtf(ServerModuleSlots.MAX_KEY_LENGTH)
+                buf.setLong(buf.readerIndex(), 0)
+                buf.readerIndex(0)
+                check(runCatching { CarriedInteractionPackets.Intent.CODEC.decode(buf) }.exceptionOrNull() is IllegalArgumentException,
+                    "invalid semantic target generation is rejected by the actual Intent decoder")
+                buf.clear()
+                CarriedInteractionPackets.Intent.CODEC.encode(buf, intent)
+                seekAction(); buf.readVarInt(); buf.readVarInt()
+                check(!buf.readBoolean(), "encoded dynamic target is absent")
+                buf.setByte(buf.readerIndex(), ServerModuleSlots.MAX_GROUPS + 1)
+                buf.readerIndex(0)
+                check(runCatching { CarriedInteractionPackets.Intent.CODEC.decode(buf) }.exceptionOrNull() is IllegalArgumentException,
+                    "out-of-bounds dynamic collection scope is rejected before decoding entries")
                 var requestId = 2L
                 val unknown = SourceAddress(ResourceLocation.parse("latticeui_test:player_main"), 10)
                 val badPositions = listOf(-1, 12, 36, 38, 40).map { SourceAddress(request.source.domain, it) }

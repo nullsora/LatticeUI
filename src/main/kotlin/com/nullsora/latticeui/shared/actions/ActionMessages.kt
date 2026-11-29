@@ -8,4 +8,5 @@ interface ActionRequest
 interface ActionReply
 data class HostInventoryIntent(val containerId: Int, val epoch: Long, val revision: Long, val sequence: Long,
     val tokens: List<Long>, val slot: Int, val button: Int, val action: ClickType, val nativeStateId: Int = 0,
-    val collectionScope: List<Long> = emptyList()) : ActionRequest
+    val collectionScope: List<Long> = emptyList(), val dynamicTarget: DynamicSlotTarget? = null,
+    val dynamicCollectionScope: List<DynamicSlotGroupRef> = emptyList()) : ActionRequest

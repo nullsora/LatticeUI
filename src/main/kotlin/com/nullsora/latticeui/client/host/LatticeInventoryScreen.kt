@@ -1,5 +1,7 @@
 package com.nullsora.latticeui.client.host
 
+import com.nullsora.latticeui.client.actions.carried.ClientDynamicSlot
+
 import net.minecraft.client.Minecraft
 import com.nullsora.latticeui.client.diagnostics.UiMeasurementDimensions
 import com.nullsora.latticeui.client.diagnostics.UiMeasurementPhase
@@ -135,13 +137,19 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         CarriedContainerClientState.awaitingRestoreCancellation(layoutScope, openedPlayer.uuid, LayoutKind.BACKPACK) || interactions.waitingStock
     private val pageGroups by lazy { CarriedContainerTabs(session) }
     private val interactions: ClientHostInteraction = ClientHostInteraction(menu, openedPlayer, { mayAcceptCarriedContainerState() }, ::cancelNativeGesture,
-        collectionScope = { tabHost.collectionTokens() }) {
+        collectionScope = { tabHost.collectionTokens() },
+        dynamicScope = { moduleContent?.runtime?.inventoryCollectionScope().orEmpty() },
+        maySynchronizeInventory = { !carriedInputBlocked && inventoryDragButton == null && !nativeBridge.`latticeui$sharedGestureActive`() },
+        inventoryChanged = { moduleContent?.runtime?.inventoryChanged() }) {
         showCarriedContainerNotice(if (it == 8) "screen.latticeui.shared.special_click_policy" else "screen.latticeui.carried_container.unavailable")
     }
     internal val carriedView: CarriedHostView = object : CarriedHostView {
         override fun maySubmitCommand() = session.mode == LayoutMode.USE && !carriedInputBlocked &&
             inventoryDragButton == null && !nativeBridge.`latticeui$sharedGestureActive`() &&
             !carriedTabs.hasPointerCapture && carriedTabs.popupBounds == null
+        override fun recipeMaterialTokens() = tabHost.recipeMaterialTokens()
+        override fun recipeTargetVisible(moduleType: String) =
+            session.visibleModuleViews.any { it.type.definition.id == moduleType && it.displayBounds != null }
         override val layoutScope get() = this@LatticeInventoryScreen.layoutScope
         override val screen get() = this@LatticeInventoryScreen
         override val interactions get() = this@LatticeInventoryScreen.interactions
@@ -335,8 +343,9 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             session, LayoutKind.BACKPACK, moduleDefinitions, moduleFactories, store,
             { type, lifetime -> CarriedContainerClientState.commandPort(carriedView, type, lifetime) },
             { mayAcceptCarriedContainerState() }, { true }, { !carriedInputBlocked && !interactions.busy },
-            { inventoryDragButton != null || nativeBridge.`latticeui$sharedGestureActive`() || !menu.carried.isEmpty }, ::pointerSurface,
-            { NativeScreenLifecycle.open(this, it) })
+             { inventoryDragButton != null || nativeBridge.`latticeui$sharedGestureActive`() }, ::pointerSurface,
+             { NativeScreenLifecycle.open(this, it) }, inventoryHost = interactions.moduleInventory,
+             cursorHeld = { !menu.carried.isEmpty })
             NativeScreenLifecycle.registerInventory(this)
             areaPublisher = HostAreaPublication(com.nullsora.latticeui.client.extensions.geometry.HostGeometryAccess.attach(this, { Minecraft.getInstance().screen }, LayoutKind.BACKPACK) {
                 val client = minecraft
@@ -557,7 +566,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
 
     override fun renderSlot(gui: GuiGraphics, slot: Slot) {
         if (!nativeShapeValid) return
-        val rect = display.rect(slot.index) ?: return
+        val rect = slotRect(slot) ?: return
         val pose = gui.pose()
         pose.pushPose()
         try {
@@ -569,7 +578,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     }
 
     override fun renderSlotHighlight(gui: GuiGraphics, slot: Slot, mouseX: Int, mouseY: Int, partialTick: Float) {
-        val rect = display.rect(slot.index) ?: return
+        val rect = slotRect(slot) ?: return
         val pose = gui.pose()
         pose.pushPose()
         try {
@@ -582,13 +591,18 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
 
     /** Called only by the scoped slot-hover mixin for this particular screen. */
     fun latticeuiSlotHit(slot: Slot, mouseX: Double, mouseY: Double): Boolean {
-        if (!this::session.isInitialized || carriedInputBlocked || session.mode != LayoutMode.USE || isOverlayAt(mouseX, mouseY)) return false
+        if (!this::session.isInitialized || carriedInputBlocked || session.mode != LayoutMode.USE) return false
         val actualX = if (renderingSlots) pointerX else mouseX
         val actualY = if (renderingSlots) pointerY else mouseY
-        return display.hits(slot.index, actualX, actualY)
+        if (isOverlayAt(actualX, actualY)) return false
+        return if (slot is ClientDynamicSlot) slotRect(slot)?.contains(actualX, actualY) == true
+        else display.hits(slot.index, actualX, actualY)
     }
 
-    fun externalSlots(): List<Slot> = CarriedContainerAccess.externalSlots(menu)
+    private fun slotRect(slot: Slot): UiRect? = if (slot is ClientDynamicSlot) moduleContent?.runtime?.inventoryRect(slot)
+        else display.rect(slot.index)
+
+    fun externalSlots(): List<Slot> = CarriedContainerAccess.externalSlots(menu) + moduleContent?.runtime?.inventorySlots().orEmpty()
     fun beginScreenFrame() {
         if (performance.isRecording) performance.beginFrame(measurementDimensions(), session.visibleModuleViews.size, session.mode, measurementPhase())
         performance.measure(UiMeasurementStage.SCREEN_PRE) {
@@ -633,6 +647,12 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             else session.mode == LayoutMode.USE && !carriedInputBlocked && !isOverlayAt(pointerX, pointerY) }, render)
     }
     fun externalSlotAt(x: Double, y: Double): Slot? = externalSlots().firstOrNull { it.isActive && latticeuiSlotHit(it, x, y) }
+    fun dynamicSlotAt(x: Double, y: Double): Slot? = moduleContent?.runtime?.inventorySlotAt(x, y)
+        ?.takeIf { latticeuiSlotHit(it, x, y) }
+    fun dynamicSlotAtPointer(): Slot? {
+        updateModulePointer()
+        return dynamicSlotAt(pointerX, pointerY)
+    }
     fun nativeInput(input: BooleanSupplier): Boolean = interactions.nativeInput {
         nativeShapeValid = CarriedContainerAccess.hasNativeShape(menu)
         if (carriedInputBlocked || !mayAcceptCarriedContainerState()) true else input.asBoolean
@@ -665,12 +685,12 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     }
 
     /** Vanilla snapback uses slot-local integer endpoints; this is its target in GUI-local space. */
-    fun latticeuiSnapbackCoordinate(slot: Slot, x: Boolean): Int = display.rect(slot.index)?.let { rect ->
+    fun latticeuiSnapbackCoordinate(slot: Slot, x: Boolean): Int = slotRect(slot)?.let { rect ->
         kotlin.math.round(if (x) rect.left - leftPos else rect.top - topPos).toInt()
     } ?: if (x) slot.x else slot.y
 
     fun latticeuiSnapbackFraction(slot: Slot?, x: Boolean): Float {
-        val rect = slot?.let { display.rect(it.index) } ?: return 0f
+        val rect = slot?.let(::slotRect) ?: return 0f
         val coordinate = if (x) rect.left - leftPos else rect.top - topPos
         return (coordinate - kotlin.math.round(coordinate)).toFloat()
     }
@@ -692,7 +712,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         (warningKey() != null && y >= (height - 19).coerceAtLeast(0) && y < height && x >= 0 && x < width)
 
     private fun isOverlayAt(x: Double, y: Double): Boolean = isWarningAt(x, y) ||
-        panel.blocksPointer(x, y) || controlsBounds?.contains(x, y) == true || moduleContent?.ownsPointer(x, y) == true ||
+        panel.blocksPointer(x, y) || controlsBounds?.contains(x, y) == true ||
+        moduleContent?.let { it.ownsPointer(x, y) && it.runtime.inventorySlotAt(x, y) == null } == true ||
         carriedTabs.popupBounds != null
     private fun pointerSurface(x: Double, y: Double): UiSurface? = UiSurfaceOrder.pointerOwner(x, y, buildList {
         session.visibleModuleViews.forEach { it.displayBounds?.let { bounds -> add(UiSurfaceHit(UiSurface.MODULE, bounds)) } }
@@ -1144,7 +1165,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             }
         }
         // Managed clicks (including both targets of SWAP) go to the authority FIFO without prediction.
-        interactions.submit(index, mouseButton, type)
+        if (slot is ClientDynamicSlot && slotRect(slot) == null) return
+        interactions.submit(slot, index, mouseButton, type)
     }
 
     override fun charTyped(codePoint: Char, modifiers: Int): Boolean {

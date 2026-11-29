@@ -21,18 +21,19 @@ internal object HostInventoryActions {
         // Do not observe, broadcast or consume sequence on a different owner/stage.
         if (!CarriedContainerAccess.acceptsEpoch(player, intent.containerId, intent.epoch) || access.operationDepth != 0 || access.actions.executing)
             return rejected(player, intent)
-        carriedStockSnapshot(player) // External stock is refreshed before validating its version.
         return access.actions.dispatch(player, menu, intent.sequence, { completion ->
             completion.associate { commit(player, intent.sequence, 4) } ?: rejected(player, intent)
         }) { completion ->
             var status = 4
-            if (intent.revision == access.revision && intent.nativeStateId == menu.stateId) {
+            carriedStockSnapshot(player) // External stock is refreshed before validating its version.
+            if (CarriedContainerAccess.acceptsEpoch(player, intent.containerId, intent.epoch) &&
+                intent.revision == access.revision && intent.nativeStateId == menu.stateId) {
                 access.intentDispatch = true
                 try {
-                    status = if (intent.slot >= CarriedContainerAccess.nativeSlotCount(menu) &&
+                    status = if ((intent.slot >= CarriedContainerAccess.nativeSlotCount(menu) || intent.dynamicTarget != null) &&
                         !CarriedContainerAccess.hasStandardClickPolicy(menu) && intent.action in listOf(ClickType.PICKUP_ALL, ClickType.QUICK_CRAFT)) 8
                     else if (CarriedContainerAccess.click(player, intent.tokens, intent.slot, intent.button, intent.action,
-                            intent.containerId, intent.collectionScope)) 0 else 4
+                            intent.containerId, intent.collectionScope, intent.dynamicTarget, intent.dynamicCollectionScope)) 0 else 4
                 } catch (failure: Throwable) {
                     CarriedContainerAccess.nativeInventory.resetQuickCraft(menu)
                     completion.associate { commit(player, intent.sequence, 4) }?.let { receipt ->
@@ -64,6 +65,8 @@ internal object HostInventoryActions {
         return commit(player, null, 0, onlyChanged)
     }
 
+    fun associateCommandOnServer(player: ServerPlayer, sequence: Long): Snapshot? = commit(player, sequence, 0)
+
     /** One owner for native full + associated custom stock. Observation itself never sends. */
     private fun commit(player: ServerPlayer, sequence: Long?, status: Int, onlyChanged: Boolean = false): Snapshot? {
         val menu = player.containerMenu
@@ -73,8 +76,11 @@ internal object HostInventoryActions {
         // A qualified Intent needs an associated native correction even before the first
         // Ready. Its independent stock is still empty; unsolicited pending ticks stay silent.
         val stock = carriedStockSnapshot(player)
+        if (player.containerMenu !== menu || !CarriedContainerAccess.acceptsEpoch(player, menu.containerId, stock.epoch)) return null
         if (onlyChanged && stock.revision == access.sentStockRevision) return null
         CarriedContainerAccess.nativeInventory.fullState(menu) // Associated vanilla contents/cursor precede the custom receipt on the same connection.
+        if (player.containerMenu !== menu || !CarriedContainerAccess.acceptsEpoch(player, menu.containerId, stock.epoch) ||
+            access.revision != stock.revision) return null
         access.sentStockRevision = stock.revision
         CarriedContainerAccess.flushInvalidations(player)
         return Snapshot(menu.containerId, sequence ?: access.lastIntentSequence, status, menu.stateId, stock)

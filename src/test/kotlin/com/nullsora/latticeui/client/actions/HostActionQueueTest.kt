@@ -21,6 +21,27 @@ import com.nullsora.latticeui.api.LayoutKind
 /** Real shared FIFO, not a replacement inventory/gesture algorithm. */
 class HostActionQueueTest {
     @Test
+    fun `inventory expansion promotes the in-flight host without replaying or resetting input sequence`() {
+        val commands = mutableListOf<HostActionQueue.Command<String>>()
+        val queue = HostActionQueue({ 4 }, commands::add) {}
+        queue.bind(11, stockRequired = false)
+        queue.submit("expand")
+        queue.nativeCallback { queue.submit("click"); true }
+        val expand = commands.single()
+        assertFalse(queue.receive(HostActionQueue.Receipt(19, 0, expand.sequence + 1, 4, 0), promote = true) {
+            error("unrelated stock")
+        })
+        assertTrue(queue.receive(HostActionQueue.Receipt(19, 0, expand.sequence, 4, 0), promote = true) {
+            assertEquals(1, commands.size, "Apply expansion before replaying native input")
+            assertTrue(it)
+        })
+        val click = commands.last()
+        assertEquals(19L, click.epoch)
+        assertEquals(expand.sequence + 1, click.sequence)
+        assertEquals(0L, click.revision)
+    }
+
+    @Test
     fun `typed read model mapping failure rejects only its port after authoritative stock application`() {
         val actions = HostActionSession({ 1 }, {}, {})
         actions.fifo.bind(7)

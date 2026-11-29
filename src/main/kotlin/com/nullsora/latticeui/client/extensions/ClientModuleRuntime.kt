@@ -6,7 +6,11 @@ import com.nullsora.latticeui.shared.catalog.supports
 
 import com.nullsora.latticeui.api.*
 import com.nullsora.latticeui.api.client.*
+import com.nullsora.latticeui.api.client.inventory.*
 import com.nullsora.latticeui.api.commands.*
+import com.nullsora.latticeui.client.actions.carried.ClientDynamicSlot
+import com.nullsora.latticeui.shared.actions.DynamicSlotGroupRef
+import com.nullsora.latticeui.shared.actions.MAX_DYNAMIC_COLLECTION_CELLS
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.layout.*
 import net.minecraft.client.gui.GuiGraphics
@@ -30,6 +34,8 @@ internal class ClientModuleRuntime(
     private val updateAvailableTypes: (Set<String>) -> Unit = {},
     private val inputAllowed: () -> Boolean = { true },
     private val nativePage: (Runnable) -> PageOpenResult = { PageOpenResult.Rejected(PageOpenRejection.HOST_BUSY) },
+    private val inventoryHost: ClientModuleInventoryHost? = null,
+    private val cursorHeld: () -> Boolean = { false },
 ) : AutoCloseable {
     private val ownerThread = Thread.currentThread()
     private val entries = linkedMapOf<String, Entry>()
@@ -203,10 +209,21 @@ internal class ClientModuleRuntime(
         if (cancellingInput || !inputAllowed()) return null
         if (pointerOwner(x, y) != UiSurface.MODULE) return null
         val view = session.visibleModuleViews.asReversed().firstOrNull { it.displayBounds?.contains(x, y) == true } ?: return null
-        return entries[view.instanceId]?.takeIf { it.valid() }
+        return entries[view.instanceId]?.takeIf { it.valid() && canUseControls(it) }
     }
 
-    private inner class Entry(val instance: ModuleInstance) : ModuleClientContext {
+    /** A stocked cursor may follow a page change in the same inventory host. */
+    private fun canUseControls(entry: Entry) = inputAllowed() && (entry.hasInventory || !cursorHeld())
+
+    private data class InventoryProjection(
+        val generation: Long,
+        val variant: String?,
+        val width: Int,
+        val height: Int,
+        val cells: Map<String, UiRect>,
+    )
+
+    private inner class Entry(val instance: ModuleInstance, val hasInventory: Boolean) : ModuleClientContext {
         private val visibilityToken = instance.visibilityToken
         private val availabilityToken = availabilityTokens.getValue(instance.type.definition.id)
         override val instanceId = instance.instanceId
@@ -218,11 +235,84 @@ internal class ClientModuleRuntime(
         var contentRevision = 0L
         var bounds = requireNotNull(session.visibleModuleViews.first { it.instanceId == instanceId }.displayBounds)
         var variantId = instance.variantId
+        private var inventoryProjection: InventoryProjection? = null
         fun valid() = active && live() && instance.visibilityToken === visibilityToken &&
             instance.type.supports(kind, instance.variantId, instance.size) &&
             availabilityTokens[typeId] === availabilityToken && availabilityStates[typeId] == ModuleAvailability.Available &&
             session.instanceById(instanceId) === instance &&
             session.visibleModuleViews.any { it.instanceId == instanceId }
+
+        private fun group() = inventoryHost?.group(typeId, this)
+        private fun projected() = inventoryProjection?.takeIf {
+            valid() && group()?.generation == it.generation && it.variant == instance.variantId &&
+                it.width == instance.size.width && it.height == instance.size.height
+        }
+        private fun currentBounds() = session.visibleModuleViews.firstOrNull { it.instanceId == instanceId }?.displayBounds
+        fun projectedSlots(): List<ClientDynamicSlot> {
+            val visible = projected() ?: return emptyList()
+            val group = group() ?: return emptyList()
+            return visible.cells.keys.mapNotNull { group.slots[it] }
+        }
+        fun cell(slot: ClientDynamicSlot): UiRect? {
+            if (slot.target.moduleType != typeId) return null
+            val projected = projected() ?: return null
+            if (projected.generation != slot.target.generation) return null
+            val cell = projected.cells[slot.target.key] ?: return null
+            val bounds = currentBounds() ?: return null
+            return UiRect(bounds.left + cell.left, bounds.top + cell.top, cell.width, cell.height)
+        }
+        fun inventorySlotAt(x: Double, y: Double): ClientDynamicSlot? {
+            val projected = projected() ?: return null
+            val bounds = currentBounds()?.takeIf { it.contains(x, y) } ?: return null
+            val key = projected.cells.entries.firstOrNull { (_, cell) ->
+                cell.contains(x - bounds.left, y - bounds.top)
+            }?.key ?: return null
+            return group()?.slots?.get(key)?.takeIf { it.isActive }
+        }
+        fun inventoryScope(): DynamicSlotGroupRef? {
+            val projected = projected() ?: return null
+            val group = group() ?: return null
+            val active = projected.cells.keys.filter { group.slots[it]?.isActive == true }
+            return if (active.isEmpty()) null else DynamicSlotGroupRef(typeId, projected.generation, active)
+        }
+        fun inventoryChanged() {
+            if (!hasInventory || !valid()) return
+            inventoryProjection = null
+            if (focused === this) setFocus(null, ModuleFocus.NONE, ModuleFocusChange.CANCELLED)
+            invalidateContent()
+        }
+        override val inventory: ModuleInventoryPort? = if (hasInventory && inventoryHost != null) object : ModuleInventoryPort {
+            override val status get() = if (valid()) inventoryHost.status(typeId, this@Entry) else ModuleInventoryStatus.UNAVAILABLE
+            override fun snapshot(): ModuleInventorySnapshot? = if (valid()) group()?.snapshot() else null
+            override fun place(generation: Long, slots: List<ModuleSlotPlacement>): Boolean {
+                if (!valid() || rendering || cancellingInput) return false
+                val group = group()?.takeIf { it.generation == generation } ?: return false
+                if (slots.size > group.slots.size) return false
+                // A placement can temporarily lose its geometry during an edit and
+                // become visible again at the old size without another place() call.
+                val elsewhere = entries.values.filter { it !== this@Entry }.sumOf { it.inventoryProjection?.cells?.size ?: 0 }
+                if (elsewhere + slots.size > MAX_DYNAMIC_COLLECTION_CELLS) return false
+                val cells = linkedMapOf<String, UiRect>()
+                for (slot in slots) {
+                    if (slot.key !in group.slots || slot.key in cells ||
+                        slot.x !in 0..instance.size.width - 16 || slot.y !in 0..instance.size.height - 16) return false
+                    val cell = UiRect(slot.x.toDouble(), slot.y.toDouble(), 16.0, 16.0)
+                    if (cells.values.any(cell::intersects)) return false
+                    cells[slot.key] = cell
+                }
+                val next = InventoryProjection(generation, instance.variantId, instance.size.width, instance.size.height, cells)
+                if (inventoryProjection != next) {
+                    inventoryProjection?.cells?.keys?.forEach { group.slots[it]?.decorate(null) }
+                    inventoryProjection = next
+                    pendingTooltip = null
+                    retirePresses(this@Entry)
+                    if (focused === this@Entry) setFocus(null, ModuleFocus.NONE, ModuleFocusChange.CANCELLED)
+                    inventoryHost.geometryChanged()
+                }
+                slots.forEach { group.slots.getValue(it.key).decorate(it.appearance) }
+                return true
+            }
+        } else null
 
         private val underlyingSettings = settingsPort(instanceId)
         override val settings = object : ModuleSettingsPort {
@@ -231,7 +321,7 @@ internal class ClientModuleRuntime(
                 val failure = when {
                     !onThread() -> SettingsFailure.WRONG_THREAD
                     !valid() -> SettingsFailure.STALE_INSTANCE
-                    session.mode != LayoutMode.USE || rendering || cancellingInput || !inputAllowed() -> SettingsFailure.READ_ONLY
+                    session.mode != LayoutMode.USE || rendering || cancellingInput || !inputAllowed() || cursorHeld() -> SettingsFailure.READ_ONLY
                     else -> null
                 }
                 if (failure != null) return SettingsCommitResult.Rejected(SettingsError(failure))
@@ -255,7 +345,8 @@ internal class ClientModuleRuntime(
             override fun <P : Any, R : Any> submit(command: CommandDefinition<P, R>, parameters: P,
                 result: (CommandFinal<R>) -> Unit): CommandSubmission {
                 if (!valid()) return CommandSubmission.LocalRejected(CommandRejection.HOST_RETIRED)
-                if (rendering || cancellingInput || !inputAllowed() || inputWindow !== this@Entry || session.mode != LayoutMode.USE || command.moduleType != typeId) {
+                if (rendering || cancellingInput || !canUseControls(this@Entry) || inputWindow !== this@Entry ||
+                    session.mode != LayoutMode.USE || command.moduleType != typeId) {
                     return CommandSubmission.LocalRejected(CommandRejection.UNAUTHORIZED)
                 }
                 return underlyingCommands.submit(command, parameters) { reply -> if (valid()) provider(this@Entry, Unit) { result(reply) } }
@@ -282,7 +373,7 @@ internal class ClientModuleRuntime(
                 !valid() -> PageOpenRejection.STALE_CONTEXT
                 session.mode != LayoutMode.USE -> PageOpenRejection.EDIT
                 rendering || cancellingInput || inputWindow !== this -> PageOpenRejection.NOT_USER_INPUT
-                !inputAllowed() -> PageOpenRejection.HOST_BUSY
+                !inputAllowed() || cursorHeld() -> PageOpenRejection.HOST_BUSY
                 else -> null
             }
             if (rejection != null) return PageOpenResult.Rejected(rejection)
@@ -294,6 +385,7 @@ internal class ClientModuleRuntime(
         fun retire() {
             if (!active) return
             active = false
+            inventoryProjection = null
             pendingTooltip = null
             retirePresses(this)
             if (focused === this) { focused = null; focus = ModuleFocus.NONE }
@@ -306,8 +398,8 @@ internal class ClientModuleRuntime(
 
     /** Token comes from the shared core dispatcher, never a per-screen or gameplay clock. */
     fun tick(clientTick: Long) {
-        if (!live()) { suspendContents(); return }
-        if (!inputAllowed()) cancelInput()
+        if (!live()) { suspendContents(); inventoryHost?.synchronize(emptyMap()); return }
+        if (!inputAllowed() || cursorHeld() && focused?.hasInventory == false) cancelInput()
         synchronizeAvailability()
         synchronizeMode()
         this.clientTick = clientTick
@@ -326,11 +418,12 @@ internal class ClientModuleRuntime(
             val failed = failedInstances[instance]
             if (failed != null && failed.first === instance.visibilityToken && failed.second === availabilityTokens[view.type.definition.id]) return@forEach
             if (view.instanceId !in entries) {
-                val entry = Entry(instance)
+                val entry = Entry(instance, registration.inventory)
                 entries[view.instanceId] = entry
                 provider(entry, Unit) { entry.client = registration.factory.create(entry) }
             }
         }
+        inventoryHost?.synchronize(entries.values.filter { it.hasInventory && it.valid() }.associateBy { it.typeId })
         entries.values.toList().forEach { entry -> entry.snapshot()?.let { state -> provider(entry, Unit) {
             entry.warmCommands(); entry.client.tick(state); if (entry.valid()) entry.warmCommands()
         } } }
@@ -346,7 +439,8 @@ internal class ClientModuleRuntime(
             entries.values.toList().forEach { entry ->
                 val state = entry.snapshot() ?: return@forEach
                 val bounds = entry.bounds
-                val hovered = session.mode == LayoutMode.USE && targetAt(mouseX, mouseY) === entry
+                val hovered = session.mode == LayoutMode.USE && targetAt(mouseX, mouseY) === entry &&
+                    inventorySlotAt(mouseX, mouseY) == null
                 provider(entry, Unit) { target.content(bounds) { graphics ->
                     var submitted = false
                     entry.client.render(ModuleRenderFrame(graphics, state, mouseX - bounds.left, mouseY - bounds.top,
@@ -388,6 +482,7 @@ internal class ClientModuleRuntime(
         ClientModuleInputRetirement.newMousePress(button)
         if (session.mode != LayoutMode.USE) return false
         if (capture != null || presses.containsKey(button)) return true
+        if (inventorySlotAt(x, y) != null) { blurOrdinary(); return false }
         val entry = targetAt(x, y)
         if (focused !== entry) setFocus(null, ModuleFocus.NONE, ModuleFocusChange.ORDINARY)
         if (entry == null) {
@@ -409,7 +504,7 @@ internal class ClientModuleRuntime(
         if (ClientModuleInputRetirement.consumeMouseRelease(button)) return true
         val entry = presses.remove(button) ?: return false
         if (capture?.first == button) capture = null
-        if (entry.valid() && session.mode == LayoutMode.USE) {
+        if (entry.valid() && canUseControls(entry) && session.mode == LayoutMode.USE) {
             val bounds = session.visibleModuleViews.firstOrNull { it.instanceId == entry.instanceId }?.displayBounds
             if (bounds != null) dispatch(entry, ModuleInput.PointerReleased(x - bounds.left, y - bounds.top, button, modifiers))
         }
@@ -420,7 +515,7 @@ internal class ClientModuleRuntime(
         if (!live()) return false
         synchronizeMode()
         val entry = capture?.takeIf { it.first == button }?.second ?: return false
-        if (!entry.valid() || session.mode != LayoutMode.USE) { retirePresses(entry); return true }
+        if (!entry.valid() || !canUseControls(entry) || session.mode != LayoutMode.USE) { retirePresses(entry); return true }
         dispatch(entry, ModuleInput.PointerDragged(x - entry.bounds.left, y - entry.bounds.top, button, dragX, dragY, modifiers))
         return true
     }
@@ -439,7 +534,8 @@ internal class ClientModuleRuntime(
         synchronizeMode()
         if (ClientModuleInputRetirement.isRetiredKey(keyCode, scanCode)) return true
         if (!live() || session.mode != LayoutMode.USE) return false
-        val entry = focused?.takeIf { it.valid() } ?: targetAt(mouseX, mouseY) ?: return false
+        if (!hasTextFocus && inventorySlotAt(mouseX, mouseY) != null) return false
+        val entry = focused?.takeIf { it.valid() && canUseControls(it) } ?: targetAt(mouseX, mouseY) ?: return false
         keys[keyCode to scanCode] = entry
         val text = focused === entry && focus == ModuleFocus.TEXT
         val pointer = if (targetAt(mouseX, mouseY) === entry) ModulePointer(mouseX - entry.bounds.left, mouseY - entry.bounds.top) else null
@@ -460,13 +556,14 @@ internal class ClientModuleRuntime(
         synchronizeMode()
         if (ClientModuleInputRetirement.consumeKeyRelease(keyCode, scanCode)) return true
         val entry = keys.remove(keyCode to scanCode) ?: return false
-        if (entry.valid() && session.mode == LayoutMode.USE) dispatch(entry, ModuleInput.KeyReleased(keyCode, scanCode, modifiers))
+        if (entry.valid() && canUseControls(entry) && session.mode == LayoutMode.USE)
+            dispatch(entry, ModuleInput.KeyReleased(keyCode, scanCode, modifiers))
         return true
     }
     fun charTyped(character: Char, modifiers: Int): Boolean {
         if (!live()) return false
         synchronizeMode()
-        val entry = focused?.takeIf { it.valid() && session.mode == LayoutMode.USE } ?: return false
+        val entry = focused?.takeIf { it.valid() && canUseControls(it) && session.mode == LayoutMode.USE } ?: return false
         dispatch(entry, ModuleInput.CharacterTyped(character, modifiers))
         return true
     }
@@ -498,6 +595,11 @@ internal class ClientModuleRuntime(
     fun ownsPointer(x: Double, y: Double): Boolean = live() && session.visibleModuleViews.any {
         registry.find(it.type.definition.id) != null && it.displayBounds?.contains(x, y) == true
     }
+    fun inventoryChanged() = entries.values.toList().forEach { it.inventoryChanged() }
+    fun inventorySlots(): List<ClientDynamicSlot> = entries.values.flatMap(Entry::projectedSlots)
+    fun inventoryRect(slot: ClientDynamicSlot): UiRect? = entries.values.firstNotNullOfOrNull { it.cell(slot) }
+    fun inventorySlotAt(x: Double, y: Double): ClientDynamicSlot? = entries.values.firstNotNullOfOrNull { it.inventorySlotAt(x, y) }
+    fun inventoryCollectionScope(): List<DynamicSlotGroupRef> = entries.values.mapNotNull(Entry::inventoryScope)
     fun suspendContents() {
         if (!onThread()) return
         cancelInput()

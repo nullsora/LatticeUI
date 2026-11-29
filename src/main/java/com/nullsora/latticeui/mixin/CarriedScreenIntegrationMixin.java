@@ -1,6 +1,7 @@
 package com.nullsora.latticeui.mixin;
 
 import com.nullsora.latticeui.client.host.SharedOverlayHost;
+import com.nullsora.latticeui.client.actions.carried.ClientDynamicSlot;
 import com.nullsora.latticeui.client.rendering.UiLayers;
 import com.nullsora.latticeui.shared.geometry.UiSurface;
 import com.nullsora.latticeui.client.rendering.NativeUiPath;
@@ -36,6 +37,7 @@ import org.spongepowered.asm.mixin.injection.Slice;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import java.util.Set;
+import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
@@ -66,6 +68,7 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
     @Shadow protected abstract void renderSlot(GuiGraphics gui, Slot slot);
     @Shadow protected abstract void renderSlotHighlight(GuiGraphics gui, Slot slot, int x, int y, float partialTick);
     @Shadow protected abstract void renderTooltip(GuiGraphics gui, int x, int y);
+    @Shadow protected abstract List<Component> getTooltipFromContainerItem(ItemStack stack);
     @Shadow protected abstract void slotClicked(Slot slot, int slotId, int button, ClickType type);
     @Shadow public abstract void clearDraggingState();
     @Unique private Object latticeui$touchscreenGesture;
@@ -305,13 +308,30 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
 
     @WrapMethod(method = "renderTooltip(Lnet/minecraft/client/gui/GuiGraphics;II)V", require = 1, allow = 1)
     private void latticeui$slotTooltip(GuiGraphics gui, int x, int y, Operation<Void> original) {
+        Runnable draw = () -> original.call(gui, x, y);
+        if (hoveredSlot instanceof ClientDynamicSlot slot && slot.hasAppearance()) {
+            draw = () -> {
+                var menu = ((AbstractContainerScreen<?>)(Object)this).getMenu();
+                if (hoveredSlot == slot && slot.isActive() && menu.getCarried().isEmpty()) {
+                    slot.renderDecoratedTooltip(gui, font, this::getTooltipFromContainerItem, x, y);
+                }
+            };
+        }
         if ((Object)this instanceof LatticeInventoryScreen inventory) {
-            inventory.queueSlotTooltip(() -> original.call(gui, x, y));
+            inventory.queueSlotTooltip(draw);
             return;
         }
         var overlay = SharedOverlayHost.find(this);
-        if (overlay == null) original.call(gui, x, y);
-        else if (!overlay.suppressSlotTooltip()) overlay.queueSlotTooltip(hoveredSlot != null && overlay.isBankSlot(hoveredSlot), () -> original.call(gui, x, y));
+        if (overlay == null) draw.run();
+        else if (!overlay.suppressSlotTooltip()) overlay.queueSlotTooltip(hoveredSlot != null && overlay.isBankSlot(hoveredSlot), draw);
+    }
+
+    // Only the display stack. Vanilla's later reads for quick-craft counts stay authoritative.
+    @WrapOperation(method = "renderSlot", at = @At(value = "INVOKE", ordinal = 0,
+        target = "Lnet/minecraft/world/inventory/Slot;getItem()Lnet/minecraft/world/item/ItemStack;"), require = 1, allow = 1)
+    private ItemStack latticeui$slotAppearance(Slot slot, Operation<ItemStack> original) {
+        ItemStack item = original.call(slot);
+        return slot instanceof ClientDynamicSlot dynamic ? dynamic.displayStack(item) : item;
     }
 
     @WrapMethod(method = "render", require = 1, allow = 1)
@@ -365,11 +385,13 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
 
     @WrapMethod(method = "mouseClicked", require = 1, allow = 1)
     private boolean latticeui$mouseClicked(double x, double y, int button, Operation<Boolean> original) {
-        Slot eventTarget = hoveredSlot;
+        var inventory = (Object)this instanceof LatticeInventoryScreen host ? host : null;
+        var overlay = inventory != null ? null : SharedOverlayHost.find((Screen)(Object)this);
+        if (inventory == null && overlay == null) return original.call(x, y, button);
+        Slot current = inventory != null ? inventory.dynamicSlotAt(x, y) : overlay.dynamicSlotAt(x, y);
+        Slot eventTarget = latticeui$eventHover(current, hoveredSlot);
         BooleanSupplier nativePress = () -> latticeui$withEventHover(eventTarget, () -> original.call(x, y, button));
-        if ((Object)this instanceof LatticeInventoryScreen inventory) return inventory.nativePress(button, nativePress);
-        var overlay = SharedOverlayHost.find((Screen)(Object)this);
-        return overlay == null ? original.call(x, y, button) : overlay.nativePress(button, nativePress);
+        return inventory != null ? inventory.nativePress(button, nativePress) : overlay.nativePress(button, nativePress);
     }
 
     // AbstractContainerScreen calls Screen's child widgets before resolving its native Slot.
@@ -381,6 +403,13 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
         var overlay = SharedOverlayHost.find((Screen)(Object)this);
         return overlay == null ? original.call(screen, x, y, button)
             : overlay.nativeWidgetClick(x, y, () -> original.call(screen, x, y, button));
+    }
+
+    @Unique
+    private static Slot latticeui$eventHover(Slot current, Slot rendered) {
+        // Keyboard and remapped mouse swaps must use the currently projected cell,
+        // never the previous frame's dynamic cell.
+        return current != null || rendered instanceof ClientDynamicSlot ? current : rendered;
     }
 
     @Unique
@@ -412,11 +441,13 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
 
     @WrapMethod(method = "keyPressed", require = 1, allow = 1)
     private boolean latticeui$keyPressed(int keyCode, int scanCode, int modifiers, Operation<Boolean> original) {
-        var overlay = SharedOverlayHost.find((Screen)(Object)this);
-        Slot eventTarget = hoveredSlot;
+        var inventory = (Object)this instanceof LatticeInventoryScreen host ? host : null;
+        var overlay = inventory != null ? null : SharedOverlayHost.find((Screen)(Object)this);
+        if (inventory == null && overlay == null) return original.call(keyCode, scanCode, modifiers);
+        Slot current = inventory != null ? inventory.dynamicSlotAtPointer() : overlay.dynamicSlotAtPointer();
+        Slot eventTarget = latticeui$eventHover(current, hoveredSlot);
         BooleanSupplier nativeKey = () -> latticeui$withEventHover(eventTarget, () -> original.call(keyCode, scanCode, modifiers));
-        if ((Object)this instanceof LatticeInventoryScreen inventory) return inventory.nativeInput(nativeKey);
-        return overlay == null ? original.call(keyCode, scanCode, modifiers) : overlay.nativeKeyInput(keyCode, scanCode, nativeKey);
+        return inventory != null ? inventory.nativeInput(nativeKey) : overlay.nativeKeyInput(keyCode, scanCode, nativeKey);
     }
 
     @Inject(method = {"onClose", "removed"}, at = @At("HEAD"), require = 2, allow = 2)

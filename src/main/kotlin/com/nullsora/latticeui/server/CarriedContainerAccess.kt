@@ -1,10 +1,17 @@
 package com.nullsora.latticeui.server
 
+import com.nullsora.latticeui.api.LayoutKind
+import com.nullsora.latticeui.api.server.inventory.ModuleSlotIdentity
+import com.nullsora.latticeui.api.server.inventory.ServerModuleSlotProvider
+import com.nullsora.latticeui.server.carried.DynamicModuleInventory
 import com.nullsora.latticeui.server.carried.HostStage
 import com.nullsora.latticeui.server.carried.NativeInventoryPort
 import com.nullsora.latticeui.server.carried.ServerReplyPort
 import com.nullsora.latticeui.server.carried.enabled
 import com.nullsora.latticeui.shared.actions.CarriedStockSnapshot
+import com.nullsora.latticeui.shared.actions.DynamicSlotGroupRef
+import com.nullsora.latticeui.shared.actions.DynamicSlotTarget
+import com.nullsora.latticeui.shared.actions.DynamicSlotGroupStock
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel.State
 import com.nullsora.latticeui.shared.carried.CarriedKind
@@ -81,12 +88,30 @@ object CarriedContainerAccess {
         check(access.operationDepth > 0)
         access.operationDepth--
         if (access.operationDepth == 0) {
-            access.banks.values.mapNotNull { it.finishing }.forEach { finishClose(menu, it) }
-            if (access.resetAfterOperation) {
-                access.resetAfterOperation = false
-                nativeInventory.resetQuickCraft(menu)
+            try {
+                access.dynamicDrag = null
+                access.banks.values.mapNotNull { it.finishing }.forEach { finishClose(menu, it) }
+                if (access.resetAfterOperation) {
+                    access.resetAfterOperation = false
+                    nativeInventory.resetQuickCraft(menu)
+                }
+            } finally {
+                access.removedCursorOwner?.let { owner ->
+                    access.removedCursorOwner = null
+                    nativeInventory.finishRemovedCursor(menu, owner)
+                }
             }
         }
+    }
+
+    /** Close revokes access immediately; let the active click finish or refund its
+     * current native write before handing the remaining cursor back to the player. */
+    @JvmStatic fun deferRemovedCursor(menu: AbstractContainerMenu, player: Player): Boolean {
+        if (player !is ServerPlayer) return false
+        val access = controller(menu)
+        if (access.operationDepth == 0 || access.dynamicOperation == null || player.containerMenu !== menu) return false
+        access.removedCursorOwner = player
+        return true
     }
 
     private fun endManaged(menu: AbstractContainerMenu) {
@@ -162,6 +187,7 @@ object CarriedContainerAccess {
                 // retires its grants before that shape changes, even if later restored.
                 cancelRestoreBatch(menu)
                 access.banks.values.mapNotNull { it.session }.forEach { revoke(menu, it) }
+                clearDynamicSlots(menu, access)
             }
         }
     }
@@ -203,8 +229,100 @@ object CarriedContainerAccess {
 
     @JvmStatic fun operationTarget(menu: AbstractContainerMenu, index: Int): Slot? =
         if (!authorizedOperationActive(menu) || index < nativeSlotCount(menu)) null
-        else controller(menu).banks[(index - nativeSlotCount(menu)) / SLOT_COUNT]?.takeIf { it.usable }
+        else operationDynamicCell(menu, index)?.entry?.slot
+            ?: controller(menu).banks[(index - nativeSlotCount(menu)) / SLOT_COUNT]?.takeIf { it.usable }
             ?.slots?.getOrNull((index - nativeSlotCount(menu)) % SLOT_COUNT)
+
+    private fun firstDynamicSlot(menu: AbstractContainerMenu) = nativeSlotCount(menu) + SOURCE_SLOT_COUNT * SLOT_COUNT
+    private fun operationDynamicCell(menu: AbstractContainerMenu, index: Int) =
+        controller(menu).dynamicOperation?.cells?.getOrNull(index - firstDynamicSlot(menu))
+
+    /** Native single-cell drag recurses using Slot.index. Leave the provider Slot unchanged. */
+    @JvmStatic fun operationSlotIndex(menu: AbstractContainerMenu, slot: Slot, nativeIndex: Int): Int {
+        val operation = controller(menu).dynamicOperation ?: return nativeIndex
+        if (!operationDynamicSlotUsable(menu, slot)) return -1
+        return operation.indexBySlot[slot]?.let { firstDynamicSlot(menu) + it } ?: nativeIndex
+    }
+
+    @JvmStatic fun operationDynamicSlotUsable(menu: AbstractContainerMenu, slot: Slot): Boolean {
+        val access = controller(menu)
+        val operation = access.dynamicOperation ?: return true
+        val owner = access.owner ?: return false
+        if (!acceptsEpoch(owner, menu.containerId, access.epoch)) return false
+        val cell = operation.cell(slot) ?: return true
+        return access.dynamic.stillValid(cell) && owner.containerMenu === menu
+    }
+
+    @JvmStatic fun isDynamicOperationSlot(menu: AbstractContainerMenu, slot: Slot) =
+        controller(menu).dynamicOperation?.cell(slot) != null
+
+    @JvmStatic fun canContinueDynamicPickup(menu: AbstractContainerMenu, slot: Slot, clicked: ItemStack, cursor: ItemStack): Boolean {
+        val access = controller(menu)
+        val live = operationDynamicSlotUsable(menu, slot) && ItemStack.matches(cursor, menu.carried) &&
+            access.dynamic.matchesItemSafely(access.dynamicOperation?.cell(slot), clicked)
+        if (!live) access.dynamicPickupRejected = true
+        return live
+    }
+
+    @JvmStatic fun mayNotifyPickupSlot(menu: AbstractContainerMenu, slot: Slot): Boolean =
+        !controller(menu).dynamicPickupRejected && operationDynamicSlotUsable(menu, slot)
+
+    internal class DynamicDrag(val reference: ItemStack, val allocation: ItemStack) {
+        fun matches(cursor: ItemStack) = cursor === reference && ItemStack.isSameItemSameComponents(cursor, allocation)
+    }
+
+    @JvmStatic fun beginDynamicDrag(menu: AbstractContainerMenu, cursor: ItemStack, allocation: ItemStack) {
+        val access = controller(menu)
+        if (access.dynamicOperation != null) access.dynamicDrag = DynamicDrag(cursor, allocation)
+    }
+
+    @JvmStatic fun isDynamicDrag(menu: AbstractContainerMenu) = controller(menu).dynamicDrag != null
+
+    @JvmStatic fun dynamicDragStartCount(menu: AbstractContainerMenu, count: Int) =
+        controller(menu).dynamicDrag?.allocation?.count ?: count
+
+    @JvmStatic fun canContinueDynamicDrag(menu: AbstractContainerMenu, slot: Slot, cursor: ItemStack) =
+        operationDynamicSlotUsable(menu, slot) && controller(menu).dynamicDrag?.matches(cursor) != false
+
+    @JvmStatic fun reserveDynamicDragWrite(menu: AbstractContainerMenu, slot: Slot, proposed: ItemStack): ItemStack? {
+        val access = controller(menu)
+        val drag = access.dynamicDrag ?: return null
+        if (!operationDynamicSlotUsable(menu, slot)) return null
+        val cell = access.dynamicOperation?.cell(slot)
+        val previous = if (cell == null) slot.item.copy() else access.dynamic.cellItemSafely(cell) ?: return null
+        if (!drag.matches(menu.carried) || !ItemStack.isSameItemSameComponents(drag.reference, proposed) ||
+            !previous.isEmpty && !ItemStack.isSameItemSameComponents(previous, proposed)) return null
+        val amount = proposed.count - previous.count
+        // Spend the placement before invoking any setter callback. The native allocation
+        // snapshot still drives distribution, but callbacks only see the unspent items.
+        if (amount !in 0..drag.reference.count) return null
+        if (amount > 0) drag.reference.shrink(amount)
+        return previous
+    }
+
+    @JvmStatic fun refundFailedDynamicDragWrite(menu: AbstractContainerMenu, player: Player, slot: Slot,
+                                              proposed: ItemStack, previous: ItemStack) {
+        val access = controller(menu)
+        val drag = access.dynamicDrag ?: return
+        val reserved = proposed.count - previous.count
+        if (reserved == 0) return
+        val cell = access.dynamicOperation?.cell(slot)
+        val actual = (if (cell == null) slot.item.copy() else access.dynamic.cellItemSafely(cell)) ?: return
+        val committed = when {
+            ItemStack.matches(actual, previous) -> 0
+            actual.isEmpty || ItemStack.isSameItemSameComponents(actual, proposed) ->
+                (actual.count - previous.count).coerceIn(0, reserved)
+            else -> reserved // A callback transformed the contents before the setter threw.
+        }
+        val refund = reserved - committed
+        if (refund == 0) return
+        val cursor = menu.carried
+        when {
+            cursor === drag.reference && cursor.isEmpty -> menu.carried = proposed.copyWithCount(refund)
+            cursor === drag.reference && ItemStack.isSameItemSameComponents(cursor, proposed) -> cursor.grow(refund)
+            else -> nativeInventory.returnToPlayer(player as ServerPlayer, proposed.copyWithCount(refund))
+        }
+    }
 
     @JvmStatic fun authorizedOperationActive(menu: AbstractContainerMenu): Boolean =
         controller(menu).authorized && controller(menu).operationDepth > 0
@@ -229,17 +347,18 @@ object CarriedContainerAccess {
             else -> slot
         }
     }
-    @JvmStatic fun sameStockCell(a: Slot, b: Slot): Boolean = stockIdentity(a) === stockIdentity(b) && a.containerSlot == b.containerSlot
+    private fun stockCell(menu: AbstractContainerMenu, slot: Slot): ModuleSlotIdentity =
+        controller(menu).dynamicOperation?.cell(slot)?.entry?.identity ?: ModuleSlotIdentity(stockIdentity(slot), slot.containerSlot)
 
-    private fun collectView(menu: AbstractContainerMenu, collectionScope: Set<Long>): List<Slot> {
-        val seen = IdentityHashMap<Any, MutableSet<Int>>()
+    @JvmStatic fun sameStockCell(menu: AbstractContainerMenu, a: Slot, b: Slot): Boolean =
+        stockCell(menu, a) == stockCell(menu, b)
+
+    private fun collectView(menu: AbstractContainerMenu, collectionScope: Set<Long>, dynamic: List<Slot>): List<Slot> {
+        val seen = hashSetOf<ModuleSlotIdentity>()
         val banks = controller(menu).banks.values.mapNotNull { bank ->
             (bank.session ?: bank.finishing)?.token?.takeIf { bank.usable && it in collectionScope }?.let { it to bank }
         }.sortedBy { it.first }
-        return (menu.slots.toList() + banks.flatMap { it.second.slots }).filter { slot ->
-            val identity = stockIdentity(slot)
-            seen.getOrPut(identity) { mutableSetOf() }.add(slot.containerSlot)
-        }
+        return (menu.slots.toList() + banks.flatMap { it.second.slots } + dynamic).filter { seen.add(stockCell(menu, it)) }
     }
 
     private fun mayRetainSource(player: ServerPlayer): Boolean =
@@ -249,6 +368,48 @@ object CarriedContainerAccess {
     private fun mayInteract(player: ServerPlayer, menu: AbstractContainerMenu): Boolean =
         mayRetainSource(player) && supportsMenu(menu) && !controller(menu).closed &&
             player.containerMenu === menu && menu.stillValid(player) && hasNativeShape(menu) && player.containerMenu === menu
+
+    internal fun expandDynamicSlots(player: ServerPlayer, menu: AbstractContainerMenu, host: LayoutKind,
+                                    module: String, provider: ServerModuleSlotProvider): Boolean {
+        if (!mayInteract(player, menu) || !canReserve(player, menu)) return false
+        val access = controller(menu)
+        if (!access.dynamic.expand(module, player, host, provider)) return false
+        if (access.epoch == 0L) access.startEpoch(nextToken.incrementAndGet())
+        access.owner = player
+        access.stockEstablished = true
+        access.revision++
+        resetDynamicDrag(menu, access)
+        return true
+    }
+
+    internal fun collapseDynamicSlots(menu: AbstractContainerMenu, module: String) {
+        val access = controller(menu)
+        if (!access.dynamic.collapse(module)) return
+        access.revision++
+        resetDynamicDrag(menu, access)
+    }
+
+    private fun clearDynamicSlots(menu: AbstractContainerMenu, access: CarriedMenuSession) {
+        if (!access.dynamic.clear()) return
+        access.revision++
+        resetDynamicDrag(menu, access)
+    }
+
+    internal fun observeDynamicSlots(player: ServerPlayer, menu: AbstractContainerMenu, access: CarriedMenuSession,
+                                     cursor: ItemStack): List<DynamicSlotGroupStock> {
+        if (access.operationDepth != 0) return access.observedStock?.dynamicGroups.orEmpty()
+        val (invalidated, stock) = access.dynamic.refresh(player, cursor)
+        if (invalidated) {
+            access.revision++
+            resetDynamicDrag(menu, access)
+        }
+        return stock
+    }
+
+    private fun resetDynamicDrag(menu: AbstractContainerMenu, access: CarriedMenuSession) {
+        if (access.operationDepth == 0) nativeInventory.resetQuickCraft(menu)
+        else access.resetAfterOperation = true
+    }
 
     /** The address is only a locator; zero is denial. */
     @JvmStatic fun open(player: ServerPlayer, source: SourceAddress): Long {
@@ -349,7 +510,11 @@ object CarriedContainerAccess {
         val menu = player.containerMenu
         if (epoch <= 0 || !supportsMenu(menu) || menu.containerId != containerId) return false
         val access = controller(menu)
-        return access.epoch == epoch && access.owner === player && mayInteract(player, menu)
+        return access.epoch == epoch && access.owner === player && mayInteract(player, menu) &&
+            (access.commandHost?.let {
+                it.player === player && it.menu === menu && it.connection === player.connection &&
+                    player.server.playerList.getPlayer(player.uuid) === player
+            } ?: true)
     }
 
     internal fun acceptsAccessRequest(player: ServerPlayer, containerId: Int, epoch: Long): Boolean {
@@ -497,8 +662,9 @@ object CarriedContainerAccess {
     }
 
     @JvmStatic fun closeMenu(menu: InventoryMenu) {
-        cancelRestoreBatch(menu)
         val access = controller(menu)
+        access.dynamic.clear() // Revoke the lease before any carried-close callbacks, even though this Menu is reused.
+        cancelRestoreBatch(menu)
         access.banks.values.mapNotNull { it.session }.forEach {
             val retain = it.ready && mayRetainSource(it.player) && hasNativeShape(menu) && validSource(it)
             if (retain) restore(it.player).restoreTickets[it.token]?.eligible = true
@@ -529,6 +695,7 @@ object CarriedContainerAccess {
         if (!supportsMenu(menu)) return
         val access = controller(menu)
         if (access.owner != null && access.owner !== player) return
+        access.dynamic.clear()
         cancelRestoreBatch(menu)
         access.banks.values.mapNotNull { it.session }.filter { it.player === player }.forEach {
             val retain = it.ready && mayRetainSource(player) && hasNativeShape(menu) && validSource(it)
@@ -544,6 +711,8 @@ object CarriedContainerAccess {
     /** Lifecycle handoff freezes preferences, not old authority or old object references. */
     @JvmStatic fun clearPlayer(player: ServerPlayer) {
         val access = controller(player.inventoryMenu)
+        access.dynamic.clear()
+        access.transientHost?.let { controller(it).dynamic.clear() }
         val intents = restore(player)
         if (!intents.retired) persistIntents(player, handoff = true)
         intents.retired = true
@@ -614,6 +783,12 @@ object CarriedContainerAccess {
         }
         liveSessions(player).forEach {
             if (!valid(it)) revoke(it.menu, it)
+        }
+        val menu = player.containerMenu
+        if (supportsMenu(menu)) {
+            val current = controller(menu)
+            if (current.owner === player && current.dynamic.hasExpansions && !mayInteract(player, menu))
+                clearDynamicSlots(menu, current)
         }
     }
 
@@ -892,7 +1067,11 @@ object CarriedContainerAccess {
         // not remove the last session and then pass as an ordinary native packet.
         if (!access.authorized) return false
         val first = nativeSlotCount(menu)
-        val touched = interactionSlot(menu, slot)?.let { CarriedLocations.addressOf(player, it) }
+        val dynamicTarget = operationDynamicCell(menu, slot)
+        val identity = dynamicTarget?.entry?.identity
+        val touched = if (identity != null && identity.storage === player.inventory && identity.cell in 0 until SOURCE_SLOT_COUNT)
+            CarriedLocations.playerMain(identity.cell)
+        else (dynamicTarget?.entry?.slot ?: interactionSlot(menu, slot))?.let { CarriedLocations.addressOf(player, it) }
         val swapped = if (type == ClickType.SWAP) CarriedLocations.swapAddress(player, button) else null
         var cancel = false
         access.banks.values.mapNotNull { it.session }.forEach { session ->
@@ -903,28 +1082,37 @@ object CarriedContainerAccess {
                 session.source == swapped && target?.kind == CarriedKind.ENDER && target.usable
             // Only this already-token-validated exchange may use the backing after revocation.
             revoke(menu, session, if (cancelDrag) 7 else 5)
-            if (cancelDrag || !nativeSlot(menu, slot) && !sourceSwapIntoEnder && target?.usable != true) cancel = true
+            if (cancelDrag || dynamicTarget == null && !nativeSlot(menu, slot) && !sourceSwapIntoEnder && target?.usable != true) cancel = true
         }
         // During access no unversioned vanilla packet can touch ANY slot: double-collect and drag
         // can scan slots beyond the clicked one. The tokened payload must route the entire sequence.
         if (cancel) return false
-        return nativeSlot(menu, slot) || access.banks[(slot - first) / SLOT_COUNT]?.usable == true
+        return dynamicTarget != null || nativeSlot(menu, slot) || access.banks[(slot - first) / SLOT_COUNT]?.usable == true
     }
 
     /** Execution is available only inside the versioned production Intent handler. */
-    @JvmStatic @JvmOverloads fun click(player: ServerPlayer, tokens: List<Long>, slot: Int, button: Int, type: ClickType?,
-                                     containerId: Int = 0, collectionScope: List<Long> = emptyList()): Boolean {
+    @JvmStatic @JvmOverloads fun click(player: ServerPlayer, tokens: List<Long>, address: Int, button: Int, type: ClickType?,
+                                      containerId: Int = 0, collectionScope: List<Long> = emptyList(),
+                                      dynamicTarget: DynamicSlotTarget? = null, dynamicCollectionScope: List<DynamicSlotGroupRef> = emptyList()): Boolean {
         val menu = player.containerMenu
         if (!supportsMenu(menu)) return false
         val access = controller(menu)
         val ready = accesses(player).filter { it.ready }.map { it.token }.toSet()
+        val dynamicSlot = if (dynamicTarget == null) null else access.dynamic.target(dynamicTarget) ?: return false
+        val operation = if (access.dynamic.hasExpansions) access.dynamic.operation() else null
+        val slot = if (dynamicSlot == null) address else
+            firstDynamicSlot(menu) + (operation?.cells?.indexOfFirst {
+                it.module == dynamicTarget!!.moduleType && it.entry === dynamicSlot
+            }?.takeIf { it >= 0 } ?: return false)
         if (!access.intentDispatch || !mayInteract(player, menu) || access.operationDepth != 0 || containerId != menu.containerId || access.epoch <= 0 ||
-            ready.isEmpty() && access.banks.values.any { it.session?.ready == false } ||
+            ready.isEmpty() && !access.dynamic.hasExpansions && access.banks.values.any { it.session?.ready == false } ||
             tokens.size > SOURCE_SLOT_COUNT || tokens.toSet().size != tokens.size || tokens.toSet() != ready ||
-            collectionScope.size > SOURCE_SLOT_COUNT || type != ClickType.PICKUP_ALL && collectionScope.isNotEmpty() ||
+            collectionScope.size > SOURCE_SLOT_COUNT || type != ClickType.PICKUP_ALL &&
+                (collectionScope.isNotEmpty() || dynamicCollectionScope.isNotEmpty()) ||
+            dynamicSlot != null && (address != -999 || type == ClickType.QUICK_CRAFT && AbstractContainerMenu.getQuickcraftHeader(button) != 1) ||
             type == null || type == ClickType.CLONE || slot < 0 && slot != -999 ||
             slot == -999 && type != ClickType.PICKUP && type != ClickType.QUICK_CRAFT && type != ClickType.THROW ||
-            slot >= 0 && interactionSlot(menu, slot) == null ||
+            dynamicSlot == null && slot >= 0 && interactionSlot(menu, slot) == null ||
             type == ClickType.SWAP && button !in 0..8 && button != 40 ||
             type in listOf(ClickType.PICKUP, ClickType.QUICK_MOVE, ClickType.THROW, ClickType.PICKUP_ALL) && button !in 0..1 ||
             type == ClickType.QUICK_CRAFT && (AbstractContainerMenu.getQuickcraftHeader(button) > 2 || AbstractContainerMenu.getQuickcraftHeader(button) == 1 && slot < 0)) return false
@@ -932,35 +1120,57 @@ object CarriedContainerAccess {
         // rather than dropping them or falling back to all ready banks.
         val collection = collectionScope.toSet()
         if (collection.size != collectionScope.size || !ready.containsAll(collection)) return false
-        val bankTarget = slot >= nativeSlotCount(menu)
+        val dynamicCollection = access.dynamic.collection(dynamicCollectionScope) ?: return false
+        val bankTarget = dynamicSlot == null && slot >= nativeSlotCount(menu)
         if (bankTarget && access.banks[(slot - nativeSlotCount(menu)) / SLOT_COUNT]?.session?.ready != true) return false
         if (bankTarget && !hasStandardClickPolicy(menu) && type in listOf(ClickType.PICKUP_ALL, ClickType.QUICK_CRAFT)) {
             nativeInventory.resetQuickCraft(menu)
             player.displayClientMessage(net.minecraft.network.chat.Component.translatable("screen.latticeui.shared.special_click_policy"), true)
             return false
         }
+        access.dynamicOperation = operation
+        access.dynamicPickupRejected = false
         access.authorized = true
         beginOperation(menu)
         try {
             if (!beforeClick(player, menu, slot, button, type)) return false
-            access.operationCandidates = if (type == ClickType.PICKUP_ALL) collectView(menu, collection) else null
-            nativeInventory.click(menu, bankTarget, slot, button, type, player)
+            if (dynamicSlot != null && !operationDynamicSlotUsable(menu, dynamicSlot.slot)) return false
+            access.operationCandidates = if (type == ClickType.PICKUP_ALL) collectView(menu, collection, dynamicCollection) else null
+            nativeInventory.click(menu, bankTarget || dynamicSlot != null, slot, button, type, player)
+            return !access.dynamicPickupRejected
+        } catch (failure: Throwable) {
+            if (failure is VirtualMachineError || failure is ThreadDeath ||
+                dynamicTarget == null && dynamicCollection.isEmpty() && access.dynamicDrag == null) throw failure
+            access.dynamic.invalidateFailedAction(operation, failure)
+            return false
         } finally {
             access.operationCandidates = null
+            access.dynamicOperation = null
+            access.dynamicPickupRejected = false
             endOperation(menu)
             access.authorized = false
             access.revision++
         }
-        return true
     }
 
     /** Bank Shift reaches only the real player's main/hotbar; original targets keep native Shift. */
     @JvmStatic fun quickMoveFromContainer(menu: AbstractContainerMenu, player: Player, index: Int): ItemStack {
         val slot = operationTarget(menu, index) ?: return ItemStack.EMPTY
-        if (!slot.hasItem() || !slot.mayPickup(player) || player is ServerPlayer &&
+        if (!operationDynamicSlotUsable(menu, slot) || !slot.hasItem() || !slot.mayPickup(player) || player is ServerPlayer &&
             (menu !== player.containerMenu || !controller(menu).authorized)) return ItemStack.EMPTY
         // The shared host borrows the backpack's native Shift range, not its authority.
         if (menu !== player.inventoryMenu && !hasNativeShape(player.inventoryMenu)) return ItemStack.EMPTY
+        val dynamic = operationDynamicCell(menu, index)
+        if (dynamic != null) {
+            val identity = dynamic.entry.identity
+            if (identity.storage === player.inventory && identity.cell in 0 until SOURCE_SLOT_COUNT) return ItemStack.EMPTY
+            // Loop against current authority, not vanilla's unqualified getItem after a callback
+            // that may have retired/shrunk the source. Destination is the same native route.
+            do {
+                val moved = nativeInventory.moveDynamicToPlayer(menu, player, slot)
+            } while (!moved.isEmpty && operationDynamicSlotUsable(menu, slot) && ItemStack.isSameItem(slot.item, moved))
+            return ItemStack.EMPTY
+        }
         val item = slot.item
         val before = item.copy()
         if (!nativeInventory.moveToPlayer(menu, player, item)) return ItemStack.EMPTY
@@ -985,12 +1195,17 @@ object CarriedContainerAccess {
         internal val actions = com.nullsora.latticeui.server.carried.HostActionState({ commandHost }, { epoch })
         internal val lastIntentSequence get() = actions.sequence
         internal var operationCandidates: List<Slot>? = null
+        internal val dynamic = DynamicModuleInventory()
+        internal var dynamicOperation: DynamicModuleInventory.Operation? = null
+        internal var dynamicPickupRejected = false
         internal var transientHost: AbstractContainerMenu? = null
         internal var closed = false
         internal var intentDispatch = false
         internal val invalidations = mutableListOf<State>()
         internal var operationDepth = 0
         internal var resetAfterOperation = false
+        internal var removedCursorOwner: ServerPlayer? = null
+        internal var dynamicDrag: DynamicDrag? = null
         internal var authorized = false
         internal var pendingRestoreBatch: PendingRestoreBatch? = null
         internal var restoreIntents: PlayerRestoreIntents? = null
@@ -1009,6 +1224,7 @@ object CarriedContainerAccess {
 
         internal fun endEpoch() {
             epoch = 0
+            dynamic.clear()
             if (shared.projection === this) shared.projection = null
             actions.reset()
             observedStock = null

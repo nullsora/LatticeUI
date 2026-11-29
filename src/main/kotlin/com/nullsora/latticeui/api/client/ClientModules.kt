@@ -3,6 +3,7 @@ package com.nullsora.latticeui.api.client
 import com.nullsora.latticeui.api.ModuleRegistries
 import com.nullsora.latticeui.api.ModuleRegistry
 import com.nullsora.latticeui.api.LayoutKind
+import com.nullsora.latticeui.api.InstancePolicy
 import com.nullsora.latticeui.shared.catalog.ModuleType
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.ResourceLocation
@@ -36,12 +37,13 @@ class ClientModuleRegistration internal constructor(
     val availability: ClientModuleAvailability,
     val skin: ResourceLocation?,
     variantSkins: Map<String, ResourceLocation>,
+    val inventory: Boolean,
 ) {
     val variantSkins: Map<String, ResourceLocation> = Collections.unmodifiableMap(LinkedHashMap(variantSkins))
     fun skinFor(variant: String?): ResourceLocation? = variantSkins[variant] ?: skin
 }
 
-enum class ClientModuleRegistrationFailure { DUPLICATE_ID, MISSING_DEFINITION, INVALID_VARIANT, FROZEN }
+enum class ClientModuleRegistrationFailure { DUPLICATE_ID, MISSING_DEFINITION, INVALID_VARIANT, INVALID_INVENTORY, FROZEN }
 sealed interface ClientModuleRegistrationResult {
     data class Registered(val registration: ClientModuleRegistration) : ClientModuleRegistrationResult
     data class Rejected(val reason: ClientModuleRegistrationFailure) : ClientModuleRegistrationResult
@@ -64,6 +66,7 @@ class ClientModuleRegistry private constructor(entries: List<ClientModuleRegistr
             availability: ClientModuleAvailability = ClientModuleAvailability.ALWAYS_AVAILABLE,
             skin: ResourceLocation? = null,
             variantSkins: Map<String, ResourceLocation> = emptyMap(),
+            inventory: Boolean = false,
         ): ClientModuleRegistrationResult {
             if (frozen != null) return ClientModuleRegistrationResult.Rejected(ClientModuleRegistrationFailure.FROZEN)
             if (entries.any { it.type.definition.id == typeId }) {
@@ -73,7 +76,9 @@ class ClientModuleRegistry private constructor(entries: List<ClientModuleRegistr
                 ?: return ClientModuleRegistrationResult.Rejected(ClientModuleRegistrationFailure.MISSING_DEFINITION)
             if (variantSkins.keys.any { key -> type.variants.none { it.stableId == key } })
                 return ClientModuleRegistrationResult.Rejected(ClientModuleRegistrationFailure.INVALID_VARIANT)
-            val entry = ClientModuleRegistration(type, factory, availability, skin, variantSkins)
+            if (inventory && type.definition.instances != InstancePolicy.SINGLE)
+                return ClientModuleRegistrationResult.Rejected(ClientModuleRegistrationFailure.INVALID_INVENTORY)
+            val entry = ClientModuleRegistration(type, factory, availability, skin, variantSkins, inventory)
             entries += entry
             return ClientModuleRegistrationResult.Registered(entry)
         }
@@ -92,7 +97,8 @@ object ClientModules {
         availability: ClientModuleAvailability = ClientModuleAvailability.ALWAYS_AVAILABLE,
         skin: ResourceLocation? = null,
         variantSkins: Map<String, ResourceLocation> = emptyMap(),
-    ): ClientModuleRegistrationResult = production.register(typeId, factory, availability, skin, variantSkins)
+        inventory: Boolean = false,
+    ): ClientModuleRegistrationResult = production.register(typeId, factory, availability, skin, variantSkins, inventory)
 
     /** First actual client layout opening freezes both directories after provider setup. */
     @JvmStatic fun snapshot(): ClientModuleRegistry {

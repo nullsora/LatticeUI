@@ -25,6 +25,7 @@ class MenuState {
 interface MenuProjection {
     val epoch: Long
     val banks: Map<Int, MenuBank>
+    fun dynamicSlot(index: Int): Slot? = null
 }
 
 interface MenuBank : Container {
@@ -32,6 +33,9 @@ interface MenuBank : Container {
     val visible: Boolean
     val stockIdentity: Any
 }
+
+/** Endpoint slot views use a shared container marker and physical cell for native gesture deduplication. */
+internal interface ProjectedStockCell
 
 /** Reads the actual Menu/Slot table. It never authorizes a host or applies stock. */
 object NativeMenuAccess {
@@ -60,8 +64,10 @@ object NativeMenuAccess {
     }
     @JvmStatic fun interactionSlot(menu: AbstractContainerMenu, index: Int): Slot? =
         if (index < 0) null else if (index < nativeSlotCount(menu)) menu.slots.getOrNull(index)
-        else state(menu).projection?.banks?.get((index - nativeSlotCount(menu)) / SLOT_COUNT)?.takeIf { it.visible }
-            ?.slots?.getOrNull((index - nativeSlotCount(menu)) % SLOT_COUNT)
+        else state(menu).projection?.let { projection ->
+            projection.dynamicSlot(index) ?: projection.banks[(index - nativeSlotCount(menu)) / SLOT_COUNT]
+                ?.takeIf { it.visible }?.slots?.getOrNull((index - nativeSlotCount(menu)) % SLOT_COUNT)
+        }
     @JvmStatic fun externalSlots(menu: AbstractContainerMenu): List<Slot> =
         state(menu).projection?.banks?.values.orEmpty().filter { it.visible }.flatMap { it.slots }
     @JvmStatic fun hasStandardClickPolicy(menu: AbstractContainerMenu): Boolean =
@@ -69,14 +75,17 @@ object NativeMenuAccess {
             .declaringClass == AbstractContainerMenu::class.java
     @JvmStatic fun supportsCommands(menu: AbstractContainerMenu) = menu is InventoryMenu ||
         menu.javaClass.packageName == "net.minecraft.world.inventory" && hasStandardClickPolicy(menu)
-    private fun stockIdentity(slot: Slot): Any = when (slot.javaClass.getMethod("getItem").declaringClass) {
-        SlotItemHandler::class.java -> when (val handler = (slot as SlotItemHandler).itemHandler) {
-            is InvWrapper -> if (handler.javaClass == InvWrapper::class.java) handler.inv else handler
-            is PlayerMainInvWrapper -> if (handler.javaClass == PlayerMainInvWrapper::class.java) handler.inventoryPlayer else handler
-            else -> handler
+    private fun stockIdentity(slot: Slot): Any {
+        if (slot is ProjectedStockCell) return slot.container
+        return when (slot.javaClass.getMethod("getItem").declaringClass) {
+            SlotItemHandler::class.java -> when (val handler = (slot as SlotItemHandler).itemHandler) {
+                is InvWrapper -> if (handler.javaClass == InvWrapper::class.java) handler.inv else handler
+                is PlayerMainInvWrapper -> if (handler.javaClass == PlayerMainInvWrapper::class.java) handler.inventoryPlayer else handler
+                else -> handler
+            }
+            Slot::class.java -> (slot.container as? MenuBank)?.stockIdentity ?: slot.container
+            else -> slot
         }
-        Slot::class.java -> (slot.container as? MenuBank)?.stockIdentity ?: slot.container
-        else -> slot
     }
     @JvmStatic fun sameStockCell(a: Slot, b: Slot) = stockIdentity(a) === stockIdentity(b) && a.containerSlot == b.containerSlot
 }

@@ -29,6 +29,11 @@ import com.nullsora.latticeui.api.client.ModuleClientSnapshot
 import com.nullsora.latticeui.api.client.ModuleInput
 import com.nullsora.latticeui.api.client.ModuleInputReply
 import com.nullsora.latticeui.api.client.ModuleRenderFrame
+import com.nullsora.latticeui.api.client.inventory.ModuleInventoryStatus
+import com.nullsora.latticeui.api.client.inventory.ModuleSlotPlacement
+import com.nullsora.latticeui.client.actions.carried.ClientDynamicSlots
+import com.nullsora.latticeui.shared.actions.DynamicSlotGroupStock
+import com.nullsora.latticeui.shared.actions.DynamicSlotStock
 import com.nullsora.latticeui.api.commands.CommandAvailability
 import com.nullsora.latticeui.api.commands.CommandDefinition
 import com.nullsora.latticeui.api.commands.CommandFinal
@@ -37,11 +42,16 @@ import com.nullsora.latticeui.api.client.commands.CommandSubmission
 import com.nullsora.latticeui.api.client.commands.HostCommandPort
 import com.nullsora.latticeui.api.commands.CommandCodecs
 import net.minecraft.client.gui.GuiGraphics
+import net.minecraft.SharedConstants
+import net.minecraft.server.Bootstrap
+import net.minecraft.world.item.ItemStack
+import net.neoforged.fml.loading.LoadingModList
 import com.nullsora.latticeui.client.rendering.UiLayers
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.shared.geometry.UiSurfaceHit
 import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.layout.LayoutMode
+import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.shared.layout.LayoutScope
 import com.nullsora.latticeui.client.storage.layout.LayoutStore
 import com.nullsora.latticeui.api.ModuleGridSize
@@ -61,6 +71,136 @@ import java.nio.file.Files
 /** Agreed seam: real layout editing/storage and the production runtime, not a woven Screen. */
 class ClientModuleRuntimeRoutingTest {
     @TempDir lateinit var directory: Path
+
+    @TestFactory
+    fun `both layouts keep native slot hits and control releases bound to the current structure`(): List<DynamicTest> =
+        LayoutKind.entries.map { kind -> DynamicTest.dynamicTest(kind.name) {
+            val host = InventoryHostFixture()
+            var releaseCount = 0
+            lateinit var context: ModuleClientContext
+            openInputRuntime(inventoryHost = host, kind = kind, cursorHeld = { true }) { created ->
+                context = created
+                object : ClientModule {
+                    override fun render(frame: ModuleRenderFrame) {}
+                    override fun input(event: ModuleInput): ModuleInputReply {
+                        if (event is ModuleInput.PointerReleased) releaseCount++
+                        return ModuleInputReply(capturePointer = true)
+                    }
+                }
+            }.use { (runtime, session, first) ->
+                session.resize(801, 601)
+                ClientModuleDispatcher.tick(listOf(runtime))
+                val port = requireNotNull(context.inventory)
+                val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.displayBounds)
+                val stock = DynamicSlotStock("ring/0", ItemStack.EMPTY, 1, true, true, false, 0)
+                val inactive = stock.copy(key = "ring/1", active = false, mayPickup = false, cellGroup = 1)
+                fun offer(generation: Long) {
+                    host.offer(DynamicSlotGroupStock(context.typeId, generation, listOf(stock, inactive)))
+                    runtime.inventoryChanged()
+                }
+                val placements = listOf(ModuleSlotPlacement(stock.key, 2, 2), ModuleSlotPlacement(inactive.key, 20, 20))
+                assertEquals(ModuleInventoryStatus.WAITING, port.status)
+                offer(12)
+                assertEquals(ModuleInventoryStatus.READY, port.status)
+                assertFalse(port.place(12, listOf(ModuleSlotPlacement(stock.key, 21, 1))), "16px cell must fit the 36px footprint")
+                assertTrue(port.place(12, placements))
+                val slotX = bounds.left + 2
+                val slotY = bounds.top + 3
+                val earlier = requireNotNull(runtime.inventorySlotAt(slotX, slotY))
+                assertNull(runtime.inventorySlotAt(slotX - 0.25, slotY), "native targets are clipped at the fractional cell edge")
+                assertEquals(listOf(stock.key), runtime.inventoryCollectionScope().single().keys,
+                    "inactive display cells cannot invalidate an otherwise legal double-collect")
+                assertFalse(runtime.mousePressed(slotX, slotY, 0), "real cells yield the event to the native inventory")
+                val controlX = bounds.left + 25
+                assertTrue(runtime.mousePressed(controlX, slotY, 0), "page controls own presses even with the native cursor stocked")
+                offer(13)
+                assertFalse(earlier.isActive)
+                assertFalse(port.place(12, listOf(ModuleSlotPlacement(stock.key, 2, 2))))
+                assertNull(runtime.inventorySlotAt(slotX, slotY))
+                assertTrue(runtime.mouseReleased(controlX, slotY, 0), "the retired control still consumes its own release")
+                assertEquals(0, releaseCount)
+                assertTrue(port.place(13, placements))
+                assertEquals(13L, runtime.inventorySlotAt(slotX, slotY)?.target?.generation)
+                session.setMode(LayoutMode.EDIT)
+                assertTrue(session.hideModule(first))
+                assertNull(port.snapshot())
+                assertNull(runtime.inventorySlotAt(slotX, slotY))
+            }
+        } }
+
+    @Test
+    fun `temporarily resized geometry cannot free a collection allowance that would revive above the wire limit`() {
+        val host = InventoryHostFixture()
+        val kind = LayoutKind.BACKPACK
+        val ids = listOf("examplemod:inventory_a", "examplemod:inventory_b")
+        val fixedSize = ModuleGridSize(18, 18)
+        val footprint = FootprintSpec.Resizable(ModuleGridSize(17, 18), fixedSize, ModuleGridSize(1, 1), fixedSize)
+        val builder = ModuleRegistry.Builder(includeBuiltIns = false)
+        ids.forEach { id ->
+            builder.register(ModuleDefinition(id, id, setOf(kind), InstancePolicy.SINGLE,
+                listOf(DisplayVariant("stock", id, footprint))))
+        }
+        val registry = builder.freeze()
+        val clients = ClientModuleRegistry.Builder(registry)
+        val ports = mutableMapOf<String, com.nullsora.latticeui.api.client.inventory.ModuleInventoryPort>()
+        ids.forEach { id ->
+            clients.register(id, ClientModuleFactory { context ->
+                ports[id] = requireNotNull(context.inventory)
+                object : ClientModule { override fun render(frame: ModuleRenderFrame) {} }
+            }, inventory = true)
+        }
+        val session = LayoutSession(kind, availableTypes = registry.types)
+        try {
+            session.resize(1201, 901)
+            session.setMode(LayoutMode.EDIT)
+            val first = requireNotNull(session.addModule(requireNotNull(registry.find(ids[0])))).instanceId
+            checkNotNull(session.addModule(requireNotNull(registry.find(ids[1]))))
+            session.setMode(LayoutMode.USE)
+            ClientModuleRuntime(session, kind, clients.freeze(), { null }, { _, _ -> error("no commands") },
+                { true }, { _, _ -> UiSurface.MODULE }, inventoryHost = host).use { runtime ->
+                ClientModuleDispatcher.tick(listOf(runtime))
+                fun offer(id: String, count: Int): List<ModuleSlotPlacement> {
+                    val stock = List(count) { i -> DynamicSlotStock("$i", ItemStack.EMPTY, 1, true, true, false, 0, cellGroup = i) }
+                    host.offer(DynamicSlotGroupStock(id, 21, stock))
+                    return stock.mapIndexed { i, slot -> ModuleSlotPlacement(slot.key, (i % 10) * 16, (i / 10) * 16) }
+                }
+                val a = offer(ids[0], 80)
+                val b = offer(ids[1], 49)
+                assertTrue(ports.getValue(ids[0]).place(21, a))
+                fun resizeFirst(width: Int) {
+                    session.setMode(LayoutMode.EDIT)
+                    assertTrue(session.resizeModule(first, width, 162))
+                    session.setMode(LayoutMode.USE)
+                }
+                resizeFirst(153)
+                assertTrue(runtime.inventoryCollectionScope().isEmpty())
+                assertFalse(ports.getValue(ids[1]).place(21, b), "the temporarily invalid placement still reserves its allowance")
+                resizeFirst(162)
+                assertTrue(ports.getValue(ids[1]).place(21, b.take(48)))
+                assertEquals(128, runtime.inventoryCollectionScope().sumOf { it.keys.size })
+            }
+        } finally { session.close() }
+    }
+
+    private class InventoryHostFixture : ClientModuleInventoryHost {
+        init {
+            if (LoadingModList.get() == null) LoadingModList.of(emptyList(), emptyList(), emptyList(), emptyList(), emptyMap())
+            SharedConstants.tryDetectVersion()
+            Bootstrap.bootStrap()
+        }
+        private val mirror = ClientDynamicSlots(1100)
+        private val stock = linkedMapOf<String, DynamicSlotGroupStock>()
+        private var owners = emptyMap<String, Any>()
+        fun offer(group: DynamicSlotGroupStock) {
+            stock[group.moduleType] = group
+            mirror.apply(stock.values.toList(), ItemStack.EMPTY)
+        }
+        override fun synchronize(expanded: Map<String, Any>) { owners = expanded }
+        override fun group(type: String, owner: Any) = mirror.group(type)?.takeIf { owners[type] === owner }
+        override fun status(type: String, owner: Any) = if (group(type, owner) != null)
+            ModuleInventoryStatus.READY else ModuleInventoryStatus.WAITING
+        override fun geometryChanged() {}
+    }
 
     @Test
     fun `native page bracket cancels input but preserves an unchanged host and retires only on actual replacement`() {
@@ -497,25 +637,29 @@ class ClientModuleRuntimeRoutingTest {
             com.nullsora.latticeui.api.client.PageOpenResult.Rejected(com.nullsora.latticeui.api.client.PageOpenRejection.HOST_BUSY)
         },
         availability: com.nullsora.latticeui.api.client.ClientModuleAvailability = com.nullsora.latticeui.api.client.ClientModuleAvailability.ALWAYS_AVAILABLE,
+        inventoryHost: ClientModuleInventoryHost? = null,
+        kind: LayoutKind = LayoutKind.BACKPACK,
+        cursorHeld: () -> Boolean = { false },
         factory: (ModuleClientContext) -> ClientModule): InputFixture {
         val common = ModuleRegistry.Builder(includeBuiltIns = false)
-        common.register(ModuleDefinition("examplemod:input", "examplemod.input", LayoutKind.entries.toSet(), InstancePolicy.MULTIPLE,
+        val instances = if (inventoryHost != null) InstancePolicy.SINGLE else InstancePolicy.MULTIPLE
+        common.register(ModuleDefinition("examplemod:input", "examplemod.input", LayoutKind.entries.toSet(), instances,
             listOf(DisplayVariant("fixed", "examplemod.fixed", FootprintSpec.Fixed(ModuleGridSize(4, 4))))))
         val registry = common.freeze()
         val store = LayoutStore(directory, registry = registry)
-        val session = store.open(LayoutEnvironment.singleplayer(directory.resolve("world")), LayoutKind.BACKPACK)
+        val session = store.open(LayoutEnvironment.singleplayer(directory.resolve("world")), kind)
             .also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
         val first = requireNotNull(session.addModule(requireNotNull(registry.find("examplemod:input")))).instanceId
         assertTrue(store.saveEdit(session))
         session.setMode(LayoutMode.USE)
         val clients = ClientModuleRegistry.Builder(registry)
-        clients.register("examplemod:input", ClientModuleFactory(factory), availability)
-        val runtime = ClientModuleRuntime(session, LayoutKind.BACKPACK, clients.freeze(), { store.settingsPort(session, it) },
+        clients.register("examplemod:input", ClientModuleFactory(factory), availability, inventory = inventoryHost != null)
+        val runtime = ClientModuleRuntime(session, kind, clients.freeze(), { store.settingsPort(session, it) },
             ports, { true }, { x, y ->
                 UiSurfaceOrder.pointerOwner(x, y, session.visibleModuleViews.mapNotNull { view ->
                     view.displayBounds?.let { UiSurfaceHit(UiSurface.MODULE, it) }
                 })
-            }, nativePage = nativePage)
+             }, nativePage = nativePage, inventoryHost = inventoryHost, cursorHeld = cursorHeld)
         return InputFixture(runtime, session, first)
     }
 

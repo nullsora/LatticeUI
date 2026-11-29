@@ -20,8 +20,11 @@ interface NativeInventoryPort {
     fun slots(bank: MenuBank, kind: () -> CarriedKind?, usable: () -> Boolean, first: Int): List<Slot>
     fun guardSlotTable(menu: AbstractContainerMenu, beforeChange: () -> Unit): Boolean
     fun resetQuickCraft(menu: AbstractContainerMenu)
+    fun finishRemovedCursor(menu: AbstractContainerMenu, player: ServerPlayer)
+    fun returnToPlayer(player: ServerPlayer, stack: ItemStack)
     fun click(menu: AbstractContainerMenu, bank: Boolean, slot: Int, button: Int, type: ClickType, player: Player)
     fun moveToPlayer(menu: AbstractContainerMenu, player: Player, item: ItemStack): Boolean
+    fun moveDynamicToPlayer(menu: AbstractContainerMenu, player: Player, slot: Slot): ItemStack
     fun fullState(menu: AbstractContainerMenu)
     fun contents(bank: Container): ItemContainerContents
     fun writeContents(source: ItemStack, contents: ItemContainerContents)

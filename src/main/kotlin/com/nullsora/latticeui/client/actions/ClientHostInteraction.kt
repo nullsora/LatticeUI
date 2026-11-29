@@ -1,33 +1,39 @@
 package com.nullsora.latticeui.client.actions
 
 import com.nullsora.latticeui.api.client.commands.HostCommandPort
+import com.nullsora.latticeui.api.client.inventory.ModuleInventoryStatus
 
+import com.nullsora.latticeui.client.actions.carried.ClientBankMirror
+import com.nullsora.latticeui.client.actions.carried.ClientDynamicSlot
 import com.nullsora.latticeui.client.actions.carried.CarriedContainerClientState
+import com.nullsora.latticeui.client.extensions.ClientModuleInventoryHost
 
 import com.nullsora.latticeui.shared.menu.NativeMenuAccess as CarriedContainerAccess
-import com.nullsora.latticeui.shared.carried.CarriedAccessModel
+import com.nullsora.latticeui.shared.actions.DynamicSlotGroupRef
 import com.nullsora.latticeui.shared.actions.HostCommandModel as HostCommands
 import com.nullsora.latticeui.shared.actions.HostStockReceipt
 import com.nullsora.latticeui.api.commands.*
 import net.minecraft.client.Minecraft
 import com.nullsora.latticeui.api.LayoutKind
-import com.nullsora.latticeui.shared.carried.RestoreScope
-import com.nullsora.latticeui.shared.layout.LayoutScope
 import net.minecraft.Util
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.inventory.ClickType
-import java.util.UUID
+import net.minecraft.world.inventory.Slot
+import net.minecraft.world.item.ItemStack
 
 /** Shared authority/input seam. Screens still run the original native gesture algorithms. */
 internal class ClientHostInteraction(
     private val menu: AbstractContainerMenu,
     private val player: Player,
     private val live: () -> Boolean,
-    cancelGesture: () -> Unit,
+    private val cancelGesture: () -> Unit,
     private val collectionScope: () -> List<Long> = { emptyList() },
+    private val dynamicScope: () -> List<DynamicSlotGroupRef> = { emptyList() },
+    private val maySynchronizeInventory: () -> Boolean = { false },
+    private val inventoryChanged: () -> Unit = {},
     private val denied: (Int) -> Unit,
 ) {
     private val connection = Minecraft.getInstance().connection?.connection
@@ -35,6 +41,10 @@ internal class ClientHostInteraction(
     private var host = 0L
     private var binding = false
     private var bindingDenied = false
+    private val requestedModules = linkedMapOf<String, Any>()
+    private val unavailableModules = mutableMapOf<String, Any>()
+    private var changingModule: String? = null
+    private var promotingInventory = false
     private var boundInventoryRequest: ((Long) -> Unit)? = null
     private val actions = HostActionSession({ menu.stateId }, { command ->
         when (val intent = command.intent) {
@@ -51,15 +61,73 @@ internal class ClientHostInteraction(
     private val fifo: HostActionQueue<HostAction> get() = actions.fifo
     var epoch = 0L; private set
     private var event: CarriedInputFrame? = null
-    val waitingStock get() = fifo.waitingStock
+    val waitingStock get() = fifo.waitingStock || promotingInventory
     val busy get() = fifo.busy
+
+    val moduleInventory: ClientModuleInventoryHost = object : ClientModuleInventoryHost {
+        override fun synchronize(expanded: Map<String, Any>) {
+            if (!live() || !maySynchronizeInventory() || busy || changingModule != null || fifo.isClosed) return
+            unavailableModules.entries.removeIf { (type, owner) -> expanded[type] !== owner }
+            val removed = requestedModules.entries.firstOrNull { (type, owner) -> expanded[type] !== owner }
+            val added = expanded.entries.firstOrNull { (type, owner) ->
+                requestedModules[type] !== owner && unavailableModules[type] !== owner
+            }
+            val change = removed ?: added ?: return
+            val expanding = removed == null
+            val type = change.key
+            val owner = change.value
+            if (expanding && !CarriedContainerAccess.hasStandardClickPolicy(menu)) {
+                unavailableModules[type] = owner
+                return
+            }
+            if (!ensureBinding()) {
+                if (expanding) unavailableModules[type] = owner
+                return
+            }
+            changingModule = type
+            promotingInventory = expanding && epoch == 0L
+            actions.expandInventory(type, expanding, live) { result ->
+                changingModule = null
+                promotingInventory = false
+                when (result) {
+                    is CommandFinal.Completed -> if (expanding) requestedModules[type] = owner else requestedModules.remove(type)
+                    is CommandFinal.Rejected -> {
+                        // A changed native state has already been corrected. Qualify again on
+                        // the next tick; in particular, don't silently lose a necessary collapse.
+                        if (result.reason != CommandRejection.REFRESH_REQUIRED) {
+                            if (expanding) unavailableModules[type] = owner
+                            else close()
+                        }
+                    }
+                }
+            }
+        }
+
+        override fun group(type: String, owner: Any) = ClientBankMirror.dynamicSlots(menu)?.group(type)
+            ?.takeIf { requestedModules[type] === owner }
+
+        override fun status(type: String, owner: Any): ModuleInventoryStatus = when {
+            group(type, owner) != null -> ModuleInventoryStatus.READY
+            fifo.isClosed || requestedModules[type] === owner || unavailableModules[type] === owner -> ModuleInventoryStatus.UNAVAILABLE
+            else -> ModuleInventoryStatus.WAITING
+        }
+
+        override fun geometryChanged() {
+            cancelNativeCallbacks()
+            cancelGesture()
+        }
+    }
 
     fun bind(epoch: Long) {
         if (this.epoch == 0L && host > 0) fifo.promote(epoch) else fifo.bind(epoch)
         this.epoch = epoch
     }
-    fun submit(slot: Int, button: Int, type: ClickType) {
-        actions.submitClick(CarriedContainerClientState.readyTokens(menu.containerId), slot, button, type, collectionScope)
+    fun submit(slot: Slot?, index: Int, button: Int, type: ClickType) {
+        val dynamic = (slot as? ClientDynamicSlot)?.target
+        // A removed projection must not turn into a native outside click or another slot.
+        if (dynamic != null && CarriedContainerAccess.interactionSlot(menu, index) !== slot) return
+        actions.submitClick(CarriedContainerClientState.readyTokens(menu.containerId), index, button, type,
+            collectionScope, dynamic, dynamicScope)
     }
     fun nativeInput(input: () -> Boolean): Boolean {
         if (epoch == 0L) return input()
@@ -91,8 +159,9 @@ internal class ClientHostInteraction(
     }
     fun commandPort(moduleType: String, kind: LayoutKind, maySubmit: () -> Boolean): HostCommandPort =
         actions.port(moduleType, { live() && maySubmit() }, {
-            if (!CarriedContainerAccess.supportsCommands(menu)) CommandAvailability.Unavailable(CommandRejection.UNAVAILABLE)
-            else ClientHostCommands.availability(it, kind)
+            val dynamic = moduleType in requestedModules && CarriedContainerAccess.hasStandardClickPolicy(menu)
+            if (CarriedContainerAccess.supportsCommands(menu) || dynamic) ClientHostCommands.availability(it, kind)
+            else CommandAvailability.Unavailable(CommandRejection.UNAVAILABLE)
         }, { ensureBinding() })
 
     private fun ensureBinding(): Boolean =
@@ -136,11 +205,13 @@ internal class ClientHostInteraction(
         val action = actions.semanticInFlight ?: return
         if (!live() || result.host != host || result.sequence != actions.activeSequence) return
         val snapshot = result.stock
-        if (epoch > 0 && snapshot == null) {
+        val uncertainExpansion = action.promotesInventory && (result.result as? CommandFinal.Rejected)?.mayHaveApplied == true
+        if (snapshot == null && (epoch > 0 || uncertainExpansion)) {
             action.complete(result.result)
             close() // No qualified stock: never release queued managed gestures speculatively.
         } else if (snapshot != null) {
-            acceptStock(snapshot, result.result)
+            val promote = epoch == 0L && action.promotesInventory && snapshot.sequence == result.sequence && snapshot.stock.epoch > 0
+            acceptStock(snapshot, result.result, promote)
         } else actions.receiveSemantic(HostActionQueue.Receipt(host, 0, result.sequence, menu.stateId, 0), result.result) {}
     }
 
@@ -150,20 +221,30 @@ internal class ClientHostInteraction(
         if ((host > 0 || binding) && connection?.isConnected == true && Minecraft.getInstance().connection?.connection === connection)
             ClientActionTransport.current.send(HostCommands.Retire(attach, host))
         binding = false
+        requestedModules.clear()
+        unavailableModules.clear()
+        changingModule = null
+        promotingInventory = false
         boundInventoryRequest = null
     }
 
     fun accept(snapshot: HostStockReceipt) {
         acceptStock(snapshot)
     }
-    private fun acceptStock(snapshot: HostStockReceipt, result: CommandFinal<ByteArray>? = null) {
-        if (!live() || snapshot.containerId != menu.containerId || snapshot.stock.epoch != epoch || snapshot.stock.owner != player.uuid) return
-        val bindings = CarriedContainerClientState.accesses.filter { it.containerId == menu.containerId && it.epoch == epoch }
+    private fun acceptStock(snapshot: HostStockReceipt, result: CommandFinal<ByteArray>? = null, promote: Boolean = false) {
+        val stock = snapshot.stock
+        if (!live() || snapshot.containerId != menu.containerId || stock.owner != player.uuid ||
+            !promote && stock.epoch != epoch) return
+        val bindings = CarriedContainerClientState.accesses.filter { it.containerId == menu.containerId && it.epoch == stock.epoch }
         // A pre-Ready tick is not the associated stock receipt for the new bank.
         if (waitingStock && bindings.any { binding -> snapshot.stock.banks.none { it.token == binding.token } }) return
         val receipt = HostActionQueue.Receipt(snapshot.stock.epoch, snapshot.stock.revision,
             snapshot.sequence, snapshot.nativeStateId, snapshot.status)
         val apply: (Boolean) -> Unit = { applyNative ->
+            if (promote) {
+                epoch = stock.epoch
+                ClientBankMirror.confirmClientHost(menu, epoch)
+            }
             val incoming = snapshot.stock.banks.associateBy { it.token }
             snapshot.stock.banks.forEach { bank ->
                 val binding = bindings.firstOrNull { it.token == bank.token && it.bankId == bank.bankId } ?: return@forEach
@@ -178,8 +259,13 @@ internal class ClientHostInteraction(
                 snapshot.stock.playerInventory.forEachIndexed { index, item -> player.inventory.setItem(index, item.copy()) }
                 menu.carried = snapshot.stock.cursor.copy()
             }
+            val appliedCursor = if (applyNative) stock.cursor else ItemStack.EMPTY
+            if (ClientBankMirror.dynamicSlots(menu)?.apply(stock.dynamicGroups, appliedCursor) == true) {
+                moduleInventory.geometryChanged()
+                inventoryChanged()
+            }
             if (snapshot.status != 0) denied(snapshot.status)
         }
-        if (result == null) actions.receiveStock(receipt, apply) else actions.receiveSemantic(receipt, result, apply)
+        if (result == null) actions.receiveStock(receipt, apply) else actions.receiveSemantic(receipt, result, promote, apply)
     }
 }

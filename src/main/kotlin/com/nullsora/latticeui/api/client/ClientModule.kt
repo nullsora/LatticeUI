@@ -3,6 +3,7 @@ package com.nullsora.latticeui.api.client
 import com.nullsora.latticeui.api.ModuleSettingsPort
 import com.nullsora.latticeui.api.ModuleSettingsSnapshot
 import com.nullsora.latticeui.api.client.commands.HostCommandPort
+import com.nullsora.latticeui.api.client.inventory.ModuleInventoryPort
 import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.layout.LayoutMode
 import net.minecraft.client.gui.GuiGraphics
@@ -30,6 +31,7 @@ interface ModuleClientContext {
     val generation: Long
     val settings: ModuleSettingsPort
     val commands: HostCommandPort
+    val inventory: ModuleInventoryPort? get() = null
     fun snapshot(): ModuleClientSnapshot?
     fun invalidateContent(): Boolean
     fun openNativePage(open: Runnable): PageOpenResult

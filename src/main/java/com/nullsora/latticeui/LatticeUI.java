@@ -14,6 +14,7 @@ import com.nullsora.latticeui.server.transport.ServerPayloads;
 import com.nullsora.latticeui.network.PayloadRegistration;
 import com.nullsora.latticeui.server.CarriedContainerAccess;
 import com.nullsora.latticeui.server.nativeinventory.MinecraftInventory;
+import com.nullsora.latticeui.server.recipe.InventoryRecipeFill;
 import com.nullsora.latticeui.client.LatticeUIClientConfig;
 
 @Mod(LatticeUI.MODID)
@@ -26,6 +27,7 @@ public class LatticeUI {
         modContainer.registerConfig(ModConfig.Type.CLIENT, LatticeUIClientConfig.SPEC, "latticeui-client.toml");
         modEventBus.addListener(LatticeUIClientConfig::loaded);
         CarriedContainerAccess.installNativeInventory(MinecraftInventory.INSTANCE);
+        InventoryRecipeFill.install();
         ServerPayloads.install();
         modEventBus.addListener(PayloadRegistration::register);
     }

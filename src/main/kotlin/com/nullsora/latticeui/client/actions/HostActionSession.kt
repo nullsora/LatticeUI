@@ -5,22 +5,26 @@ import com.nullsora.latticeui.api.client.commands.HostCommandPort
 
 import com.nullsora.latticeui.LatticeUI
 import com.nullsora.latticeui.api.commands.*
+import com.nullsora.latticeui.shared.actions.DynamicSlotExpansion
+import com.nullsora.latticeui.shared.actions.DynamicSlotGroupRef
+import com.nullsora.latticeui.shared.actions.DynamicSlotTarget
 import com.nullsora.latticeui.shared.actions.HostInventoryIntent
 import net.minecraft.world.inventory.ClickType
 
 internal sealed interface HostAction {
     data class Click(val tokens: List<Long>, val slot: Int, val button: Int, val type: ClickType,
-                     val collectionScope: List<Long> = emptyList()) : HostAction {
+                     val collectionScope: List<Long> = emptyList(), val dynamicTarget: DynamicSlotTarget? = null,
+                     val dynamicCollectionScope: List<DynamicSlotGroupRef> = emptyList()) : HostAction {
         fun toIntent(command: HostActionQueue.Command<*>, containerId: Int, nativeSlotCount: Int, currentReady: List<Long>): HostInventoryIntent {
             // For native targets only, earlier actions may already have closed a captured
             // access. This adjusts the ready context, never the captured donor scope.
-            val ready = if (slot < nativeSlotCount) tokens.filter { it in currentReady } else tokens
+            val ready = if (dynamicTarget == null && slot < nativeSlotCount) tokens.filter { it in currentReady } else tokens
             return HostInventoryIntent(containerId, command.epoch, command.revision, command.sequence,
-                ready, slot, button, type, command.nativeStateId, collectionScope)
+                ready, slot, button, type, command.nativeStateId, collectionScope, dynamicTarget, dynamicCollectionScope)
         }
     }
-    class Semantic(val id: String, val schema: Int, val parameters: ByteArray,
-                   val complete: (CommandFinal<ByteArray>) -> Unit) : HostAction
+    class Semantic(val id: String, val schema: Int, val parameters: ByteArray, val promotesInventory: Boolean = false,
+                    val complete: (CommandFinal<ByteArray>) -> Unit) : HostAction
 }
 
 /** Both the real client and server GameTest transport use this production input seam. */
@@ -40,17 +44,40 @@ internal class HostActionSession(
     private val pending = mutableSetOf<HostAction.Semantic>()
     fun cancelSemantics(reason: CommandRejection) { pending.toList().forEach { it.complete(CommandFinal.Rejected(reason)) } }
     fun close() { fifo.close(); active = null; cancelSemantics(CommandRejection.HOST_RETIRED) }
-    fun submitClick(tokens: List<Long>, slot: Int, button: Int, type: ClickType, collectionScope: () -> List<Long>) {
-        fifo.submit(HostAction.Click(tokens, slot, button, type,
-            if (type == ClickType.PICKUP_ALL) collectionScope().toList() else emptyList()))
+    fun submitClick(tokens: List<Long>, slot: Int, button: Int, type: ClickType, collectionScope: () -> List<Long>,
+                    dynamicTarget: DynamicSlotTarget? = null, dynamicScope: () -> List<DynamicSlotGroupRef> = { emptyList() }) {
+        val collect = type == ClickType.PICKUP_ALL
+        fifo.submit(HostAction.Click(tokens, if (dynamicTarget == null) slot else -999, button, type,
+            if (collect) collectionScope().toList() else emptyList(), dynamicTarget,
+            if (collect) dynamicScope() else emptyList()))
     }
     fun receiveStock(receipt: HostActionQueue.Receipt, apply: (Boolean) -> Unit): Boolean =
         if (semanticInFlight != null) false else fifo.receive(receipt) { active = null; apply(it) }
 
-    fun receiveSemantic(receipt: HostActionQueue.Receipt, result: CommandFinal<ByteArray>, apply: (Boolean) -> Unit): Boolean {
+    fun receiveSemantic(receipt: HostActionQueue.Receipt, result: CommandFinal<ByteArray>, promote: Boolean = false,
+                        apply: (Boolean) -> Unit): Boolean {
         val action = semanticInFlight ?: return false
-        if (receipt.sequence != activeSequence) return false
-        return fifo.receive(receipt) { active = null; apply(it); action.complete(result) }
+        if (receipt.sequence != activeSequence || promote && !action.promotesInventory) return false
+        return fifo.receive(receipt, promote) { active = null; apply(it); action.complete(result) }
+    }
+
+    fun expandInventory(moduleType: String, expanded: Boolean, live: () -> Boolean, settled: (CommandFinal<ByteArray>) -> Unit) {
+        lateinit var action: HostAction.Semantic
+        action = HostAction.Semantic(DynamicSlotExpansion.ID, DynamicSlotExpansion.SCHEMA,
+            DynamicSlotExpansion.encode(moduleType, expanded), promotesInventory = expanded) {
+            if (pending.remove(action)) settled(it)
+        }
+        enqueue(action, live)
+    }
+
+    private fun enqueue(action: HostAction.Semantic, live: () -> Boolean) {
+        pending += action
+        // A semantic input must not jump ahead of an earlier complete native callback.
+        fifo.semanticInput {
+            if (action in pending) {
+                if (live()) fifo.submit(action) else action.complete(CommandFinal.Rejected(CommandRejection.HOST_RETIRED))
+            }
+        }
     }
     fun port(moduleType: String, live: () -> Boolean,
              available: (CommandDefinition<*, *>) -> CommandAvailability,
@@ -94,13 +121,7 @@ internal class HostActionSession(
                     }
                 }
             }
-            pending += action
-            // A semantic input must not jump ahead of an earlier complete native callback.
-            fifo.semanticInput {
-                if (action in pending) {
-                    if (live()) fifo.submit(action) else action.complete(CommandFinal.Rejected(CommandRejection.HOST_RETIRED))
-                }
-            }
+            enqueue(action, live)
             return CommandSubmission.Queued(CommandRequestId())
         }
     }

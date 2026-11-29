@@ -12,6 +12,8 @@ import net.minecraft.world.inventory.AbstractContainerMenu
 /** Hosts own presentation; the action coordinator alone owns grant acceptance. */
 internal interface CarriedHostView {
     fun maySubmitCommand(): Boolean = false
+    fun recipeMaterialTokens(): List<Long> = emptyList()
+    fun recipeTargetVisible(moduleType: String): Boolean = false
     val layoutKind: LayoutKind get() = LayoutKind.BACKPACK
     val layoutScope: LayoutScope? get() = null
     val screen: AbstractContainerScreen<*>

@@ -1,6 +1,7 @@
 package com.nullsora.latticeui.client.interaction
 import com.nullsora.latticeui.client.extensions.ClientModuleContent
 import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
+import com.nullsora.latticeui.client.extensions.ClientModuleInventoryHost
 import com.nullsora.latticeui.client.extensions.ModuleRenderTarget
 import com.nullsora.latticeui.client.storage.layout.LayoutStore
 import com.nullsora.latticeui.shared.catalog.ModuleType
@@ -33,10 +34,12 @@ internal class ClientModuleHostContent(
         com.nullsora.latticeui.api.client.PageOpenResult.Rejected(com.nullsora.latticeui.api.client.PageOpenRejection.HOST_BUSY)
     },
     private val pointerModifiers: () -> Int = ClientPointerModifiers::current,
+    inventoryHost: ClientModuleInventoryHost? = null,
+    cursorHeld: () -> Boolean = { false },
 ) : AutoCloseable {
     private val content = ClientModuleContent(session, kind, definitions, clients, store, commandPort,
         { live() && enabled() }, { x, y -> if (enabled() && usable() && !gesture()) owner(x, y) else null },
-        { enabled() && usable() && !gesture() }, nativePage)
+        { enabled() && usable() && !gesture() }, nativePage, inventoryHost, cursorHeld)
     val runtime get() = content.runtime
 
     private fun blocked() = !usable()

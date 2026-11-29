@@ -3,8 +3,10 @@ package com.nullsora.latticeui.mixin;
 import com.nullsora.latticeui.server.CarriedContainerAccess;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.sugar.Local;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.Slot;
@@ -29,6 +31,13 @@ public abstract class MenuClickGuardMixin {
         AbstractContainerMenu menu = (AbstractContainerMenu)(Object)this;
         if (!(menu instanceof net.minecraft.world.inventory.InventoryMenu) && player instanceof ServerPlayer server)
             CarriedContainerAccess.closeHostMenu(server, menu);
+    }
+
+    @WrapOperation(method = "removed", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/world/inventory/AbstractContainerMenu;getCarried()Lnet/minecraft/world/item/ItemStack;"), require = 1, allow = 1)
+    private ItemStack latticeui$settleCursorAfterDynamicClick(AbstractContainerMenu menu, Operation<ItemStack> original,
+                                                              @Local(argsOnly = true) Player player) {
+        return CarriedContainerAccess.deferRemovedCursor(menu, player) ? ItemStack.EMPTY : original.call(menu);
     }
 
     @Inject(method = "clicked", at = @At("HEAD"), cancellable = true)
@@ -68,6 +77,14 @@ public abstract class MenuClickGuardMixin {
     private Object latticeui$collectCandidate(NonNullList<?> slots, int index, Operation<Object> original) {
         var candidates = latticeui$pickupAllSlots != null ? latticeui$pickupAllSlots : CarriedContainerAccess.pickupAllSlots((AbstractContainerMenu)(Object)this);
         return candidates == null ? original.call(slots, index) : candidates.get(index);
+    }
+
+    @WrapOperation(method = "doClick", slice = @Slice(from = @At(value = "FIELD",
+            target = "Lnet/minecraft/world/inventory/ClickType;PICKUP_ALL:Lnet/minecraft/world/inventory/ClickType;",
+            opcode = Opcodes.GETSTATIC)), at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/world/inventory/Slot;hasItem()Z", ordinal = 1), require = 1, allow = 1)
+    private boolean latticeui$collectLiveCell(Slot slot, Operation<Boolean> original) {
+        return CarriedContainerAccess.operationDynamicSlotUsable((AbstractContainerMenu)(Object)this, slot) && original.call(slot);
     }
 
     @WrapOperation(method = "doClick", slice = @Slice(from = @At(value = "FIELD",

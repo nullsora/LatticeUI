@@ -64,6 +64,11 @@ class NativeCarriedInputContractTest {
         val capture = instructions.indexOfFirst { it is FieldInsnNode && it.opcode == Opcodes.GETFIELD && it.name == "hoveredSlot" }
         val enqueue = instructions.indexOfFirst { it is MethodInsnNode && it.name == "nativePress" }
         assertTrue(capture >= 0 && capture < enqueue, "capture hover before enqueue, not on replay")
+        val dynamicHits = instructions.withIndex().filter { (_, instruction) ->
+            instruction is MethodInsnNode && instruction.name == "dynamicSlotAt"
+        }
+        assertEquals(2, dynamicHits.size, "both hosts resolve the current dynamic cell")
+        assertTrue(dynamicHits.all { it.index < capture }, "dynamic hit testing takes place before capturing the fallback")
         val delegates = instructions.filterIsInstance<InvokeDynamicInsnNode>().flatMap { it.bsmArgs.filterIsInstance<Handle>() }
             .mapNotNull { handle -> node.methods.singleOrNull { it.name == handle.name && it.desc == handle.desc } }
         assertTrue(delegates.any { method ->

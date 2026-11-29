@@ -6,6 +6,12 @@ import com.nullsora.latticeui.api.server.commands.ServerCommandContext
 import com.nullsora.latticeui.LatticeUI
 import com.nullsora.latticeui.api.commands.*
 import com.nullsora.latticeui.api.LayoutKind
+import com.nullsora.latticeui.api.InstancePolicy
+import com.nullsora.latticeui.api.ModuleRegistries
+import com.nullsora.latticeui.api.server.inventory.ServerModuleSlots
+import com.nullsora.latticeui.shared.actions.DynamicSlotExpansion
+import com.nullsora.latticeui.shared.actions.HostStockReceipt
+import com.nullsora.latticeui.shared.actions.validDynamicSlotKey
 import com.nullsora.latticeui.shared.actions.HostCommandModel.Bound
 import com.nullsora.latticeui.shared.actions.HostCommandModel.Request
 import com.nullsora.latticeui.shared.actions.HostCommandModel.Result
@@ -25,7 +31,7 @@ internal object HostCommands {
             player.server.playerList.getPlayer(player.uuid) === player && !player.hasDisconnected() &&
             player.isAlive && !player.isRemoved && !player.isSpectator && player.containerMenu === menu &&
             CarriedContainerAccess.supportsMenu(menu) && !CarriedContainerAccess.controller(menu).closed &&
-            menu.stillValid(player) && CarriedContainerAccess.hasNativeShape(menu)
+            menu.stillValid(player) && CarriedContainerAccess.hasNativeShape(menu) && player.containerMenu === menu
     }
 
     fun supportsCommands(menu: AbstractContainerMenu): Boolean = menu is InventoryMenu ||
@@ -82,28 +88,91 @@ internal object HostCommands {
             binding.connection !== player.connection || binding.menu !== menu || request.containerId != menu.containerId || !live(player, menu))
             return reject(CommandRejection.HOST_RETIRED)
         if (binding.executing || access.operationDepth != 0) return reject(CommandRejection.HOST_BUSY)
-        if (!supportsCommands(menu)) return reject(CommandRejection.UNAUTHORIZED)
+        val expansion = request.id == DynamicSlotExpansion.ID
+        val moduleType = ServerCommands.moduleType(request.id)
+        val dynamicModule = moduleType?.takeIf { ServerModuleSlots.find(it) != null }
+        val standard = CarriedContainerAccess.hasStandardClickPolicy(menu)
+        val readOnlyPreview = ServerCommands.isReadOnlyPreview(request.id, request.schema)
+        if (!supportsCommands(menu) && !expansion && (dynamicModule == null || !standard))
+            return reject(CommandRejection.UNAUTHORIZED)
+        val expands = if (expansion && request.schema == DynamicSlotExpansion.SCHEMA)
+            try { DynamicSlotExpansion.decode(request.parameters) } catch (_: IllegalArgumentException) { null }
+            catch (_: java.io.IOException) { null }
+        else null
         return access.actions.dispatch(player, menu, request.sequence, { reject(CommandRejection.OUT_OF_ORDER) }) { completion ->
             var result: CommandFinal<ByteArray> = try {
-                val stock = if (access.epoch > 0) carriedStockSnapshot(player) else null
-                if (request.epoch != access.epoch || stock != null &&
+                // Collapse cannot grant stock access; don't leave a hidden group enrolled
+                // because an external inventory write raced presentation teardown.
+                val collapsing = expands?.second == false
+                val stock = if (access.epoch > 0 && !collapsing) carriedStockSnapshot(player) else null
+                if (access.commandHost !== binding || !live(player, menu)) CommandFinal.Rejected(CommandRejection.HOST_RETIRED)
+                else if (expansion && !standard) CommandFinal.Rejected(CommandRejection.UNAVAILABLE)
+                else if (request.epoch != access.epoch || readOnlyPreview && request.nativeStateId != menu.stateId || stock != null &&
                     (request.revision != stock.revision || request.nativeStateId != menu.stateId))
                     CommandFinal.Rejected(CommandRejection.REFRESH_REQUIRED)
                 else if (request.parameters.size > CommandCodec.MAX_BYTES) CommandFinal.Rejected(CommandRejection.INVALID_PARAMETERS)
-                else ServerCommands.execute(request.id, request.schema, ServerCommandContext(player, menu,
-                    if (menu is InventoryMenu) LayoutKind.BACKPACK else LayoutKind.SHARED_OVERLAY), request.parameters)
+                else {
+                    val host = if (menu is InventoryMenu) LayoutKind.BACKPACK else LayoutKind.SHARED_OVERLAY
+                    if (expansion) expandInventory(player, menu, host, request, expands)
+                    else {
+                        val inventory = dynamicModule?.let { module ->
+                            access.dynamic.commandInventory(module) {
+                                access.commandHost === binding && binding.connection === player.connection && live(player, menu)
+                            }
+                        }
+                        if (dynamicModule != null && inventory == null) CommandFinal.Rejected(CommandRejection.UNAVAILABLE)
+                        else try {
+                            ServerCommands.execute(request.id, request.schema, ServerCommandContext(player, menu, host, inventory), request.parameters)
+                        } finally { inventory?.end() }
+                    }
+                }
             } catch (failure: Throwable) { failed(request, failure) }
             val associated = try {
                 completion.associate {
                     if (!live(player, menu)) null
-                    else {
-                        if (access.epoch > 0) HostInventoryActions.synchronizeOnServer(player)
-                        else { CarriedContainerAccess.nativeInventory.fullState(menu); null }
-                    }
+                    else associateResult(player, menu, request, result, readOnlyPreview)
                 }
             } catch (failure: Throwable) { result = failed(request, failure); null }
             Result(request.host, request.sequence, result, associated)
         } ?: reject(CommandRejection.HOST_BUSY)
+    }
+
+    private fun associateResult(player: ServerPlayer, menu: AbstractContainerMenu, request: Request,
+                                result: CommandFinal<ByteArray>, readOnlyPreview: Boolean): HostStockReceipt? {
+        val access = CarriedContainerAccess.controller(menu)
+        val readOnly = readOnlyPreview &&
+            (result as? CommandFinal.Rejected)?.refreshRequired != true &&
+            menu.stateId == request.nativeStateId && access.epoch == request.epoch
+        // Exact read-only preview acknowledges the same stock in the FIFO. Don't force a
+        // vanilla full/state-ID bump which would itself invalidate the preview's ticket.
+        if (readOnly) {
+            if (access.epoch == 0L) return null
+            val stock = carriedStockSnapshot(player)
+            if (player.containerMenu === menu && CarriedContainerAccess.acceptsEpoch(player, menu.containerId, stock.epoch) &&
+                stock.revision == request.revision && menu.stateId == request.nativeStateId)
+                return HostStockReceipt(menu.containerId, request.sequence, 0, menu.stateId, stock)
+        }
+        if (player.containerMenu !== menu) return null
+        if (access.epoch > 0) return HostInventoryActions.associateCommandOnServer(player, request.sequence)
+        CarriedContainerAccess.nativeInventory.fullState(menu)
+        return null
+    }
+
+    private fun expandInventory(player: ServerPlayer, menu: AbstractContainerMenu, host: LayoutKind,
+                                request: Request, expansion: Pair<String, Boolean>?): CommandFinal<ByteArray> {
+        if (request.schema != DynamicSlotExpansion.SCHEMA) return CommandFinal.Rejected(CommandRejection.PROTOCOL_MISMATCH)
+        val (module, expand) = expansion ?: return CommandFinal.Rejected(CommandRejection.INVALID_PARAMETERS)
+        if (!validDynamicSlotKey(module)) return CommandFinal.Rejected(CommandRejection.INVALID_PARAMETERS)
+        val definition = ModuleRegistries.find(module)?.definition ?: return CommandFinal.Rejected(CommandRejection.UNAVAILABLE)
+        val provider = ServerModuleSlots.find(module) ?: return CommandFinal.Rejected(CommandRejection.UNAVAILABLE)
+        if (definition.instances != InstancePolicy.SINGLE || host !in definition.contexts)
+            return CommandFinal.Rejected(CommandRejection.UNAUTHORIZED)
+        if (expand) {
+            if (request.nativeStateId != menu.stateId) return CommandFinal.Rejected(CommandRejection.REFRESH_REQUIRED)
+            if (!CarriedContainerAccess.expandDynamicSlots(player, menu, host, module, provider))
+                return CommandFinal.Rejected(CommandRejection.UNAVAILABLE)
+        } else CarriedContainerAccess.collapseDynamicSlots(menu, module)
+        return CommandFinal.Completed(byteArrayOf())
     }
 
     private fun failed(request: Request, failure: Throwable): CommandFinal.Rejected {

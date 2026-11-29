@@ -17,10 +17,11 @@ object ClientBankMirror {
         require(epoch > 0)
         NativeMenuAccess.pinNativeSlots(menu)
         val state = NativeMenuAccess.state(menu)
-        val mirror = state.clientMirror as? MirrorState ?: MirrorState().also { state.clientMirror = it }
+        val mirror = state.clientMirror as? MirrorState ?: MirrorState(menu).also { state.clientMirror = it }
         if (mirror.epoch != epoch) {
             mirror.banks.values.forEach { it.retire() }
             mirror.banks.clear()
+            mirror.dynamic.clear()
             mirror.epoch = epoch
         }
         state.projection = mirror
@@ -30,6 +31,7 @@ object ClientBankMirror {
         val mirror = state.clientMirror as? MirrorState ?: return
         mirror.banks.values.forEach { it.retire() }
         mirror.banks.clear()
+        mirror.dynamic.clear()
         mirror.epoch = 0
         if (state.projection === mirror) state.projection = null
         state.clientMirror = null
@@ -55,9 +57,15 @@ object ClientBankMirror {
         if (mirror.epoch == epoch && mirror.banks[bankId]?.token == token) mirror.banks.remove(bankId)?.retire()
     }
 
-    private class MirrorState : MenuProjection {
+    internal fun dynamicSlots(menu: AbstractContainerMenu): ClientDynamicSlots? =
+        (NativeMenuAccess.state(menu).clientMirror as? MirrorState)?.dynamic
+
+    private class MirrorState(menu: AbstractContainerMenu) : MenuProjection {
         override var epoch = 0L
         override val banks = sortedMapOf<Int, MirrorBank>()
+        val dynamic = ClientDynamicSlots(NativeMenuAccess.nativeSlotCount(menu) +
+            NativeMenuAccess.SOURCE_SLOT_COUNT * NativeMenuAccess.SLOT_COUNT)
+        override fun dynamicSlot(index: Int): Slot? = dynamic.slot(index)
     }
 
     private class MirrorBank(menu: AbstractContainerMenu, bankId: Int, val kind: CarriedKind, val token: Long) : MenuBank {

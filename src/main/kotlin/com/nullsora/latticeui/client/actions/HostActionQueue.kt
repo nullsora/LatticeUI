@@ -20,6 +20,7 @@ internal class HostActionQueue<T>(
     private var draining = false
     private var applying = false
     private var binding = false
+    private var commandOnly = false
     private var coordinateGeneration = 0L
     private val intents = ArrayDeque<T>()
     private class Input(val coordinates: Boolean, val run: () -> Unit)
@@ -35,6 +36,7 @@ internal class HostActionQueue<T>(
         check(!closed && epoch > 0 && (this.epoch == 0L || this.epoch == epoch))
         this.epoch = epoch
         waitingStock = stockRequired
+        commandOnly = !stockRequired
         if (!stockRequired) revision = 0
     }
     /** Command-only qualification becomes managed without a new queue or a sequence reset. */
@@ -43,6 +45,7 @@ internal class HostActionQueue<T>(
         this.epoch = epoch
         revision = -1
         waitingStock = true
+        commandOnly = false
     }
     fun submit(intent: T) {
         if (closed) return
@@ -79,11 +82,18 @@ internal class HostActionQueue<T>(
             throw error
         } finally { draining = false }
     }
-    fun receive(receipt: Receipt, apply: (applyCursor: Boolean) -> Unit): Boolean {
-        if (closed || applying || receipt.epoch != epoch || receipt.sequence != sequence || receipt.revision < revision ||
+    fun receive(receipt: Receipt, apply: (applyCursor: Boolean) -> Unit): Boolean = receive(receipt, false, apply)
+
+    fun receive(receipt: Receipt, promote: Boolean, apply: (applyCursor: Boolean) -> Unit): Boolean {
+        if (promote && (!inFlight || !commandOnly || receipt.epoch <= 0)) return false
+        if (closed || applying || (!promote && receipt.epoch != epoch) || receipt.sequence != sequence || receipt.revision < revision ||
             !inFlight && !waitingStock && receipt.revision == revision) return false
         applying = true
         try {
+            if (promote) {
+                epoch = receipt.epoch
+                commandOnly = false
+            }
             revision = receipt.revision
             inFlight = false
             waitingStock = false

@@ -46,6 +46,9 @@ internal class CarriedTabHost(
     fun collectionTokens(): List<Long> = if (!enabled()) emptyList() else
         groups.eligibleTokens(LatticeUIClientConfig.collectBackgroundPages)
 
+    fun recipeMaterialTokens(): List<Long> = if (!enabled()) emptyList() else
+        groups.eligibleTokens(LatticeUIClientConfig.supplyBackgroundPages)
+
     fun firstSlots(nativeSlotCount: Int): Map<String, Int> =
         groups.currentAccesses.mapValues { (_, state) -> nativeSlotCount + state.bankId * NativeMenuAccess.SLOT_COUNT }
 
