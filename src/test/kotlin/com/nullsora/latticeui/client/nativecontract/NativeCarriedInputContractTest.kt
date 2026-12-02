@@ -64,17 +64,18 @@ class NativeCarriedInputContractTest {
         val capture = instructions.indexOfFirst { it is FieldInsnNode && it.opcode == Opcodes.GETFIELD && it.name == "hoveredSlot" }
         val enqueue = instructions.indexOfFirst { it is MethodInsnNode && it.name == "nativePress" }
         assertTrue(capture >= 0 && capture < enqueue, "capture hover before enqueue, not on replay")
-        val dynamicHits = instructions.withIndex().filter { (_, instruction) ->
-            instruction is MethodInsnNode && instruction.name == "dynamicSlotAt"
+        val eventHits = instructions.withIndex().filter { (_, instruction) ->
+            instruction is MethodInsnNode && instruction.name == "eventSlotAt" &&
+                instruction.desc == "(DDLnet/minecraft/world/inventory/Slot;)Lnet/minecraft/world/inventory/Slot;"
         }
-        assertEquals(2, dynamicHits.size, "both hosts resolve the current dynamic cell")
-        assertTrue(dynamicHits.all { it.index < capture }, "dynamic hit testing takes place before capturing the fallback")
+        assertEquals(2, eventHits.size, "both hosts resolve the effective cell using the captured render fallback")
+        assertTrue(eventHits.all { it.index in (capture + 1) until enqueue }, "a deferred press carries its effective target")
         val delegates = instructions.filterIsInstance<InvokeDynamicInsnNode>().flatMap { it.bsmArgs.filterIsInstance<Handle>() }
             .mapNotNull { handle -> node.methods.singleOrNull { it.name == handle.name && it.desc == handle.desc } }
         assertTrue(delegates.any { method ->
             method.desc.contains("Lnet/minecraft/world/inventory/Slot;") && method.instructions.filterIsInstance<MethodInsnNode>()
-                .any { it.name == "latticeui\$withEventHover" }
-        })
+                .map { it.name }.containsAll(listOf("eventSlotAt", "latticeui\$cancelSharedGesture", "latticeui\$withEventHover"))
+        }, "a retired hover press is rejected before native fallback can select a covered slot")
         val scope = node.methods.single { it.name == "latticeui\$withEventHover" }
         val scoped = scope.instructions.toList()
         val qualify = scoped.indexOfFirst { it is MethodInsnNode && it.name == "interactionSlot" }
@@ -83,6 +84,20 @@ class NativeCarriedInputContractTest {
         assertTrue(qualify >= 0 && qualify < write && write < call)
         assertTrue(scoped.any { it.opcode == Opcodes.IF_ACMPNE || it.opcode == Opcodes.IF_ACMPEQ }, "address reuse cannot adopt a replacement Slot")
         assertTrue(scope.tryCatchBlocks.isNotEmpty(), "restore render hover if the delegate throws")
+    }
+
+    @Test
+    fun `shared overlay retires a dot press before the carried row can consume the wheel`() {
+        val host = readCompiledClass("com/nullsora/latticeui/client/host/SharedOverlayHost")
+        val scroll = host.methods.single { it.name == "mouseScrolled" && it.desc == "(DDDD)Z" }
+        val routed = scroll.instructions.filterIsInstance<InvokeDynamicInsnNode>()
+            .flatMap { it.bsmArgs.filterIsInstance<Handle>() }
+            .single { it.owner == host.name }
+        val calls = host.methods.single { it.name == routed.name && it.desc == routed.desc }
+            .instructions.filterIsInstance<MethodInsnNode>()
+        val retire = calls.indexOfFirst { it.owner.endsWith("/ClientModuleRuntime") && it.name == "retireSlotControlForScroll" }
+        val tabs = calls.indexOfFirst { it.owner.endsWith("/CarriedTabControls") && it.name == "mouseScrolled" }
+        assertTrue(retire >= 0 && retire < tabs, "a carried row may return before the module receives Scrolled")
     }
 
     @Test

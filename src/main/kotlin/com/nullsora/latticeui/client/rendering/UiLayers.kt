@@ -50,8 +50,9 @@ internal class UiTooltipQueue {
         pending = null
         return candidate?.takeIf { it.valid() }
     }
-    fun render(gui: GuiGraphics) {
-        val candidate = take() ?: return
+    fun render(gui: GuiGraphics): Boolean {
+        val candidate = take() ?: return false
         UiLayers.render(gui, UiSurface.TOOLTIP, NativeUiPath.TOOLTIP, candidate.draw)
+        return true
     }
 }

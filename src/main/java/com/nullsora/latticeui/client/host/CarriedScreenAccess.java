@@ -15,6 +15,6 @@ public interface CarriedScreenAccess {
     void latticeui$addSharedWidget(AbstractWidget widget);
     void latticeui$removeSharedWidget(AbstractWidget widget);
     void latticeui$renderUiCursor(GuiGraphics gui, int x, int y);
-    void latticeui$renderExternalSlots(GuiGraphics gui, int x, int y, float partialTick);
+    void latticeui$renderExternalSlots(GuiGraphics gui, int x, int y, float partialTick, boolean hover);
     void latticeui$sharedReleaseCursorSettled();
 }

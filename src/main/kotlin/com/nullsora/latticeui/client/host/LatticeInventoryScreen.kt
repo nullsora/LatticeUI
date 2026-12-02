@@ -27,9 +27,11 @@ import com.nullsora.latticeui.api.ModuleRegistries
 import com.nullsora.latticeui.api.client.ClientModules
 import com.nullsora.latticeui.api.client.ClientHostGeometry
 import com.nullsora.latticeui.api.client.ClientNativeTextFocus
+import com.nullsora.latticeui.api.client.inventory.ModuleInventoryHoverPart
 import com.nullsora.latticeui.client.interaction.ClientModuleHostContent
 import com.nullsora.latticeui.client.extensions.ClientModuleContent
 import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
+import com.nullsora.latticeui.client.extensions.ModuleInventoryHoverHost
 import com.nullsora.latticeui.client.rendering.extensions.GuiModuleRenderTarget
 
 import com.nullsora.latticeui.client.ClientModuleDefaults
@@ -343,9 +345,9 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             session, LayoutKind.BACKPACK, moduleDefinitions, moduleFactories, store,
             { type, lifetime -> CarriedContainerClientState.commandPort(carriedView, type, lifetime) },
             { mayAcceptCarriedContainerState() }, { true }, { !carriedInputBlocked && !interactions.busy },
-             { inventoryDragButton != null || nativeBridge.`latticeui$sharedGestureActive`() }, ::pointerSurface,
-             { NativeScreenLifecycle.open(this, it) }, inventoryHost = interactions.moduleInventory,
-             cursorHeld = { !menu.carried.isEmpty })
+              ::nativeGestureActive, ::pointerSurface,
+              { NativeScreenLifecycle.open(this, it) }, inventoryHost = interactions.moduleInventory,
+              cursorHeld = { !menu.carried.isEmpty }, hoverHost = ::inventoryHoverHost)
             NativeScreenLifecycle.registerInventory(this)
             areaPublisher = HostAreaPublication(com.nullsora.latticeui.client.extensions.geometry.HostGeometryAccess.attach(this, { Minecraft.getInstance().screen }, LayoutKind.BACKPACK) {
                 val client = minecraft
@@ -416,9 +418,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         stockSurfaceVisible = true // Actual native frame, not just Screen.Render.Post.
         renderFrame.nativeSurface()
         renderPartialTick = partialTick
-        val window = minecraft!!.window
-        pointerX = minecraft!!.mouseHandler.xpos() * window.guiScaledWidth.toDouble() / window.screenWidth.coerceAtLeast(1)
-        pointerY = minecraft!!.mouseHandler.ypos() * window.guiScaledHeight.toDouble() / window.screenHeight.coerceAtLeast(1)
+        updateModulePointer()
         refreshDisplay()
         renderingSlots = true
         try {
@@ -448,7 +448,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         // The original 176x166 crafting texture does not describe this modular layout.
         val modules = session.visibleModuleViews
         if (panel.modulesEditable) LatticeModuleRenderer.renderGridGuide(gui, width, height, session.editGridGuide(panel.gridReferenceInstanceId))
-        LatticeModuleRenderer.renderContent(gui, width, height, drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, modules),
+        LatticeModuleRenderer.renderContent(gui, width, height, drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, modules,
+            raisedInstance = moduleContent?.runtime?.raisedModule()),
             tabHost.shulkerColors())
         moduleContent?.render(GuiModuleRenderTarget(gui), pointerX, pointerY, partialTick)
         CarriedTabRenderer.render(gui, font, carriedTabs, pointerX, pointerY)
@@ -486,13 +487,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
 
     override fun renderLabels(gui: GuiGraphics, mouseX: Int, mouseY: Int) {
         // Independent real bank Slots join the native frame before the sole cursor is drawn.
-        externalSlots().filter { it.isActive }.forEach { slot ->
-            renderSlot(gui, slot)
-            if (latticeuiSlotHit(slot, mouseX.toDouble(), mouseY.toDouble())) {
-                hoveredSlot = slot
-                renderSlotHighlight(gui, slot, mouseX, mouseY, renderPartialTick)
-            }
-        }
+        renderExternalSlots(gui, mouseX, mouseY, hover = false)
         // Vanilla calls this after all slots, but before rendering the cursor-held item.
         // Draw controls here rather than after super.render, so the cursor stays on top
         // even when GUI batching or disabled depth testing changes the effective z order.
@@ -515,6 +510,23 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                     } finally {
                         pose.popPose()
                     }
+                }
+            }
+            val runtime = moduleContent?.runtime
+            if (runtime != null) {
+                val target = GuiModuleRenderTarget(gui)
+                runtime.renderBaseSlotControls(target, pointerX, pointerY)
+                // Hover stock paints above ordinary L10 controls but below all editing/panel surfaces.
+                if (runtime.hoverSurface() != null) {
+                    runtime.renderInventoryHover(target, ModuleInventoryHoverPart.BACKGROUND, pointerX, pointerY, renderPartialTick)
+                    pose.pushPose()
+                    try {
+                        pose.translate(leftPos.toFloat(), topPos.toFloat(), 0f)
+                        renderExternalSlots(gui, mouseX, mouseY, hover = true)
+                    } finally {
+                        pose.popPose()
+                    }
+                    runtime.renderInventoryHover(target, ModuleInventoryHoverPart.CONTROLS, pointerX, pointerY, renderPartialTick)
                 }
             }
             if (panel.modulesEditable) {
@@ -564,6 +576,17 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         renderFrame.paintOverlay()
     }
 
+    private fun renderExternalSlots(gui: GuiGraphics, mouseX: Int, mouseY: Int, hover: Boolean) {
+        externalSlots().forEach { slot ->
+            if (!slot.isActive || isHoverSlot(slot) != hover) return@forEach
+            renderSlot(gui, slot)
+            if (latticeuiSlotHit(slot, pointerX, pointerY)) {
+                hoveredSlot = slot
+                renderSlotHighlight(gui, slot, mouseX, mouseY, renderPartialTick)
+            }
+        }
+    }
+
     override fun renderSlot(gui: GuiGraphics, slot: Slot) {
         if (!nativeShapeValid) return
         val rect = slotRect(slot) ?: return
@@ -571,7 +594,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         pose.pushPose()
         try {
             pose.translate((rect.left - leftPos - slot.x).toFloat(), (rect.top - topPos - slot.y).toFloat(), 0f)
-            UiLayers.render(gui, UiSurface.SLOT, NativeUiPath.SLOT) { super.renderSlot(gui, slot) }
+            val surface = if (isHoverSlot(slot)) UiSurface.HOVER_SLOT else UiSurface.SLOT
+            UiLayers.render(gui, surface, NativeUiPath.SLOT) { super.renderSlot(gui, slot) }
         } finally {
             pose.popPose()
         }
@@ -583,7 +607,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         pose.pushPose()
         try {
             pose.translate((rect.left - leftPos - slot.x).toFloat(), (rect.top - topPos - slot.y).toFloat(), 0f)
-            UiLayers.render(gui, UiSurface.SLOT_HIGHLIGHT, NativeUiPath.NONE) { super.renderSlotHighlight(gui, slot, mouseX, mouseY, partialTick) }
+            val surface = if (isHoverSlot(slot)) UiSurface.HOVER_SLOT_HIGHLIGHT else UiSurface.SLOT_HIGHLIGHT
+            UiLayers.render(gui, surface, NativeUiPath.NONE) { super.renderSlotHighlight(gui, slot, mouseX, mouseY, partialTick) }
         } finally {
             pose.popPose()
         }
@@ -594,6 +619,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         if (!this::session.isInitialized || carriedInputBlocked || session.mode != LayoutMode.USE) return false
         val actualX = if (renderingSlots) pointerX else mouseX
         val actualY = if (renderingSlots) pointerY else mouseY
+        if (hoverOwnsPointer(actualX, actualY)) return hoverSlotAt(actualX, actualY) === slot
+        if (isHoverSlot(slot)) return false
         if (isOverlayAt(actualX, actualY)) return false
         return if (slot is ClientDynamicSlot) slotRect(slot)?.contains(actualX, actualY) == true
         else display.hits(slot.index, actualX, actualY)
@@ -619,20 +646,21 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                 if (!deferNativeCursor()) { tooltips.clear(); return }
                 carriedTabs.tooltipAt(pointerX, pointerY)?.let { lines ->
                     tooltips.enqueue(lines, { carriedTabs.tooltipAt(pointerX, pointerY) == lines },
-                        Runnable { gui.renderComponentTooltip(font, lines, mouseX, mouseY) })
+                        Runnable { CarriedTabRenderer.renderTooltip(gui, font, lines, mouseX, mouseY) })
                 }
                 if (carriedTabs.popupBounds == null && pointerSurface(pointerX, pointerY) in setOf(UiSurface.IN_PLACE, UiSurface.POPUP)) panel.inPlaceTooltip(pointerX, pointerY)?.let { hint ->
                     tooltips.enqueue(listOf(hint), { carriedTabs.popupBounds == null && pointerSurface(pointerX, pointerY) in setOf(UiSurface.IN_PLACE, UiSurface.POPUP) &&
                         panel.inPlaceTooltip(pointerX, pointerY) == hint }, Runnable { gui.renderTooltip(font, hint, mouseX, mouseY) })
                 }
-                tooltips.render(gui)
-                moduleContent?.runtime?.renderTooltips()
+                if (!tooltips.render(gui)) moduleContent?.runtime?.renderTooltips()
                 if (renderFrame.claimCursor()) nativeBridge.`latticeui$renderUiCursor`(gui, mouseX, mouseY)
             }
         } finally { performance.endFrame() }
     }
-    fun queueSlotTooltip(render: Runnable) {
-        tooltips.enqueue({ session.mode == LayoutMode.USE && !carriedInputBlocked && menu.carried.isEmpty && !isOverlayAt(pointerX, pointerY) }, render)
+    fun queueSlotTooltip(slot: Slot?, render: Runnable) {
+        tooltips.enqueue({ slot != null && hoveredSlot === slot && slot.isActive && menu.carried.isEmpty &&
+            moduleContent?.runtime?.isSlotControlAt(pointerX, pointerY) != true &&
+            latticeuiSlotHit(slot, pointerX, pointerY) }, render)
     }
     fun renderDeferredTooltip(gui: GuiGraphics, lines: List<net.minecraft.util.FormattedCharSequence>, render: Runnable) {
         val owner = pointerSurface(pointerX, pointerY)
@@ -644,14 +672,21 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         val ours = widgets.any { it.visible && it.isHovered && it.tooltip?.toCharSequence(minecraft!!) === lines }
         tooltips.enqueue({ pointerSurface(pointerX, pointerY) == owner && owner != UiSurface.BANNER &&
             if (ours) widgets.any { it.visible && it.isHovered && it.tooltip?.toCharSequence(minecraft!!) === lines }
-            else session.mode == LayoutMode.USE && !carriedInputBlocked && !isOverlayAt(pointerX, pointerY) }, render)
+            else owner != UiSurface.MODULE_HOVER && session.mode == LayoutMode.USE && !carriedInputBlocked &&
+                !isOverlayAt(pointerX, pointerY) }, render)
     }
-    fun externalSlotAt(x: Double, y: Double): Slot? = externalSlots().firstOrNull { it.isActive && latticeuiSlotHit(it, x, y) }
-    fun dynamicSlotAt(x: Double, y: Double): Slot? = moduleContent?.runtime?.inventorySlotAt(x, y)
-        ?.takeIf { latticeuiSlotHit(it, x, y) }
-    fun dynamicSlotAtPointer(): Slot? {
+    fun externalSlotAt(x: Double, y: Double): Slot? =
+        if (hoverOwnsPointer(x, y)) hoverSlotAt(x, y)?.takeUnless { carriedInputBlocked }
+        else externalSlots().firstOrNull { it.isActive && latticeuiSlotHit(it, x, y) }
+
+    fun eventSlotAt(x: Double, y: Double, rendered: Slot?): Slot? {
+        if (hoverOwnsPointer(x, y)) return hoverSlotAt(x, y)?.takeUnless { carriedInputBlocked }
+        return moduleContent?.runtime?.inventorySlotAt(x, y)?.takeIf { latticeuiSlotHit(it, x, y) }
+            ?: rendered?.takeUnless { it is ClientDynamicSlot || isOverlayAt(x, y) }
+    }
+    fun eventSlotAtPointer(rendered: Slot?): Slot? {
         updateModulePointer()
-        return dynamicSlotAt(pointerX, pointerY)
+        return eventSlotAt(pointerX, pointerY, rendered)
     }
     fun nativeInput(input: BooleanSupplier): Boolean = interactions.nativeInput {
         nativeShapeValid = CarriedContainerAccess.hasNativeShape(menu)
@@ -695,9 +730,12 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         return (coordinate - kotlin.math.round(coordinate)).toFloat()
     }
 
-    override fun hasClickedOutside(mouseX: Double, mouseY: Double, guiLeft: Int, guiTop: Int, mouseButton: Int): Boolean =
-        !drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, session.visibleModuleViews)
-            .containsSurface(mouseX, mouseY, includeDecoration = true) && !isOverlayAt(mouseX, mouseY)
+    override fun hasClickedOutside(mouseX: Double, mouseY: Double, guiLeft: Int, guiTop: Int, mouseButton: Int): Boolean {
+        val runtime = moduleContent?.runtime
+        return runtime?.hoverFrameContains(mouseX, mouseY) != true && !isOverlayAt(mouseX, mouseY) &&
+            !drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, session.visibleModuleViews,
+                raisedInstance = runtime?.raisedModule()).containsSurface(mouseX, mouseY, includeDecoration = true)
+    }
 
     private fun editWarningBounds(): UiRect {
         val bottomInset = if (warningKey() != null) 19 else 0
@@ -711,13 +749,16 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             y >= (height - 38).coerceAtLeast(0) && y < (height - 19).coerceAtLeast(0)) ||
         (warningKey() != null && y >= (height - 19).coerceAtLeast(0) && y < height && x >= 0 && x < width)
 
-    private fun isOverlayAt(x: Double, y: Double): Boolean = isWarningAt(x, y) ||
-        panel.blocksPointer(x, y) || controlsBounds?.contains(x, y) == true ||
-        moduleContent?.let { it.ownsPointer(x, y) && it.runtime.inventorySlotAt(x, y) == null } == true ||
-        carriedTabs.popupBounds != null
+    private fun isOverlayAt(x: Double, y: Double): Boolean {
+        if (hoverOwnsPointer(x, y)) return hoverSlotAt(x, y) == null
+        return isWarningAt(x, y) || panel.blocksPointer(x, y) || controlsBounds?.contains(x, y) == true ||
+            moduleContent?.let { it.ownsPointer(x, y) && it.runtime.inventorySlotAt(x, y) == null } == true ||
+            carriedTabs.popupBounds != null
+    }
     private fun pointerSurface(x: Double, y: Double): UiSurface? = UiSurfaceOrder.pointerOwner(x, y, buildList {
         session.visibleModuleViews.forEach { it.displayBounds?.let { bounds -> add(UiSurfaceHit(UiSurface.MODULE, bounds)) } }
         controlsBounds?.let { add(UiSurfaceHit(UiSurface.CONTROLS, it)) }
+        moduleContent?.runtime?.hoverSurface()?.let(::add)
         addAll(panel.surfaceHits)
         carriedTabs.popupBounds?.let { add(UiSurfaceHit(UiSurface.POPUP, it)) }
         if (performance.isRecording) add(UiSurfaceHit(UiSurface.BANNER, UiRect(4.0, (height - 17).toDouble(), 18.0, 14.0)))
@@ -727,6 +768,27 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         if (warningKey() != null) add(UiSurfaceHit(UiSurface.BANNER,
             UiRect(0.0, (height - 19).coerceAtLeast(0).toDouble(), width.toDouble(), 19.0)))
     })
+
+    fun hoverOwnsPointer(x: Double, y: Double): Boolean =
+        moduleContent?.runtime?.hoverSurface()?.bounds?.contains(x, y) == true &&
+            pointerSurface(x, y) == UiSurface.MODULE_HOVER
+
+    private fun isHoverSlot(slot: Slot): Boolean = moduleContent?.runtime?.isHoverSlot(slot) == true
+
+    private fun hoverSlotAt(x: Double, y: Double): Slot? =
+        moduleContent?.runtime?.inventorySlotAt(x, y)?.takeIf { it.isActive && isHoverSlot(it) }
+
+    private fun nativeGestureActive(): Boolean = inventoryDragButton != null || nativeBridge.`latticeui$sharedGestureActive`()
+
+    private fun inventoryHoverHost(): ModuleInventoryHoverHost? {
+        if (!stockSurfaceVisible || !nativeShapeValid || !mayAcceptCarriedContainerState() ||
+            NativeScreenLifecycle.blocksInput(this) || session.mode != LayoutMode.USE ||
+            panel.popupPointerBounds != null || panel.hasPointerCapture || overlayCapturedButton != null ||
+            carriedTabs.popupBounds != null || carriedTabs.hasPointerCapture) return null
+        updateModulePointer()
+        return ModuleInventoryHoverHost(UiRect(0.0, 0.0, width.toDouble(), height.toDouble()), emptyList(),
+            pointerX, pointerY, nativeGestureActive())
+    }
 
     private fun updateModulePointer() {
         val client = minecraft ?: return
@@ -743,7 +805,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             val consumed = moduleContent?.press(x, y, button) {
                 val surface = pointerSurface(x, y)
                 when {
-                    panel.popupPointerBounds != null || surface != null && surface != UiSurface.MODULE -> mouseClicked(x, y, button)
+                    panel.popupPointerBounds != null || surface != null && surface != UiSurface.MODULE &&
+                        surface != UiSurface.MODULE_HOVER -> mouseClicked(x, y, button)
                     session.mode == LayoutMode.EDIT -> { if (session.hasVisibleModuleAt(x, y)) mouseClicked(x, y, button); true }
                     else -> false
                 }
@@ -780,7 +843,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     fun preModuleScroll(x: Double, y: Double, sx: Double, sy: Double): Boolean = moduleContent?.scroll(x, y, sx, sy) {
         val surface = pointerSurface(x, y)
         if (carriedTabs.popupBounds != null || carriedTabs.ownsRow(x, y) ||
-            panel.popupPointerBounds != null || surface != null && surface != UiSurface.MODULE || session.mode == LayoutMode.EDIT)
+            panel.popupPointerBounds != null || surface != null && surface != UiSurface.MODULE &&
+                surface != UiSurface.MODULE_HOVER || session.mode == LayoutMode.EDIT)
             mouseScrolled(x, y, sx, sy) else false
     } == true
     fun preModuleKey(key: Int, scan: Int, mods: Int): Boolean {
@@ -821,6 +885,12 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         if (owner == UiSurface.BANNER) {
             overlayCapturedButton = button
             hoveredSlot = null
+            return true
+        }
+        if (owner == UiSurface.MODULE_HOVER) {
+            if (hoverSlotAt(mouseX, mouseY) != null) return super.mouseClicked(mouseX, mouseY, button)
+            ClientModuleInputRetirement.retireMousePress(button)
+            clearNativeWidgetInput()
             return true
         }
         // Native control actions retain their standard semantics only when L10 is the owner.
@@ -947,6 +1017,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
 
     override fun mouseScrolled(mouseX: Double, mouseY: Double, scrollX: Double, scrollY: Double): Boolean {
         panel.syncGeometry(width, height)
+        if (hoverOwnsPointer(mouseX, mouseY)) return true
         if (carriedTabs.mouseScrolled(mouseX, mouseY, scrollY)) return true
         if (carriedInputBlocked) return true
         if (panel.popupPointerBounds != null && panel.mouseScrolled(mouseX, mouseY, scrollY)) return true
@@ -997,7 +1068,9 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         updateModulePointer()
         refreshDisplay()
         if (carriedInputBlocked || isOverlayAt(pointerX, pointerY)) return
-        val slot = externalSlotAt(pointerX, pointerY) ?: display.activeSlotAt(menu.slots, pointerX, pointerY) ?: return
+        val slot = externalSlotAt(pointerX, pointerY) ?: if (hoverOwnsPointer(pointerX, pointerY)) null
+            else display.activeSlotAt(menu.slots, pointerX, pointerY)
+        if (slot == null) return
         val address = CarriedLocations.addressOf(openedPlayer, slot)
         if (address == null) {
             if (CarriedKind.of(slot.item) != null) showCarriedContainerNotice("screen.latticeui.carried_container.illegal_source")

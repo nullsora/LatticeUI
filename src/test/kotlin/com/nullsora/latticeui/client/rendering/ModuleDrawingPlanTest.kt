@@ -12,6 +12,7 @@ import java.awt.image.BufferedImage
 import kotlin.math.abs
 import kotlin.math.floor
 import javax.imageio.ImageIO
+import net.minecraft.resources.ResourceLocation
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
@@ -255,6 +256,148 @@ class ModuleDrawingPlanTest {
         assertTrue(plan.background.any { it.rect == UiRect(offhand.left - 9, offhand.top - 9, 9.0, 9.0) })
         assertTrue(plan.background.any { it.rect == UiRect(offhand.right, offhand.bottom, 9.0, 9.0) })
         assertEquals(offhand, UiRect(plan.slots.single { it.rect == offhand }.rect.left, offhand.top, 18.0, 18.0))
+    }
+
+    @Test
+    fun `both axes and directions tile only the combined perimeter and use real cell backgrounds`() {
+        val source = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
+            .single { it.type == ModuleType.INVENTORY_EQUIPMENT }
+        val viewport = UiRect(0.0, 0.0, 400.0, 400.0)
+        for (horizontal in listOf(true, false)) for (forward in listOf(true, false)) {
+            val strip = UiRect(100.5, 100.5, if (horizontal) 72.0 else 18.0, if (horizontal) 18.0 else 72.0)
+            val shift = if (forward) 0.0 else -36.0
+            val body = if (horizontal) UiRect(strip.left, strip.top + shift, 72.0, 54.0)
+                else UiRect(strip.left + shift, strip.top, 54.0, 72.0)
+            val frame = ModuleDrawingPlan.hoverFrame(source.copy(displayBounds = strip), body, viewport, emptyList())
+            assertEquals(body, frame.bounds)
+
+            val centers = frame.quads.filter { it.u == 9 && it.v == 9 }
+            assertEquals(48, centers.size)
+            assertEquals(28, frame.quads.count { (it.u == 9) != (it.v == 9) })
+            assertEquals(4, frame.quads.count { it.u in listOf(0, 18) && it.v in listOf(0, 18) })
+            assertTrue(frame.quads.all { it in centers || !it.rect.intersects(body) }, "no decorative trim at either internal seam")
+            assertTrue(frame.quads.none { it.u == 27 }, "the frame never projects slots")
+
+            fun cell(track: Int, index: Int): UiRect {
+                val across = (if (forward) track else -track) * 18.0
+                val along = index * 18.0
+                return UiRect(strip.left + if (horizontal) along else across,
+                    strip.top + if (horizontal) across else along, 18.0, 18.0)
+            }
+            val realCells = (0 until 11).map { cell(it / 4, it % 4) }
+            val unused = cell(2, 3)
+            val hit = realCells.first().translated(1.0, 1.0).copy(width = 16.0, height = 16.0)
+            val backgrounds = frame.withSlotBackgrounds(realCells + listOf(hit, unused.copy(height = 17.5)))
+                .filter { it.u == 27 }
+            assertEquals(realCells.map { TextureQuad(it, 27, 0) }, backgrounds,
+                "keep the absolute half-pixel coordinates and use the ordinary slot sprite only for full cells")
+            val join = if (horizontal) (if (forward) strip.bottom else strip.top)
+                else if (forward) strip.right else strip.left
+            for (across in listOf(join - 0.25, join + 0.25)) {
+                val x = if (horizontal) strip.left + 8.0 else across
+                val y = if (horizontal) across else strip.top + 8.0
+                assertEquals(1, backgrounds.count { it.rect.contains(x, y) }, "the emitted atlas quads cover both sides of the fractional join")
+            }
+            assertTrue(backgrounds.none { it.rect.intersects(unused) })
+            assertTrue(frame.containsSurface(unused.left + 9, unused.top + 9), "the unfilled corner remains pane")
+        }
+    }
+
+    @Test
+    fun `raised decorative geometry clips to viewport and protection with matching UVs`() {
+        val owner = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews.first()
+        val body = UiRect(4.5, 6.5, 36.0, 36.0)
+        val viewport = UiRect(0.0, 0.0, 44.0, 40.0)
+        val protected = UiRect(4.5, 0.0, 2.0, 12.0)
+        val frame = ModuleDrawingPlan.hoverFrame(owner.copy(displayBounds = body), body, viewport, listOf(protected))
+        assertEquals(UiRect(11.0, 2.5, 7.0, 6.5),
+            frame.quads.single { it.rect == UiRect(6.5, 0.0, 7.0, 6.5) }.source)
+        assertTrue(frame.quads.all { it.rect.left >= 0.0 && it.rect.top >= 0.0 &&
+            it.rect.right <= viewport.right && it.rect.bottom <= viewport.bottom && !it.rect.intersects(protected) })
+        assertTrue(frame.containsSurface(6.5, 0.0), "painted decoration counts as inside")
+        assertTrue(frame.containsSurface(0.1, 5.0), "the unblocked piece of a clipped corner counts as inside")
+        assertFalse(frame.containsSurface(5.0, 0.0))
+        assertFalse(frame.containsSurface(5.0, 8.0))
+        assertFalse(frame.containsSurface(6.5, -0.01))
+        assertFalse(frame.containsSurface(20.0, 40.0))
+        val slots = frame.withSlotBackgrounds(listOf(UiRect(body.left - 1.0, body.top, 18.0, 18.0))).filter { it.u == 27 }
+        assertTrue(slots.any { it.rect.contains(7.0, 8.0) })
+        assertTrue(slots.all { it.rect.left >= body.left && !it.rect.intersects(protected) })
+    }
+
+    @Test
+    fun `raised pane keeps its entire perimeter over adjacent and underlying ordinary modules`() {
+        val source = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews.first()
+        val body = UiRect(100.5, 100.5, 36.0, 36.0)
+        val owner = source.copy(displayBounds = body.copy(height = 18.0))
+        val attached = UiRect(body.right, body.top, 18.0, body.height)
+        val overlap = UiRect(110.5, 130.5, 18.0, 18.0)
+        val diagonal = UiRect(87.5, 87.5, 9.0, 9.0)
+        val lower = ModuleDrawingPlan.create(listOf(attached, overlap, diagonal).mapIndexed { index, bounds ->
+            source.copy(instanceId = "lower:$index", displayBounds = bounds, committedBounds = bounds)
+        })
+        val frame = ModuleDrawingPlan.hoverFrame(owner, body, UiRect(0.0, 0.0, 400.0, 400.0), emptyList())
+        val coveredTrim = listOf(111.0 to 140.0, 140.0 to 120.0, 94.0 to 94.0)
+        assertTrue(coveredTrim.all { (x, y) -> lower.containsSurface(x, y, includeDecoration = false) })
+        assertTrue(frame.containsSurface(111.0, 133.0), "lower footprint cannot punch a hole in the center")
+        assertTrue(frame.containsSurface(111.0, 140.0), "bottom trim is painted above the lower module")
+        assertTrue(frame.containsSurface(140.0, 120.0), "even an exactly adjacent module cannot remove the right trim")
+        assertTrue(frame.containsSurface(140.0, 97.0), "the raised pane supplies its own corner at the former joint")
+        assertTrue(frame.containsSurface(94.0, 94.0), "an ordinary module does not crop the raised corner")
+        assertTrue(coveredTrim.none { (x, y) -> frame.bounds.contains(x, y) }, "the decorative pixels do not enlarge the interactive body")
+    }
+
+    @Test
+    fun `raised owner is removed without replanning neighbours and ordinary paint returns on close`() {
+        val (modules) = titleCornerScene(listOf(0, 1), titled = true)
+        val (owner, neighbour) = modules
+        val bounds = owner.displayBounds!!
+        var creates = 0
+        val cache = ModuleDrawingPlanCache(create = { views, appearance, protection ->
+            creates++
+            ModuleDrawingPlan.create(views, appearance, protection)
+        })
+        val ordinary = cache.forLayout(1, modules)
+        val raised = cache.forLayout(1, modules, raisedInstance = owner.instanceId)
+        assertNotSame(ordinary, raised)
+        assertSame(raised, cache.forLayout(1, modules, raisedInstance = owner.instanceId))
+        assertEquals(ordinary.background.filter { it.tintInstanceId == neighbour.instanceId }, raised.background)
+        assertEquals(ordinary.slots.filter { it.tintInstanceId == neighbour.instanceId }, raised.slots)
+        assertEquals(ordinary.edges.filter { it.moduleId == neighbour.instanceId }, raised.edges)
+        assertTrue(ordinary.containsSurface(bounds.left + 2, bounds.top + 2))
+        assertTrue(ordinary.containsSurface(bounds.left - 2, bounds.top + 2))
+        assertFalse(raised.containsSurface(bounds.left + 2, bounds.top + 2))
+        assertFalse(raised.containsSurface(bounds.left - 2, bounds.top + 2))
+        assertFalse(raised.containsSurface(bounds.right - 2, bounds.top + 2), "the neighbour must not reclaim the shared edge")
+
+        val switched = cache.forLayout(1, modules, raisedInstance = neighbour.instanceId)
+        assertEquals(setOf(owner.instanceId), switched.committedQuads.mapNotNull { it.tintInstanceId }.toSet())
+        assertSame(ordinary, cache.forLayout(1, modules))
+        assertEquals(1, creates, "raising and lowering filters the custom factory's paint without regenerating the committed geometry")
+    }
+
+    @Test
+    fun `raised atlas uses the tiled skin tint and never stretches a fixed image skin`() {
+        val owner = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
+            .single { it.type == ModuleType.INVENTORY_OFFHAND }
+        val bounds = owner.displayBounds!!
+        val body = bounds.copy(height = 54.0)
+        val viewport = UiRect(0.0, 0.0, 801.0, 601.0)
+        val tint = 0xFF40EEDD.toInt()
+        fun frame() = ModuleDrawingPlan.hoverFrame(owner, body, viewport, emptyList())
+        try {
+            ModuleAppearances.replace(mapOf(ModuleAppearances.TILED to ModuleSkin.Tiled(tint = tint))) { _, _ -> }
+            assertTrue(frame().quads.all { it.tint == tint })
+            val texture = ResourceLocation.parse("example:textures/gui/hover_owner.png")
+            val image = ModuleSkin.Image(texture, 18, 18, UiRect(0.0, 0.0, 18.0, 18.0), 18.0, 18.0)
+            ModuleAppearances.replace(mapOf(ModuleAppearances.TILED to image)) { _, _ -> }
+            assertEquals(texture, ModuleDrawingPlan.create(listOf(owner)).background.single().texture)
+            val fallback = frame()
+            assertTrue(fallback.quads.all { it.texture == TextureQuad.ATLAS })
+            assertTrue(fallback.containsSurface(body.left + 9.0, body.bottom - 1.0))
+        } finally {
+            ModuleAppearances.replace(emptyMap()) { _, _ -> }
+        }
     }
 
     @Test

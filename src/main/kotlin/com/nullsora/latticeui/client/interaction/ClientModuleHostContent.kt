@@ -2,6 +2,7 @@ package com.nullsora.latticeui.client.interaction
 import com.nullsora.latticeui.client.extensions.ClientModuleContent
 import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
 import com.nullsora.latticeui.client.extensions.ClientModuleInventoryHost
+import com.nullsora.latticeui.client.extensions.ModuleInventoryHoverHost
 import com.nullsora.latticeui.client.extensions.ModuleRenderTarget
 import com.nullsora.latticeui.client.storage.layout.LayoutStore
 import com.nullsora.latticeui.shared.catalog.ModuleType
@@ -36,18 +37,26 @@ internal class ClientModuleHostContent(
     private val pointerModifiers: () -> Int = ClientPointerModifiers::current,
     inventoryHost: ClientModuleInventoryHost? = null,
     cursorHeld: () -> Boolean = { false },
+    hoverHost: () -> ModuleInventoryHoverHost? = { null },
 ) : AutoCloseable {
     private val content = ClientModuleContent(session, kind, definitions, clients, store, commandPort,
-        { live() && enabled() }, { x, y -> if (enabled() && usable() && !gesture()) owner(x, y) else null },
-        { enabled() && usable() && !gesture() }, nativePage, inventoryHost, cursorHeld)
+        { live() && enabled() }, { x, y -> if (enabled()) owner(x, y) else null },
+        { enabled() && usable() && !gesture() }, nativePage, inventoryHost, cursorHeld, hoverHost)
     val runtime get() = content.runtime
 
     private fun blocked() = !usable()
     fun press(x: Double, y: Double, button: Int, higher: () -> Boolean): Boolean {
         val modifiers = pointerModifiers()
-        if (owner(x, y) != UiSurface.MODULE) runtime.blurOrdinary()
+        val surface = owner(x, y)
+        if (surface != UiSurface.MODULE && surface != UiSurface.MODULE_HOVER) runtime.blurOrdinary()
         if (higher()) { runtime.cancelInput(); return true }
-        if (blocked()) { runtime.cancelInput(); return true }
+        if (blocked()) {
+            runtime.cancelInput()
+            // This is a newly rejected physical press. A prior release may still
+            // be settling in the native FIFO, independently of this button's next release.
+            ClientModuleInputRetirement.retireMousePress(button)
+            return true
+        }
         if (!enabled() || gesture()) return false
         return runtime.mousePressed(x, y, button, modifiers)
     }
@@ -55,7 +64,7 @@ internal class ClientModuleHostContent(
                 nativeOwnsRelease: Boolean = false, higher: () -> Boolean): Boolean {
         val modifiers = pointerModifiers()
         val surface = owner(x, y)
-        if (higherCapture || !gesture() && surface != null && surface != UiSurface.MODULE) runtime.cancelInput()
+        if (higherCapture || !gesture() && surface != null && surface != UiSurface.MODULE && surface != UiSurface.MODULE_HOVER) runtime.cancelInput()
         if (blocked()) runtime.cancelInput()
         if (runtime.mouseReleased(x, y, button, modifiers)) return true
         if (higher()) { runtime.cancelInput(); return true }

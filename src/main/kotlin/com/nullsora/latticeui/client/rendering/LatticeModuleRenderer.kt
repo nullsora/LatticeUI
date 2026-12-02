@@ -1,6 +1,7 @@
 package com.nullsora.latticeui.client.rendering
 import com.nullsora.latticeui.shared.geometry.UiSurface
 
+import com.mojang.blaze3d.systems.RenderSystem
 import com.nullsora.latticeui.layout.GRID_SIZE
 import com.nullsora.latticeui.layout.EditGridGuide
 import com.nullsora.latticeui.shared.catalog.ModuleType
@@ -27,6 +28,30 @@ internal object LatticeModuleRenderer {
             UiLayers.render(guiGraphics, UiSurface.MODULE, NativeUiPath.NONE) {
                 drawQuads(guiGraphics, plan.committedRuns, shulkerColors)
             }
+        }
+    }
+
+    fun renderHoverFrame(guiGraphics: GuiGraphics, viewportWidth: Int, viewportHeight: Int, frame: ModuleHoverFrame,
+                         slotBackgrounds: List<UiRect>) {
+        if (frame.quads.isEmpty()) return
+        withViewportScissor(guiGraphics, viewportWidth, viewportHeight) {
+            UiLayers.render(guiGraphics, UiSurface.MODULE_HOVER, NativeUiPath.NONE) {
+                // One atlas batch across the join, with the original fractional cell coordinates.
+                drawQuads(guiGraphics, listOf(frame.withSlotBackgrounds(slotBackgrounds)), emptyMap())
+            }
+        }
+    }
+
+    /** The caller supplies complete cells in its current pose and clip; do not translate or re-layer them here. */
+    fun renderInventorySlotBackgrounds(guiGraphics: GuiGraphics, cells: List<UiRect>) {
+        val quads = inventorySlotBackgroundQuads(cells)
+        if (quads.isEmpty()) return
+        try {
+            drawQuads(guiGraphics, listOf(quads), emptyMap())
+        } finally {
+            // End only the atlas batch before native slot rendering. Its LEQUAL shard
+            // disables depth on cleanup; restore the slot stage without flushing other batches.
+            RenderSystem.enableDepthTest()
         }
     }
 

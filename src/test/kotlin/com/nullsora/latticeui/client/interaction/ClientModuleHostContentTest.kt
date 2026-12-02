@@ -53,8 +53,10 @@ class ClientModuleHostContentTest {
             val bounds = requireNotNull(session.visibleModuleViews.single().displayBounds)
             val x = bounds.left + 2; val y = bounds.top + 2
             var waiting = false; var higher = false; var shape = true; var gesture = false
+            val nativePress = NativePointerPress()
             val content = ClientModuleHostContent(session, LayoutKind.BACKPACK, definitions, clients, null,
-                { _, _ -> error("input trace cannot acquire stock") }, { true }, { true }, { !waiting }, { gesture },
+                { _, _ -> error("input trace cannot acquire stock") }, { true }, { true }, { !waiting },
+                { gesture || nativePress.button != null },
                 { _, _ -> if (higher) UiSurface.POPUP else UiSurface.MODULE }, pointerModifiers = { 0 })
             val routing = SharedOverlayHostRouting({ SharedOverlayHostRouting.Context(true, shape, false, false) }, { trace += "retire" })
             fun boundary(input: () -> Boolean): Boolean = if (shared) routing.preInput(overlay = input) else input()
@@ -82,16 +84,28 @@ class ClientModuleHostContentTest {
                 val fifo = HostActionQueue<Unit>({ 3 }, {}, {})
                 fifo.bind(11, stockRequired = false)
                 fifo.submit(Unit)
+                nativePress.begin(0)
                 var nativeReleaseCount = 0
                 val consumed = boundary {
-                    content.release(x, y, 0, nativeOwnsRelease = true) { false }
+                    content.release(x, y, 0, nativeOwnsRelease = nativePress.awaitingRelease(0)) { false }
                 }
-                if (!consumed) fifo.nativeCallback { nativeReleaseCount++; true }
+                if (!consumed) {
+                    val settle = nativePress.release(0)
+                    fifo.nativeCallback { nativeReleaseCount++; settle(); true }
+                }
                 assertEquals(0, nativeReleaseCount)
+                assertTrue(nativePress.button == 0 && !nativePress.awaitingRelease(0), "the first physical release is already queued")
+                assertTrue(press(), "a second physical press is blocked while that release settles")
                 assertTrue(fifo.receive(HostActionQueue.Receipt(11, 1, 1, 3, 0)) {})
                 assertEquals(1, nativeReleaseCount,
                     "The real native press's release survives the extension gate and settles once after stock")
                 assertFalse(fifo.busy)
+                trace.clear()
+                waiting = false
+                assertTrue(boundary { content.release(x, y, 0) { trace += "native release"; false } },
+                    "a blocked press cannot fall through on release after settlement")
+                assertTrue(trace.isEmpty())
+                waiting = true
                 assertTrue(boundary { content.key(69, 18, 0, x, y, true, { trace += "safe Close" }, true) {
                     trace += "higher key"; true
                 } })

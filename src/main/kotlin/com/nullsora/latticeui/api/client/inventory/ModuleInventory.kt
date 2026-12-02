@@ -18,7 +18,37 @@ interface ModuleInventoryPort {
      * or input, never during rendering.
      */
     fun place(generation: Long, slots: List<ModuleSlotPlacement>): Boolean
+
+    /**
+     * During tick or input, ask the host for the open area attached to an 18 px-thick strip.
+     * The returned area can have fewer lines or omit its far-edge control track. Null means
+     * no area is open. All coordinates, including reverse expansion, are module-local.
+     */
+    fun hoverArea(axis: ModuleInventoryAxis, lines: Int, controls: Boolean): ModuleInventoryHoverArea? = null
+
+    /** Effective pointer target of this module, including its open area. */
+    fun hoveredSlotKey(): String? = null
+
+    /** Publish both the strip and its visible overflow using the area offered in the same callback. */
+    fun place(generation: Long, slots: List<ModuleSlotPlacement>, hover: ModuleInventoryHoverArea?): Boolean =
+        hover == null && place(generation, slots)
 }
+
+enum class ModuleInventoryAxis { HORIZONTAL, VERTICAL }
+
+enum class ModuleInventoryHoverPart { BACKGROUND, CONTROLS }
+
+/** Overflow tracks start at the edge touching the strip; an optional control track comes last. */
+data class ModuleInventoryHoverArea(
+    val axis: ModuleInventoryAxis,
+    val x: Int,
+    val y: Int,
+    val width: Int,
+    val height: Int,
+    val lines: Int,
+    val forward: Boolean,
+    val controls: Boolean,
+)
 
 enum class ModuleInventoryStatus { WAITING, UNAVAILABLE, READY }
 
@@ -42,6 +72,25 @@ data class ModuleSlotPlacement(
     val x: Int,
     val y: Int,
     val appearance: ModuleSlotAppearance? = null,
+    val control: ModuleSlotControl? = null,
+)
+
+/** Small control drawn in the upper-right corner. It accepts a matched left click only
+ * when the cursor is empty and no native gesture owns the pointer. See SlotControlActivated. */
+data class ModuleSlotControl(
+    val texture: ModuleSlotControlTexture?,
+    val fallbackColor: Int,
+    val tooltip: Component,
+    val enabled: Boolean = true,
+)
+
+/** An 8×8 logical crop of a texture managed by the Minecraft resource manager. */
+data class ModuleSlotControlTexture(
+    val id: ResourceLocation,
+    val u: Int,
+    val v: Int,
+    val textureWidth: Int,
+    val textureHeight: Int,
 )
 
 /** Optional decoration. It never changes the item used by the host's native gestures. */
@@ -50,4 +99,5 @@ data class ModuleSlotAppearance(
     val emptyIcon: Pair<ResourceLocation, ResourceLocation>? = null,
     val emptyTooltip: List<Component> = emptyList(),
     val tooltipSuffix: List<Component> = emptyList(),
+    val standardBackground: Boolean = false,
 )

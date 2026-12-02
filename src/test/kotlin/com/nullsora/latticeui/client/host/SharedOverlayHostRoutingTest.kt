@@ -148,6 +148,15 @@ class SharedOverlayHostRoutingTest {
         assertEquals(2200.0f, pose.last().pose().m32())
         pose.translate(0.0f, 0.0f, 200.0f)
         assertEquals(2400.0f, pose.last().pose().m32())
+        UiLayers.place(pose, UiSurface.HOVER_SLOT, NativeUiPath.SLOT)
+        pose.translate(0.0f, 0.0f, 100.0f)
+        assertEquals(2720.0f, pose.last().pose().m32())
+        pose.translate(0.0f, 0.0f, 200.0f)
+        assertEquals(2920.0f, pose.last().pose().m32())
+        assertTrue(pose.last().pose().m32() < UiSurface.HOVER_SLOT_HIGHLIGHT.z)
+        assertTrue(UiSurface.HOVER_SLOT_HIGHLIGHT.z < UiSurface.HOVER_TITLE.z)
+        assertTrue(UiSurface.HOVER_TITLE.z < UiSurface.HOVER_CONTROLS.z)
+        assertTrue(UiSurface.HOVER_CONTROLS.z < UiSurface.MODULE_PREVIEW.z)
     }
 
     @Test

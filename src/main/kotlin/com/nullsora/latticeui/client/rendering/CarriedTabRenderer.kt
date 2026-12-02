@@ -1,19 +1,32 @@
 package com.nullsora.latticeui.client.rendering
 
+import com.mojang.datafixers.util.Either
+import com.nullsora.latticeui.LatticeUI
 import com.nullsora.latticeui.client.interaction.CarriedTabControls
 import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
+import net.minecraft.client.gui.screens.inventory.tooltip.ClientTextTooltip
+import net.minecraft.client.renderer.LightTexture
+import net.minecraft.client.renderer.MultiBufferSource
 import net.minecraft.client.renderer.RenderType
 import net.minecraft.locale.Language
 import net.minecraft.network.chat.Component
 import net.minecraft.network.chat.FormattedText
+import net.minecraft.util.FormattedCharSequence
+import net.minecraft.world.inventory.tooltip.TooltipComponent
 import net.minecraft.world.item.ItemStack
+import net.neoforged.api.distmarker.Dist
+import net.neoforged.bus.api.SubscribeEvent
+import net.neoforged.fml.common.EventBusSubscriber
+import net.neoforged.neoforge.client.event.RegisterClientTooltipComponentFactoriesEvent
+import org.joml.Matrix4f
 import kotlin.math.ceil
 import kotlin.math.floor
 
 /** Draws the same screen-space cells that own input; no independently rounded native button geometry. */
+@EventBusSubscriber(modid = LatticeUI.MODID, value = [Dist.CLIENT], bus = EventBusSubscriber.Bus.MOD)
 internal object CarriedTabRenderer {
     fun render(gui: GuiGraphics, font: Font, controls: CarriedTabControls, x: Double, y: Double) {
         val rows = controls.rowsAt(x, y)
@@ -65,6 +78,35 @@ internal object CarriedTabRenderer {
                 val unit = height / popup.totalRows
                 fill(gui, UiRect(popup.bounds.right - 3.0, top + popup.scroll * unit, 1.0, popup.rows.size * unit), ACTIVE_LINE)
             }
+        }
+    }
+
+    /** Called in the host's deferred tooltip pass. The name stays native text, including wrapping. */
+    fun renderTooltip(gui: GuiGraphics, font: Font, lines: List<Component>, x: Int, y: Int) {
+        val elements = lines.mapIndexed { index, line ->
+            if (index == 1) Either.right<FormattedText, TooltipComponent>(CloseHint(line))
+            else Either.left<FormattedText, TooltipComponent>(line)
+        }
+        gui.renderComponentTooltipFromElements(font, elements, x, y, ItemStack.EMPTY)
+    }
+
+    @SubscribeEvent
+    fun registerTooltipComponents(event: RegisterClientTooltipComponentFactoriesEvent) {
+        event.register(CloseHint::class.java) { SmallCloseHint(it.text.visualOrderText) }
+    }
+
+    private class CloseHint(val text: Component) : TooltipComponent
+
+    private class SmallCloseHint(private val text: FormattedCharSequence) : ClientTextTooltip(text) {
+        override fun getHeight(): Int = super.getHeight() - CLOSE_HINT_REDUCTION
+
+        override fun getWidth(font: Font): Int =
+            Math.ceilDiv(super.getWidth(font) * (font.lineHeight - CLOSE_HINT_REDUCTION), font.lineHeight)
+
+        override fun renderText(font: Font, x: Int, y: Int, matrix: Matrix4f, buffer: MultiBufferSource.BufferSource) {
+            val scale = (font.lineHeight - CLOSE_HINT_REDUCTION).toFloat() / font.lineHeight
+            val local = Matrix4f(matrix).translate(x.toFloat(), y.toFloat(), 0f).scale(scale, scale, 1f)
+            font.drawInBatch(text, 0f, 0f, CLOSE_HINT_COLOR, true, local, buffer, Font.DisplayMode.NORMAL, 0, LightTexture.FULL_BRIGHT)
         }
     }
 
@@ -181,4 +223,6 @@ internal object CarriedTabRenderer {
     private val POPUP = 0xFF232C36.toInt()
     private val ELLIPSIS = Component.literal("…")
     private const val CLOSE_TEXT = "×"
+    private const val CLOSE_HINT_REDUCTION = 4
+    private val CLOSE_HINT_COLOR = 0xFFAAAAAA.toInt()
 }

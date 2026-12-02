@@ -3,6 +3,8 @@ package com.nullsora.latticeui.api.client
 import com.nullsora.latticeui.api.ModuleSettingsPort
 import com.nullsora.latticeui.api.ModuleSettingsSnapshot
 import com.nullsora.latticeui.api.client.commands.HostCommandPort
+import com.nullsora.latticeui.api.client.inventory.ModuleInventoryHoverArea
+import com.nullsora.latticeui.api.client.inventory.ModuleInventoryHoverPart
 import com.nullsora.latticeui.api.client.inventory.ModuleInventoryPort
 import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.layout.LayoutMode
@@ -16,6 +18,8 @@ fun interface ClientModuleFactory {
 interface ClientModule : AutoCloseable {
     fun tick(state: ModuleClientSnapshot) {}
     fun render(frame: ModuleRenderFrame)
+    /** Uses the same module-local origin as render/input, clipped to the published hover area. */
+    fun renderInventoryHover(frame: ModuleRenderFrame, area: ModuleInventoryHoverArea, part: ModuleInventoryHoverPart) {}
     fun input(event: ModuleInput): ModuleInputReply = ModuleInputReply()
     /** An unfocused pointer capture was revoked without a release or a content invalidation. */
     fun pointerCaptureCancelled() {}
@@ -70,6 +74,8 @@ data class ModuleInputReply(
 sealed interface ModuleInput {
     data class PointerPressed(val x: Double, val y: Double, val button: Int, val modifiers: Int) : ModuleInput
     data class PointerReleased(val x: Double, val y: Double, val button: Int, val modifiers: Int) : ModuleInput
+    /** The host matched both ends of a click on the same currently projected slot control. */
+    data class SlotControlActivated(val generation: Long, val key: String) : ModuleInput
     data class PointerDragged(
         val x: Double, val y: Double, val button: Int,
         val dragX: Double, val dragY: Double, val modifiers: Int,

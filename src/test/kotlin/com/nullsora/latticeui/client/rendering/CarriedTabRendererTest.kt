@@ -1,24 +1,33 @@
 package com.nullsora.latticeui.client.rendering
 
 import com.mojang.blaze3d.vertex.VertexConsumer
+import com.mojang.datafixers.util.Either
 import com.nullsora.latticeui.client.interaction.CarriedTabControls
 import com.nullsora.latticeui.client.session.CarriedPageId
 import com.nullsora.latticeui.client.support.nativeTestFont
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.shared.geometry.UiSurface
+import net.minecraft.ChatFormatting
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
+import net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent
 import net.minecraft.client.renderer.MultiBufferSource
 import net.minecraft.client.renderer.RenderType
 import net.minecraft.network.chat.Component
+import net.minecraft.network.chat.FormattedText
 import net.minecraft.util.FormattedCharSequence
+import net.minecraft.world.inventory.tooltip.TooltipComponent
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
+import net.neoforged.bus.api.BusBuilder
+import net.neoforged.neoforge.client.event.RegisterClientTooltipComponentFactoriesEvent
+import org.joml.Matrix4f
 import org.joml.Vector3f
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import java.util.function.Function
 
 /** Capture draw calls and real pose geometry, without a window or GPU. */
 class CarriedTabRendererTest {
@@ -72,6 +81,40 @@ class CarriedTabRendererTest {
         assertTrue(tiny.names.none { it.origin.x < 31.5f }, "an ellipsis by itself is not useful beside the icon")
     }
 
+    @Test fun `tooltip keeps the full native name and measures and draws only the hint four pixels smaller`() = withNativeWidgetAudio {
+        val name = Component.literal("Full untruncated container name").withStyle(ChatFormatting.AQUA)
+        val hint = CarriedTabControls.text("close_hint")
+        val gui = RecordingGui()
+        val font = RecordingTooltipFont()
+
+        CarriedTabRenderer.renderTooltip(gui, font, listOf(name, hint), 309, 233)
+
+        val (elements, x, y) = requireNotNull(gui.tooltip)
+        assertEquals(309, x)
+        assertEquals(233, y)
+        assertEquals(2, elements.size)
+        assertSame(name, elements[0].left().orElseThrow())
+
+        val factories = mutableMapOf<Class<out TooltipComponent>, Function<TooltipComponent, ClientTooltipComponent>>()
+        val modBus = BusBuilder.builder().build()
+        // KotlinForForge registers an annotated Kotlin object by passing its instance.
+        modBus.register(CarriedTabRenderer)
+        modBus.post(RegisterClientTooltipComponentFactoriesEvent(factories))
+        val hintElement = elements[1].right().orElseThrow()
+        val compact = factories.getValue(hintElement.javaClass).apply(hintElement)
+        assertEquals(10, compact.getWidth(font), "round the scaled 17-pixel width out for vanilla positioning")
+        assertEquals(ClientTooltipComponent.create(hint.visualOrderText).height - 4, compact.height)
+
+        val pose = Matrix4f().translation(2f, 3f, 400f)
+        compact.renderText(font, 19, 29, pose, gui.bufferSource())
+        val draw = requireNotNull(font.draw)
+        assertEquals(hint.string, draw.text)
+        assertEquals(Vector3f(21f, 32f, 400f), draw.origin)
+        assertEquals(5f, draw.lineHeight, 0.0001f)
+        assertEquals(0xFFAAAAAA.toInt(), draw.color)
+        assertEquals(Matrix4f().translation(2f, 3f, 400f), pose, "must not scale vanilla's tooltip pose")
+    }
+
     private fun draw(font: Font, count: Int, pointerX: Double, icons: List<ItemStack> = emptyList(),
         width: Double = 162.0): RecordingGui {
         val pages = (1..count).map {
@@ -88,12 +131,35 @@ class CarriedTabRendererTest {
 
     private data class Name(val text: String, val origin: Vector3f, val scale: Float, val clip: UiRect)
     private data class Icon(val stack: ItemStack, val center: Vector3f, val size: Float, val clip: UiRect)
+    private data class Tooltip(val elements: List<Either<FormattedText, TooltipComponent>>, val x: Int, val y: Int)
+    private data class TooltipDraw(val text: String, val origin: Vector3f, val lineHeight: Float, val color: Int)
+
+    private class RecordingTooltipFont : Font({ error("No glyphs needed for tooltip draw recording") }, false) {
+        var draw: TooltipDraw? = null
+
+        override fun width(text: FormattedCharSequence) = 17
+
+        override fun drawInBatch(text: FormattedCharSequence, x: Float, y: Float, color: Int, dropShadow: Boolean,
+            matrix: Matrix4f, buffer: MultiBufferSource, displayMode: Font.DisplayMode, backgroundColor: Int, packedLightCoords: Int): Int {
+            val value = StringBuilder()
+            text.accept { _, _, codePoint -> value.appendCodePoint(codePoint); true }
+            draw = TooltipDraw(value.toString(), matrix.transformPosition(Vector3f(x, y, 0f)), lineHeight * matrix.m11(), color)
+            return 0
+        }
+    }
 
     private class RecordingGui : GuiGraphics(Minecraft.getInstance(), NoUpload()) {
         private var clip: UiRect? = null
         val names = mutableListOf<Name>()
         val closeLabels = mutableListOf<String>()
         val items = mutableListOf<Icon>()
+        var tooltip: Tooltip? = null
+
+        override fun renderComponentTooltipFromElements(font: Font, elements: List<Either<FormattedText, TooltipComponent>>,
+            x: Int, y: Int, stack: ItemStack) {
+            tooltip = Tooltip(elements, x, y)
+            assertSame(ItemStack.EMPTY, stack)
+        }
 
         override fun flush() = Unit
         override fun enableScissor(minX: Int, minY: Int, maxX: Int, maxY: Int) {

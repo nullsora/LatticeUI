@@ -169,30 +169,32 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
         } finally { gui.pose().popPose(); }
     }
 
-    @Override public void latticeui$renderExternalSlots(GuiGraphics gui, int x, int y, float partialTick) {
+    @Override public void latticeui$renderExternalSlots(GuiGraphics gui, int x, int y, float partialTick, boolean hover) {
         var overlay = SharedOverlayHost.find(this);
         if (overlay == null) return;
         for (var slot : overlay.externalSlots()) {
+            if (!slot.isActive() || overlay.isHoverSlot(slot) != hover) continue;
             overlay.renderSlot(gui, slot, () -> renderSlot(gui, slot));
             if (overlay.slotHit(slot, x, y)) {
                 hoveredSlot = slot;
                 overlay.renderSlotHighlight(gui, slot, () -> renderSlotHighlight(gui, slot, x, y, partialTick));
             }
         }
-        if (hoveredSlot != null && overlay.isBankSlot(hoveredSlot) && !overlay.suppressSlotTooltip()) renderTooltip(gui, x, y);
+        if (hoveredSlot != null && overlay.isBankSlot(hoveredSlot) && overlay.isHoverSlot(hoveredSlot) == hover
+                && !overlay.suppressSlotTooltip()) renderTooltip(gui, x, y);
     }
 
     @Inject(method = "findSlot", at = @At("HEAD"), cancellable = true)
     private void latticeui$externalHit(double x, double y, CallbackInfoReturnable<Slot> cir) {
         if ((Object)this instanceof LatticeInventoryScreen inventory) {
             var slot = inventory.externalSlotAt(x, y);
-            if (slot != null) cir.setReturnValue(slot);
+            if (slot != null || inventory.hoverOwnsPointer(x, y)) cir.setReturnValue(slot);
             return;
         }
         var overlay = SharedOverlayHost.find(this);
         if (overlay != null) {
             var slot = overlay.externalSlotAt(x, y);
-            if (slot != null) cir.setReturnValue(slot);
+            if (slot != null || overlay.hoverOwnsPointer(x, y)) cir.setReturnValue(slot);
         }
     }
 
@@ -318,12 +320,12 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
             };
         }
         if ((Object)this instanceof LatticeInventoryScreen inventory) {
-            inventory.queueSlotTooltip(draw);
+            inventory.queueSlotTooltip(hoveredSlot, draw);
             return;
         }
         var overlay = SharedOverlayHost.find(this);
         if (overlay == null) draw.run();
-        else if (!overlay.suppressSlotTooltip()) overlay.queueSlotTooltip(hoveredSlot != null && overlay.isBankSlot(hoveredSlot), draw);
+        else if (!overlay.suppressSlotTooltip()) overlay.queueSlotTooltip(hoveredSlot, draw);
     }
 
     // Only the display stack. Vanilla's later reads for quick-craft counts stay authoritative.
@@ -388,9 +390,18 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
         var inventory = (Object)this instanceof LatticeInventoryScreen host ? host : null;
         var overlay = inventory != null ? null : SharedOverlayHost.find((Screen)(Object)this);
         if (inventory == null && overlay == null) return original.call(x, y, button);
-        Slot current = inventory != null ? inventory.dynamicSlotAt(x, y) : overlay.dynamicSlotAt(x, y);
-        Slot eventTarget = latticeui$eventHover(current, hoveredSlot);
-        BooleanSupplier nativePress = () -> latticeui$withEventHover(eventTarget, () -> original.call(x, y, button));
+        boolean hover = inventory != null ? inventory.hoverOwnsPointer(x, y) : overlay.hoverOwnsPointer(x, y);
+        Slot eventTarget = inventory != null ? inventory.eventSlotAt(x, y, hoveredSlot) : overlay.eventSlotAt(x, y, hoveredSlot);
+        BooleanSupplier nativePress = () -> {
+            // A queued press on retired hover stock must not click through to the
+            // lower slot (or outside-drop) when its native callback finally runs.
+            if (hover && (eventTarget == null || (inventory != null
+                    ? inventory.eventSlotAt(x, y, null) : overlay.eventSlotAt(x, y, null)) != eventTarget)) {
+                latticeui$cancelSharedGesture();
+                return true;
+            }
+            return latticeui$withEventHover(eventTarget, () -> original.call(x, y, button));
+        };
         return inventory != null ? inventory.nativePress(button, nativePress) : overlay.nativePress(button, nativePress);
     }
 
@@ -400,16 +411,14 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
         target = "Lnet/minecraft/client/gui/screens/Screen;mouseClicked(DDI)Z"), require = 1, allow = 1)
     // MixinExtras requires the target-class receiver for this INVOKESPECIAL super call.
     private boolean latticeui$nativeWidgets(AbstractContainerScreen<?> screen, double x, double y, int button, Operation<Boolean> original) {
+        if ((Object)this instanceof LatticeInventoryScreen inventory && inventory.hoverOwnsPointer(x, y)) {
+            clearFocus();
+            setDragging(false);
+            return false;
+        }
         var overlay = SharedOverlayHost.find((Screen)(Object)this);
         return overlay == null ? original.call(screen, x, y, button)
             : overlay.nativeWidgetClick(x, y, () -> original.call(screen, x, y, button));
-    }
-
-    @Unique
-    private static Slot latticeui$eventHover(Slot current, Slot rendered) {
-        // Keyboard and remapped mouse swaps must use the currently projected cell,
-        // never the previous frame's dynamic cell.
-        return current != null || rendered instanceof ClientDynamicSlot ? current : rendered;
     }
 
     @Unique
@@ -444,8 +453,7 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
         var inventory = (Object)this instanceof LatticeInventoryScreen host ? host : null;
         var overlay = inventory != null ? null : SharedOverlayHost.find((Screen)(Object)this);
         if (inventory == null && overlay == null) return original.call(keyCode, scanCode, modifiers);
-        Slot current = inventory != null ? inventory.dynamicSlotAtPointer() : overlay.dynamicSlotAtPointer();
-        Slot eventTarget = latticeui$eventHover(current, hoveredSlot);
+        Slot eventTarget = inventory != null ? inventory.eventSlotAtPointer(hoveredSlot) : overlay.eventSlotAtPointer(hoveredSlot);
         BooleanSupplier nativeKey = () -> latticeui$withEventHover(eventTarget, () -> original.call(keyCode, scanCode, modifiers));
         return inventory != null ? inventory.nativeInput(nativeKey) : overlay.nativeKeyInput(keyCode, scanCode, nativeKey);
     }

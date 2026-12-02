@@ -3,7 +3,10 @@ import com.nullsora.latticeui.client.extensions.ModuleRenderRestoreFailure
 import com.nullsora.latticeui.client.extensions.ModuleRenderTarget
 
 import com.mojang.blaze3d.systems.RenderSystem
+import com.nullsora.latticeui.api.client.inventory.ModuleSlotControl
 import com.nullsora.latticeui.client.rendering.NativeUiPath
+import com.nullsora.latticeui.client.rendering.LatticeModuleRenderer
+import com.nullsora.latticeui.client.rendering.ModuleHoverFrame
 import com.nullsora.latticeui.client.rendering.UiLayers
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.layout.UiRect
@@ -20,10 +23,33 @@ import kotlin.math.floor
 
 /** Independent native pose/scissor stacks; all shared native GPU state is restored in finally. */
 internal class GuiModuleRenderTarget(private val host: GuiGraphics) : ModuleRenderTarget {
-    override fun content(bounds: UiRect, draw: (() -> GuiGraphics) -> Unit) = scoped(bounds, false, draw)
-    override fun tooltip(draw: (() -> GuiGraphics) -> Unit) = scoped(null, true, draw)
+    override fun content(bounds: UiRect, draw: (() -> GuiGraphics) -> Unit) = scoped(bounds, bounds, UiSurface.MODULE, draw)
+    override fun inventoryHover(bounds: UiRect, anchor: UiRect, surface: UiSurface, draw: (() -> GuiGraphics) -> Unit) =
+        scoped(bounds, anchor, surface, draw)
+    override fun inventoryFrame(frame: ModuleHoverFrame, viewport: UiRect, slotBackgrounds: List<UiRect>) =
+        LatticeModuleRenderer.renderHoverFrame(host, viewport.width.toInt(), viewport.height.toInt(), frame, slotBackgrounds)
+    override fun inventorySlotBackgrounds(graphics: () -> GuiGraphics, cells: List<UiRect>) {
+        if (cells.isNotEmpty()) LatticeModuleRenderer.renderInventorySlotBackgrounds(graphics(), cells)
+    }
+    override fun inventorySlotControl(graphics: () -> GuiGraphics, x: Int, y: Int, control: ModuleSlotControl) {
+        val gui = graphics()
+        val texture = control.texture
+        if (texture != null) {
+            // The scoped target restores blend state; the clear padding must not cover the item.
+            RenderSystem.enableBlend()
+            RenderSystem.defaultBlendFunc()
+            gui.blit(texture.id, x, y, texture.u.toFloat(), texture.v.toFloat(), 8, 8,
+                texture.textureWidth, texture.textureHeight)
+        } else {
+            val color = control.fallbackColor
+            gui.fill(x + 2, y + 1, x + 6, y + 7, color)
+            gui.fill(x + 1, y + 2, x + 2, y + 6, color)
+            gui.fill(x + 6, y + 2, x + 7, y + 6, color)
+        }
+    }
+    override fun tooltip(draw: (() -> GuiGraphics) -> Unit) = scoped(null, null, UiSurface.TOOLTIP, draw)
 
-    private fun scoped(bounds: UiRect?, tooltip: Boolean, draw: (() -> GuiGraphics) -> Unit) {
+    private fun scoped(bounds: UiRect?, anchor: UiRect?, surface: UiSurface, draw: (() -> GuiGraphics) -> Unit) {
         try { host.flush() } catch (failure: Throwable) { throw ModuleRenderRestoreFailure(failure) }
         val color = RenderSystem.getShaderColor().copyOf()
         val shader = RenderSystem.getShader()
@@ -46,9 +72,8 @@ internal class GuiModuleRenderTarget(private val host: GuiGraphics) : ModuleRend
             (host as ModuleGraphicsAccess).`latticeui$currentScissor`())
         try {
             (local as ModuleGraphicsAccess).`latticeui$moduleClip`(clip)
-            UiLayers.place(local.pose(), if (tooltip) UiSurface.TOOLTIP else UiSurface.MODULE,
-                if (tooltip) NativeUiPath.TOOLTIP else NativeUiPath.NONE)
-            if (bounds != null) local.pose().translate(bounds.left.toFloat(), bounds.top.toFloat(), 0f)
+            UiLayers.place(local.pose(), surface, if (surface == UiSurface.TOOLTIP) NativeUiPath.TOOLTIP else NativeUiPath.NONE)
+            if (anchor != null) local.pose().translate(anchor.left.toFloat(), anchor.top.toFloat(), 0f)
             draw { local }
         } finally {
             try { local.flush() } finally {

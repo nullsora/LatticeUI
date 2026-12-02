@@ -9,12 +9,18 @@ import com.nullsora.latticeui.api.client.*
 import com.nullsora.latticeui.api.client.inventory.*
 import com.nullsora.latticeui.api.commands.*
 import com.nullsora.latticeui.client.actions.carried.ClientDynamicSlot
+import com.nullsora.latticeui.client.rendering.ModuleAppearances
+import com.nullsora.latticeui.client.rendering.ModuleDrawingPlan
+import com.nullsora.latticeui.client.rendering.ModuleHoverFrame
 import com.nullsora.latticeui.shared.actions.DynamicSlotGroupRef
 import com.nullsora.latticeui.shared.actions.MAX_DYNAMIC_COLLECTION_CELLS
 import com.nullsora.latticeui.shared.geometry.UiSurface
+import com.nullsora.latticeui.shared.geometry.UiSurfaceHit
 import com.nullsora.latticeui.layout.*
 import net.minecraft.client.gui.GuiGraphics
+import net.minecraft.world.inventory.Slot
 import com.mojang.logging.LogUtils
+import net.minecraft.client.Minecraft
 import net.minecraft.network.chat.Component
 import java.util.IdentityHashMap
 
@@ -36,6 +42,7 @@ internal class ClientModuleRuntime(
     private val nativePage: (Runnable) -> PageOpenResult = { PageOpenResult.Rejected(PageOpenRejection.HOST_BUSY) },
     private val inventoryHost: ClientModuleInventoryHost? = null,
     private val cursorHeld: () -> Boolean = { false },
+    private val hoverHost: () -> ModuleInventoryHoverHost? = { null },
 ) : AutoCloseable {
     private val ownerThread = Thread.currentThread()
     private val entries = linkedMapOf<String, Entry>()
@@ -45,6 +52,7 @@ internal class ClientModuleRuntime(
     private val logger = LogUtils.getLogger()
     private val presses = mutableMapOf<Int, Entry>()
     private var capture: Pair<Int, Entry>? = null
+    private var slotControlPress: SlotControlHit? = null
     private val keys = mutableMapOf<Pair<Int, Int>, Entry>()
     private var focused: Entry? = null
     private var focus = ModuleFocus.NONE
@@ -147,6 +155,7 @@ internal class ClientModuleRuntime(
     private fun retirePresses(entry: Entry) {
         if (inputWindow === entry) inputWindow = null
         if (capture?.second === entry) capture = null
+        if (slotControlPress?.entry === entry) retireSlotControlPress()
         presses.filterValues { it === entry }.keys.toList().forEach { button ->
             ClientModuleInputRetirement.retireMousePress(button)
             presses.remove(button)
@@ -155,6 +164,12 @@ internal class ClientModuleRuntime(
             ClientModuleInputRetirement.retireKey(key.first, key.second)
             keys.remove(key)
         }
+    }
+
+    private fun retireSlotControlPress() {
+        if (slotControlPress == null) return
+        slotControlPress = null
+        ClientModuleInputRetirement.retireMousePress(0)
     }
 
     private fun setFocus(entry: Entry?, requested: ModuleFocus, reason: ModuleFocusChange) {
@@ -173,6 +188,7 @@ internal class ClientModuleRuntime(
     private fun synchronizeMode() {
         if (inputMode != session.mode) {
             inputMode = session.mode
+            entries.values.forEach(Entry::retireHover)
             cancelInput()
             entries.values.toList().filter { it.valid() }.forEach { entry -> provider(entry, Unit) { entry.client.invalidated(ModuleInvalidation.MODE_CHANGED) } }
         }
@@ -207,7 +223,13 @@ internal class ClientModuleRuntime(
 
     private fun targetAt(x: Double, y: Double): Entry? {
         if (cancellingInput || !inputAllowed()) return null
-        if (pointerOwner(x, y) != UiSurface.MODULE) return null
+        when (pointerOwner(x, y)) {
+            UiSurface.MODULE_HOVER -> return activeHover()?.takeIf { (entry, hover) ->
+                hover.body.contains(x, y) && entry.hasPublishedHover(hover) && canUseControls(entry)
+            }?.first
+            UiSurface.MODULE -> Unit
+            else -> return null
+        }
         val view = session.visibleModuleViews.asReversed().firstOrNull { it.displayBounds?.contains(x, y) == true } ?: return null
         return entries[view.instanceId]?.takeIf { it.valid() && canUseControls(it) }
     }
@@ -215,13 +237,31 @@ internal class ClientModuleRuntime(
     /** A stocked cursor may follow a page change in the same inventory host. */
     private fun canUseControls(entry: Entry) = inputAllowed() && (entry.hasInventory || !cursorHeld())
 
+    private data class InventoryCell(val bounds: UiRect, val hover: Boolean)
+    private data class SlotControlHit(val entry: Entry, val slot: ClientDynamicSlot, val hit: UiRect, val control: ModuleSlotControl)
+    private data class HoverFrameKey(
+        val body: UiRect,
+        val viewport: UiRect,
+        val protectedAreas: List<UiRect>,
+        val variant: String?,
+        val skinRevision: Long,
+    )
+
     private data class InventoryProjection(
         val generation: Long,
         val variant: String?,
         val width: Int,
         val height: Int,
-        val cells: Map<String, UiRect>,
+        val cells: Map<String, InventoryCell>,
+        val hover: InventoryHoverPlacement?,
     )
+
+    private fun activeHover(): Pair<Entry, InventoryHoverPlacement>? = entries.values.firstNotNullOfOrNull { entry ->
+        entry.liveHover()?.let { entry to it }
+    }
+
+    private fun inventoryCapacity(entry: Entry): Int = MAX_DYNAMIC_COLLECTION_CELLS -
+        entries.values.filter { it !== entry }.sumOf { it.placedCellCount }
 
     private inner class Entry(val instance: ModuleInstance, val hasInventory: Boolean) : ModuleClientContext {
         private val visibilityToken = instance.visibilityToken
@@ -236,6 +276,15 @@ internal class ClientModuleRuntime(
         var bounds = requireNotNull(session.visibleModuleViews.first { it.instanceId == instanceId }.displayBounds)
         var variantId = instance.variantId
         private var inventoryProjection: InventoryProjection? = null
+        private var stockBackgrounds = emptySet<String>()
+        private var slotControls = emptyMap<String, ModuleSlotControl>()
+        private var offeredHover: InventoryHoverPlacement? = null
+        // Retain the pane as a slotless surface across a stock receipt. A fresh native
+        // press must not fall through to a lower slot before the provider's next update.
+        private var lastHover: InventoryHoverPlacement? = null
+        private var hoverFrame: Pair<HoverFrameKey, ModuleHoverFrame>? = null
+        val placedCellCount get() = inventoryProjection?.cells?.size ?: 0
+
         fun valid() = active && live() && instance.visibilityToken === visibilityToken &&
             instance.type.supports(kind, instance.variantId, instance.size) &&
             availabilityTokens[typeId] === availabilityToken && availabilityStates[typeId] == ModuleAvailability.Available &&
@@ -247,61 +296,167 @@ internal class ClientModuleRuntime(
             valid() && group()?.generation == it.generation && it.variant == instance.variantId &&
                 it.width == instance.size.width && it.height == instance.size.height
         }
-        private fun currentBounds() = session.visibleModuleViews.firstOrNull { it.instanceId == instanceId }?.displayBounds
+        private fun currentView() = session.visibleModuleViews.firstOrNull { it.instanceId == instanceId }
+        private fun currentBounds() = currentView()?.displayBounds
+        fun liveHover(): InventoryHoverPlacement? {
+            if (session.mode != LayoutMode.USE) return null
+            val hover = projected()?.hover ?: lastHover?.takeIf { inventoryProjection == null && valid() && group() != null }
+                ?: return null
+            val host = hoverHost() ?: return null
+            return hover.takeIf { it.anchor == currentBounds() && it.fits(host) }
+        }
+
+        fun hasPublishedHover(hover: InventoryHoverPlacement): Boolean = projected()?.hover == hover
+
+        fun drawingFrame(hover: InventoryHoverPlacement, host: ModuleInventoryHoverHost): ModuleHoverFrame? {
+            val view = currentView() ?: return null
+            val key = HoverFrameKey(hover.body, host.viewport, host.protectedAreas, view.variantId, ModuleAppearances.snapshot.revision)
+            hoverFrame?.takeIf { it.first == key }?.let { return it.second }
+            return ModuleDrawingPlan.hoverFrame(view, hover.body, host.viewport, host.protectedAreas)
+                .also { hoverFrame = key to it }
+        }
+
+        fun backgroundCells(includeOverflow: Boolean = false): List<UiRect> {
+            if (stockBackgrounds.isEmpty()) return emptyList()
+            return projected()?.cells?.mapNotNull { (key, cell) ->
+                val rect = cell.bounds
+                if (key in stockBackgrounds && (includeOverflow || !cell.hover)) UiRect(rect.left - 1.0, rect.top - 1.0, 18.0, 18.0)
+                else null
+            }.orEmpty()
+        }
+
         fun projectedSlots(): List<ClientDynamicSlot> {
             val visible = projected() ?: return emptyList()
             val group = group() ?: return emptyList()
-            return visible.cells.keys.mapNotNull { group.slots[it] }
+            val showHover = visible.hover != null && liveHover() != null
+            return visible.cells.mapNotNull { (key, cell) -> if (!cell.hover || showHover) group.slots[key] else null }
         }
         fun cell(slot: ClientDynamicSlot): UiRect? {
-            if (slot.target.moduleType != typeId) return null
-            val projected = projected() ?: return null
-            if (projected.generation != slot.target.generation) return null
-            val cell = projected.cells[slot.target.key] ?: return null
+            val cell = projectionCell(slot) ?: return null
+            if (cell.hover && liveHover() == null) return null
             val bounds = currentBounds() ?: return null
-            return UiRect(bounds.left + cell.left, bounds.top + cell.top, cell.width, cell.height)
+            return cell.bounds.translated(bounds.left, bounds.top)
         }
-        fun inventorySlotAt(x: Double, y: Double): ClientDynamicSlot? {
+
+        private fun projectionCell(slot: ClientDynamicSlot): InventoryCell? {
+            if (slot.target.moduleType != typeId) return null
+            val projected = projected()?.takeIf { it.generation == slot.target.generation } ?: return null
+            return projected.cells[slot.target.key]
+        }
+
+        fun inventorySlotAt(x: Double, y: Double, raised: Boolean): ClientDynamicSlot? {
             val projected = projected() ?: return null
-            val bounds = currentBounds()?.takeIf { it.contains(x, y) } ?: return null
+            val bounds = currentBounds() ?: return null
+            if (!raised && !bounds.contains(x, y)) return null
             val key = projected.cells.entries.firstOrNull { (_, cell) ->
-                cell.contains(x - bounds.left, y - bounds.top)
+                (raised || !cell.hover) && cell.bounds.contains(x - bounds.left, y - bounds.top)
             }?.key ?: return null
             return group()?.slots?.get(key)?.takeIf { it.isActive }
         }
-        fun inventoryScope(): DynamicSlotGroupRef? {
+
+        fun slotControl(slot: ClientDynamicSlot): SlotControlHit? {
+            val control = slotControls[slot.target.key] ?: return null
+            if (!slot.isActive) return null
+            val rect = cell(slot) ?: return null
+            return SlotControlHit(this, slot, UiRect(rect.right - 6, rect.top, 6.0, 6.0), control)
+        }
+
+        fun liveSlotControls(): List<SlotControlHit> = if (slotControls.isEmpty()) emptyList()
+            else projectedSlots().mapNotNull(::slotControl)
+
+        fun holdsSlot(slot: ClientDynamicSlot): Boolean = projectionCell(slot) != null
+
+        fun inventoryScope(covered: UiRect?): DynamicSlotGroupRef? {
             val projected = projected() ?: return null
             val group = group() ?: return null
-            val active = projected.cells.keys.filter { group.slots[it]?.isActive == true }
+            val bounds = currentBounds() ?: return null
+            val showHover = projected.hover != null && liveHover() != null
+            val active = projected.cells.mapNotNull { (key, cell) ->
+                if (group.slots[key]?.isActive != true) return@mapNotNull null
+                val visible = if (cell.hover) showHover else covered?.encloses(cell.bounds.translated(bounds.left, bounds.top)) != true
+                key.takeIf { visible }
+            }
             return if (active.isEmpty()) null else DynamicSlotGroupRef(typeId, projected.generation, active)
         }
         fun inventoryChanged() {
             if (!hasInventory || !valid()) return
             inventoryProjection = null
+            slotControls = emptyMap()
+            stockBackgrounds = emptySet()
+            offeredHover = null
             if (focused === this) setFocus(null, ModuleFocus.NONE, ModuleFocusChange.CANCELLED)
             invalidateContent()
         }
+
+        fun retireHover() {
+            offeredHover = null
+            lastHover = null
+            hoverFrame = null
+            val previous = inventoryProjection?.takeIf { it.hover != null } ?: return
+            val group = group()
+            previous.cells.filterValues { it.hover }.keys.forEach { group?.slots?.get(it)?.decorate(null) }
+            inventoryProjection = previous.copy(cells = previous.cells.filterValues { !it.hover }, hover = null)
+        }
+
+        private fun planHover(axis: ModuleInventoryAxis, lines: Int, controls: Boolean): InventoryHoverPlacement? {
+            if (!valid() || rendering || cancellingInput || session.mode != LayoutMode.USE || group() == null) return null
+            val host = hoverHost() ?: return null
+            val anchor = currentBounds() ?: return null
+            val previous = lastHover?.takeIf { it.anchor == anchor && it.area.axis == axis && it.fits(host) }
+            val owner = activeHover()?.first
+            if (owner != null && owner !== this) return null
+            if (host.gesture || slotControlPress?.entry === this || !inputAllowed()) return previous
+            val surface = pointerOwner(host.mouseX, host.mouseY)
+            val overStrip = surface == UiSurface.MODULE && anchor.contains(host.mouseX, host.mouseY)
+            val overPrevious = previous?.body?.contains(host.mouseX, host.mouseY) == true &&
+                (surface == null || surface.z <= UiSurface.MODULE_HOVER.z)
+            if (!overStrip && !overPrevious) return null
+            return InventoryHoverPlacement.fit(anchor, host, axis, lines, controls, inventoryCapacity(this))
+        }
+
         override val inventory: ModuleInventoryPort? = if (hasInventory && inventoryHost != null) object : ModuleInventoryPort {
             override val status get() = if (valid()) inventoryHost.status(typeId, this@Entry) else ModuleInventoryStatus.UNAVAILABLE
             override fun snapshot(): ModuleInventorySnapshot? = if (valid()) group()?.snapshot() else null
-            override fun place(generation: Long, slots: List<ModuleSlotPlacement>): Boolean {
+            override fun hoverArea(axis: ModuleInventoryAxis, lines: Int, controls: Boolean): ModuleInventoryHoverArea? {
+                offeredHover = planHover(axis, lines, controls)
+                return offeredHover?.area
+            }
+            override fun hoveredSlotKey(): String? {
+                if (!valid()) return null
+                val host = hoverHost() ?: return null
+                return this@ClientModuleRuntime.inventorySlotAt(host.mouseX, host.mouseY)
+                    ?.target?.takeIf { it.moduleType == typeId }?.key
+            }
+            override fun place(generation: Long, slots: List<ModuleSlotPlacement>): Boolean = place(generation, slots, null)
+
+            override fun place(generation: Long, slots: List<ModuleSlotPlacement>, hover: ModuleInventoryHoverArea?): Boolean {
                 if (!valid() || rendering || cancellingInput) return false
                 val group = group()?.takeIf { it.generation == generation } ?: return false
                 if (slots.size > group.slots.size) return false
-                // A placement can temporarily lose its geometry during an edit and
-                // become visible again at the old size without another place() call.
-                val elsewhere = entries.values.filter { it !== this@Entry }.sumOf { it.inventoryProjection?.cells?.size ?: 0 }
-                if (elsewhere + slots.size > MAX_DYNAMIC_COLLECTION_CELLS) return false
-                val cells = linkedMapOf<String, UiRect>()
-                for (slot in slots) {
-                    if (slot.key !in group.slots || slot.key in cells ||
-                        slot.x !in 0..instance.size.width - 16 || slot.y !in 0..instance.size.height - 16) return false
-                    val cell = UiRect(slot.x.toDouble(), slot.y.toDouble(), 16.0, 16.0)
-                    if (cells.values.any(cell::intersects)) return false
-                    cells[slot.key] = cell
+                // Reserve even temporarily non-hittable placements until replaced or retired.
+                if (slots.size > inventoryCapacity(this@Entry)) return false
+                val placement = if (hover == null) null else {
+                    offeredHover?.takeIf {
+                        it.area == hover && it.anchor == currentBounds() && session.mode == LayoutMode.USE &&
+                            hoverHost()?.let(it::fits) == true && activeHover()?.first?.let { owner -> owner === this@Entry } != false
+                    } ?: return false
                 }
-                val next = InventoryProjection(generation, instance.variantId, instance.size.width, instance.size.height, cells)
+                offeredHover = null
+                val base = UiRect(0.0, 0.0, instance.size.width.toDouble(), instance.size.height.toDouble())
+                val extra = placement?.localStockBounds
+                val cells = linkedMapOf<String, InventoryCell>()
+                for (slot in slots) {
+                    if (slot.key !in group.slots || slot.key in cells) return false
+                    val rect = UiRect(slot.x.toDouble(), slot.y.toDouble(), 16.0, 16.0)
+                    val inHover = !base.encloses(rect)
+                    if (inHover && extra?.encloses(rect) != true || cells.values.any { it.bounds.intersects(rect) }) return false
+                    cells[slot.key] = InventoryCell(rect, inHover)
+                }
+                val next = InventoryProjection(generation, instance.variantId, instance.size.width, instance.size.height, cells, placement)
                 if (inventoryProjection != next) {
+                    // A cursor can open the pane before a press, but a native drag must
+                    // finish on the exact same real slots, even if the provider asks to move them.
+                    if (inventoryProjection?.hover != null && hoverHost()?.gesture == true && liveHover() != null) return false
                     inventoryProjection?.cells?.keys?.forEach { group.slots[it]?.decorate(null) }
                     inventoryProjection = next
                     pendingTooltip = null
@@ -309,6 +464,12 @@ internal class ClientModuleRuntime(
                     if (focused === this@Entry) setFocus(null, ModuleFocus.NONE, ModuleFocusChange.CANCELLED)
                     inventoryHost.geometryChanged()
                 }
+                lastHover = placement
+                stockBackgrounds = slots.filter { it.appearance?.standardBackground == true }.mapTo(hashSetOf()) { it.key }
+                slotControls = slots.mapNotNull { slot ->
+                    slot.control?.let { slot.key to it.copy(tooltip = it.tooltip.copy()) }
+                }.toMap()
+                slotControlPress?.takeIf { it.entry === this@Entry && slotControl(it.slot) != it }?.let { retireSlotControlPress() }
                 slots.forEach { group.slots.getValue(it.key).decorate(it.appearance) }
                 return true
             }
@@ -386,6 +547,11 @@ internal class ClientModuleRuntime(
             if (!active) return
             active = false
             inventoryProjection = null
+            slotControls = emptyMap()
+            stockBackgrounds = emptySet()
+            offeredHover = null
+            lastHover = null
+            hoverFrame = null
             pendingTooltip = null
             retirePresses(this)
             if (focused === this) { focused = null; focus = ModuleFocus.NONE }
@@ -431,38 +597,131 @@ internal class ClientModuleRuntime(
 
     internal fun render(target: ModuleRenderTarget, mouseX: Double, mouseY: Double, partialTick: Float) {
         pendingTooltip = null
-        val frame = ++frameNumber
+        frameNumber++
         if (!live()) return
         rendering = true
         try {
             synchronizeMode()
+            val raised = activeHover()?.first
             entries.values.toList().forEach { entry ->
+                if (entry === raised) return@forEach
                 val state = entry.snapshot() ?: return@forEach
                 val bounds = entry.bounds
-                val hovered = session.mode == LayoutMode.USE && targetAt(mouseX, mouseY) === entry &&
-                    inventorySlotAt(mouseX, mouseY) == null
                 provider(entry, Unit) { target.content(bounds) { graphics ->
-                    var submitted = false
-                    entry.client.render(ModuleRenderFrame(graphics, state, mouseX - bounds.left, mouseY - bounds.top,
-                        partialTick, hovered, { tooltip ->
-                            if (!rendering || submitted || frame != frameNumber || !entry.valid() || !hovered) false
-                            else {
-                                submitted = true
-                                val revision = entry.contentRevision
-                                pendingTooltip = {
-                                    if (live() && frame == frameNumber && entry.valid() && entry.contentRevision == revision &&
-                                        session.mode == LayoutMode.USE && entry.instance.variantId == state.variantId && targetAt(mouseX, mouseY) === entry &&
-                                        session.visibleModuleViews.firstOrNull { it.instanceId == entry.instanceId }?.displayBounds == bounds) {
-                                        provider(entry, Unit) { target.tooltip { tooltip.render(it()) } }
-                                    }
-                                }
-                                true
-                            }
-                        }, mouseX, mouseY))
+                    target.inventorySlotBackgrounds(graphics, entry.backgroundCells())
+                    entry.client.render(renderFrame(target, entry, state, bounds, graphics, mouseX, mouseY, partialTick) {
+                        bounds.contains(mouseX, mouseY) && pointerOwner(mouseX, mouseY) == UiSurface.MODULE
+                    })
                 } }
             }
         } finally { rendering = false }
     }
+
+    internal fun renderInventoryHover(target: ModuleRenderTarget, part: ModuleInventoryHoverPart,
+                                      mouseX: Double, mouseY: Double, partialTick: Float) {
+        if (!live()) return
+        val (entry, hover) = activeHover() ?: return
+        val host = hoverHost() ?: return
+        if (part == ModuleInventoryHoverPart.CONTROLS && !entry.hasPublishedHover(hover)) return
+        val state = entry.snapshot() ?: return
+        val surface = when (part) {
+            ModuleInventoryHoverPart.BACKGROUND -> UiSurface.MODULE_HOVER
+            ModuleInventoryHoverPart.CONTROLS -> UiSurface.HOVER_CONTROLS
+        }
+        rendering = true
+        try {
+            provider(entry, Unit) {
+                val published = entry.hasPublishedHover(hover)
+                if (part == ModuleInventoryHoverPart.BACKGROUND) {
+                    entry.drawingFrame(hover, host)?.let { frame ->
+                        val cells = if (published) entry.backgroundCells(includeOverflow = true).map {
+                            it.translated(hover.anchor.left, hover.anchor.top)
+                        } else emptyList()
+                        target.inventoryFrame(frame, host.viewport, cells)
+                    }
+                }
+                if (!published) return@provider
+                if (part == ModuleInventoryHoverPart.BACKGROUND) {
+                    target.inventoryHover(hover.anchor, hover.anchor, surface) { graphics ->
+                        entry.client.render(renderFrame(target, entry, state, hover.anchor, graphics, mouseX, mouseY, partialTick) {
+                            pointerOwner(mouseX, mouseY) == UiSurface.MODULE_HOVER &&
+                                entry.liveHover() == hover && hover.anchor.contains(mouseX, mouseY)
+                        })
+                    }
+                }
+                target.inventoryHover(hover.bounds, hover.anchor, surface) { graphics ->
+                    val frame = renderFrame(target, entry, state, hover.anchor, graphics, mouseX, mouseY, partialTick) {
+                        part == ModuleInventoryHoverPart.CONTROLS && pointerOwner(mouseX, mouseY) == UiSurface.MODULE_HOVER &&
+                            entry.liveHover() == hover && hover.bounds.contains(mouseX, mouseY)
+                    }
+                    entry.client.renderInventoryHover(frame, hover.area, part)
+                }
+            }
+            if (part == ModuleInventoryHoverPart.CONTROLS && entry.valid()) {
+                renderSlotControls(target, entry, hover.body, hover.anchor, UiSurface.HOVER_CONTROLS, mouseX, mouseY)
+            }
+        } finally { rendering = false }
+    }
+
+    internal fun renderBaseSlotControls(target: ModuleRenderTarget, mouseX: Double, mouseY: Double) {
+        if (!live() || session.mode != LayoutMode.USE) return
+        val raised = activeHover()?.first
+        rendering = true
+        try {
+            entries.values.forEach { entry ->
+                if (entry !== raised && entry.valid())
+                    renderSlotControls(target, entry, entry.bounds, entry.bounds, UiSurface.CONTROLS, mouseX, mouseY)
+            }
+        } finally { rendering = false }
+    }
+
+    private fun renderSlotControls(target: ModuleRenderTarget, entry: Entry, clip: UiRect, anchor: UiRect,
+                                   surface: UiSurface, mouseX: Double, mouseY: Double) {
+        val controls = entry.liveSlotControls()
+        if (controls.isEmpty()) return
+        target.inventoryHover(clip, anchor, surface) { graphics ->
+            for ((_, _, hit, control) in controls) {
+                val x = (hit.left - anchor.left).toInt() - 1
+                val y = (hit.top - anchor.top).toInt() - 1
+                target.inventorySlotControl(graphics, x, y, control)
+            }
+        }
+        val hovered = slotControlAt(mouseX, mouseY)?.takeIf { it.entry === entry } ?: return
+        val frame = frameNumber
+        pendingTooltip = {
+            if (frame == frameNumber && slotControlAt(mouseX, mouseY) == hovered) {
+                target.tooltip { graphics ->
+                    graphics().renderTooltip(Minecraft.getInstance().font, hovered.control.tooltip, mouseX.toInt(), mouseY.toInt())
+                }
+            }
+        }
+    }
+
+    private fun renderFrame(target: ModuleRenderTarget, entry: Entry, state: ModuleClientSnapshot, bounds: UiRect,
+                            graphics: () -> GuiGraphics, mouseX: Double, mouseY: Double, partialTick: Float,
+                            ownsSurface: () -> Boolean): ModuleRenderFrame {
+        val frame = frameNumber
+        val hovered = session.mode == LayoutMode.USE && ownsSurface() && targetAt(mouseX, mouseY) === entry &&
+            inventorySlotAt(mouseX, mouseY) == null
+        var submitted = false
+        return ModuleRenderFrame(graphics, state, mouseX - bounds.left, mouseY - bounds.top, partialTick, hovered, { tooltip ->
+            if (!rendering || submitted || frame != frameNumber || !entry.valid() || !hovered) false
+            else {
+                submitted = true
+                val revision = entry.contentRevision
+                pendingTooltip = {
+                    if (live() && frame == frameNumber && entry.valid() && entry.contentRevision == revision &&
+                        session.mode == LayoutMode.USE && entry.instance.variantId == state.variantId &&
+                        ownsSurface() && targetAt(mouseX, mouseY) === entry && inventorySlotAt(mouseX, mouseY) == null &&
+                        session.visibleModuleViews.firstOrNull { it.instanceId == entry.instanceId }?.displayBounds == bounds) {
+                        provider(entry, Unit) { target.tooltip { tooltip.render(it()) } }
+                    }
+                }
+                true
+            }
+        }, mouseX, mouseY)
+    }
+
     fun renderTooltips() {
         if (!live()) { pendingTooltip = null; return }
         rendering = true
@@ -482,12 +741,26 @@ internal class ClientModuleRuntime(
         ClientModuleInputRetirement.newMousePress(button)
         if (session.mode != LayoutMode.USE) return false
         if (capture != null || presses.containsKey(button)) return true
+        if (slotControlPress != null) {
+            if (button == 0) return true
+            retireSlotControlPress()
+        }
+        if (button == 0) slotControlAt(x, y)?.let { control ->
+            blurOrdinary()
+            slotControlPress = slotControlAt(x, y)?.takeIf { it == control }
+            if (slotControlPress == null) ClientModuleInputRetirement.retireMousePress(button)
+            return true
+        }
         if (inventorySlotAt(x, y) != null) { blurOrdinary(); return false }
         val entry = targetAt(x, y)
         if (focused !== entry) setFocus(null, ModuleFocus.NONE, ModuleFocusChange.ORDINARY)
         if (entry == null) {
-            val covered = pointerOwner(x, y) == UiSurface.MODULE && session.visibleModuleViews.any {
-                registry.find(it.type.definition.id) != null && it.displayBounds?.contains(x, y) == true
+            val covered = when (pointerOwner(x, y)) {
+                UiSurface.MODULE_HOVER -> hoverSurface()?.bounds?.contains(x, y) == true
+                UiSurface.MODULE -> session.visibleModuleViews.any {
+                    registry.find(it.type.definition.id) != null && it.displayBounds?.contains(x, y) == true
+                }
+                else -> false
             }
             if (covered) ClientModuleInputRetirement.retireMousePress(button)
             return covered
@@ -502,6 +775,14 @@ internal class ClientModuleRuntime(
         if (!onThread()) return false
         synchronizeMode()
         if (ClientModuleInputRetirement.consumeMouseRelease(button)) return true
+        if (button == 0) slotControlPress?.let { pressed ->
+            slotControlPress = null
+            if (pressed.control.enabled && slotControlAt(x, y) == pressed) {
+                val target = pressed.slot.target
+                dispatch(pressed.entry, ModuleInput.SlotControlActivated(target.generation, target.key))
+            }
+            return true
+        }
         val entry = presses.remove(button) ?: return false
         if (capture?.first == button) capture = null
         if (entry.valid() && canUseControls(entry) && session.mode == LayoutMode.USE) {
@@ -514,6 +795,7 @@ internal class ClientModuleRuntime(
     fun mouseDragged(x: Double, y: Double, button: Int, dragX: Double, dragY: Double, modifiers: Int = 0): Boolean {
         if (!live()) return false
         synchronizeMode()
+        if (button == 0 && slotControlPress != null) return true
         val entry = capture?.takeIf { it.first == button }?.second ?: return false
         if (!entry.valid() || !canUseControls(entry) || session.mode != LayoutMode.USE) { retirePresses(entry); return true }
         dispatch(entry, ModuleInput.PointerDragged(x - entry.bounds.left, y - entry.bounds.top, button, dragX, dragY, modifiers))
@@ -523,9 +805,14 @@ internal class ClientModuleRuntime(
         if (!live()) return false
         synchronizeMode()
         if (session.mode != LayoutMode.USE) return false
+        retireSlotControlForScroll(scrollX, scrollY)
         val entry = targetAt(x, y) ?: return false
         dispatch(entry, ModuleInput.Scrolled(x - entry.bounds.left, y - entry.bounds.top, scrollX, scrollY, modifiers))
         return true
+    }
+
+    fun retireSlotControlForScroll(scrollX: Double, scrollY: Double) {
+        if (scrollX != 0.0 || scrollY != 0.0) retireSlotControlPress()
     }
 
     fun keyPressed(keyCode: Int, scanCode: Int, modifiers: Int, mouseX: Double = Double.NaN, mouseY: Double = Double.NaN,
@@ -575,6 +862,7 @@ internal class ClientModuleRuntime(
             val current = entries.values.toList()
             val unfocusedCapture = capture?.second?.takeUnless { it === focused }
             inputWindow = null
+            if (invalidation == ModuleInvalidation.GEOMETRY_CHANGED) current.forEach(Entry::retireHover)
             current.forEach(::retirePresses)
             pendingTooltip = null
             setFocus(null, ModuleFocus.NONE, ModuleFocusChange.CANCELLED)
@@ -590,16 +878,45 @@ internal class ClientModuleRuntime(
     val hasFocus: Boolean get() = focused?.valid() == true && focus != ModuleFocus.NONE
     val hasTextFocus: Boolean get() = focus == ModuleFocus.TEXT && hasFocus
     val hasPointerCapture: Boolean get() = session.mode == LayoutMode.USE && capture?.second?.valid() == true
-    val hasPointerGesture: Boolean get() = session.mode == LayoutMode.USE && presses.values.any { it.valid() }
+    val hasPointerGesture: Boolean get() = session.mode == LayoutMode.USE &&
+        (slotControlPress?.entry?.valid() == true || presses.values.any { it.valid() })
     fun blurOrdinary() { if (live()) setFocus(null, ModuleFocus.NONE, ModuleFocusChange.ORDINARY) }
-    fun ownsPointer(x: Double, y: Double): Boolean = live() && session.visibleModuleViews.any {
-        registry.find(it.type.definition.id) != null && it.displayBounds?.contains(x, y) == true
-    }
+    fun ownsPointer(x: Double, y: Double): Boolean = live() &&
+        (hoverSurface()?.bounds?.contains(x, y) == true || session.visibleModuleViews.any {
+            registry.find(it.type.definition.id) != null && it.displayBounds?.contains(x, y) == true
+        })
     fun inventoryChanged() = entries.values.toList().forEach { it.inventoryChanged() }
     fun inventorySlots(): List<ClientDynamicSlot> = entries.values.flatMap(Entry::projectedSlots)
     fun inventoryRect(slot: ClientDynamicSlot): UiRect? = entries.values.firstNotNullOfOrNull { it.cell(slot) }
-    fun inventorySlotAt(x: Double, y: Double): ClientDynamicSlot? = entries.values.firstNotNullOfOrNull { it.inventorySlotAt(x, y) }
-    fun inventoryCollectionScope(): List<DynamicSlotGroupRef> = entries.values.mapNotNull(Entry::inventoryScope)
+    fun hoverSurface(): UiSurfaceHit? = activeHover()?.second?.let { UiSurfaceHit(UiSurface.MODULE_HOVER, it.body) }
+    fun raisedModule(): String? = activeHover()?.first?.instanceId
+    fun hoverFrameContains(x: Double, y: Double): Boolean {
+        val (entry, hover) = activeHover() ?: return false
+        return hoverHost()?.let { entry.drawingFrame(hover, it)?.containsSurface(x, y) } == true
+    }
+    fun isHoverSlot(slot: Slot): Boolean = slot is ClientDynamicSlot && activeHover()?.first?.holdsSlot(slot) == true
+    fun inventorySlotAt(x: Double, y: Double): ClientDynamicSlot? = when (pointerOwner(x, y)) {
+        UiSurface.MODULE_HOVER -> activeHover()?.takeIf { it.second.body.contains(x, y) }?.first?.inventorySlotAt(x, y, true)
+        UiSurface.MODULE -> entries.values.firstNotNullOfOrNull { it.inventorySlotAt(x, y, false) }
+        else -> null
+    }
+    fun inventoryCollectionScope(): List<DynamicSlotGroupRef> {
+        val hover = activeHover()
+        return entries.values.mapNotNull { it.inventoryScope(hover?.takeUnless { (entry, _) -> entry === it }?.second?.body) }
+    }
+
+    fun isSlotControlAt(x: Double, y: Double): Boolean = slotControlAt(x, y) != null
+
+    private fun slotControlAt(x: Double, y: Double): SlotControlHit? {
+        if (!live() || cancellingInput || session.mode != LayoutMode.USE || !inputAllowed() || cursorHeld()) return null
+        // The native stock surface can be withdrawn even while ordinary modules still draw
+        // (for example by a modal dismissal or a skipped container render).
+        val host = hoverHost() ?: return null
+        if (host.gesture || !host.viewport.contains(x, y) || host.protectedAreas.any { it.contains(x, y) }) return null
+        val slot = inventorySlotAt(x, y) ?: return null
+        return entries.values.firstOrNull { it.typeId == slot.target.moduleType }?.slotControl(slot)
+            ?.takeIf { it.hit.contains(x, y) }
+    }
     fun suspendContents() {
         if (!onThread()) return
         cancelInput()
