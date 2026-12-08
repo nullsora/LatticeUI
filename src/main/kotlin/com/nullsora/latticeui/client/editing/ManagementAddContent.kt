@@ -6,6 +6,7 @@ import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.ModuleAddition
 import com.nullsora.latticeui.layout.ModuleSize
+import com.nullsora.latticeui.layout.ModuleView
 import com.nullsora.latticeui.shared.catalog.ModuleType
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
@@ -22,6 +23,9 @@ internal class ManagementAddContent(
     private val moduleAvailability: () -> Map<ModuleType, ModuleAvailability> = { emptyMap() },
     private val textHeight: (Component, Int) -> Int = { _, _ -> PANEL_NOTICE_HEIGHT },
     private val knownModuleTypes: () -> List<ModuleType> = { session.moduleTypes },
+    private val editAllowed: () -> Boolean = { true },
+    private val addModule: (ModuleType) -> ModuleView? = { session.addModule(it) },
+    private val planModuleAddition: (ModuleType) -> ModuleAddition = { session.planModuleAddition(it) },
 ) : ManagementContent {
     var availabilityNotice: Component? = null
         private set
@@ -106,7 +110,7 @@ internal class ManagementAddContent(
         is ModuleAddition.NoSpace -> sizeHint("add_no_space", plan.minimum)
         ModuleAddition.AlreadyPresent.EXPANDED -> Component.translatable("screen.latticeui.manage.add_already_present")
         ModuleAddition.AlreadyPresent.NEEDS_RECOVERY -> Component.translatable("screen.latticeui.manage.add_find_existing")
-        ModuleAddition.Unavailable.NOT_EDITING -> Component.translatable("screen.latticeui.manage.edit_required")
+        ModuleAddition.Unavailable.SESSION_CLOSED -> Component.translatable("screen.latticeui.manage.change_rejected")
         ModuleAddition.Unavailable.LAYOUT_FULL -> Component.translatable("screen.latticeui.manage.add_limit")
         ModuleAddition.Unavailable.TYPE_UNAVAILABLE -> missingClient()
         ModuleAddition.Unavailable.UNSUPPORTED -> Component.translatable("screen.latticeui.manage.change_rejected")
@@ -146,7 +150,7 @@ internal class ManagementAddContent(
         }
         types.forEachIndexed { index, type ->
             val unavailable = availabilityReason(type, availability)
-            val plan = if (unavailable == null) session.planModuleAddition(type) else null
+            val plan = if (unavailable == null) planModuleAddition(type) else null
             val hint = when (plan) {
                 null -> unavailable
                 is ModuleAddition.Ready -> sizeHint(if (plan.size == plan.initialSize) "add_size" else "add_will_fit", plan.size)
@@ -155,11 +159,16 @@ internal class ManagementAddContent(
             surface.button(surface.left, headerHeight + index * TYPE_STEP, surface.width,
                 Component.translatable(type.addTranslationKey), hint?.let { Tooltip.create(it) }) {
                 // A provider, restore or resize may invalidate a button since it was built.
-                val added = if (availabilityReason(type, moduleAvailability()) == null) session.addModule(type) else null
-                // Rebuilt rows explain current failures. Don't pin a stale condition as a notice.
-                showNotice(if (added != null && plan is ModuleAddition.Ready && added.size != plan.initialSize) {
-                    sizeHint("add_fitted", added.size)
-                } else null)
+                val allowed = editAllowed()
+                val available = availabilityReason(type, moduleAvailability()) == null
+                val added = if (available && allowed) addModule(type) else null
+                showNotice(when {
+                    !allowed -> Component.translatable("screen.latticeui.inventory.edit_requires_empty_cursor")
+                    available && added == null && planModuleAddition(type) is ModuleAddition.Ready ->
+                        Component.translatable("screen.latticeui.inplace.save_failed")
+                    added != null && plan is ModuleAddition.Ready && added.size != plan.initialSize -> sizeHint("add_fitted", added.size)
+                    else -> null
+                })
                 requestRebuild()
             }.also { row ->
                 row.active = plan is ModuleAddition.Ready

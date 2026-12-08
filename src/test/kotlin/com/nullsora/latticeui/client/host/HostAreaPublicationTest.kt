@@ -8,7 +8,6 @@ import com.nullsora.latticeui.client.interaction.*
 import com.nullsora.latticeui.api.*
 import com.nullsora.latticeui.api.client.*
 import com.nullsora.latticeui.client.editing.ManagementPanel
-import com.nullsora.latticeui.client.rendering.ControlModuleGeometry
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import net.minecraft.client.gui.components.Button
@@ -22,17 +21,17 @@ class HostAreaPublicationTest {
         LayoutKind.entries.map { kind -> DynamicTest.dynamicTest(kind.name) {
             Fixture(kind).use { fixture ->
                 val second = requireNotNull(fixture.session.addModule(fixture.module.type))
-                val start = requireNotNull(second.displayBounds)
-                assertTrue(fixture.session.mouseClicked(start.left + 2, start.top + 2, 0))
-                assertTrue(fixture.session.mouseReleased(102.0, 102.0, 0))
+                 val start = requireNotNull(second.displayBounds)
+                 val title = fixture.beginDrag(second.instanceId)
+                 val x = title.x + 100.0 - start.left
+                 val y = title.y + 100.0 - start.top
+                 assertTrue(fixture.panel.mouseDragged(x, y, 0))
+                 assertTrue(fixture.panel.mouseReleased(x, y, 0))
                 fixture.publish()
                 val baseline = fixture.areas()
                 val placements = mutableListOf<UiRect>()
                 for (id in listOf(fixture.module.instanceId, second.instanceId)) {
-                    val rect = requireNotNull(fixture.session.visibleModuleViews.single { it.instanceId == id }.displayBounds)
-                    assertTrue(fixture.panel.mouseClicked(rect.left + 2, rect.top + 2, 1))
-                    assertTrue(fixture.panel.mouseReleased(rect.left + 2, rect.top + 2, 1))
-                    fixture.panel.rebuild(1000, 700) { it }
+                     fixture.panel.openTitleProperties(fixture.session, id, 1000, 700)
                     val bounds = requireNotNull(fixture.panel.inPlacePointerBounds)
                     placements += bounds
                     fixture.publish()
@@ -60,14 +59,14 @@ class HostAreaPublicationTest {
             Fixture(kind).use { fixture ->
                 fixture.performance.start(fixture.dimensions, fixture.session.layoutMetrics, fixture.session.visibleModuleViews.size, fixture.session.mode)
                 fixture.performance.watchSession(fixture.session)
-                val bounds = fixture.bounds()
-                fixture.session.mouseClicked(bounds.left + 2, bounds.top + 2, 0)
-                fixture.session.mouseReleased(bounds.left + 182, bounds.top + 92, 1) // Wrong button is not a drop.
-                fixture.session.mouseReleased(bounds.left + 182, bounds.top + 92, 0)
-                val moved = fixture.bounds()
-                fixture.session.mouseClicked(moved.left + 2, moved.top + 2, 0)
-                fixture.session.cancelInput()
-                fixture.session.cancelInput()
+                 val start = fixture.beginDrag()
+                 assertTrue(fixture.panel.mouseDragged(start.x + 180, start.y + 90, 0))
+                 assertTrue(fixture.panel.mouseReleased(start.x + 180, start.y + 90, 1)) // Wrong button is not a drop.
+                 assertTrue(fixture.panel.mouseReleased(start.x + 180, start.y + 90, 0))
+                 val moved = fixture.beginDrag()
+                 assertTrue(fixture.panel.mouseDragged(moved.x + 18, moved.y + 9, 0))
+                 fixture.panel.cancelInput()
+                 fixture.panel.cancelInput()
                 fixture.performance.stop("test", fixture.dimensions, fixture.session.layoutMetrics, fixture.session.visibleModuleViews.size, fixture.session.mode)
                 assertEquals(1, fixture.lines.count { "event=module_drop " in it })
                 assertEquals(1, fixture.lines.count { "event=module_cancel " in it })
@@ -79,11 +78,10 @@ class HostAreaPublicationTest {
             Fixture(kind).use { fixture ->
                 fixture.performance.start(fixture.dimensions, fixture.session.layoutMetrics, fixture.session.visibleModuleViews.size, fixture.session.mode)
                 fixture.publish()
-                val bounds = fixture.bounds()
-                fixture.session.mouseClicked(bounds.left + 2, bounds.top + 2, 0)
-                fixture.session.mouseDragged(bounds.left + 182, bounds.top + 92, 0)
+                 val start = fixture.beginDrag()
+                 assertTrue(fixture.panel.mouseDragged(start.x + 180, start.y + 90, 0))
                 repeat(10) { fixture.publish() }
-                fixture.session.mouseReleased(bounds.left + 182, bounds.top + 92, 0)
+                 assertTrue(fixture.panel.mouseReleased(start.x + 180, start.y + 90, 0))
                 fixture.publish()
                 fixture.performance.stop("test", fixture.dimensions, fixture.session.layoutMetrics, fixture.session.visibleModuleViews.size, fixture.session.mode)
                 val changes = fixture.lines.filter { "event=geometry_changed " in it }
@@ -98,12 +96,12 @@ class HostAreaPublicationTest {
                 val bounds = requireNotNull(control.displayBounds)
                 fixture.publish(controls = bounds)
                 val before = fixture.areas()
-                fixture.session.mouseClicked(bounds.left + 2, bounds.top + 2, 0)
-                fixture.session.mouseDragged(bounds.left + 182, bounds.top + 92, 0)
+                 val start = fixture.beginDrag(control.instanceId)
+                 assertTrue(fixture.panel.mouseDragged(start.x + 180, start.y + 90, 0))
                 val preview = requireNotNull(fixture.session.visibleModuleViews.single { it.instanceId == control.instanceId }.displayBounds)
                 fixture.publish(controls = preview)
                 assertSame(before, fixture.areas())
-                fixture.session.cancelInput()
+                 fixture.panel.cancelInput()
                 fixture.publish(controls = preview)
                 assertSame(before, fixture.areas(), "A separately cached native control rectangle cannot revive a canceled preview")
             }
@@ -114,9 +112,8 @@ class HostAreaPublicationTest {
             Fixture(kind).use { fixture ->
                 fixture.publish()
                 val before = fixture.areas()
-                val bounds = fixture.bounds()
-                fixture.session.mouseClicked(bounds.left + 2, bounds.top + 2, 0)
-                fixture.session.mouseDragged(5000.0, 5000.0, 0)
+                 fixture.beginDrag()
+                 assertTrue(fixture.panel.mouseDragged(5000.0, 5000.0, 0))
                 assertTrue(fixture.session.visibleModuleViews.single { it.instanceId == fixture.module.instanceId }.isOffscreen)
                 fixture.publish()
                 assertSame(before, fixture.areas(), "An invalid/offscreen preview cannot invalidate committed exclusions")
@@ -136,8 +133,8 @@ class HostAreaPublicationTest {
                 fixture.publish()
                 val bounds = fixture.bounds()
                 val surface = mutableListOf(UiRect(850.0, 600.0, 40.0, 30.0))
-                fixture.session.mouseClicked(bounds.left + 2, bounds.top + 2, 0)
-                fixture.session.mouseDragged(bounds.left + 182, bounds.top + 92, 0)
+                 val start = fixture.beginDrag()
+                 assertTrue(fixture.panel.mouseDragged(start.x + 180, start.y + 90, 0))
                 fixture.publish(surfaces = surface)
                 assertTrue(covers(fixture.areas(), 855.0, 605.0), "A real panel change is not frozen with the module preview")
                 assertTrue(covers(fixture.areas(), bounds.left + 2, bounds.top + 2))
@@ -147,11 +144,12 @@ class HostAreaPublicationTest {
                 assertTrue(covers(fixture.areas(), 855.0, 555.0))
                 assertFalse(covers(fixture.areas(), 855.0, 605.0))
                 assertTrue(covers(oldSurface, 855.0, 605.0), "Previously returned immutable snapshots cannot be mutated by later input lists")
-                fixture.session.cancelInput()
+                 fixture.panel.cancelInput()
                 fixture.publish()
                 assertFalse(covers(fixture.areas(), 855.0, 555.0), "Closing the panel removes its exclusion")
 
-                assertTrue(fixture.session.setVariant(fixture.module.instanceId, "small"))
+                 fixture.session.setMode(LayoutMode.EDIT)
+                 assertTrue(fixture.session.setVariant(fixture.module.instanceId, "small"))
                 fixture.publish()
                 val small = fixture.bounds()
                 assertFalse(covers(fixture.areas(), bounds.right - 2, bounds.bottom - 2))
@@ -169,9 +167,10 @@ class HostAreaPublicationTest {
                 fixture.publish()
                 assertTrue(covers(fixture.areas(), restored.left + 2, restored.top + 2))
                 val edited = fixture.areas()
-                fixture.session.setMode(LayoutMode.USE)
+                 fixture.session.setMode(LayoutMode.USE)
                 fixture.publish()
-                assertSame(edited, fixture.areas(), "A mode/counter change without geometry must stay a cache hit")
+                 assertSame(edited, fixture.areas(), "A mode/counter change without geometry must stay a cache hit")
+                 fixture.session.setMode(LayoutMode.USE)
 
                 fixture.publication.publish(1000, 700, fixture.session.visibleModuleViews, emptyList(), UiRect(0.0, 0.0, 20.0, 20.0), false)
                 assertEquals(listOf(HostGuiRect(0.0, 0.0, 20.0, 20.0)), fixture.areas(), "A disabled overlay reserves only its surviving fallback control")
@@ -189,14 +188,14 @@ class HostAreaPublicationTest {
         LayoutKind.entries.map { kind -> DynamicTest.dynamicTest(kind.name) {
             Fixture(kind).use { fixture ->
                 val bounds = fixture.bounds()
-                fixture.session.mouseClicked(bounds.left + 2, bounds.top + 2, 0)
-                fixture.session.mouseDragged(bounds.left + 182, bounds.top + 92, 0)
+                 val start = fixture.beginDrag()
+                 assertTrue(fixture.panel.mouseDragged(start.x + 180, start.y + 90, 0))
                 val preview = fixture.bounds()
                 fixture.publish()
                 assertTrue(covers(fixture.areas(), bounds.left + 2, bounds.top + 2))
                 assertFalse(covers(fixture.areas(), preview.right - 2, preview.bottom - 2))
                 val beforeCancel = fixture.areas()
-                fixture.session.cancelInput()
+                 fixture.panel.cancelInput()
                 fixture.publish()
                 assertSame(beforeCancel, fixture.areas())
             }
@@ -246,31 +245,30 @@ class HostAreaPublicationTest {
     @TestFactory fun `compact control dragging does not leak its separately supplied preview bounds`() =
         LayoutKind.entries.map { kind -> DynamicTest.dynamicTest(kind.name) {
             Fixture(kind).use { fixture ->
-                val control = fixture.session.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }
-                assertTrue(fixture.session.setVariant(control.instanceId, "compact_horizontal"))
+                 val control = fixture.session.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }
+                 fixture.session.setMode(LayoutMode.EDIT)
+                 assertTrue(fixture.session.setVariant(control.instanceId, "compact"))
+                 fixture.session.setMode(LayoutMode.USE)
                 fun controlBounds() = requireNotNull(fixture.session.visibleModuleViews.single { it.instanceId == control.instanceId }.displayBounds)
                 val bounds = controlBounds()
-                val panel = ManagementPanel(fixture.session, {}, {}, inputFont = { null })
-                try {
-                    panel.syncGeometry(1000, 700)
-                    val geometry = ControlModuleGeometry(bounds, com.nullsora.latticeui.shared.catalog.ControlModuleLayout.COMPACT_HORIZONTAL)
-                    val button = geometry.visibleButton(0)
-                    val x = button.left + 1
-                    val y = button.top + 1
-                    var activated = false
-                    fixture.publish(controls = bounds)
-                    val before = fixture.areas()
-                    assertTrue(panel.beginControlPress(geometry, x, y, 0) { activated = true })
-                    assertTrue(panel.mouseDragged(x + 180, y + 90, 0))
-                    val preview = controlBounds()
-                    assertNotEquals(bounds, preview)
-                    fixture.publish(controls = preview)
-                    assertSame(before, fixture.areas(), "Rebuilding native control widgets during drag must not publish their moving bounds")
-                    assertTrue(panel.mouseReleased(x + 180, y + 90, 0))
-                    assertFalse(activated, "A compact control drag must remain a drag, not activate its click")
-                    fixture.publish(controls = controlBounds())
-                    assertNotEquals(before, fixture.areas())
-                } finally { panel.close() }
+                fixture.panel.toggleOpen()
+                fixture.panel.rebuild(1000, 700, controls = bounds) { it }
+                val management = requireNotNull(fixture.panel.pointerBounds)
+                fixture.publish(controls = bounds)
+                val before = fixture.areas()
+                val start = fixture.beginDrag(control.instanceId)
+                assertTrue(fixture.panel.mouseDragged(start.x + 180, start.y + 90, 0))
+                val preview = controlBounds()
+                assertNotEquals(bounds, preview)
+                fixture.panel.rebuild(1000, 700, controls = preview) { it }
+                assertEquals(management, fixture.panel.pointerBounds)
+                fixture.publish(controls = preview)
+                assertSame(before, fixture.areas(), "Neither the control preview nor a management rebuild moves JEI exclusions")
+                assertTrue(fixture.panel.mouseReleased(start.x + 180, start.y + 90, 0))
+                assertTrue(fixture.panel.isOpen, "Dragging the title cannot activate the gear")
+                fixture.panel.rebuild(1000, 700, controls = controlBounds()) { it }
+                fixture.publish(controls = controlBounds())
+                assertNotEquals(before, fixture.areas())
             }
         } }
 
@@ -284,14 +282,13 @@ class HostAreaPublicationTest {
                     fixture.publish()
                     assertSame(before, fixture.areas(), "An unchanged frame must not allocate and republish another public snapshot")
                 }
-                val bounds = fixture.bounds()
-                assertTrue(fixture.session.mouseClicked(bounds.left + 2, bounds.top + 2, 0))
-                repeat(10) { step ->
-                    fixture.session.mouseDragged(bounds.left + 20 + 18 * step, bounds.top + 92, 0)
+                 val start = fixture.beginDrag()
+                 repeat(10) { step ->
+                     assertTrue(fixture.panel.mouseDragged(start.x + 18 * (step + 1), start.y + 90, 0))
                     fixture.publish()
                     assertSame(before, fixture.areas(), "Preview-only changes must remain cache hits")
                 }
-                fixture.session.cancelInput()
+                 fixture.panel.cancelInput()
                 fixture.publish()
                 assertSame(before, fixture.areas(), "Cancel restores the same committed geometry rather than publishing the preview")
                 fixture.performance.stop("test", fixture.dimensions, fixture.session.layoutMetrics, fixture.session.visibleModuleViews.size, fixture.session.mode)
@@ -308,15 +305,15 @@ class HostAreaPublicationTest {
                 fixture.publish()
                 val before = fixture.areas()
                 val bounds = fixture.bounds()
-                assertTrue(fixture.session.mouseClicked(bounds.left + 2, bounds.top + 2, 0))
-                repeat(10) { step ->
-                    assertTrue(fixture.session.mouseDragged(bounds.left + 2 + 18 * (step + 1), bounds.top + 92, 0))
+                 val start = fixture.beginDrag()
+                 repeat(10) { step ->
+                     assertTrue(fixture.panel.mouseDragged(start.x + 18 * (step + 1), start.y + 90, 0))
                     fixture.publish()
                     assertEquals(before, fixture.areas(), "The public exclusion surface must not follow a moving preview")
                 }
                 val preview = fixture.bounds()
                 assertNotEquals(bounds, preview, "The real drawing/input session must still move")
-                assertTrue(fixture.session.mouseReleased(preview.left + 2, preview.top + 2, 0))
+                 assertTrue(fixture.panel.mouseReleased(start.x + 180, start.y + 90, 0))
                 fixture.publish()
                 assertNotEquals(before, fixture.areas(), "Release must publish the final committed position")
                 assertTrue(covers(fixture.areas(), preview.right - 2, preview.bottom - 2))
@@ -330,7 +327,7 @@ class HostAreaPublicationTest {
                     DisplayVariant("small", "test.small", FootprintSpec.Fixed(ModuleGridSize(4, 4))))))
         }.freeze()
         val session = LayoutSession(kind, registry.types + ModuleType.INVENTORY_CONTROLS).also {
-            it.resize(1000, 700); it.setMode(LayoutMode.EDIT)
+             it.resize(1000, 700)
         }
         val module = requireNotNull(session.addModule(registry.types.single()))
         val panel = ManagementPanel(session, {}, {}, inputFont = { null }).also { it.syncGeometry(1000, 700) }
@@ -348,7 +345,14 @@ class HostAreaPublicationTest {
 
         fun publish(controls: UiRect? = null, surfaces: List<UiRect> = panel.externalOccupiedBounds) =
             publication.publish(width, height, session.visibleModuleViews, surfaces, controls)
-        fun resize(width: Int, height: Int) { this.width = width; this.height = height; session.resize(width, height) }
+         fun resize(width: Int, height: Int) {
+             this.width = width; this.height = height
+             session.resize(width, height)
+             panel.syncGeometry(width, height)
+         }
+         fun beginDrag(id: String = module.instanceId) = session.titleInput(id, width, height, 0).also {
+             assertTrue(panel.pressTitle(it.title, it.x, it.y, 0))
+         }
         fun areas() = directory.snapshot(screen)
         fun bounds() = requireNotNull(session.visibleModuleViews.single { it.instanceId == module.instanceId }.displayBounds)
         override fun close() { publication.close(); panel.close(); session.close() }

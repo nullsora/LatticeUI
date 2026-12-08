@@ -11,6 +11,7 @@ import com.nullsora.latticeui.api.InstancePolicy
 import com.nullsora.latticeui.api.ModuleDefinition
 import com.nullsora.latticeui.api.ModuleRegistrationResult
 import com.nullsora.latticeui.api.ModuleRegistry
+import com.nullsora.latticeui.api.ModuleTitleDisplay
 import com.nullsora.latticeui.api.SettingSharing
 import com.nullsora.latticeui.api.SettingsSchema
 import com.nullsora.latticeui.api.StringSetting
@@ -67,6 +68,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertDoesNotThrow
 import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.Test
@@ -78,6 +80,60 @@ import java.nio.file.Files
 /** Agreed seam: real layout editing/storage and the production runtime, not a woven Screen. */
 class ClientModuleRuntimeRoutingTest {
     @TempDir lateinit var directory: Path
+
+    @Test
+    fun `temporary edit keeps the content and real slot display but cancels input authority`() {
+        val inventory = InventoryHostFixture()
+        var temporary = false
+        lateinit var context: ModuleClientContext
+        val events = mutableListOf<ModuleInput>()
+        val renders = mutableListOf<ModuleClientSnapshot>()
+        openInputRuntime(inventoryHost = inventory, keepContentInEdit = { temporary }) {
+            context = it
+            object : ClientModule {
+                override fun render(frame: ModuleRenderFrame) { renders += frame.state; assertFalse(frame.hovered) }
+                override fun input(event: ModuleInput): ModuleInputReply {
+                    events += event
+                    return ModuleInputReply(capturePointer = event is ModuleInput.PointerPressed)
+                }
+            }
+        }.use { (runtime, session, id) ->
+            ClientModuleDispatcher.tick(listOf(runtime))
+            val view = session.visibleModuleViews.single { it.instanceId == id }
+            val bounds = requireNotNull(view.contentBounds)
+            assertEquals(requireNotNull(view.displayBounds).top + 9.0, bounds.top)
+            val stock = DynamicSlotStock("ring/0", ItemStack.EMPTY, 1, true, true, false, 0)
+            inventory.offer(DynamicSlotGroupStock(context.typeId, 1, listOf(stock)))
+            runtime.inventoryChanged()
+            assertTrue(requireNotNull(context.inventory).place(1, listOf(ModuleSlotPlacement(stock.key, 1, 1))))
+            val slot = requireNotNull(runtime.inventorySlotAt(bounds.left + 2, bounds.top + 2))
+            val x = bounds.left + 22
+            val y = bounds.top + 3
+            assertTrue(runtime.mousePressed(x, y, 0))
+            assertEquals(listOf(ModuleInput.PointerPressed(22.0, 3.0, 0, 0)), events)
+            temporary = true
+            session.setMode(LayoutMode.EDIT)
+            val target = object : ModuleRenderTarget {
+                override fun content(bounds: UiRect, draw: (() -> GuiGraphics) -> Unit) {
+                    assertEquals(view.contentBounds, bounds)
+                    draw { error("no GPU") }
+                }
+                override fun tooltip(draw: (() -> GuiGraphics) -> Unit) = error("EDIT cannot draw provider hover tooltips")
+            }
+            runtime.render(target, x, y, 0f)
+            assertEquals(LayoutMode.EDIT, renders.single().mode)
+            assertTrue(renders.single().contentVisible)
+            assertEquals(listOf(slot), runtime.inventorySlots(), "the native display adapter can still draw the base stock")
+            assertNull(runtime.inventorySlotAt(bounds.left + 2, bounds.top + 2))
+            assertTrue(runtime.inventoryCollectionScope().isEmpty())
+            assertFalse(runtime.mouseScrolled(x, y, 0.0, 1.0))
+            assertTrue(runtime.mouseReleased(x, y, 0))
+            assertEquals(1, events.size, "the retired provider gesture never receives a release")
+            temporary = false
+            runtime.render(target, x, y, 0f)
+            assertFalse(renders.last().contentVisible, "protection EDIT retains the placeholder")
+        }
+    }
 
     @TestFactory
     fun `both layouts keep native slot hits and control releases bound to the current structure`(): List<DynamicTest> =
@@ -98,7 +154,7 @@ class ClientModuleRuntimeRoutingTest {
                 session.resize(801, 601)
                 ClientModuleDispatcher.tick(listOf(runtime))
                 val port = requireNotNull(context.inventory)
-                val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.displayBounds)
+                val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.contentBounds)
                 val stock = DynamicSlotStock("ring/0", ItemStack.EMPTY, 1, true, true, false, 0)
                 val inactive = stock.copy(key = "ring/1", active = false, mayPickup = false, cellGroup = 1)
                 fun offer(generation: Long) {
@@ -202,6 +258,10 @@ class ClientModuleRuntimeRoutingTest {
             stock[group.moduleType] = group
             mirror.apply(stock.values.toList(), ItemStack.EMPTY)
         }
+        fun withdraw(type: String) {
+            stock.remove(type)
+            mirror.apply(stock.values.toList(), ItemStack.EMPTY)
+        }
         override fun synchronize(expanded: Map<String, Any>) { owners = expanded }
         override fun group(type: String, owner: Any) = mirror.group(type)?.takeIf { owners[type] === owner }
         override fun status(type: String, owner: Any) = if (group(type, owner) != null)
@@ -229,7 +289,7 @@ class ClientModuleRuntimeRoutingTest {
             }
         }.use { (runtime, session, first) ->
             ClientModuleDispatcher.tick(listOf(runtime))
-            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.displayBounds)
+            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.contentBounds)
             val port = requireNotNull(context.inventory)
             val stock = DynamicSlotStock("ring/0", ItemStack.EMPTY, 1, true, true, false, 0)
             val decoration = ModuleSlotControl(null, -1, Component.literal("Toggle"))
@@ -269,6 +329,12 @@ class ClientModuleRuntimeRoutingTest {
             assertTrue(runtime.mousePressed(x, y, 0))
             publish(7)
             assertTrue(runtime.mouseReleased(x, y, 0), "the same key in a new generation does not revive a press")
+            assertTrue(runtime.mousePressed(x, y, 0))
+            assertTrue(port.place(7, listOf(placements[0].copy(control = null), placements[1])))
+            assertFalse(runtime.isSlotControlAt(x, y))
+            assertEquals(stock.key, runtime.inventorySlotAt(x, y)?.target?.key, "removing a control leaves the real slot")
+            assertTrue(port.place(7, placements))
+            assertTrue(runtime.mouseReleased(x, y, 0), "restoring a removed control cannot revive its press")
             assertTrue(activations.isEmpty())
             assertTrue(runtime.mousePressed(x, y, 0))
             runtime.retireSlotControlForScroll(0.0, 0.0)
@@ -286,7 +352,8 @@ class ClientModuleRuntimeRoutingTest {
                 val size = if (horizontal) ModuleGridSize(4, 2) else ModuleGridSize(2, 4)
                 val definitions = ModuleRegistry.Builder(includeBuiltIns = false)
                 definitions.register(ModuleDefinition(id, id, setOf(kind), InstancePolicy.SINGLE,
-                    listOf(DisplayVariant("strip", id, FootprintSpec.Fixed(size)))))
+                    listOf(DisplayVariant("strip", id, FootprintSpec.Fixed(size))),
+                    supportsHoverTitle = true, defaultTitleDisplay = ModuleTitleDisplay.ON_HOVER))
                 val registry = definitions.freeze()
                 val clients = ClientModuleRegistry.Builder(registry)
                 lateinit var context: ModuleClientContext
@@ -312,12 +379,15 @@ class ClientModuleRuntimeRoutingTest {
                     session.setMode(LayoutMode.EDIT)
                     val module = requireNotNull(session.addModule(requireNotNull(registry.find(id))))
                     session.setMode(LayoutMode.USE)
-                    val strip = requireNotNull(session.visibleModuleViews.single { it.instanceId == module.instanceId }.displayBounds)
+                    val strip = requireNotNull(session.visibleModuleViews.single { it.instanceId == module.instanceId }.contentBounds)
                     val obstacle = if (horizontal) strip.translated(0.0, 18.0) else strip.translated(18.0, 0.0)
                     var hoverHost = ModuleInventoryHoverHost(UiRect(0.0, 0.0, 801.0, 601.0), listOf(obstacle),
                         strip.left + 2, strip.top + 2, gesture = false)
                     val underlay = if (horizontal) strip.translated(0.0, -18.0) else strip.translated(-18.0, 0.0)
                     var managementVisible = false
+                    var title: UiRect? = null
+                    var titleOwner = module.instanceId
+                    hoverHost = hoverHost.copy(titleBounds = { id -> title.takeIf { id == titleOwner } })
                     val inventoryHost = InventoryHostFixture()
                     val initial = DynamicSlotStock("first", ItemStack.EMPTY, 1, true, true, false, 0)
                     fun offer(generation: Long, key: String) {
@@ -330,15 +400,18 @@ class ClientModuleRuntimeRoutingTest {
                             add(UiSurfaceHit(UiSurface.MODULE, strip))
                             add(UiSurfaceHit(UiSurface.CONTROLS, underlay))
                             runtime.hoverSurface()?.let(::add)
+                            title?.let { add(UiSurfaceHit(UiSurface.HOVER_TITLE, it)) }
                             if (managementVisible) add(UiSurfaceHit(UiSurface.MANAGEMENT, underlay))
-                        }) }, inventoryHost = inventoryHost, hoverHost = { hoverHost })
+                         }) }, inventoryHost = inventoryHost, hoverHost = { hoverHost },
+                         keepContentInEdit = { hoverHost.pinnedInstance != null })
                     runtime.use {
                         ClientModuleDispatcher.tick(listOf(runtime))
                         val port = requireNotNull(context.inventory)
                         val standard = ModuleSlotAppearance(standardBackground = true)
                         val base = ModuleSlotPlacement("first", 1, 1, standard)
-                        val extra = if (horizontal) ModuleSlotPlacement("overflow", 1, -17, standard)
-                            else ModuleSlotPlacement("overflow", -17, 1, standard)
+                        val control = ModuleSlotControl(null, -1, Component.literal("Toggle"))
+                        val extra = if (horizontal) ModuleSlotPlacement("overflow", 1, -17, standard, control)
+                            else ModuleSlotPlacement("overflow", -17, 1, standard, control)
                         assertFalse(port.place(10, listOf(base, extra)), "ordinary placement cannot escape its footprint")
                         val area = requireNotNull(port.hoverArea(axis, lines = 1, controls = true))
                         assertFalse(area.forward, "the next forward track is protected")
@@ -347,15 +420,16 @@ class ClientModuleRuntimeRoutingTest {
                         val x = strip.left + extra.x
                         val y = strip.top + extra.y
                         val first = requireNotNull(runtime.inventorySlotAt(strip.left + base.x, strip.top + base.y))
+                        val overflow = requireNotNull(runtime.hoverSlotAt(x, y))
                         assertTrue(runtime.isHoverSlot(first), "the anchored cell renders above the combined backdrop too")
                         assertEquals(module.instanceId, runtime.raisedModule())
+                        val frames = mutableListOf<Pair<ModuleHoverFrame, List<UiRect>>>()
                         val target = object : ModuleRenderTarget {
                             override fun content(bounds: UiRect, draw: (() -> GuiGraphics) -> Unit) =
                                 error("the ordinary pass must not repaint the raised strip")
                             override fun inventoryFrame(frame: ModuleHoverFrame, viewport: UiRect, slotBackgrounds: List<UiRect>) {
                                 assertEquals(runtime.hoverSurface()?.bounds, frame.bounds)
-                                assertEquals(listOf(strip.copy(width = 18.0, height = 18.0),
-                                    underlay.copy(width = 18.0, height = 18.0)), slotBackgrounds)
+                                frames += frame to slotBackgrounds
                                 paint += "frame"
                             }
                             override fun inventorySlotBackgrounds(graphics: () -> GuiGraphics, cells: List<UiRect>) =
@@ -371,9 +445,18 @@ class ClientModuleRuntimeRoutingTest {
                         runtime.renderInventoryHover(target, ModuleInventoryHoverPart.BACKGROUND, x, y, 0f)
                         runtime.renderInventoryHover(target, ModuleInventoryHoverPart.CONTROLS, x, y, 0f)
                         assertEquals(listOf("frame", "strip", "BACKGROUND", "CONTROLS"), paint)
+                        assertEquals(listOf(strip.copy(width = 18.0, height = 18.0),
+                            underlay.copy(width = 18.0, height = 18.0)), frames.single().second)
                         assertEquals("overflow", runtime.inventorySlotAt(x, y)?.target?.key)
+                        assertTrue(runtime.isSlotControlAt(x + 10, y))
                         assertNull(runtime.inventorySlotAt(x - 0.25, y), "fractional edges do not borrow an underlying hit")
                         assertFalse(runtime.mousePressed(x, y, 0), "real covered stock follows native press routing")
+                        hoverHost = hoverHost.copy(protectedAreas = listOf(obstacle, underlay))
+                        assertNull(runtime.hoverSurface())
+                        assertNull(runtime.inventoryRect(overflow))
+                        assertEquals(listOf(first), runtime.inventorySlots())
+                        assertEquals(listOf("first"), runtime.inventoryCollectionScope().single().keys)
+                        hoverHost = hoverHost.copy(protectedAreas = listOf(obstacle))
                         managementVisible = true
                         assertNull(runtime.inventorySlotAt(x, y))
                         assertFalse(runtime.mousePressed(x, y, 0))
@@ -386,8 +469,18 @@ class ClientModuleRuntimeRoutingTest {
                         offer(11, "next")
                         runtime.inventoryChanged()
                         assertNull(runtime.inventorySlotAt(x, y), "the old projection retires immediately")
+                        assertNull(runtime.inventoryRect(first))
+                        assertTrue(runtime.inventorySlots().isEmpty())
+                        assertTrue(runtime.inventoryCollectionScope().isEmpty())
+                        assertFalse(runtime.isSlotControlAt(x + 10, y))
                         assertEquals(UiSurface.MODULE_HOVER, runtime.hoverSurface()?.surface,
                             "the open pane still owns input before the new projection is published")
+                        paint.clear()
+                        runtime.renderInventoryHover(target, ModuleInventoryHoverPart.BACKGROUND, x, y, 0f)
+                        runtime.renderInventoryHover(target, ModuleInventoryHoverPart.CONTROLS, x, y, 0f)
+                        assertEquals(listOf("frame"), paint)
+                        assertEquals(frames.first().first.quads, frames.last().first.quads, "the cover uses the same decoration geometry")
+                        assertTrue(frames.last().second.isEmpty(), "the cover has no old slot backgrounds")
                         assertTrue(runtime.mousePressed(x, y, 1), "a receipt gap cannot click the covered control")
                         assertEquals(1, presses.size, "the refresh gap cannot dispatch a stale module control")
                         val restored = requireNotNull(port.hoverArea(axis, 1, true))
@@ -396,6 +489,17 @@ class ClientModuleRuntimeRoutingTest {
                         assertEquals("next", runtime.inventorySlotAt(x, y)?.target?.key)
                         assertTrue(runtime.mouseReleased(blankX, y, 0), "a retired press never reaches the covered control")
                         assertTrue(runtime.mouseReleased(x, y, 1), "the refresh-gap press consumes its own release")
+                        val body = requireNotNull(runtime.hoverSurface()).bounds
+                        title = UiRect(body.left, body.top - 9, body.width + 18, 9.0)
+                        val titleX = body.right + 11
+                        val titleY = body.top - 4
+                        hoverHost = hoverHost.copy(mouseX = titleX, mouseY = titleY)
+                        assertEquals(restored, port.hoverArea(axis, 0, false), "moving onto the title keeps the old pane without refitting")
+                        assertNull(runtime.inventorySlotAt(titleX, titleY), "raised title overhang is not native stock")
+                        assertTrue(runtime.hoverFrameContains(titleX, titleY))
+                        titleOwner = "another-module"
+                        assertNull(port.hoverArea(axis, 1, true), "another module's title cannot hold this pane")
+                        title = null
                         hoverHost = hoverHost.copy(mouseX = 0.0, mouseY = 0.0, gesture = true)
                         assertEquals(restored, port.hoverArea(axis, 1, true), "the pane holds its geometry during native drag")
                         assertFalse(port.place(11, listOf(base), null), "a drag also holds its actual slot projection")
@@ -407,6 +511,50 @@ class ClientModuleRuntimeRoutingTest {
                         assertFalse(runtime.isHoverSlot(requireNotNull(runtime.inventorySlotAt(strip.left + base.x, strip.top + base.y))))
                         assertEquals(listOf("first"), runtime.inventoryCollectionScope().single().keys)
                         assertNull(runtime.inventorySlotAt(x, y))
+
+                        hoverHost = hoverHost.copy(mouseX = strip.left + 2, mouseY = strip.top + 2)
+                        val reopened = requireNotNull(port.hoverArea(axis, 1, true))
+                        assertTrue(port.place(11, listOf(base, extra.copy(key = "next")), reopened))
+                        hoverHost = hoverHost.copy(mouseX = x, mouseY = y)
+                        inventoryHost.withdraw(id)
+                        runtime.inventoryChanged()
+                        assertNull(port.snapshot(), "the whole mirror group is absent")
+                        assertTrue(runtime.hoverOwnsPointer(x, y), "the cover still preempts native findSlot")
+                        assertNull(runtime.hoverSlotAt(x, y))
+                        assertTrue(runtime.inventorySlots().isEmpty())
+                        assertTrue(runtime.inventoryCollectionScope().isEmpty())
+                        assertFalse(runtime.isSlotControlAt(x + 10, y))
+                        paint.clear()
+                        runtime.renderInventoryHover(target, ModuleInventoryHoverPart.BACKGROUND, x, y, 0f)
+                        runtime.renderInventoryHover(target, ModuleInventoryHoverPart.CONTROLS, x, y, 0f)
+                        assertEquals(listOf("frame"), paint)
+                        assertTrue(frames.last().second.isEmpty())
+                        assertTrue(runtime.mousePressed(x, y, 0), "must not reach the covered native control")
+                        assertTrue(runtime.mouseReleased(x, y, 0))
+                        hoverHost = hoverHost.copy(mouseX = 0.0, mouseY = 0.0, gesture = true)
+                        assertNotNull(runtime.hoverSurface(), "pointer exit cannot remove the cover during a native gesture")
+                        hoverHost = hoverHost.copy(gesture = false)
+                        assertNull(runtime.hoverSurface(), "without a group, exit retires the cover even without a new publication")
+                        hoverHost = hoverHost.copy(mouseX = x, mouseY = y)
+                        assertFalse(runtime.hoverOwnsPointer(x, y), "native routing may resume without reviving the cover")
+                        assertFalse(runtime.mousePressed(x, y, 0))
+                        offer(12, "returned")
+                        runtime.inventoryChanged()
+                        hoverHost = hoverHost.copy(mouseX = strip.left + 2, mouseY = strip.top + 2)
+                        val fresh = requireNotNull(port.hoverArea(axis, 1, true))
+                         assertTrue(port.place(12, listOf(base, extra.copy(key = "returned")), fresh))
+                         assertEquals("returned", runtime.hoverSlotAt(x, y)?.target?.key)
+                         val pane = requireNotNull(runtime.hoverSurface()).bounds
+                         hoverHost = hoverHost.copy(pinnedInstance = module.instanceId, protectedAreas = emptyList())
+                         session.setMode(LayoutMode.EDIT)
+                         assertTrue(session.beginEditPreview(module.instanceId))
+                         assertTrue(session.moveEditPreview(strip.left + 9, strip.top + 9))
+                         ClientModuleDispatcher.tick(listOf(runtime))
+                         assertEquals(fresh, port.hoverArea(axis, 0, false), "editing keeps the already-visible pane geometry")
+                         assertEquals(pane.translated(9.0, 9.0), runtime.hoverSurface()?.bounds)
+                         assertEquals(2, runtime.inventorySlots().size, "items remain visible during title editing")
+                         assertNull(runtime.hoverSlotAt(x + 9, y + 9), "visible preview items cannot receive inventory input")
+                         assertTrue(runtime.inventoryCollectionScope().isEmpty())
                     }
                 } finally { session.close() }
             }
@@ -439,7 +587,7 @@ class ClientModuleRuntimeRoutingTest {
                 runtime.close()
             }
             ClientModuleDispatcher.tick(listOf(runtime))
-            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.displayBounds)
+            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.contentBounds)
             callback = Runnable {
                 calls++
                 assertNull(context.settings.snapshot(), "old business capability is suspended before upstream can setScreen")
@@ -522,7 +670,7 @@ class ClientModuleRuntimeRoutingTest {
             ClientModuleDispatcher.tick(listOf(runtime))
             assertTrue(probes > 0)
             val beforeRender = probes
-            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.displayBounds)
+            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.contentBounds)
             runtime.render(object : ModuleRenderTarget {
                 override fun content(bounds: UiRect, draw: (() -> GuiGraphics) -> Unit) { draw { error("no GPU") } }
                 override fun tooltip(draw: (() -> GuiGraphics) -> Unit) {}
@@ -574,7 +722,7 @@ class ClientModuleRuntimeRoutingTest {
             ClientModuleDispatcher.tick(listOf(runtime))
             assertEquals(2, contexts.size, "same failed lifetime must not recreate every tick")
             assertEquals(2, goodTicks)
-            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.displayBounds)
+            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.contentBounds)
             assertTrue(runtime.mousePressed(bounds.left + 2, bounds.top + 3, 0), "faulted content still blocks covered native controls")
             assertTrue(runtime.mouseReleased(bounds.left + 2, bounds.top + 3, 0))
         }
@@ -716,7 +864,7 @@ class ClientModuleRuntimeRoutingTest {
                 override fun content(bounds: UiRect, draw: (() -> GuiGraphics) -> Unit) { contents++; draw { error("headless provider does not access GPU") } }
                 override fun tooltip(draw: (() -> GuiGraphics) -> Unit) { tooltips++ }
             }
-            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.displayBounds)
+            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.contentBounds)
             runtime.render(target, bounds.left + 2, bounds.top + 3, 0.5f)
             assertEquals(1, renders.size, "the real render callback must execute through the runtime")
             assertEquals(1, contents)
@@ -748,7 +896,7 @@ class ClientModuleRuntimeRoutingTest {
             }
         } }.use { (runtime, session, first) ->
             ClientModuleDispatcher.tick(listOf(runtime))
-            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.displayBounds)
+            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.contentBounds)
             assertTrue(runtime.mousePressed(bounds.left + 2, bounds.top + 3, 0))
             assertFalse(runtime.mouseDragged(1.0, 1.0, 1, 2.0, 3.0))
             assertTrue(runtime.mouseDragged(bounds.right + 8, bounds.bottom + 9, 0, 2.5, 3.5))
@@ -784,7 +932,7 @@ class ClientModuleRuntimeRoutingTest {
         }.use { fixture ->
             val (runtime, session, first) = fixture
             ClientModuleDispatcher.tick(listOf(runtime))
-            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.displayBounds)
+            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.contentBounds)
             assertTrue(runtime.mousePressed(bounds.left + 4, bounds.top + 4, 0))
             runtime.mouseReleased(bounds.left + 4, bounds.top + 4, 0)
             assertTrue(runtime.keyPressed(69, 18, 0), "text E cannot fall through to inventory close")
@@ -823,7 +971,7 @@ class ClientModuleRuntimeRoutingTest {
         }.use { fixture ->
             val (runtime, session, first) = fixture
             ClientModuleDispatcher.tick(listOf(runtime))
-            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.displayBounds)
+            val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == first }.contentBounds)
             assertTrue(runtime.mousePressed(bounds.left + 4, bounds.top + 4, 0))
             assertTrue(contexts.getValue(first).invalidateContent())
             assertFalse(runtime.mouseReleased(1.0, 1.0, 1), "an unrelated release stays native")
@@ -851,6 +999,7 @@ class ClientModuleRuntimeRoutingTest {
         kind: LayoutKind = LayoutKind.BACKPACK,
         cursorHeld: () -> Boolean = { false },
         hoverHost: () -> ModuleInventoryHoverHost? = { null },
+        keepContentInEdit: () -> Boolean = { false },
         factory: (ModuleClientContext) -> ClientModule): InputFixture {
         val common = ModuleRegistry.Builder(includeBuiltIns = false)
         val instances = if (inventoryHost != null) InstancePolicy.SINGLE else InstancePolicy.MULTIPLE
@@ -868,9 +1017,10 @@ class ClientModuleRuntimeRoutingTest {
         val runtime = ClientModuleRuntime(session, kind, clients.freeze(), { store.settingsPort(session, it) },
             ports, { true }, { x, y ->
                 UiSurfaceOrder.pointerOwner(x, y, session.visibleModuleViews.mapNotNull { view ->
-                    view.displayBounds?.let { UiSurfaceHit(UiSurface.MODULE, it) }
+                    view.contentBounds?.let { UiSurfaceHit(UiSurface.MODULE, it) }
                 })
-              }, nativePage = nativePage, inventoryHost = inventoryHost, cursorHeld = cursorHeld, hoverHost = hoverHost)
+              }, nativePage = nativePage, inventoryHost = inventoryHost, cursorHeld = cursorHeld, hoverHost = hoverHost,
+            keepContentInEdit = keepContentInEdit)
         return InputFixture(runtime, session, first)
     }
 
@@ -974,14 +1124,14 @@ class ClientModuleRuntimeRoutingTest {
                 session, kind, clients.freeze(), { id -> store.settingsPort(session, id) }, { _, _ -> commands }, { true },
                 { x, y -> UiSurfaceOrder.pointerOwner(x, y, buildList {
                     session.visibleModuleViews.forEach { view ->
-                        view.displayBounds?.let { add(UiSurfaceHit(UiSurface.MODULE, it)) }
+                        view.contentBounds?.let { add(UiSurfaceHit(UiSurface.MODULE, it)) }
                     }
                     management?.let { add(UiSurfaceHit(UiSurface.MANAGEMENT, it)) }
                 }) },
             )
             try {
                 ClientModuleDispatcher.tick(listOf(runtime))
-                val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == a.instanceId }.displayBounds)
+                val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == a.instanceId }.contentBounds)
                 val x = bounds.left + 4.25
                 val y = bounds.top + 5.5
                 var nativePresses = 0
@@ -1007,8 +1157,9 @@ class ClientModuleRuntimeRoutingTest {
                 session.setMode(LayoutMode.EDIT)
                 val beforeEdit = events.mapValues { it.value.toList() }
                 assertFalse(runtime.mousePressed(x, y, 0), "EDIT must leave module gestures to the existing layout editor")
-                assertTrue(session.mouseClicked(x, y, 0))
-                assertTrue(session.mouseReleased(x, y, 0))
+                assertTrue(session.beginEditPreview(a.instanceId))
+                val footprint = requireNotNull(session.visibleModuleViews.single { it.instanceId == a.instanceId }.displayBounds)
+                assertTrue(session.commitEditPreview(footprint.left, footprint.top))
                 assertEquals(beforeEdit, events.mapValues { it.value.toList() }, "editing cannot execute provider business")
                 session.setMode(LayoutMode.USE)
                 session.resize(820, 620)

@@ -1,10 +1,13 @@
 package com.nullsora.latticeui.layout
-import com.nullsora.latticeui.shared.catalog.ModuleType
 
 import com.nullsora.latticeui.api.ModuleSettings
+import com.nullsora.latticeui.api.ModuleTitleDisplay
+import com.nullsora.latticeui.shared.catalog.ModuleType
 
 /** One layout-grid unit, expressed in GUI logical pixels. */
 const val GRID_SIZE = 9.0
+
+const val MODULE_TITLE_HEIGHT = 9
 
 internal const val MAX_LAYOUT_MODULES = 1024
 
@@ -72,6 +75,11 @@ data class ModuleSize(
     val height: Int,
 )
 
+internal fun ModuleTitleDisplay.occupancyHeight(): Int = if (this == ModuleTitleDisplay.ALWAYS) MODULE_TITLE_HEIGHT else 0
+
+internal fun ModuleSize.withTitle(titleDisplay: ModuleTitleDisplay): ModuleSize =
+    copy(height = height + titleDisplay.occupancyHeight())
+
 /**
  * Committed-resolution work (calculationCount/totalNanos/lastNanos) is separate from edit-intent
  * placement validation and searching (placementEvaluationCount/placementEvaluationNanos).
@@ -93,11 +101,13 @@ data class ModuleView(
     val instanceNumber: Int,
     val type: ModuleType,
     val gridOffset: GridOffset,
+    /** Content dimensions only, never including the title. */
     val size: ModuleSize,
     val anchor: LayoutAnchor,
     val isVisible: Boolean,
     val isOffscreen: Boolean,
     val isTemporarilyCollapsed: Boolean,
+    /** Current occupied rectangle, including a permanent title but not hover-only decoration. */
     val displayBounds: UiRect?,
     val isDragging: Boolean,
     val isDragPreviewValid: Boolean,
@@ -107,4 +117,13 @@ data class ModuleView(
     val committedBounds: UiRect? = displayBounds,
     val settings: ModuleSettings = type.definition.settings.defaults,
     val settingsRevision: Long = 0,
-)
+    val titleDisplay: ModuleTitleDisplay = type.defaultTitleDisplay,
+) {
+    val contentBounds: UiRect? get() = displayBounds?.withoutTitle()
+    val committedContentBounds: UiRect? get() = committedBounds?.withoutTitle()
+
+    private fun UiRect.withoutTitle(): UiRect {
+        val titleHeight = titleDisplay.occupancyHeight()
+        return copy(top = top + titleHeight, height = height - titleHeight)
+    }
+}

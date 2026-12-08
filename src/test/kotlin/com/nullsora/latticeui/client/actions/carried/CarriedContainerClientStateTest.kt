@@ -2,9 +2,28 @@ package com.nullsora.latticeui.client.actions.carried
 
 import com.nullsora.latticeui.client.actions.HostActionQueue
 import com.nullsora.latticeui.client.actions.HostOwnerIdentity
+import com.nullsora.latticeui.client.actions.ClientHostInteraction
+import com.nullsora.latticeui.client.actions.ClientActionTransport
 import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.session.CarriedContainerTabs
+import com.nullsora.latticeui.client.session.CarriedPresentationTransaction
+import com.nullsora.latticeui.client.session.LayoutPresentationPersistence
+import com.nullsora.latticeui.client.storage.layout.LayoutStore
+import com.nullsora.latticeui.client.support.withNativeWidgetAudio
+import com.nullsora.latticeui.client.support.withReadOnlyFile
 
 import com.nullsora.latticeui.client.LatticeUIClientEvents
+import com.nullsora.latticeui.api.ModuleTitleDisplay
+import com.nullsora.latticeui.layout.CarriedContainerPosition
+import com.nullsora.latticeui.layout.CarriedContainerPlacement
+import com.nullsora.latticeui.layout.GridOffset
+import com.nullsora.latticeui.layout.LayoutAnchor
+import com.nullsora.latticeui.layout.ModulePresentation
+import com.nullsora.latticeui.mixin.MenuSlotAccess
+import com.nullsora.latticeui.shared.actions.ActionRequest
+import com.nullsora.latticeui.shared.actions.CarriedBankSnapshot
+import com.nullsora.latticeui.shared.actions.CarriedStockSnapshot
+import com.nullsora.latticeui.shared.actions.HostStockReceipt
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel
 import com.nullsora.latticeui.shared.carried.CarriedKind
 import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain
@@ -12,17 +31,412 @@ import com.nullsora.latticeui.shared.carried.RestoreScope
 import com.nullsora.latticeui.shared.carried.RestoreScope.SHARED_OVERLAY
 import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.shared.layout.LayoutScope
+import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.shared.menu.CarriedContainerSlots
+import com.nullsora.latticeui.shared.menu.MenuState
+import com.nullsora.latticeui.shared.menu.NativeMenuAccess
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertDoesNotThrow
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertNotSame
+import net.minecraft.client.ClientRecipeBook
+import net.minecraft.client.Minecraft
+import net.minecraft.client.gui.GuiGraphics
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen
+import net.minecraft.client.multiplayer.ClientCommonPacketListenerImpl
+import net.minecraft.client.multiplayer.ClientLevel
+import net.minecraft.client.multiplayer.ClientPacketListener
+import net.minecraft.client.multiplayer.MultiPlayerGameMode
+import net.minecraft.client.player.LocalPlayer
+import net.minecraft.network.chat.Component
+import net.minecraft.stats.StatsCounter
+import net.minecraft.world.SimpleContainer
+import net.minecraft.world.entity.Entity
+import net.minecraft.world.entity.player.Inventory
+import net.minecraft.world.entity.player.Player
+import net.minecraft.world.inventory.AbstractContainerMenu
+import net.minecraft.world.inventory.ClickType
+import net.minecraft.world.inventory.Slot
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.Items
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent
 import net.minecraft.network.Connection
 import net.minecraft.network.protocol.PacketFlow
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import sun.misc.Unsafe
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+import java.util.UUID
 
 class CarriedContainerClientStateTest {
+    @TempDir lateinit var root: Path
+
+    @Test
+    fun `preferred Open commits once after exact authoritative stock and before the FIFO releases input`() = readyFixture { host ->
+        host.open()
+        assertTrue(CarriedContainerClientState.ownsPage(host.grant))
+        assertFalse(CarriedContainerClientState.ownsPage(host.grant.copy()))
+        var ran = 0
+        host.interactions.afterIntents {
+            assertNull(host.persistence.recentlyClosed(host.type))
+            assertEquals(listOf(host.grant.token), CarriedContainerClientState.readyTokens)
+            assertEquals(1, host.resolved)
+            assertTrue(NativeMenuAccess.externalSlots(host.menu).first().item.`is`(Items.STONE))
+            ran++
+        }
+        host.stock(bankId = host.grant.bankId + 1)
+        host.stock(bankId = null)
+        host.stock(epoch = host.grant.epoch + 1)
+        host.stock(revision = 0, sequence = 1)
+        assertEquals(0, ran)
+        assertEquals(host.preference, host.persistence.recentlyClosed(host.type))
+        assertTrue(CarriedContainerClientState.awaitingOpen)
+        host.stock()
+        host.stock()
+        assertEquals(1, ran)
+        assertEquals(1, host.resolved)
+        assertEquals(listOf(host.grant.source), host.persistence.presentations.single().sources)
+        assertFalse(CarriedContainerClientState.awaitingOpen)
+        assertFalse(host.interactions.waitingStock)
+    }
+
+    @Test
+    fun `Ready rejection rolls back the original presentation without consuming preference or remembering idle`() = readyFixture { host ->
+        host.open()
+        var replayed = false
+        host.interactions.afterIntents { replayed = true }
+        host.stock(bankId = null)
+        CarriedContainerClientState.accept(host.grant.copy(requestId = 0, status = 5, epoch = host.grant.epoch + 1), host.connection)
+        assertTrue(CarriedContainerClientState.awaitingOpen, "a stale invalidation cannot release the current Ready")
+        CarriedContainerClientState.accept(host.grant.copy(requestId = 0, status = 5), host.connection)
+        host.stock(bankId = null, revision = 2)
+        assertEquals(host.preference, host.persistence.recentlyClosed(host.type))
+        assertTrue(host.persistence.presentations.isEmpty())
+        assertTrue(host.layout.shulkerPositions.isEmpty())
+        assertTrue(host.tabs.groups.isEmpty())
+        assertTrue(CarriedContainerClientState.readyTokens.isEmpty())
+        assertFalse(CarriedContainerClientState.awaitingOpen)
+        assertFalse(host.interactions.waitingStock)
+        assertFalse(replayed)
+        assertEquals(0, host.resolved)
+        assertEquals(1, host.failed)
+        assertTrue(host.wire.filterIsInstance<CarriedAccessModel.Close>().isEmpty(), "server already revoked the bank")
+    }
+
+    @Test
+    fun `geometry collapse retires a pending preferred page without leaving its request open`() = readyFixture { host ->
+        host.open()
+        host.collapse()
+        host.stock() // A Ready snapshot already in flight cannot acknowledge the retired page.
+        assertTrue(host.interactions.waitingStock)
+        assertEquals(host.preference, host.persistence.recentlyClosed(host.type))
+        assertFalse(CarriedContainerClientState.ownsPage(host.grant))
+        assertFalse(CarriedContainerClientState.awaitingOpen)
+        assertEquals(0, host.resolved)
+        assertTrue(host.layout.shulkerPositions.isEmpty())
+        assertEquals(listOf(CarriedAccessModel.Close(host.grant.token, false, host.grant.containerId, host.grant.epoch)),
+            host.wire.filterIsInstance<CarriedAccessModel.Close>())
+        host.stock(bankId = null, revision = 2)
+        CarriedContainerClientState.acceptClosed(CarriedAccessModel.Closed(host.grant.token, host.grant.containerId, host.grant.epoch), host.connection)
+        assertFalse(host.interactions.waitingStock)
+        assertFalse(CarriedContainerClientState.awaitingClose)
+    }
+
+    @Test
+    fun `a sidecar read only before loading still gates preferred Open on a successful write`() = readyFixture(readOnly = true) { host ->
+        assertEquals(host.preference, host.persistence.recentlyClosed(host.type))
+        val previous = Files.readAllBytes(host.sidecar)
+        withReadOnlyFile(host.sidecar) {
+            host.open()
+            assertTrue(CarriedContainerClientState.awaitingOpen)
+            host.stock()
+            assertTrue(CarriedContainerClientState.readyTokens.isEmpty())
+            assertEquals(0, host.resolved)
+            assertEquals(1, host.failed)
+            assertEquals(listOf(CarriedAccessModel.Close(host.grant.token, false, host.grant.containerId, host.grant.epoch)),
+                host.wire.filterIsInstance<CarriedAccessModel.Close>())
+            assertEquals(host.preference, host.persistence.recentlyClosed(host.type))
+            assertTrue(previous.contentEquals(Files.readAllBytes(host.sidecar)))
+        }
+    }
+
+    @Test
+    fun `collapsing both groups remembers the older group and keeps the uncommitted preferred Open idle history`() {
+        for (retireBoth in listOf(true, false)) readyFixture(seed = false) { host ->
+            val older = host.openSibling()
+            val olderId = host.tabs.groups.single().instanceId
+            val olderPosition = requireNotNull(host.layout.captureCarriedContainerPresentation(olderId)).position
+            val olderBounds = requireNotNull(host.layout.visibleModuleViews.single().committedBounds)
+            val stale = host.preference.copy(variantId = "unavailable")
+            host.savePreference(stale)
+            val chosen = host.preference.position
+            val untouched = chosen.copy(gridOffset = GridOffset(0, 120))
+            host.layout.loadShulkerPositions(listOf(olderPosition, chosen, untouched))
+            host.open()
+            assertEquals(chosen, host.layout.captureCarriedContainerPresentation(host.tabs.groups.last().instanceId)?.position)
+            assertEquals(listOf(olderPosition, chosen, untouched), host.layout.shulkerPositions,
+                "fallback may neither prune an occupied entry nor claim the chosen one before Ready")
+
+            if (retireBoth) host.layout.resize(80, 80)
+            else host.layout.setProtectedBounds(olderBounds)
+            assertEquals(if (retireBoth) 2 else 1, host.layout.collapsedCarriedContainerIds.size)
+            host.retireCollapsed()
+            assertFalse(CarriedContainerClientState.ownsPage(older))
+            assertEquals(listOf(olderPosition, chosen, untouched), host.layout.shulkerPositions,
+                "retiring the older group changes the layout revision, but the pending candidate never touched idle history")
+            assertNotSame(olderPosition, host.layout.shulkerPositions.first(), "the older group actually remembered its position anew")
+            assertEquals(!retireBoth, CarriedContainerClientState.ownsPage(host.grant))
+            if (retireBoth) {
+                host.stock(revision = 2) // Late stock cannot commit either retired page.
+                assertEquals(stale, host.persistence.recentlyClosed(host.type))
+                assertEquals(listOf(olderPosition, chosen, untouched), host.layout.shulkerPositions)
+                assertEquals(1, host.resolved)
+            } else {
+                host.stock(revision = 2)
+                assertNull(host.persistence.recentlyClosed(host.type))
+                assertEquals(listOf(olderPosition, untouched), host.layout.shulkerPositions,
+                    "success claims only captured entries, not an equal position since re-remembered by the older group")
+                assertEquals(2, host.resolved)
+            }
+        }
+    }
+
+    @Test
+    fun `failed preferred Open write retires only its grant and waits for corrected stock without replay`() = readyFixture { host ->
+        host.open()
+        var replayed = false
+        host.interactions.afterIntents { replayed = true }
+        val before = Files.readAllBytes(host.sidecar)
+        val lock = host.sidecar.resolveSibling("${host.sidecar.fileName}.lock")
+        FileChannel.open(lock, StandardOpenOption.WRITE).use { channel ->
+            channel.lock().use { host.stock() }
+        }
+        assertFalse(replayed)
+        assertEquals(host.preference, host.persistence.recentlyClosed(host.type))
+        assertTrue(before.contentEquals(Files.readAllBytes(host.sidecar)))
+        assertTrue(host.persistence.presentations.isEmpty())
+        assertTrue(host.tabs.groups.isEmpty())
+        assertTrue(NativeMenuAccess.externalSlots(host.menu).isEmpty())
+        assertTrue(CarriedContainerClientState.readyTokens.isEmpty())
+        assertEquals(0, host.resolved)
+        assertEquals(1, host.failed)
+        assertEquals(listOf(CarriedAccessModel.Close(host.grant.token, false, host.grant.containerId, host.grant.epoch)),
+            host.wire.filterIsInstance<CarriedAccessModel.Close>())
+        assertTrue(CarriedContainerClientState.awaitingClose)
+        host.stock(revision = 2) // An already-sent refresh can still describe the exact retired bank.
+        assertTrue(host.interactions.waitingStock)
+        host.stock(bankId = null, revision = 3)
+        CarriedContainerClientState.acceptClosed(CarriedAccessModel.Closed(host.grant.token, host.grant.containerId, host.grant.epoch), host.connection)
+        assertFalse(host.interactions.waitingStock)
+        assertFalse(CarriedContainerClientState.awaitingClose)
+        assertFalse(replayed)
+    }
+
+    @Test
+    fun `a preferred Open cannot settle across explicit close or owner replacement`() {
+        for (replaceHost in listOf(false, true)) readyFixture { host ->
+            host.open()
+            if (replaceHost) host.replaceOwner()
+            else assertFalse(CarriedContainerClientState.retirePage(host.grant, notifyServer = true, restore = true),
+                "an uncommitted bank must never be retained for restore")
+            host.stock()
+            assertEquals(host.preference, host.persistence.recentlyClosed(host.type))
+            assertTrue(host.persistence.presentations.isEmpty())
+            assertTrue(host.tabs.groups.isEmpty())
+            assertTrue(CarriedContainerClientState.readyTokens.isEmpty())
+            assertEquals(0, host.resolved)
+            assertEquals(listOf(CarriedAccessModel.Close(host.grant.token, false, host.grant.containerId, host.grant.epoch)),
+                host.wire.filterIsInstance<CarriedAccessModel.Close>())
+        }
+    }
+
+    @Test
+    fun `Open without a close preference still resolves immediately and awaits bank stock as before`() = readyFixture(seed = false) { host ->
+        host.open()
+        assertEquals(1, host.resolved)
+        assertEquals(listOf(host.grant.token), CarriedContainerClientState.readyTokens)
+        assertEquals(listOf(host.grant.source), host.persistence.presentations.single().sources)
+        assertFalse(CarriedContainerClientState.awaitingOpen)
+        host.stock()
+        assertEquals(1, host.resolved)
+        assertFalse(host.interactions.waitingStock)
+    }
+
+    private fun readyFixture(seed: Boolean = true, readOnly: Boolean = false, test: (ReadyHost) -> Unit) = withNativeWidgetAudio {
+        val minecraft = Minecraft.getInstance()
+        val transport = ClientActionTransport.Companion::class.java.getDeclaredField("current")
+        val previousTransport = transport.get(null)
+        CarriedContainerClientState.reset()
+        try { test(ReadyHost(minecraft, seed, readOnly)) }
+        finally {
+            CarriedContainerClientState.reset()
+            minecraft.screen = null
+            minecraft.player = null
+            minecraft.gameMode = null
+            transport.set(null, previousTransport)
+        }
+    }
+
+    /** Only native construction and transport are substituted; the real owner, FIFO, bank and files run. */
+    private inner class ReadyHost(private val minecraft: Minecraft, seed: Boolean, readOnly: Boolean) {
+        private val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").let { it.isAccessible = true; it.get(null) as Unsafe }
+        val type = ModuleType.CARRIED_SHULKER
+        private val playerId = UUID(0, 411)
+        private val scope = LayoutEnvironment.multiplayer("ready-preference.example")
+        private val store = LayoutStore(Files.createTempDirectory(root, "ready-"))
+        val sidecar = store.presentationPath(scope, playerId)
+        val preference = ModulePresentation(type, CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(12, 12)),
+            type.defaultSize, "default", ModuleTitleDisplay.ON_HOVER)
+        private fun openLayout() = store.open(scope, LayoutKind.BACKPACK, listOf(type), playerId).also { it.resize(900, 600) }
+        val layout = if (seed) {
+            assertTrue(store.saveRecentlyClosed(openLayout(), type, preference))
+            if (readOnly) withReadOnlyFile(sidecar, ::openLayout) else openLayout()
+        } else openLayout()
+        val tabs = CarriedContainerTabs(layout)
+        val persistence = LayoutPresentationPersistence(layout, { store }, tabs)
+        private val transaction = CarriedPresentationTransaction(layout, persistence, tabs)
+        val wire = mutableListOf<ActionRequest>()
+        val connection: Connection = object : Connection(PacketFlow.CLIENTBOUND) { override fun isConnected() = true }
+        private val listener = ClientPacketListener::class.java.cast(unsafe.allocateInstance(ClientPacketListener::class.java))
+        private val player = FixturePlayer::class.java.cast(unsafe.allocateInstance(FixturePlayer::class.java))
+        val menu = FixtureMenu()
+        val grant = CarriedAccessModel.State(410, 412, playerMain(4), 0, bankId = 0, containerId = menu.containerId, epoch = 413)
+        var resolved = 0; private set
+        var failed = 0; private set
+        private var opening: CarriedPresentationTransaction.OpenRequest? = null
+
+        init {
+            fun set(owner: Class<*>, target: Any, field: String, value: Any) =
+                owner.getDeclaredField(field).also { it.isAccessible = true }.set(target, value)
+            set(Entity::class.java, player, "uuid", playerId)
+            set(Player::class.java, player, "inventory", Inventory(player))
+            set(LocalPlayer::class.java, player, "connection", listener)
+            set(ClientCommonPacketListenerImpl::class.java, listener, "connection", connection)
+            minecraft.player = player
+            minecraft.gameMode = MultiPlayerGameMode(minecraft, listener)
+            ClientActionTransport.current = object : ClientActionTransport {
+                override fun supports(request: ActionRequest) = true
+                override fun send(request: ActionRequest) { wire += request }
+            }
+        }
+
+        private val view = ownerView(menu)
+        val interactions get() = view.interactions
+
+        private fun ownerView(native: FixtureMenu): CarriedHostView {
+            val surface = object : AbstractContainerScreen<FixtureMenu>(native, player.inventory, Component.empty()) {
+                override fun renderBg(gui: GuiGraphics, partialTick: Float, mouseX: Int, mouseY: Int) = Unit
+            }
+            val interaction = ClientHostInteraction(native, player, { minecraft.screen === surface }, {}, denied = {})
+            return object : CarriedHostView {
+                override val screen = surface
+                override val interactions = interaction
+                override fun mayAccept(requestId: Long, restoring: Boolean) = !restoring && opening?.requestId == requestId
+                override fun prepareOpen(grant: CarriedAccessModel.State) =
+                    transaction.prepareOpen(grant, { player.inventory.getItem(it.position) }, { opening }, { minecraft.screen === surface }, {})
+                override fun prepareRestore(grants: List<CarriedAccessModel.State>) = error("not a restore request")
+                override fun reject(requestId: Long) { if (opening?.requestId == requestId) opening = null }
+                override fun preferredOpenFailed(grant: CarriedAccessModel.State) { failed++; reject(grant.requestId) }
+                override fun resolvedOpen(grant: CarriedAccessModel.State) {
+                    resolved++
+                    reject(grant.requestId)
+                    assertTrue(persistence.rememberOpen(grant))
+                }
+                override fun resolvedRestore(restored: RestoredCarriedViews) = error("not a restore request")
+                override fun invalidated(grant: CarriedAccessModel.State) = error("preferred candidate must never enter the normal invalidation path")
+                override fun lifecycleEnded(lifecycleLoss: Boolean) {
+                    if (resolved == 0) assertTrue(tabs.groups.isEmpty(), "retire tentative candidates before capturing host display")
+                    tabs.accesses.keys.forEach { tabs.remove(it, rememberPosition = false) }
+                    opening = null
+                }
+            }
+        }
+
+        fun open() {
+            val preferred = persistence.recentlyClosed(type)
+            val before = resolved
+            val placement = requireNotNull(layout.planCarriedContainerOpen(type = type, preferred = preferred))
+            requestOpen(grant, placement)
+            assertEquals(CarriedAccessModel.Ready(grant.token, grant.containerId, grant.epoch), wire.last())
+            if (preferred != null) assertFalse(grant.token in CarriedContainerClientState.readyTokens)
+            assertTrue(interactions.waitingStock)
+            assertEquals(before + if (preferred == null) 1 else 0, resolved)
+        }
+
+        fun savePreference(value: ModulePresentation) { assertTrue(store.saveRecentlyClosed(layout, type, value)) }
+
+        fun openSibling(): CarriedAccessModel.State {
+            val sibling = grant.copy(requestId = grant.requestId - 1, token = grant.token - 1, source = playerMain(9), bankId = 1)
+            requestOpen(sibling, requireNotNull(layout.planCarriedContainerOpen(type = type)))
+            stock(bankId = sibling.bankId, token = sibling.token)
+            assertTrue(sibling.token in CarriedContainerClientState.readyTokens)
+            return sibling
+        }
+
+        private fun requestOpen(state: CarriedAccessModel.State, placement: CarriedContainerPlacement) {
+            minecraft.screen = view.screen
+            player.containerMenu = menu
+            CarriedContainerClientState.attach(view)
+            val source = ItemStack(Items.SHULKER_BOX)
+            player.inventory.setItem(state.source.position, source)
+            opening = CarriedPresentationTransaction.OpenRequest(state.requestId, state.source, source.copy(), state.kind, placement)
+            assertTrue(CarriedContainerClientState.openRequested(state.requestId))
+            assertTrue(CarriedContainerClientState.hostRequestSent(view, state.requestId))
+            CarriedContainerClientState.accept(state, connection)
+        }
+
+        fun replaceOwner() {
+            val native = FixtureMenu()
+            val next = ownerView(native)
+            player.containerMenu = native
+            minecraft.screen = next.screen
+            CarriedContainerClientState.attach(next)
+        }
+
+        fun collapse() {
+            layout.resize(80, 80)
+            retireCollapsed()
+            assertNull(opening)
+        }
+
+        fun retireCollapsed() {
+            assertTrue(transaction.collapse { page, _ ->
+                CarriedContainerClientState.retirePage(page, notifyServer = true, restore = true)
+            })
+        }
+
+        fun stock(bankId: Int? = grant.bankId, epoch: Long = grant.epoch, revision: Long = 1, sequence: Long = 0, token: Long = grant.token) {
+            val banks = bankId?.let { listOf(CarriedBankSnapshot(token, it, List(27) { ItemStack(Items.STONE) })) }.orEmpty()
+            val stock = CarriedStockSnapshot(epoch, revision, ItemStack.EMPTY, banks,
+                List(41) { player.inventory.getItem(it).copy() }, playerId)
+            CarriedContainerClientState.acceptSnapshot(HostStockReceipt(menu.containerId, sequence, 0, menu.stateId, stock), connection)
+        }
+    }
+
+    private class FixtureMenu : AbstractContainerMenu(null, 7), CarriedContainerSlots, MenuSlotAccess {
+        private val access = MenuState()
+        init { addSlot(Slot(SimpleContainer(1), 0, 8, 8)) }
+        override fun `latticeui$carriedAccess`() = access
+        override fun `latticeui$resetQuickCraft`() = Unit
+        override fun `latticeui$addSlot`(slot: Slot): Slot = error("test uses the real native table")
+        override fun `latticeui$moveItemStackTo`(stack: ItemStack, start: Int, end: Int, reverse: Boolean) = error("not a native click")
+        override fun `latticeui$doClick`(index: Int, button: Int, type: ClickType, player: Player) = error("not a native click")
+        override fun quickMoveStack(player: Player, slot: Int) = ItemStack.EMPTY
+        override fun stillValid(player: Player) = true
+    }
+
+    private class FixturePlayer(client: Minecraft, level: ClientLevel, listener: ClientPacketListener,
+        stats: StatsCounter, recipes: ClientRecipeBook) : LocalPlayer(client, level, listener, stats, recipes, false, false) {
+        override fun isAlive() = true
+        override fun isSpectator() = false
+    }
+
     @Test
     fun `retiring before host binding does not await a grant for an Open that never reached the wire`() {
         CarriedContainerClientState.reset()

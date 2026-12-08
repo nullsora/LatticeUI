@@ -49,12 +49,12 @@ import com.nullsora.latticeui.client.session.LayoutPresentationPersistence
 import com.nullsora.latticeui.client.editing.ManagementPanel
 import com.nullsora.latticeui.client.rendering.ClientText
 import com.nullsora.latticeui.client.rendering.ControlModuleGeometry
-import com.nullsora.latticeui.shared.catalog.ControlAction
 import com.nullsora.latticeui.shared.catalog.ControlModuleLayout
 import com.nullsora.latticeui.client.rendering.InventorySlotDisplay
 import com.nullsora.latticeui.client.rendering.LatticeModuleRenderer
 import com.nullsora.latticeui.client.rendering.ModuleDrawingPlan
 import com.nullsora.latticeui.client.rendering.ModuleDrawingPlanCache
+import com.nullsora.latticeui.client.rendering.ModuleTitlePresentation
 import com.nullsora.latticeui.client.rendering.NativeUiPath
 import com.nullsora.latticeui.client.rendering.SharedOverlayRenderFrame
 import com.nullsora.latticeui.client.rendering.UiLayers
@@ -134,7 +134,8 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             ::live, { protection.enabled }, { !inputBlocked() && !interactions.busy },
              ::nativeGestureActive, ::pointerSurface,
              { NativeScreenLifecycle.open(screen, it) }, inventoryHost = interactions.moduleInventory,
-              cursorHeld = { !menu.carried.isEmpty }, hoverHost = ::inventoryHoverHost)
+               cursorHeld = { !menu.carried.isEmpty }, hoverHost = ::inventoryHoverHost,
+               keepContentInEdit = { panel.modulesEditable })
         NativeScreenLifecycle.registerShared(screen) { dispose(!lifecycleLost()) }
         areaPublisher = HostAreaPublication(com.nullsora.latticeui.client.extensions.geometry.HostGeometryAccess.attach(screen,
             { Minecraft.getInstance().screen }, LayoutKind.SHARED_OVERLAY, { protection.enabled }, ::live), performance)
@@ -184,6 +185,12 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             rejectRequest(grant.requestId)
             if (grant.status != 0) showNotice(carriedGrantFailureKey(grant))
         }
+        override fun preferredOpenFailed(grant: CarriedAccessModel.State) {
+            denied(grant)
+            if (grant.status == 0) warningKey()?.let(::showNotice)
+            carriedTabs.retire()
+            rebuildWidgets()
+        }
         override fun invalidated(grant: CarriedAccessModel.State) = this@SharedOverlayHost.invalidated(grant)
         override fun resolvedOpen(grant: CarriedAccessModel.State) {
             rejectRequest(grant.requestId)
@@ -212,7 +219,8 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     private var capturedButton: Int? = null
     private var controlsBounds: UiRect? = null
     private var controlGeometry: ControlModuleGeometry? = null
-    private val controlButtons = mutableListOf<Button>()
+    private val titles = ModuleTitlePresentation()
+    private var controlButton: Button? = null
     private val panelButtons = mutableListOf<Button>()
     private val bridge get() = screen as CarriedScreenAccess
     private val editPersistence = LayoutPresentationPersistence(session, { store }, pageGroups, {
@@ -221,7 +229,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     }, canSavePage = ::validCarriedPage)
     private val carriedPresentation = CarriedPresentationTransaction(session, editPersistence, pageGroups)
     private fun sourceStack(address: SourceAddress): ItemStack? = CarriedLocations.resolve(player, address)?.stack
-    private val panel: ManagementPanel = ManagementPanel(session, ::rebuildWidgets, ::clearNativeFocus,
+    private val panel: ManagementPanel = ManagementPanel(session, ::rebuildWidgets, ::clearLayoutInput,
         closeScreen = screen::onClose, resetLayout = ::resetLayout,
         exportFileName = { store?.exportPath(session)?.fileName?.toString() },
         listTransferFiles = { store?.listTransferFiles() ?: emptyList() },
@@ -247,7 +255,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         },
         protection = protection, protectionKey = protectionKey,
         protectionScope = Component.translatable("screen.latticeui.protection.scope.${scope?.type ?: "none"}", scope?.identity ?: ""),
-        protectionEditAllowed = { savedRestoreQueried && !inputBlocked() && !interactions.busy && menu.carried.isEmpty && !nativeGestureActive() },
+        protectionEditAllowed = ::canEditLayout,
         protectionChanged = ::protectionChanged,
         protectionTextHeight = { text, width -> if (width > 0) client.font.split(text, width).size * 9 else 0 },
         saveLayoutEdit = editPersistence::saveTarget,
@@ -255,6 +263,13 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         knownModuleTypes = { moduleDefinitions.types.filter { LayoutKind.SHARED_OVERLAY in it.allowedKinds } },
         saveModuleAction = editPersistence::saveModuleAction,
         organizeCarriedTabs = { carriedTabs.openAuxiliary(it) },
+        closeModule = { id ->
+            editPersistence.closeModule(id) { endAccess(it, false, true) }.also { saved ->
+                if (!saved) showNotice(warningKey() ?: "screen.latticeui.layout.save_failed")
+            }
+        },
+        addModule = editPersistence::addModule,
+        planModuleAddition = { session.planModuleAddition(it, editPersistence.recentlyClosed(it)) },
     )
     private val tabHost: CarriedTabHost by lazy {
         CarriedTabHost(session, pageGroups, { editPersistence },
@@ -280,8 +295,10 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
                 if (!saved) showNotice(warningKey() ?: "screen.latticeui.layout.save_failed")
                 rebuildWidgets()
             },
-            untitledClick = { panel.toggleModuleProperties(it) },
             keyboardAvailable = ::carriedTabKeyboardAvailable,
+            title = titles::title,
+            canOrganize = ::canEditLayout,
+            organizingChanged = ::tabOrganizationChanged,
         )
     }
 
@@ -294,7 +311,18 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         panel.hasPointerCapture || panel.popupPointerBounds != null || session.hasInputConsumption ||
         moduleContent?.runtime?.hasPointerGesture == true
 
-    private fun carriedTabKeyboardAvailable(): Boolean = screen.focused !is EditBox &&
+    private fun canEditLayout(): Boolean = protection.enabled && savedRestoreQueried && !inputBlocked() &&
+        !interactions.busy && menu.carried.isEmpty && !nativeGestureActive() &&
+        capturedButton == null && moduleContent?.runtime?.hasPointerGesture != true
+
+    private fun tabOrganizationChanged(active: Boolean) {
+        panel.ui.tabOrganization(active)
+        moduleContent?.runtime?.cancelInput()
+        clearNativeRecipeSearchFocus()
+        clearNativeFocus()
+    }
+
+    private fun carriedTabKeyboardAvailable(): Boolean = !panel.modulePanelOpen && screen.focused !is EditBox &&
         !nativeRecipeSearchFocused() && moduleContent?.runtime?.hasTextFocus != true && !ClientNativeTextFocus.ownsKeyboard(screen)
 
     private fun nativeRecipeSearch(): EditBox? {
@@ -320,7 +348,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
 
     private fun carriedTabKey(key: Int, scan: Int, mods: Int): Boolean {
         if (carriedTabs.keyPressed(key, scan, mods)) return true
-        return key == GLFW.GLFW_KEY_TAB && panel.modulesEditable && !carriedTabBusy() &&
+        return key == GLFW.GLFW_KEY_TAB && session.mode == LayoutMode.USE && !carriedTabBusy() &&
             !panel.ui.inPlaceVisible && !panel.isOpen && carriedTabs.focusTabs(mods and GLFW.GLFW_MOD_SHIFT != 0)
     }
     private val routing = SharedOverlayHostRouting(::routingContext, ::relinquishHost)
@@ -372,13 +400,15 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     private fun nativeGestureActive(): Boolean = nativePointer.button != null || bridge.`latticeui$sharedGestureActive`()
 
     private fun inventoryHoverHost(): ModuleInventoryHoverHost? {
+        val pinned = panel.ui.pinnedTitle?.instanceId
         if (!protection.enabled || !nativeShapeValid || !renderFrame.drawsCursor || !live() ||
-            NativeScreenLifecycle.blocksInput(screen) || session.mode != LayoutMode.USE ||
-            panel.popupPointerBounds != null || panel.hasPointerCapture || capturedButton != null ||
-            carriedTabs.popupBounds != null || carriedTabs.hasPointerCapture) return null
+            NativeScreenLifecycle.blocksInput(screen) || capturedButton != null ||
+            carriedTabs.popupBounds != null || carriedTabs.hasPointerCapture ||
+            pinned == null && (session.mode != LayoutMode.USE || panel.popupPointerBounds != null || panel.hasPointerCapture)) return null
         updatePointer()
         return ModuleInventoryHoverHost(UiRect(0.0, 0.0, screen.width.toDouble(), screen.height.toDouble()),
-            protection.effectiveRegions, pointerX, pointerY, nativeGestureActive())
+            protection.effectiveRegions, pointerX, pointerY, nativeGestureActive(), titleBounds = { titles.title(it)?.bounds },
+            pinnedInstance = pinned)
     }
 
     private fun clearNativeFocus() {
@@ -386,6 +416,12 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         else bridge.`latticeui$clearSharedHover`()
         screen.setTooltipForNextRenderPass(emptyList())
         tooltips.clear()
+    }
+
+    private fun clearLayoutInput() {
+        moduleContent?.runtime?.cancelInput()
+        clearNativeRecipeSearchFocus()
+        clearNativeFocus()
     }
     private fun cancelGesture() {
         routing.retirePointerInput(null, nativePointer.retire())
@@ -496,6 +532,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     }
 
     private fun persistCommitted(): Boolean {
+        if (CarriedContainerClientState.awaitingOpen) return false
         val previousWarning = warningKey()
         editPersistence.savePending()
         return previousWarning != warningKey()
@@ -613,6 +650,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     ) { keyPressedAttached(keyCode, scanCode, modifiers) }
 
     private fun keyPressedAttached(keyCode: Int, scanCode: Int, modifiers: Int): Boolean {
+        if (ClientModuleInputRetirement.isRetiredKey(keyCode, scanCode)) return true
         val closeKey = nativeCloseKey(keyCode, scanCode)
         // An authoritative wait must keep its original safe Screen-close escape, before UI
         // navigation. Collapsing/returning a panel is not an inventory Close barrier.
@@ -621,7 +659,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         }
         if (!synchronizeGeometry()) return false
         updatePointer()
-        val recipeSearchFocused = nativeRecipeSearchFocused()
+        val recipeSearchFocused = session.mode == LayoutMode.USE && !panel.hasPointerCapture && nativeRecipeSearchFocused()
         if (!inputBlocked() && recipeSearchFocused && keyCode != GLFW.GLFW_KEY_ESCAPE) return false
         val externalTextFocus = ClientNativeTextFocus.ownsKeyboard(screen)
         if (carriedTabKey(keyCode, scanCode, modifiers)) return true
@@ -632,9 +670,9 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         if (sourceKey && carriedTabBusy()) return attemptCarriedSourceKey(keyCode, scanCode)
         if (moduleContent?.key(keyCode, scanCode, modifiers, pointerX, pointerY, closeKey, screen::onClose, screen.focused != null,
             externalTextFocus = externalTextFocus) {
-            panel.keyPressed(keyCode, scanCode, modifiers) || panel.popupPointerBounds != null || panel.hasPointerCapture
+            panel.routeKey(keyCode, scanCode, modifiers, closeKey)
         } == true) return true
-        if (moduleContent == null && panel.keyPressed(keyCode, scanCode, modifiers)) return true
+        if (moduleContent == null && panel.routeKey(keyCode, scanCode, modifiers, closeKey)) return true
         // Native recipe book Esc and focused search E retain their exact precedence, also
         // when the overlay is enabled. Native onClose still owns the inventory lifecycle.
         if (closeKey) return false
@@ -682,7 +720,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             showNotice("screen.latticeui.carried_container.already_open"); return true
         }
         val type = if (kind == CarriedKind.ENDER) ModuleType.CARRIED_ENDER else ModuleType.CARRIED_SHULKER
-        val placement = session.planCarriedContainerOpen(type = type)
+        val placement = session.planCarriedContainerOpen(type = type, preferred = editPersistence.recentlyClosed(type))
         // The position pool can discard an occupied preference during preflight. A save failure
         // can introduce a warning, whose inset must be resolved before the next input/render.
         if (persistCommitted()) rebuildWidgets()
@@ -718,6 +756,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             routing.preInput {
                 if (!synchronizeGeometry()) false else {
                     routing.newPointerPress(button)
+                    if (pressTitle(x, y, button)) return@preInput true
                     if (pressCarriedTab(x, y, button)) return@preInput true
                     val consumed = moduleContent?.press(x, y, button) {
                         val owner = pointerSurface(x, y)
@@ -753,7 +792,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             clearNativeFocus()
             return true
         }
-        if (owner == UiSurface.BANNER) {
+        if (owner == UiSurface.BANNER || titleAt(x, y) != null) {
             capturedButton = button
             clearNativeFocus()
             return true
@@ -768,29 +807,19 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         if (!protection.enabled && controlsBounds?.contains(x, y) == true) {
             clearNativeRecipeSearchFocus()
             capturedButton = button
-            controlButtons.asReversed().firstOrNull { it.visible && it.active && it.isMouseOver(x, y) }?.mouseClicked(x, y, button)
+            controlButton?.mouseClicked(x, y, button)
             clearNativeFocus()
             return true
         }
         val geometry = controlGeometry
-        if (geometry != null && geometry.buttons.indices.any { geometry.visibleButton(it).contains(x, y) }) {
+        if (geometry?.visibleButton?.contains(x, y) == true) {
             clearNativeRecipeSearchFocus()
-            val clickControl = {
-                val widgetX = geometry.widgetMouseX(x)
-                val widgetY = geometry.widgetMouseY(y)
-                controlButtons.asReversed().firstOrNull { it.visible && it.active && it.isMouseOver(widgetX, widgetY) }?.mouseClicked(widgetX, widgetY, button)
-                Unit
-            }
-            if (!inputBlocked() && !interactions.busy && panel.beginControlPress(geometry, x, y, button, clickControl)) {
-                clearNativeFocus()
-                return true
-            }
             capturedButton = button
-            clickControl()
+            controlButton?.mouseClicked(geometry.widgetMouseX(x), geometry.widgetMouseY(y), button)
             clearNativeFocus()
             return true
         }
-        if (!panel.modulesEditable && controlsBounds?.contains(x, y) == true) {
+        if (controlGeometry?.bounds?.contains(x, y) == true) {
             capturedButton = button
             clearNativeFocus()
             return true
@@ -813,6 +842,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         updateMeasurementPhase()
         return performance.measure(UiMeasurementStage.INPUT_DRAG) {
             routing.preInput {
+                if (panel.hasPointerCapture || panel.awaitingRelease(button)) return@preInput mouseDraggedAttached(x, y, button)
                 if (carriedTabs.drag(x, y, button)) return@preInput true
                 if (moduleContent?.drag(x, y, button, dx, dy) {
                     if (panel.hasPointerCapture || panel.popupPointerBounds != null || capturedButton != null || session.mode == LayoutMode.EDIT)
@@ -853,6 +883,8 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             routing.preInput(allowBlocked = true) {
                 val geometryReady = synchronizeGeometry()
                 if (!geometryReady) carriedTabs.retire()
+                if (panel.hasPointerCapture || panel.awaitingRelease(button))
+                    return@preInput mouseReleasedAttached(x, y, button, geometryReady)
                 if (carriedTabs.release(x, y, button)) return@preInput true
                 moduleContent?.release(x, y, button,
                     higherCapture = panel.hasPointerCapture || panel.awaitingRelease(button) || capturedButton != null || panel.popupPointerBounds != null,
@@ -867,7 +899,8 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         if (inputBlocked()) panel.cancelInput()
         // Dispatch even after cancellation and before busy/native routing. A protection save
         // may synchronously rebuild geometry, but its live constraints change only here.
-        val uiConsumed = panel.mouseReleased(x, y, button)
+        if (geometryReady) refreshTitles(x, y)
+        val uiConsumed = panel.mouseReleased(x, y, button, if (geometryReady) titleAt(x, y) else null)
         if (!geometryReady) return uiConsumed || !disposed
         val retired = routing.consumeRetiredRelease(button)
         if (uiConsumed || retired) { clearNativeFocus(); return true }
@@ -897,6 +930,8 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     }
 
     @JvmOverloads fun mouseScrolled(x: Double, y: Double, amount: Double, horizontal: Double = 0.0): Boolean = routing.preInput {
+        refreshTitles(x, y)
+        if (panel.modulePanelOpen) return@preInput panel.mouseScrolled(x, y, amount)
         // A carried row can consume the wheel without visiting the module under the held press.
         moduleContent?.runtime?.retireSlotControlForScroll(horizontal, amount)
         if (carriedTabs.mouseScrolled(x, y, amount)) return@preInput true
@@ -908,7 +943,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         } == true) true else mouseScrolledAttached(x, y, amount)
     }
     fun moduleKeyReleased(key: Int, scan: Int, mods: Int): Boolean = routing.preInput(allowBlocked = true) {
-        if (carriedTabs.keyReleased(key, scan, mods)) return@preInput true
+        if (panel.releaseKey(key, scan) || carriedTabs.keyReleased(key, scan, mods)) return@preInput true
         if (!inputBlocked() && nativeRecipeSearchFocused() && carriedTabs.popupBounds == null) return@preInput false
         moduleContent?.keyRelease(key, scan, mods, panel.popupPointerBounds != null || panel.hasPointerCapture) == true || auxiliaryInputBlockedAttached()
     }
@@ -1113,14 +1148,14 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     private fun moduleOwnsPointer(x: Double, y: Double): Boolean = !disposed && (hoverOwnsPointer(x, y) || overlayAt(x, y) ||
         protection.enabled && moduleDrawingPlan().ownsPointer(x, y, nativeRegions.values) { nativePointerTarget(x, y) })
 
-    private fun moduleDrawingPlan(modules: List<ModuleView> = panel.sharedDisplayModules()) =
+    private fun moduleDrawingPlan(modules: List<ModuleView> = panel.sharedDisplayModules(), titleInstance: String? = null) =
         drawingPlan.forLayout(session.layoutMetrics.calculationCount, modules, protection.effectiveRegions,
-            raisedInstance = moduleContent?.runtime?.raisedModule())
+            raisedInstance = moduleContent?.runtime?.raisedModule(), titleInstance = titleInstance)
 
     /** Native slots/children supplement the known regions, never the player's edited protection. */
     private fun nativePointerTarget(x: Double, y: Double): Boolean =
         menu.slots.any { it.isActive && slotHit(it, x, y) } || screen.children().any {
-            it !in controlButtons && it !in panelButtons && it !== carriedTabs.narration && it.isMouseOver(x, y)
+            it !== controlButton && it !in panelButtons && it !== carriedTabs.narration && it.isMouseOver(x, y)
         }
     fun bankSlotAt(x: Double, y: Double): Boolean {
         if (!protection.enabled || inputBlocked() || session.mode != LayoutMode.USE || !renderFrame.stockInputAllowed) return false
@@ -1178,34 +1213,35 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     }
     private fun overlayAt(x: Double, y: Double): Boolean {
         if (hoverOwnsPointer(x, y)) return hoverSlotAt(x, y) == null
-        return panel.blocksPointer(x, y) || controlsBounds?.contains(x, y) == true || bannerAt(x, y) ||
+        return titleAt(x, y) != null || panel.blocksPointer(x, y) ||
+            (controlGeometry?.bounds ?: controlsBounds)?.contains(x, y) == true || bannerAt(x, y) ||
             carriedTabs.popupBounds != null
     }
     private fun pointerSurface(x: Double, y: Double): UiSurface? = UiSurfaceOrder.pointerOwner(x, y, buildList {
         if (protection.enabled) session.visibleModuleViews.forEach { it.displayBounds?.let { bounds -> add(UiSurfaceHit(UiSurface.MODULE, bounds)) } }
-        controlsBounds?.let { add(UiSurfaceHit(UiSurface.CONTROLS, it)) }
+        (controlGeometry?.bounds ?: controlsBounds)?.let { add(UiSurfaceHit(UiSurface.CONTROLS, it)) }
         moduleContent?.runtime?.hoverSurface()?.let(::add)
+        if (protection.enabled) addAll(titles.hits)
         panel.ui.protectionOverlays.forEach { add(UiSurfaceHit(UiSurface.PROTECTION, it.bounds)) }
         addAll(panel.surfaceHits)
         carriedTabs.popupBounds?.let { add(UiSurfaceHit(UiSurface.POPUP, it)) }
-        if (performance.isRecording) add(UiSurfaceHit(UiSurface.BANNER, recordingBounds()))
-        if (protection.enabled && warningKey() != null) add(UiSurfaceHit(UiSurface.BANNER, warningBounds()))
-        if (protection.enabled && Util.getMillis() < noticeUntil) add(UiSurfaceHit(UiSurface.BANNER, noticeBounds()))
+        bannerBounds().forEach { add(UiSurfaceHit(UiSurface.BANNER, it)) }
     })
 
-    fun hoverOwnsPointer(x: Double, y: Double): Boolean =
-        moduleContent?.runtime?.hoverSurface()?.bounds?.contains(x, y) == true &&
-            pointerSurface(x, y) == UiSurface.MODULE_HOVER
+    fun hoverOwnsPointer(x: Double, y: Double): Boolean = moduleContent?.runtime?.hoverOwnsPointer(x, y) == true
 
     fun isHoverSlot(slot: Slot): Boolean = moduleContent?.runtime?.isHoverSlot(slot) == true
 
-    private fun hoverSlotAt(x: Double, y: Double): Slot? =
-        moduleContent?.runtime?.inventorySlotAt(x, y)?.takeIf { it.isActive && isHoverSlot(it) }
+    private fun hoverSlotAt(x: Double, y: Double): Slot? = moduleContent?.runtime?.hoverSlotAt(x, y)
 
     private fun recordingBounds() = UiRect(4.0, (screen.height - 17).toDouble(), 18.0, 14.0)
-    private fun bannerAt(x: Double, y: Double): Boolean = performance.isRecording && recordingBounds().contains(x, y) ||
-        protection.enabled && (warningKey() != null && warningBounds().contains(x, y) ||
-            Util.getMillis() < noticeUntil && noticeBounds().contains(x, y))
+    private fun bannerBounds(): List<UiRect> = buildList {
+        if (performance.isRecording) add(recordingBounds())
+        if (protection.enabled && warningKey() != null) add(warningBounds())
+        if (protection.enabled && Util.getMillis() < noticeUntil) add(noticeBounds())
+    }
+
+    private fun bannerAt(x: Double, y: Double): Boolean = bannerBounds().any { it.contains(x, y) }
     private fun warningBounds() = UiRect(0.0, (screen.height - 19).coerceAtLeast(0).toDouble(), screen.width.toDouble(), 19.0)
     private fun noticeBounds() = UiRect(0.0, (screen.height - 38).coerceAtLeast(0).toDouble(), screen.width.toDouble(), 19.0)
 
@@ -1246,9 +1282,39 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         pointerX = client.mouseHandler.xpos() * window.guiScaledWidth.toDouble() / window.screenWidth.coerceAtLeast(1)
         pointerY = client.mouseHandler.ypos() * window.guiScaledHeight.toDouble() / window.screenHeight.coerceAtLeast(1)
     }
+
+    private fun refreshTitles(x: Double, y: Double) {
+        val runtime = moduleContent?.runtime
+        val raised = runtime?.hoverSurface()?.bounds
+        val obstacles = protection.effectiveRegions + panel.surfaceHits.map { it.bounds } +
+            listOfNotNull(carriedTabs.popupBounds) + bannerBounds()
+        titles.update(panel.sharedDisplayModules(), UiRect(0.0, 0.0, screen.width.toDouble(), screen.height.toDouble()),
+            obstacles, x, y, canEditLayout() && session.mode == LayoutMode.USE && !panel.hasPointerCapture,
+            runtime?.raisedModule(), raised, panel.ui.pinnedTitle ?: carriedTabs.pinnedTitle)
+    }
+
+    private fun titleAt(x: Double, y: Double) = titles.at(x, y, pointerSurface(x, y))
+
+    private fun pressTitle(x: Double, y: Double, button: Int): Boolean {
+        if (ClientModuleInputRetirement.keepMouseCapture(capturedButton, button)) return true
+        panel.ui.observePress(button)
+        refreshTitles(x, y)
+        if (!panel.hasPointerCapture && !panel.modulePanelOpen &&
+            (carriedTabs.hasPointerCapture || carriedTabs.popupBounds != null)) return false
+        val consumed = if (panel.modulePanelOpen || panel.hasPointerCapture) panel.mouseClicked(x, y, button)
+            else titleAt(x, y)?.let { panel.pressTitle(it, x, y, button) } == true
+        if (consumed && panel.hasPointerCapture) {
+            moduleContent?.runtime?.blurOrdinary()
+            clearNativeRecipeSearchFocus()
+            clearNativeFocus()
+        }
+        return consumed
+    }
+
     fun beginRender(partialTick: Float): Boolean {
         if (!synchronizeGeometry()) return false
         refreshDisplay(); updatePointer(); this.partialTick = partialTick; rendering = true
+        refreshTitles(pointerX, pointerY)
         return true
     }
     fun beginScreenFrame(partialTick: Float) {
@@ -1284,11 +1350,10 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     private fun renderModules(gui: GuiGraphics) {
         if (disposed || !renderFrame.presentation(protection.enabled).drawModules) return
         val modules = panel.sharedDisplayModules()
-        if (panel.modulesEditable) LatticeModuleRenderer.renderGridGuide(gui, screen.width, screen.height, session.editGridGuide(panel.gridReferenceInstanceId))
-        LatticeModuleRenderer.renderContent(gui, screen.width, screen.height, moduleDrawingPlan(modules),
+        if (panel.showGrid) LatticeModuleRenderer.renderGridGuide(gui, screen.width, screen.height, session.editGridGuide(panel.gridReferenceInstanceId))
+        LatticeModuleRenderer.renderContent(gui, screen.width, screen.height, moduleDrawingPlan(modules, titles.redrawnTitleOwner),
             tabHost.shulkerColors())
         moduleContent?.render(GuiModuleRenderTarget(gui), pointerX, pointerY, partialTick)
-        CarriedTabRenderer.render(gui, client.font, carriedTabs, pointerX, pointerY)
     }
 
     /** Native foreground event: local pose, after slots/labels but BEFORE the original cursor. */
@@ -1301,40 +1366,41 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         try {
             gui.pose().translate(-screen.guiLeft.toFloat(), -screen.guiTop.toFloat(), 0f)
             if (protection.enabled) LatticeModuleRenderer.renderControls(gui, screen.width, screen.height,
-                drawingPlan.forLayout(session.layoutMetrics.calculationCount, panel.sharedDisplayModules(), protection.effectiveRegions))
+                moduleDrawingPlan(titleInstance = titles.redrawnTitleOwner))
             UiLayers.render(gui, UiSurface.CONTROLS, NativeUiPath.NONE) {
                 val ownsPointer = pointerSurface(pointerX, pointerY) == UiSurface.CONTROLS
-                if (!protection.enabled) controlButtons.forEach { it.render(gui, if (ownsPointer) mouseX else Int.MIN_VALUE, if (ownsPointer) mouseY else Int.MIN_VALUE, partialTick) }
+                if (!protection.enabled) controlButton?.render(gui, if (ownsPointer) mouseX else Int.MIN_VALUE, if (ownsPointer) mouseY else Int.MIN_VALUE, partialTick)
                 controlGeometry?.let { geometry ->
                     gui.pose().pushPose()
                     try {
                         gui.pose().translate(geometry.fractionX, geometry.fractionY, 0f)
-                        controlButtons.forEach { it.render(gui, if (ownsPointer) geometry.renderMouseX(pointerX) else Int.MIN_VALUE,
-                            if (ownsPointer) geometry.renderMouseY(pointerY) else Int.MIN_VALUE, partialTick) }
+                        controlButton?.render(gui, if (ownsPointer) geometry.renderMouseX(pointerX) else Int.MIN_VALUE,
+                            if (ownsPointer) geometry.renderMouseY(pointerY) else Int.MIN_VALUE, partialTick)
                     } finally { gui.pose().popPose() }
                 }
             }
-            val runtime = moduleContent?.runtime
-            if (runtime != null) {
+            if (protection.enabled) {
+                val runtime = moduleContent?.runtime
                 val target = GuiModuleRenderTarget(gui)
-                runtime.renderBaseSlotControls(target, pointerX, pointerY)
-                if (runtime.hoverSurface() != null) {
-                    runtime.renderInventoryHover(target, ModuleInventoryHoverPart.BACKGROUND, pointerX, pointerY, partialTick)
-                    gui.pose().pushPose()
-                    try {
-                        gui.pose().translate(screen.guiLeft.toFloat(), screen.guiTop.toFloat(), 0f)
-                        bridge.`latticeui$renderExternalSlots`(gui, mouseX, mouseY, partialTick, true)
-                    } finally {
-                        gui.pose().popPose()
+                runtime?.renderBaseSlotControls(target, pointerX, pointerY)
+                val hover = runtime?.hoverSurface()
+                titles.render(gui, client.font, pointerX, pointerY, runtime?.raisedModule(),
+                    pointerSurface(pointerX, pointerY), carriedTabs.rowsAt(pointerX, pointerY), tabHost::shulkerColors) {
+                    if (runtime != null && hover != null) {
+                        runtime.renderInventoryHover(target, ModuleInventoryHoverPart.BACKGROUND, pointerX, pointerY, partialTick)
+                        gui.pose().pushPose()
+                        try {
+                            gui.pose().translate(screen.guiLeft.toFloat(), screen.guiTop.toFloat(), 0f)
+                            bridge.`latticeui$renderExternalSlots`(gui, mouseX, mouseY, partialTick, true)
+                        } finally {
+                            gui.pose().popPose()
+                        }
+                        runtime.renderInventoryHover(target, ModuleInventoryHoverPart.CONTROLS, pointerX, pointerY, partialTick)
                     }
-                    runtime.renderInventoryHover(target, ModuleInventoryHoverPart.CONTROLS, pointerX, pointerY, partialTick)
                 }
             }
             if (panel.modulesEditable && protection.enabled) {
-                val modules = panel.sharedDisplayModules()
-                LatticeModuleRenderer.renderEditing(gui, screen.width, screen.height, modules,
-                    drawingPlan.forLayout(session.layoutMetrics.calculationCount, modules, protection.effectiveRegions),
-                    tabHost.shulkerColors())
+                LatticeModuleRenderer.renderEditing(gui, screen.width, screen.height, panel.ui.selectedModule)
                 CarriedTabRenderer.renderPreview(gui, carriedTabs)
             }
             nativeRegions["body"]?.let { panel.renderProtectionRegions(gui, client.font, it) }
@@ -1382,6 +1448,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         try {
             performance.measure(UiMeasurementStage.SCREEN_TAIL) {
                 if (!live()) { tooltips.clear(); return }
+                if (protection.enabled) titles.queueName(gui, client.font, tooltips, pointerX, pointerY, mouseX, mouseY) { pointerSurface(pointerX, pointerY) }
                 carriedTabs.tooltipAt(pointerX, pointerY)?.let { lines ->
                     tooltips.enqueue(lines, { carriedTabs.tooltipAt(pointerX, pointerY) == lines },
                         Runnable { CarriedTabRenderer.renderTooltip(gui, client.font, lines, mouseX, mouseY) })
@@ -1422,7 +1489,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         val owner = pointerSurface(pointerX, pointerY)
         val widgets = when (owner) {
             UiSurface.MANAGEMENT -> panelButtons
-            UiSurface.CONTROLS -> controlButtons
+            UiSurface.CONTROLS -> listOfNotNull(controlButton)
             else -> emptyList()
         }
         // Native render hover includes scissoring and disabled-widget hints; isMouseOver also
@@ -1459,28 +1526,28 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         // A directory refresh can change the resolved control (including its fallback). Update
         // our controls if their geometry changed without retiring a native screen's focus.
         val nextControls = panel.sharedControlsBounds()
+        val content = panel.sharedDisplayModules().firstOrNull { it.type == ModuleType.INVENTORY_CONTROLS }?.contentBounds
         val layout = if (!protection.enabled) null else ControlModuleLayout.forVariant(
             session.moduleViews.firstOrNull { it.type == ModuleType.INVENTORY_CONTROLS }?.variantId
-                ?: ModuleType.INVENTORY_CONTROLS.defaultVariantFor(session.kind).stableId, session.kind)
-        if (!passive || controlsBounds != nextControls || controlGeometry?.layout != layout) {
-            controlButtons.forEach(::retire)
-            controlButtons.clear()
+                ?: ModuleType.INVENTORY_CONTROLS.defaultVariantId)
+        if (!passive || controlsBounds != nextControls || controlGeometry?.layout != layout ||
+            layout != null && controlGeometry?.bounds != content) {
+            controlButton?.let(::retire)
             // Fallback is runtime-only; never relocate the saved control module to evade a host.
             controlsBounds = nextControls
-            val geometry = layout?.let { ControlModuleGeometry(nextControls, it) }
+            val geometry = layout?.let { ControlModuleGeometry(content ?: nextControls, it) }
             controlGeometry = geometry
-            if (geometry != null) {
-                geometry.createButtons(session.mode == LayoutMode.EDIT, panel.isOpen, panel.modulesEditable, ::activateControl)
-                    .forEach { bridge.`latticeui$addSharedWidget`(it); controlButtons += it }
+            val button = if (geometry != null) {
+                geometry.createButton(panel.isOpen, ::toggleManagement)
             } else {
-                val button = Button.builder(Component.literal("⚙")) {
+                Button.builder(Component.literal("⚙")) {
                     panel.toggleOpen()
                     clearNativeFocus(); rebuildWidgets()
                 }.bounds(0, 0, 20, 20).tooltip(Tooltip.create(Component.translatable(if (panel.isOpen)
                     "screen.latticeui.manage.close" else "screen.latticeui.manage.open"))).build()
-                bridge.`latticeui$addSharedWidget`(button)
-                controlButtons += button
             }
+            bridge.`latticeui$addSharedWidget`(button)
+            controlButton = button
         }
         panel.rebuild(screen.width, screen.height, if (protection.enabled && warningKey() != null) 19 else 0, controlsBounds) { button ->
             bridge.`latticeui$addSharedWidget`(button)
@@ -1491,20 +1558,11 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         publishGeometry()
     }
 
-    private fun activateControl(action: ControlAction) {
-        when (action) {
-            ControlAction.EDIT -> {
-                carriedTabs.retire()
-                if (panel.toggleEditMode(menu.carried.isEmpty, nativeGestureActive(), waiting = !savedRestoreQueried || inputBlocked() || interactions.busy)) {
-                    cancelGesture()
-                    rebuildWidgets()
-                } else showNotice("screen.latticeui.inventory.edit_requires_empty_cursor")
-            }
-            ControlAction.MANAGEMENT -> {
-                if (!inputBlocked() && !interactions.busy) { panel.toggleOpen(); clearNativeFocus(); rebuildWidgets() }
-            }
-            ControlAction.VANILLA_INVENTORY -> error("Vanilla inventory is not an action in shared layouts")
-        }
+    private fun toggleManagement() {
+        if (inputBlocked() || interactions.busy) return
+        panel.toggleOpen()
+        clearNativeFocus()
+        rebuildWidgets()
     }
 
     private fun publishGeometry() {
@@ -1533,13 +1591,14 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         if (disposed) return
         if (performance.isRecording)
             performance.stop("shared overlay disposed", measurementDimensions(), session.layoutMetrics, session.visibleModuleViews.size, session.mode)
-        carriedTabs.retire()
+        carriedTabs.retireForHostClose()
         if (preserveRestore || CarriedContainerAccess.ownsInteractions(menu)) cancelGesture()
         routing.close()
         capturedButton = null
         // close() retires panel widgets and nulls their Tooltip. Preserve those identities
         // first, so relinquishing this same Screen cannot display an already-queued UI hint.
-        (controlButtons + panelButtons).forEach { button ->
+        val widgets = listOfNotNull(controlButton) + panelButtons
+        widgets.forEach { button ->
             button.tooltip?.toCharSequence(client)?.let { (screen as SharedOverlayTooltipAccess).`latticeui$discardSharedTooltip`(it) }
         }
         tooltips.clear()
@@ -1552,12 +1611,12 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
         session.close()
         // Unowned relinquishment must not reset the native gesture/hover: this same key or
         // release may still need its original native target. Remove ONLY our widgets/focus.
-        (controlButtons + panelButtons).forEach { button ->
+        widgets.forEach { button ->
             button.tooltip?.toCharSequence(client)?.let { (screen as SharedOverlayTooltipAccess).`latticeui$discardSharedTooltip`(it) }
             button.setTooltip(null)
             bridge.`latticeui$removeSharedWidget`(button)
         }
-        controlButtons.clear(); panelButtons.clear()
+        controlButton = null; panelButtons.clear()
         controlsBounds = null; controlGeometry = null; nativePointer.retire()
         bridge.`latticeui$removeSharedWidget`(panel.inPlaceNarration)
         carriedTabs.retire()

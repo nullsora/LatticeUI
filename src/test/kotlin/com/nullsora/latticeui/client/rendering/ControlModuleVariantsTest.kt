@@ -5,7 +5,6 @@ import com.nullsora.latticeui.client.storage.layout.LayoutStore
 import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
 import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.shared.catalog.ControlModuleLayout
-import com.nullsora.latticeui.shared.catalog.ControlAction
 import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.api.*
 import com.nullsora.latticeui.client.storage.layout.ModuleDefaultsStore
@@ -17,6 +16,7 @@ import com.nullsora.latticeui.client.editing.InPlaceDropdown
 import com.nullsora.latticeui.client.editing.ManagementPage
 import com.nullsora.latticeui.client.editing.ManagementPanel
 import com.nullsora.latticeui.client.editing.PANEL_GAP
+import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.nullsora.latticeui.layout.*
 import org.junit.jupiter.api.Assertions.*
@@ -41,7 +41,32 @@ class ControlModuleVariantsTest {
         ModuleType.INVENTORY_CONTROLS.variantsFor(kind).map { kind to it.stableId }
     }
 
-    /** Exercises the shared priority seam used before either host's native Button fallback. */
+    private data class TitleTarget(val title: ModuleTitle, val x: Double, val y: Double) {
+        fun press(panel: ManagementPanel, button: Int) = panel.pressTitle(title, x, y, button)
+        fun release(panel: ManagementPanel, button: Int) = panel.mouseReleased(x, y, button, title)
+    }
+
+    private fun titleTarget(layout: LayoutSession, instanceId: String, width: Int = 801, height: Int = 601): TitleTarget {
+        val modules = layout.visibleModuleViews
+        val viewport = UiRect(0.0, 0.0, width.toDouble(), height.toDouble())
+        val content = requireNotNull(modules.single { it.instanceId == instanceId }.contentBounds)
+        val revealed = ModuleTitleBars.project(modules, viewport, emptyList(), content.left + 2, content.top + 2, canHover = true)
+        val base = revealed.titles.single { it.instanceId == instanceId }
+        val x = base.tabBounds.left + 2
+        val y = base.tabBounds.top + 2
+        val title = requireNotNull(ModuleTitleBars.project(modules, viewport, emptyList(), x, y,
+            canHover = true, previous = revealed.hover).titleAt(x, y))
+        assertEquals(instanceId, title.instanceId)
+        return TitleTarget(title, x, y)
+    }
+
+    private fun openProperties(panel: ManagementPanel, target: TitleTarget) {
+        assertTrue(target.press(panel, 1))
+        assertTrue(target.release(panel, 1))
+        assertEquals(target.title.instanceId, panel.gridReferenceInstanceId)
+        assertNotNull(panel.inPlacePointerBounds)
+    }
+
     private class ControlInputFixture(kind: LayoutKind, variant: String) : AutoCloseable {
         private val otherType = (ModuleRegistry.Builder(includeBuiltIns = false).register(ModuleDefinition(
             "test:right_target", "test.right_target", LayoutKind.entries.toSet(), InstancePolicy.SINGLE,
@@ -53,49 +78,45 @@ class ControlModuleVariantsTest {
         val otherId: String
         val panel: ManagementPanel
         val geometry: ControlModuleGeometry
-        val actions = mutableListOf<ControlAction>()
-        var nativeAttempts = 0
-        private val buttons: List<Button>
+        var gearClicks = 0
+            private set
+        var editAllowed = true
+        private val gear: Button
         init {
             if (variant != layout.moduleViews.single().variantId) assertTrue(layout.setVariant(controlId, variant))
             otherId = requireNotNull(layout.addModule(otherType)).instanceId
-            val bounds = requireNotNull(layout.visibleModuleViews.single { it.instanceId == controlId }.displayBounds)
-            geometry = ControlModuleGeometry(bounds, ControlModuleLayout.forVariant(variant, kind))
-            panel = ManagementPanel(layout, {}, {}).also {
+            layout.setMode(LayoutMode.USE)
+            val bounds = requireNotNull(layout.visibleModuleViews.single { it.instanceId == controlId }.contentBounds)
+            geometry = ControlModuleGeometry(bounds, ControlModuleLayout.forVariant(variant))
+            panel = ManagementPanel(layout, {}, {}, protectionEditAllowed = { editAllowed }).also {
                 it.syncGeometry(1001, 801)
-                it.rebuild(1001, 801, controls = bounds) { button -> button }
             }
-            buttons = geometry.createButtons(editing = true, managementOpen = false, modulesEditable = true, actions::add)
+            gear = geometry.createButton(managementOpen = false) { gearClicks++ }
         }
-        fun x(action: ControlAction) = geometry.visibleButton(action).left + 4.5
-        fun y(action: ControlAction) = geometry.visibleButton(action).top + 4.5
-        fun native(action: ControlAction) = buttons[geometry.actions.indexOf(action)]
-        fun press(action: ControlAction, button: Int): Boolean {
-            val x = x(action); val y = y(action)
-            assertEquals(UiSurface.CONTROLS, UiSurfaceOrder.pointerOwner(x, y, panel.surfaceHits + listOf(
-                UiSurfaceHit(UiSurface.CONTROLS, geometry.bounds), UiSurfaceHit(UiSurface.MODULE, geometry.bounds))))
-            assertTrue(native(action).isMouseOver(geometry.widgetMouseX(x), geometry.widgetMouseY(y)))
-            return panel.beginControlPress(geometry, x, y, button) {
-                nativeAttempts++
-                withNativeWidgetAudio { native(action).mouseClicked(geometry.widgetMouseX(x), geometry.widgetMouseY(y), button) }
-            }
-        }
-        fun selectOther() {
-            val other = requireNotNull(layout.visibleModuleViews.single { it.instanceId == otherId }.displayBounds)
-            assertTrue(panel.mouseClicked(other.left + 2, other.top + 2, 1))
-            assertTrue(panel.mouseReleased(other.left + 2, other.top + 2, 1))
-            assertEquals(otherId, panel.gridReferenceInstanceId)
-            assertNotNull(panel.inPlacePointerBounds)
+        fun clickGear(button: Int): Boolean {
+            val rect = geometry.visibleButton
+            val x = rect.left + 4.5
+            val y = rect.top + 4.5
+            val titles = ModuleTitleBars.project(layout.visibleModuleViews, UiRect(0.0, 0.0, 1001.0, 801.0),
+                emptyList(), x, y, canHover = true)
+            assertNull(titles.titleAt(x, y), "the button is not a title drag target")
+            assertEquals(UiSurface.CONTROLS, UiSurfaceOrder.pointerOwner(x, y,
+                panel.surfaceHits + titles.titles.flatMap { it.hits() } + UiSurfaceHit(UiSurface.CONTROLS, geometry.bounds)))
+            assertTrue(gear.isMouseOver(geometry.widgetMouseX(x), geometry.widgetMouseY(y)))
+            assertFalse(panel.mouseClicked(x, y, button), "no edit interception in use mode")
+            return withNativeWidgetAudio { gear.mouseClicked(geometry.widgetMouseX(x), geometry.widgetMouseY(y), button) }
         }
         override fun close() { panel.close(); layout.close() }
     }
 
-    @TestFactory fun `control button right priority opens toggles and switches targets only on matching short release`() =
+    @TestFactory fun `control title opens properties only on matching short release and outside click only dismisses`() =
         controlInputs().map { (kind, variant) -> DynamicTest.dynamicTest("$kind $variant") {
-            for (action in ControlModuleLayout.forVariant(variant, kind).actions) ControlInputFixture(kind, variant).use { f ->
+            ControlInputFixture(kind, variant).use { f ->
                 val before = f.layout.savedModules()
-                val x = f.x(action); val y = f.y(action)
-                assertTrue(f.press(action, 1), "right press over $action must precede the native Button fallback")
+                val target = titleTarget(f.layout, f.controlId, 1001, 801)
+                val (title, x, y) = target
+                assertNull(title.close)
+                assertTrue(target.press(f.panel, 1))
                 assertTrue(f.panel.hasPointerCapture)
                 assertNull(f.panel.gridReferenceInstanceId)
                 assertNull(f.panel.inPlacePointerBounds)
@@ -103,103 +124,88 @@ class ControlModuleVariantsTest {
                 assertTrue(f.panel.mouseReleased(x, y, 0), "a different release is consumed without completing the right press")
                 assertTrue(f.panel.hasPointerCapture)
                 assertNull(f.panel.inPlacePointerBounds)
-                assertTrue(f.panel.mouseReleased(x + 1, y + 1, 1))
+                assertTrue(f.panel.mouseReleased(x + 1, y + 1, 1, title))
                 assertEquals(f.controlId, f.panel.gridReferenceInstanceId)
                 assertNotNull(f.panel.inPlacePointerBounds)
-                assertTrue(f.press(action, 1))
-                assertTrue(f.panel.mouseDragged(x + 18, y + 9, 1))
-                assertTrue(f.panel.mouseReleased(x + 18, y + 9, 1))
-                assertNotNull(f.panel.inPlacePointerBounds, "right dragging must not close an already expanded control target")
-                assertTrue(f.press(action, 1))
-                assertTrue(f.panel.mouseReleased(x, y, 1))
-                assertNull(f.panel.inPlacePointerBounds, "the same right short press closes the control properties")
+                assertEquals(LayoutMode.EDIT, f.layout.mode)
+                assertFalse(f.panel.showGrid, "properties alone do not show the drag grid")
+                assertFalse(f.panel.blocksPointer(x, y))
+                assertTrue(f.panel.mouseClicked(x, y, 1))
+                assertTrue(target.release(f.panel, 1))
+                assertNull(f.panel.inPlacePointerBounds, "an outside press dismisses without reopening")
+                assertEquals(LayoutMode.USE, f.layout.mode)
                 for (withDragEvent in listOf(false, true)) {
-                    assertTrue(f.press(action, 1))
+                    assertTrue(target.press(f.panel, 1))
                     if (withDragEvent) assertTrue(f.panel.mouseDragged(x + 18, y + 9, 1))
                     assertTrue(f.panel.mouseReleased(x + 18, y + 9, 1))
                     assertNull(f.panel.inPlacePointerBounds, "crossing the threshold neither opens nor moves a right target")
                 }
-                f.selectOther()
-                assertTrue(f.press(action, 1))
-                assertEquals(f.otherId, f.panel.gridReferenceInstanceId, "selection waits for its matching release")
-                assertTrue(f.panel.mouseReleased(x, y, 1))
-                assertEquals(f.controlId, f.panel.gridReferenceInstanceId)
-                assertNotNull(f.panel.inPlacePointerBounds)
-                f.selectOther()
-                assertTrue(f.press(action, 1))
-                assertTrue(f.panel.mouseDragged(x + 18, y + 9, 1))
-                assertTrue(f.panel.mouseReleased(x + 18, y + 9, 1))
-                assertEquals(f.otherId, f.panel.gridReferenceInstanceId, "right dragging a different control cannot switch the target")
-                assertNotNull(f.panel.inPlacePointerBounds)
+                openProperties(f.panel, titleTarget(f.layout, f.otherId, 1001, 801))
+                assertFalse(f.panel.blocksPointer(x, y))
+                assertTrue(f.panel.mouseClicked(x, y, 1))
+                assertTrue(target.release(f.panel, 1))
+                assertNull(f.panel.gridReferenceInstanceId, "one outside click cannot switch targets")
+                assertNull(f.panel.inPlacePointerBounds)
+                openProperties(f.panel, target)
                 assertEquals(before, f.layout.savedModules())
-                assertEquals(0, f.nativeAttempts)
-                assertTrue(f.actions.isEmpty(), "right input never activates edit, management or vanilla navigation")
+                assertEquals(0, f.gearClicks, "title input never activates the gear")
                 assertEquals(LayoutMode.EDIT, f.layout.mode)
                 assertFalse(f.panel.isOpen)
             }
         } }
 
-    @TestFactory fun `right control capture retires its old matching release after cancel mode geometry variant reset or close`() =
+    @TestFactory fun `right title capture retires its release after cancellation geometry busy state variant reset or close`() =
         controlInputs().map { (kind, variant) -> DynamicTest.dynamicTest("$kind $variant") {
-            for (action in ControlModuleLayout.forVariant(variant, kind).actions) for (cancel in 0..5)
+            for (cancel in 0..5)
                 ControlInputFixture(kind, variant).use { f ->
-                    val x = f.x(action); val y = f.y(action)
-                    assertTrue(f.press(action, 1))
+                    val target = titleTarget(f.layout, f.controlId, 1001, 801)
+                    assertTrue(target.press(f.panel, 1))
                     when (cancel) {
                         0 -> f.panel.cancelInput()
                         1 -> f.panel.syncGeometry(1003, 803)
-                        2 -> { f.layout.setMode(LayoutMode.USE); f.panel.validation() }
-                        3 -> { assertTrue(f.layout.setVariant(f.controlId, if (variant == "standard_horizontal") "standard_vertical" else "standard_horizontal")); f.panel.validation() }
+                        2 -> { f.editAllowed = false; f.panel.validation() }
+                        3 -> {
+                            f.layout.setMode(LayoutMode.EDIT)
+                            assertTrue(f.layout.setVariant(f.controlId, if (variant == "compact") "roomy" else "compact"))
+                            f.layout.setMode(LayoutMode.USE)
+                            f.panel.validation()
+                        }
                         4 -> { assertTrue(f.layout.resetToDefaultLayout()); f.panel.validation() }
                         else -> f.panel.close()
                     }
                     assertFalse(f.panel.hasPointerCapture)
                     val before = f.layout.savedModules()
-                    assertTrue(f.panel.mouseReleased(x, y, 1), "a retired right release cannot reach the inventory or a stale button")
-                    assertFalse(f.panel.mouseReleased(x, y, 1), "only the original release is fenced")
+                    if (cancel == 5) {
+                        assertTrue(ClientModuleInputRetirement.consumeMouseRelease(1), "closing hands off the retired release")
+                        assertFalse(ClientModuleInputRetirement.consumeMouseRelease(1))
+                    } else {
+                        assertTrue(target.release(f.panel, 1), "a retired right release cannot reach the inventory or a stale button")
+                        assertFalse(target.release(f.panel, 1), "only the original release is fenced")
+                    }
                     assertEquals(before, f.layout.savedModules())
-                    assertEquals(0, f.nativeAttempts)
-                    assertTrue(f.actions.isEmpty())
+                    assertEquals(0, f.gearClicks)
                     assertNull(f.panel.inPlacePointerBounds)
                 }
         } }
 
-    @Test fun `control priority retains native standard left clicks compact left release and use or middle rejection`() {
-        for ((kind, variant) in controlInputs()) for (action in ControlModuleLayout.forVariant(variant, kind).actions)
+    @Test fun `roomy and compact native controls retain left clicks without starting title editing`() {
+        for ((kind, variant) in controlInputs())
             ControlInputFixture(kind, variant).use { f ->
-                assertFalse(f.press(action, 2))
-                f.layout.setMode(LayoutMode.USE); f.panel.validation()
-                assertFalse(f.press(action, 1))
-                assertFalse(f.press(action, 2))
+                assertFalse(f.clickGear(1))
+                assertFalse(f.clickGear(2))
+                assertEquals(0, f.gearClicks)
+                assertTrue(f.clickGear(0))
                 assertFalse(f.panel.hasPointerCapture)
-                f.layout.setMode(LayoutMode.EDIT); f.panel.validation()
-                if (f.geometry.compact) {
-                    assertTrue(f.press(action, 0))
-                    assertTrue(f.actions.isEmpty())
-                    assertTrue(f.panel.mouseReleased(f.x(action), f.y(action), 0))
-                    assertEquals(1, f.nativeAttempts)
-                } else {
-                    assertFalse(f.press(action, 0))
-                    assertTrue(withNativeWidgetAudio { f.native(action).mouseClicked(f.geometry.widgetMouseX(f.x(action)), f.geometry.widgetMouseY(f.y(action)), 0) })
-                    assertEquals(0, f.nativeAttempts)
-                }
-                assertEquals(listOf(action), f.actions)
+                assertEquals(1, f.gearClicks)
+                assertEquals(LayoutMode.USE, f.layout.mode)
                 assertNull(f.panel.gridReferenceInstanceId)
                 assertNull(f.panel.inPlacePointerBounds)
             }
     }
 
     private val expected = linkedMapOf(
-        "standard_vertical" to ModuleSize(36, 63),
-        "standard_horizontal" to ModuleSize(63, 36),
-        "compact_vertical" to ModuleSize(18, 36),
-        "compact_horizontal" to ModuleSize(36, 18),
-    )
-    private val backpackOnly = linkedMapOf(
-        "standard_vertical_three" to ModuleSize(36, 90),
-        "standard_horizontal_three" to ModuleSize(90, 36),
-        "compact_vertical_three" to ModuleSize(18, 54),
-        "compact_horizontal_three" to ModuleSize(54, 18),
+        "roomy" to ModuleSize(36, 36),
+        "compact" to ModuleSize(18, 18),
     )
 
     private fun chooseVariant(panel: ManagementPanel, id: String, index: Int) {
@@ -212,97 +218,90 @@ class ControlModuleVariantsTest {
         assertTrue(panel.keyPressed(GLFW_KEY_ENTER, 0, 0))
     }
 
-    @Test fun `failed three button variant save rolls back until explicit retry then survives reopening`() {
+    @Test fun `failed control size save rolls back until explicit retry then survives reopening`() {
         val type = ModuleType.INVENTORY_CONTROLS
         val store = LayoutStore(root.resolve("rollback"))
         val scope = LayoutEnvironment.singleplayer(root.resolve("rollback-world"))
-        val layout = store.open(scope, LayoutKind.BACKPACK, listOf(type)).also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
+        val layout = store.open(scope, LayoutKind.BACKPACK, listOf(type)).also { it.resize(801, 601) }
         assertTrue(store.saveEdit(layout))
         val panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = { store.saveEdit(layout) })
         val before = layout.visibleModuleViews.single()
-        val bounds = requireNotNull(before.displayBounds)
         panel.syncGeometry(801, 601)
-        assertTrue(panel.mouseClicked(bounds.left + 2, bounds.top + 2, 0))
-        assertTrue(panel.mouseReleased(bounds.left + 2, bounds.top + 2, 0))
-        panel.rebuild(801, 601, controls = bounds) { it }
+        openProperties(panel, titleTarget(layout, before.instanceId))
         val file = store.path(scope, LayoutKind.BACKPACK)
         val bytes = Files.readAllBytes(file)
         val lock = file.resolveSibling("${file.fileName}.lock")
         FileChannel.open(lock, StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel -> channel.lock().use {
-            chooseVariant(panel, "standard_vertical_three", 4)
+            chooseVariant(panel, "compact", 1)
             assertEquals(before, layout.visibleModuleViews.single())
             assertArrayEquals(bytes, Files.readAllBytes(file))
         } }
         panel.validation()
         assertEquals(before, layout.visibleModuleViews.single(), "unlocking must not replay the failed choice")
-        assertEquals("standard_vertical", store.open(scope, LayoutKind.BACKPACK, listOf(type)).moduleViews.single().variantId)
-        chooseVariant(panel, "standard_vertical_three", 4)
+        assertEquals("roomy", store.open(scope, LayoutKind.BACKPACK, listOf(type)).moduleViews.single().variantId)
+        chooseVariant(panel, "compact", 1)
         val reopened = store.open(scope, LayoutKind.BACKPACK, listOf(type)).also { it.resize(801, 601) }
         assertEquals(before.instanceId, reopened.visibleModuleViews.single().instanceId)
-        assertEquals("standard_vertical_three", reopened.visibleModuleViews.single().variantId)
-        assertEquals(ModuleSize(36, 90), reopened.visibleModuleViews.single().size)
+        assertEquals("compact", reopened.visibleModuleViews.single().variantId)
+        assertEquals(ModuleSize(18, 18), reopened.visibleModuleViews.single().size)
         panel.close(); layout.close(); reopened.close()
     }
 
     @Test
-    fun `creation defaults cannot install backpack only controls into a shared session`() {
+    fun `creation defaults cannot install a removed control arrangement`() {
         val type = ModuleType.INVENTORY_CONTROLS
         val invalid = ModuleDefaults.author(type, LayoutKind.SHARED_OVERLAY).copy(
             variantId = "compact_horizontal_three", size = ModuleSize(54, 18))
         val defaults = ModuleDefaults(mapOf((type.definition.id to LayoutKind.SHARED_OVERLAY) to invalid))
         val layout = LayoutSession(LayoutKind.SHARED_OVERLAY, listOf(type), defaults = defaults).also { it.resize(800, 600) }
         val control = layout.visibleModuleViews.single()
-        assertEquals("standard_vertical", control.variantId)
-        assertEquals(ModuleSize(36, 63), control.size)
+        assertEquals("roomy", control.variantId)
+        assertEquals(ModuleSize(36, 36), control.size)
         assertTrue(control.isVisible)
     }
 
     @Test
-    fun `file defaults editor local codec and share import enforce the same context restriction`() {
+    fun `defaults and layout files reject a removed control arrangement in either layout`() {
         val type = ModuleType.INVENTORY_CONTROLS
         val registry = ModuleRegistry.Builder().freeze()
-        for ((variant, size) in backpackOnly) {
-            val config = root.resolve("config-$variant").also(Files::createDirectories)
+        val variant = "standard_vertical_three"
+        for (kind in LayoutKind.entries) {
+            val config = root.resolve("config-$kind").also(Files::createDirectories)
             Files.writeString(config.resolve("module-defaults.json"), """{"schema":1,"modules":{"${type.definition.id}":{
                 "backpack":{"variant":"$variant"},"shared_overlay":{"variant":"$variant"}}}}""")
             val warnings = mutableListOf<String>()
             val defaultsStore = ModuleDefaultsStore(config, warnings::add)
             val defaults = defaultsStore.load(registry)
-            assertEquals(variant, defaults.forModule(type, LayoutKind.BACKPACK).variantId)
-            assertEquals(ModuleDefaults.author(type, LayoutKind.SHARED_OVERLAY), defaults.forModule(type, LayoutKind.SHARED_OVERLAY))
-            assertEquals(1, warnings.size)
+            assertEquals(ModuleDefaults.author(type, kind), defaults.forModule(type, kind))
+            assertEquals(2, warnings.size)
             val editor = defaultsStore.openEditor(registry)
-            val draft = editor.entry(type, LayoutKind.SHARED_OVERLAY).apply {
+            val draft = editor.entry(type, kind).apply {
                 addProperty("variant", variant)
-                add("size", com.google.gson.JsonArray().apply { add(size.width / 9); add(size.height / 9) })
             }
             val configBytes = Files.readAllBytes(config.resolve("module-defaults.json"))
-            assertEquals(DefaultsSaveResult.INVALID, editor.save(type, LayoutKind.SHARED_OVERLAY, draft))
+            assertEquals(DefaultsSaveResult.INVALID, editor.save(type, kind, draft))
             assertArrayEquals(configBytes, Files.readAllBytes(config.resolve("module-defaults.json")))
 
-            val store = LayoutStore(root.resolve("codec-$variant"), defaults = defaults)
-            val scope = LayoutEnvironment.singleplayer(root.resolve("codec-world-$variant"))
-            val source = store.open(scope, LayoutKind.BACKPACK, listOf(type)).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
-            assertEquals(variant, source.visibleModuleViews.single().variantId)
-            assertTrue(store.saveEdit(source))
-            val exported = store.exportLayout(source) as LayoutTransferResult.Exported
-            val target = store.open(scope, LayoutKind.SHARED_OVERLAY, listOf(type)).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
+            val store = LayoutStore(root.resolve("codec-$kind"), defaults = defaults)
+            val scope = LayoutEnvironment.singleplayer(root.resolve("codec-world-$kind"))
+            val target = store.open(scope, kind, listOf(type)).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
             assertTrue(store.saveEdit(target))
-            val targetBytes = Files.readAllBytes(store.path(scope, LayoutKind.SHARED_OVERLAY))
+            val exported = store.exportLayout(target) as LayoutTransferResult.Exported
+            val targetBytes = Files.readAllBytes(store.path(scope, kind))
             val before = target.moduleViews
-            val forged = Files.readString(exported.path).replace("\"backpack\"", "\"shared_overlay\"")
+            val forged = Files.readString(exported.path).replace("\"roomy\"", "\"$variant\"")
             Files.writeString(exported.path, forged)
             assertEquals(LayoutTransferResult.Failed(LayoutTransferFailure.INVALID_DATA), store.importLayout(target, exported.path.fileName.toString()))
             assertEquals(before, target.moduleViews)
-            assertArrayEquals(targetBytes, Files.readAllBytes(store.path(scope, LayoutKind.SHARED_OVERLAY)))
-            val forgedScope = LayoutEnvironment.singleplayer(root.resolve("forged-world-$variant"))
-            val localFile = store.path(forgedScope, LayoutKind.SHARED_OVERLAY)
+            assertArrayEquals(targetBytes, Files.readAllBytes(store.path(scope, kind)))
+            val forgedScope = LayoutEnvironment.singleplayer(root.resolve("forged-world-$kind"))
+            val localFile = store.path(forgedScope, kind)
             Files.writeString(localFile, forged)
-            val reopened = store.open(forgedScope, LayoutKind.SHARED_OVERLAY, listOf(type)).also { it.resize(800, 600) }
+            val reopened = store.open(forgedScope, kind, listOf(type)).also { it.resize(800, 600) }
             assertEquals(LayoutWarning.CORRUPT_DEFAULTS, store.warning(reopened))
-            assertEquals("standard_vertical", reopened.visibleModuleViews.single().variantId)
+            assertEquals("roomy", reopened.visibleModuleViews.single().variantId)
             assertEquals(forged, Files.readString(localFile), "invalid local data is not silently rewritten")
-            source.close(); target.close(); reopened.close()
+            target.close(); reopened.close()
         }
     }
 
@@ -326,11 +325,11 @@ class ControlModuleVariantsTest {
     }
 
     @Test
-    fun `backpack saves eight control variants while shared accepts only the original four`() {
+    fun `both layouts save only the two square control variants`() {
         val type = ModuleType.INVENTORY_CONTROLS
-        assertEquals(expected + backpackOnly, type.variants.associate { it.stableId to it.size })
-        assertEquals(ModuleSize(36, 63), type.defaultSize)
-        assertEquals("standard_vertical", type.defaultVariantId)
+        assertEquals(expected, type.variants.associate { it.stableId to it.size })
+        assertEquals(ModuleSize(36, 36), type.defaultSize)
+        assertEquals("roomy", type.defaultVariantId)
         assertTrue(type.variants.all { it.expectedSlotCount == 0 && it.slotOffsets.isEmpty() })
         for ((native, count) in mapOf(ModuleType.INVENTORY_EQUIPMENT to 4, ModuleType.INVENTORY_CRAFTING to 5,
             ModuleType.CARRIED_SHULKER to 27, ModuleType.CARRIED_ENDER to 27)) {
@@ -345,26 +344,24 @@ class ControlModuleVariantsTest {
         for (kind in listOf(LayoutKind.BACKPACK, LayoutKind.SHARED_OVERLAY)) {
             val layout = store.open(scope, kind, listOf(type)).also { it.resize(801, 601) }
             val id = layout.moduleViews.single().instanceId
-            assertEquals("standard_vertical", layout.moduleViews.single().variantId)
-            assertFalse(layout.setVariant(id, "standard_horizontal"))
+            assertEquals("roomy", layout.moduleViews.single().variantId)
+            assertEquals(expected, type.variantsFor(kind).associate { it.stableId to it.size })
+            assertFalse(layout.setVariant(id, "compact"))
             layout.setMode(LayoutMode.EDIT)
             assertFalse(layout.hideModule(id))
             assertFalse(layout.removeModule(id))
             assertNull(layout.addModule(type), "required controls remain singleton")
-            if (kind == LayoutKind.SHARED_OVERLAY) for (variant in backpackOnly.keys) {
-                val before = layout.moduleViews
-                assertFalse(layout.setVariant(id, variant), "shared layout must reject $variant, not just hide its option")
-                assertEquals(before, layout.moduleViews)
-            }
-            val allowed = if (kind == LayoutKind.BACKPACK) expected + backpackOnly else expected
-            for (variant in allowed.keys.drop(1) + allowed.keys.first()) {
+            val before = layout.moduleViews
+            assertFalse(layout.setVariant(id, "compact_horizontal_three"))
+            assertEquals(before, layout.moduleViews)
+            for (variant in listOf("compact", "roomy")) {
                 assertTrue(layout.setVariant(id, variant))
-                assertEquals(allowed.getValue(variant), layout.moduleViews.single().size)
+                assertEquals(expected.getValue(variant), layout.moduleViews.single().size)
                 assertTrue(store.saveIfChanged(layout))
                 val reopened = store.open(scope, kind, listOf(type)).also { it.resize(801, 601) }
                 assertEquals(id, reopened.moduleViews.single().instanceId)
                 assertEquals(variant, reopened.moduleViews.single().variantId)
-                assertEquals(allowed.getValue(variant), reopened.moduleViews.single().size)
+                assertEquals(expected.getValue(variant), reopened.moduleViews.single().size)
                 assertTrue(InventorySlotDisplay(reopened.visibleModuleViews).visibleSlotIndices.isEmpty(), "controls create no inventory cells")
             }
         }
@@ -376,7 +373,7 @@ class ControlModuleVariantsTest {
             val store = LayoutStore(root.resolve("management-$kind"))
             val scope = LayoutEnvironment.singleplayer(root.resolve("management-world"))
             val layout = store.open(scope, kind, listOf(ModuleType.INVENTORY_CONTROLS))
-                .also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
+                .also { it.resize(801, 601) }
             val id = layout.visibleModuleViews.single().instanceId
             val panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = { store.saveEdit(layout) })
             val buttons = mutableListOf<Button>()
@@ -388,15 +385,13 @@ class ControlModuleVariantsTest {
             rebuild()
             assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.manage.settings") })
             panel.toggleOpen()
-            val target = requireNotNull(layout.visibleModuleViews.single().displayBounds)
-            assertTrue(panel.mouseClicked(target.left + 3, target.top + 3, 0))
-            assertTrue(panel.mouseReleased(target.left + 3, target.top + 3, 0))
+            openProperties(panel, titleTarget(layout, id))
             rebuild()
             assertEquals(ManagementPage.MAIN, panel.page)
             assertFalse(panel.isOpen)
             assertFalse(panel.inPlaceWidgets.any { it.message == Component.translatable("screen.latticeui.manage.hide") ||
                 it.message == Component.translatable("screen.latticeui.manage.remove") })
-            val allowed = if (kind == LayoutKind.BACKPACK) expected + backpackOnly else expected
+            val allowed = expected
             val field = panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Field>().first()
             assertTrue(withNativeWidgetAudio { panel.mouseClicked(field.x + 1.0, field.y + 1.0, 0) })
             assertTrue(panel.mouseReleased(field.x + 1.0, field.y + 1.0, 0))
@@ -423,7 +418,7 @@ class ControlModuleVariantsTest {
             .also { it.resize(175, 145); it.setMode(LayoutMode.EDIT) }
         val id = layout.moduleViews.single().instanceId
         val panel = ManagementPanel(layout, {}, {})
-        for (variant in listOf("standard_horizontal", "compact_horizontal", "compact_vertical", "standard_vertical")) {
+        for (variant in listOf("compact", "roomy")) {
             val size = expected.getValue(variant)
             layout.setProtectedRegions(emptyList())
             if (layout.moduleViews.single().variantId != variant) assertTrue(layout.setVariant(id, variant))
@@ -436,8 +431,8 @@ class ControlModuleVariantsTest {
             assertTrue(layout.moduleViews.single().isTemporarilyCollapsed)
             val fallback = panel.sharedControlsBounds()
             assertEquals(UiRect(0.0, 0.0, size.width.toDouble(), size.height.toDouble()), fallback)
-            val geometry = ControlModuleGeometry(fallback, ControlModuleLayout.forVariant(variant, kind = LayoutKind.SHARED_OVERLAY))
-            assertTrue(geometry.buttons.all { it.width in listOf(18.0, 24.0) && it.right <= fallback.width && it.bottom <= fallback.height })
+            val geometry = ControlModuleGeometry(fallback, ControlModuleLayout.forVariant(variant))
+            assertTrue(geometry.visibleButton.right <= fallback.right && geometry.visibleButton.bottom <= fallback.bottom)
             panel.toggleOpen()
             panel.rebuild(175, 145, controls = fallback) { it }
             assertFalse(panel.blocksPointer(fallback.width - 1, fallback.height - 1), "fallback entry is not covered by management")
@@ -450,99 +445,77 @@ class ControlModuleVariantsTest {
     }
 
     @Test
-    fun `compact editing buttons distinguish a released click from a real module drag in both layout scopes`() {
-        val compact = LayoutKind.entries.flatMap { kind -> ModuleType.INVENTORY_CONTROLS.variantsFor(kind)
-            .filter { ControlModuleLayout.forVariant(it.stableId, kind).compact }.map { kind to it.stableId } }
-        for ((kind, variant) in compact) {
-            for (action in ControlModuleLayout.forVariant(variant, kind).actions) {
-                for (drag in listOf(false, true)) for (dragEvent in listOf(false, true)) {
-                    val store = LayoutStore(root.resolve("gesture-$kind-$variant-$action-$drag-$dragEvent"))
-                    val scope = LayoutEnvironment.singleplayer(root.resolve("gesture-world"))
-                    val layout = store.open(scope, kind, listOf(ModuleType.INVENTORY_CONTROLS))
-                        .also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
-                    val id = layout.visibleModuleViews.single().instanceId
-                    assertTrue(layout.setVariant(id, variant))
-                    assertTrue(store.saveIfChanged(layout))
-                    val before = layout.visibleModuleViews.single()
-                    val panel = ManagementPanel(layout, { store.saveIfChanged(layout) }, {})
-                    val geometry = ControlModuleGeometry(requireNotNull(before.displayBounds), ControlModuleLayout.forVariant(variant, kind))
-                    val visible = geometry.visibleButton(action)
-                    var vanillaOpened = false
-                    val buttons = geometry.createButtons(editing = true, managementOpen = false, modulesEditable = true) { activated ->
-                        when (activated) {
-                            ControlAction.EDIT -> assertTrue(panel.toggleEditMode(true, false))
-                            ControlAction.MANAGEMENT -> panel.toggleOpen()
-                            ControlAction.VANILLA_INVENTORY -> vanillaOpened = true
-                        }
-                    }
-                    val button = buttons[geometry.actions.indexOf(action)]
-                    val x = visible.left + 4.5
-                    val y = visible.top + 4.5
-                    panel.syncGeometry(801, 601)
-                    assertTrue(panel.beginControlPress(geometry, x, y, 0) {
-                        assertTrue(button.visible && button.active)
-                        assertTrue(withNativeWidgetAudio { button.mouseClicked(geometry.widgetMouseX(x), geometry.widgetMouseY(y), 0) })
-                    })
-                    assertEquals(LayoutMode.EDIT, layout.mode, "a held button cannot switch tool before drag is known")
-                    assertFalse(panel.isOpen)
-                    val endX = x + if (drag) 18.0 else 1.0
-                    val endY = y + if (drag) 9.0 else 1.0
-                    if (dragEvent) assertTrue(panel.mouseDragged(endX, endY, 0))
-                    assertEquals(before.gridOffset, layout.moduleViews.single().gridOffset, "preview must not persist early")
-                    assertTrue(panel.mouseReleased(endX, endY, 0))
-                    if (drag) {
-                        assertEquals(LayoutMode.EDIT, layout.mode)
-                        assertFalse(panel.isOpen, "dragging the gear must not open management")
-                        assertFalse(vanillaOpened, "dragging the third button must not navigate")
-                        assertEquals(GridOffset(before.gridOffset.x + 2, before.gridOffset.y + 1), layout.moduleViews.single().gridOffset)
-                    } else {
-                        assertEquals(before.gridOffset, layout.moduleViews.single().gridOffset)
-                        assertEquals(if (action == ControlAction.EDIT) LayoutMode.USE else LayoutMode.EDIT, layout.mode)
-                        assertEquals(action == ControlAction.MANAGEMENT, panel.isOpen)
-                        assertEquals(action == ControlAction.VANILLA_INVENTORY, vanillaOpened)
-                    }
-                    val reopened = store.open(scope, kind, listOf(ModuleType.INVENTORY_CONTROLS))
-                    assertEquals(layout.moduleViews.single().gridOffset, reopened.moduleViews.single().gridOffset)
-                }
+    fun `compact control titles preview and persist a move only after a real drag in either layout`() {
+        for ((kind, variant) in compactInputs()) {
+            for (far in listOf(false, true)) for (dragEvent in listOf(false, true)) {
+                val store = LayoutStore(root.resolve("gesture-$kind-$variant-$far-$dragEvent"))
+                val scope = LayoutEnvironment.singleplayer(root.resolve("gesture-world"))
+                val layout = store.open(scope, kind, listOf(ModuleType.INVENTORY_CONTROLS))
+                    .also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
+                val id = layout.visibleModuleViews.single().instanceId
+                assertTrue(layout.setVariant(id, variant))
+                layout.setMode(LayoutMode.USE)
+                assertTrue(store.saveIfChanged(layout))
+                val before = layout.visibleModuleViews.single()
+                var saves = 0
+                val panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = { saves++; store.saveEdit(layout) })
+                panel.syncGeometry(801, 601)
+                val target = titleTarget(layout, id)
+
+                assertTrue(target.press(panel, 0))
+                assertEquals(LayoutMode.USE, layout.mode, "a held title does not enter edit before the threshold")
+                val endX = target.x + if (far) 18.0 else 1.0
+                val endY = target.y + if (far) 9.0 else 1.0
+                val moved = far && dragEvent
+                if (dragEvent) assertTrue(panel.mouseDragged(endX, endY, 0))
+                assertEquals(if (moved) LayoutMode.EDIT else LayoutMode.USE, layout.mode)
+                assertEquals(moved, panel.showGrid)
+                assertEquals(moved, layout.visibleModuleViews.single().isDragging)
+                assertEquals(before.gridOffset, layout.moduleViews.single().gridOffset, "preview must not persist early")
+                assertEquals(0, saves)
+
+                assertTrue(panel.mouseReleased(endX, endY, 0, target.title.takeUnless { far }))
+                assertEquals(LayoutMode.USE, layout.mode)
+                assertFalse(panel.showGrid)
+                assertFalse(panel.isOpen, "moving or short-clicking a title does not open management")
+                assertNull(panel.inPlacePointerBounds)
+                assertEquals(if (moved) 1 else 0, saves)
+                val offset = if (moved) GridOffset(before.gridOffset.x + 2, before.gridOffset.y + 1) else before.gridOffset
+                assertEquals(offset, layout.moduleViews.single().gridOffset)
+                val reopened = store.open(scope, kind, listOf(ModuleType.INVENTORY_CONTROLS))
+                assertEquals(offset, reopened.moduleViews.single().gridOffset)
+                panel.close(); layout.close(); reopened.close()
             }
         }
     }
 
     @Test
-    fun `cancelled compact presses cannot click stale buttons after escape geometry replacement or close`() {
-        for (kind in LayoutKind.entries) for (variant in ModuleType.INVENTORY_CONTROLS.variantsFor(kind)
-            .filter { ControlModuleLayout.forVariant(it.stableId, kind).compact }) for (action in ControlModuleLayout.forVariant(variant.stableId, kind).actions) {
+    fun `cancelled compact title drags cannot commit or leak a stale release after escape geometry replacement or close`() {
+        for ((kind, variant) in compactInputs()) {
             for (cancel in 0..4) {
-                val store = LayoutStore(root.resolve("cancel-$kind-${variant.stableId}-$action-$cancel"))
+                val store = LayoutStore(root.resolve("cancel-$kind-$variant-$cancel"))
                 val scope = LayoutEnvironment.singleplayer(root.resolve("cancel-world"))
                 val layout = store.open(scope, kind, listOf(ModuleType.INVENTORY_CONTROLS))
                     .also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
                 val id = layout.visibleModuleViews.single().instanceId
-                assertTrue(layout.setVariant(id, variant.stableId))
+                assertTrue(layout.setVariant(id, variant))
+                val offset = layout.moduleViews.single().gridOffset
+                layout.setMode(LayoutMode.USE)
                 val exported = store.exportLayout(layout)
                 require(exported is LayoutTransferResult.Exported)
-                val panel = ManagementPanel(layout, {}, {})
+                var saves = 0
+                val panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = { saves++; true })
                 panel.syncGeometry(801, 601)
-                val geometry = ControlModuleGeometry(requireNotNull(layout.visibleModuleViews.single().displayBounds), ControlModuleLayout.forVariant(variant.stableId, kind))
-                val visible = geometry.visibleButton(action)
-                var activated = false
-                val button = geometry.createButtons(editing = true, managementOpen = false, modulesEditable = true) {
-                    activated = true
-                    when (it) {
-                        ControlAction.EDIT -> panel.toggleEditMode(true, false)
-                        ControlAction.MANAGEMENT -> panel.toggleOpen()
-                        ControlAction.VANILLA_INVENTORY -> Unit
-                    }
-                }[geometry.actions.indexOf(action)]
-                val x = visible.left + 4.5
-                val y = visible.top + 4.5
-                assertTrue(panel.beginControlPress(geometry, x, y, 0) {
-                    withNativeWidgetAudio { button.mouseClicked(geometry.widgetMouseX(x), geometry.widgetMouseY(y), 0) }
-                })
+                val target = titleTarget(layout, id)
+                val endX = target.x + 18
+                val endY = target.y + 9
+                assertTrue(target.press(panel, 0))
+                assertTrue(panel.mouseDragged(endX, endY, 0))
+                assertTrue(panel.showGrid)
                 when (cancel) {
                     0 -> assertTrue(panel.handleEscape())
                     1 -> panel.syncGeometry(803, 603)
-                    2 -> { assertTrue(layout.setVariant(id, "standard_horizontal")); panel.validation() }
+                    2 -> { assertTrue(layout.setVariant(id, "roomy")); panel.validation() }
                     3 -> {
                         assertTrue(store.importLayout(layout, exported.path.fileName.toString()) is LayoutTransferResult.Imported)
                         panel.validation()
@@ -552,13 +525,23 @@ class ControlModuleVariantsTest {
                 val before = layout.moduleViews
                 val mode = layout.mode
                 assertFalse(panel.hasPointerCapture)
-                assertTrue(panel.mouseReleased(x, y, 0), "cancelled matching release cannot reach stock or an old button")
-                assertFalse(panel.mouseReleased(x, y, 0), "a completed release is not fenced again")
+                assertFalse(panel.showGrid)
+                if (cancel == 4) {
+                    assertTrue(ClientModuleInputRetirement.consumeMouseRelease(0))
+                    assertFalse(ClientModuleInputRetirement.consumeMouseRelease(0))
+                } else {
+                    assertTrue(panel.mouseReleased(endX, endY, 0), "cancelled release cannot reach stock")
+                    assertFalse(panel.mouseReleased(endX, endY, 0), "a completed release is not fenced again")
+                }
                 assertEquals(before, layout.moduleViews)
+                assertEquals(offset, layout.moduleViews.single().gridOffset)
                 assertEquals(mode, layout.mode)
                 assertFalse(panel.isOpen)
-                assertFalse(activated, "retired buttons, including navigation, cannot run a stale action")
+                assertEquals(0, saves, "retired drag cannot commit")
+                panel.close(); layout.close()
             }
         }
     }
+
+    private fun compactInputs() = controlInputs().filter { (_, id) -> id == "compact" }
 }

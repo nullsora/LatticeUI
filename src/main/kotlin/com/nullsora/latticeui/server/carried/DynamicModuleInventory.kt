@@ -164,9 +164,6 @@ internal class DynamicModuleInventory {
         }.also { valid -> if (valid != true && expansion.live === group) expansion.live = null } == true
     }
 
-    fun matchesItemSafely(cell: Cell?, item: ItemStack): Boolean = cell != null &&
-        cellItemSafely(cell)?.let { ItemStack.matches(item, it) } == true
-
     fun cellItemSafely(cell: Cell): ItemStack? = try {
         cell.entry.slot.item.copy()
     } catch (failure: Throwable) {

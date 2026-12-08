@@ -311,6 +311,64 @@ object DynamicModuleInventoryGameTests {
 
     @JvmStatic
     @GameTest(template = "inventory_menu_empty", batch = "issue21_dynamic_inventory")
+    fun collectSkipsShulkerAfterAnEarlierOnTakeMovesItsSource(helper: GameTestHelper) {
+        GameTestPlayers.withPlayer(helper) { player ->
+            val menu = player.containerMenu
+            val backing = Backing().also { fixtures[player] = it }
+            try {
+                val host = DynamicInventoryTestHost(player)
+                val group = host.expand(module).stock!!.stock.dynamicGroups.single()
+                val source = GameTestCarriedAccess.box(4)
+                player.inventory.setItem(0, source)
+                val bank = GameTestCarriedAccess.openReadyOnServer(player, 0, 1)
+                backing.inventory.setItem(0, ItemStack(Items.APPLE, 2))
+                backing.afterTake = {
+                    player.inventory.setItem(0, ItemStack.EMPTY)
+                    player.inventory.setItem(1, source)
+                    assert(CarriedContainerAccess.externalSlots(menu).isEmpty(), "onTake has already revoked the shulker")
+                }
+                menu.carried = ItemStack(Items.APPLE)
+                val receipt = host.click(host.capture(slot = 10, button = 1, type = ClickType.PICKUP_ALL,
+                    collectionScope = listOf(bank.token),
+                    dynamicCollectionScope = listOf(DynamicSlotGroupRef(module, group.generation, listOf(KEY)))))
+                val stored = source.get(DataComponents.CONTAINER)?.getStackInSlot(0)
+                assert(receipt.status == 0 && receipt.stock.banks.isEmpty() && backing.takes == 2 &&
+                    backing.inventory.isEmpty && player.inventory.getItem(1) === source &&
+                    stored?.count == 4 && menu.carried.count == 3 && receipt.stock.cursor.count == 3,
+                    "reverse native scan collects the first two apples but cannot debit the revoked shulker's finishing copy")
+            } finally { fixtures.remove(player) }
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic
+    @GameTest(template = "inventory_menu_empty", batch = "issue21_dynamic_inventory")
+    fun collectCreditsTheEqualCursorReplacementAndStopsTheRetiredScan(helper: GameTestHelper) {
+        GameTestPlayers.withPlayer(helper) { player ->
+            val menu = player.containerMenu
+            val backing = Backing().also { fixtures[player] = it; it.entries = listOf(KEY to 0, OTHER to 1) }
+            try {
+                val host = DynamicInventoryTestHost(player)
+                val group = host.expand(module).stock!!.stock.dynamicGroups.single()
+                backing.inventory.setItem(0, ItemStack(Items.APPLE, 3))
+                backing.inventory.setItem(1, ItemStack(Items.APPLE))
+                val original = ItemStack(Items.APPLE, 2)
+                val replacement = original.copy()
+                menu.carried = original
+                backing.afterTake = { menu.carried = replacement }
+                val receipt = host.click(host.capture(slot = 10, type = ClickType.PICKUP_ALL,
+                    dynamicCollectionScope = listOf(DynamicSlotGroupRef(module, group.generation, listOf(KEY, OTHER)))))
+                assert(receipt.status == 0 && receipt.stock.cursor.count == 5 && menu.carried === replacement &&
+                    menu.carried.count == 5 && original.count == 2 && backing.takes == 3 &&
+                    backing.inventory.getItem(0).isEmpty && backing.inventory.getItem(1).count == 1,
+                    "settle the stack actually returned by safeTake to the current cursor; do not debit later cells using its old reference")
+            } finally { fixtures.remove(player) }
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic
+    @GameTest(template = "inventory_menu_empty", batch = "issue21_dynamic_inventory")
     fun standardCustomHostAdmitsOnlyItsRegisteredDynamicCommandAndPreservesNativeShift(helper: GameTestHelper) {
         GameTestPlayers.withPlayer(helper) { player ->
             val native = SimpleContainer(27)
@@ -374,7 +432,7 @@ object DynamicModuleInventoryGameTests {
     @JvmStatic
     @GameTest(template = "inventory_menu_empty", batch = "issue21_dynamic_inventory")
     fun reentrantNativeCloseDuringDynamicDragReturnsOnlyUnplacedCursor(helper: GameTestHelper) {
-        for (phase in 0..6) GameTestPlayers.withPlayer(helper) { player ->
+        for (phase in 0..7) GameTestPlayers.withPlayer(helper) { player ->
             val menu = ChestMenu.threeRows(7, player.inventory)
             player.containerMenu = menu
             val backing = Backing().also { fixtures[player] = it; it.entries = listOf(KEY to 0, OTHER to 1) }
@@ -387,7 +445,7 @@ object DynamicModuleInventoryGameTests {
                 val group = host.expand(module).stock!!.stock.dynamicGroups.single()
                 var closes = 0
                 if (phase == 4) player.inventory.setItem(8, ItemStack(Items.APPLE))
-                if (phase == 0 || phase in 3..5) backing.afterWrite = {
+                if (phase == 0 || phase in 3..5 || phase == 7) backing.afterWrite = {
                     closes++
                     if (phase == 3) {
                         val before = menu.carried
@@ -408,6 +466,7 @@ object DynamicModuleInventoryGameTests {
                         player.inventory.placeItemBackInInventory(cursor.split(cursor.count))
                     }
                     player.doCloseContainer()
+                    if (phase == 7) throw IllegalStateException("fixture throws after committing the write and closing")
                 } else if (phase == 1 || phase == 6) backing.beforeWrite = {
                     closes++
                     if (phase == 6) {
@@ -493,6 +552,35 @@ object DynamicModuleInventoryGameTests {
                     original.isEmpty && backing.inventory.isEmpty && backing.notifications == 0 &&
                     player.containerMenu.carried.count == 2 && result.stock.dynamicGroups.single().generation != group.generation,
                     "native event replaced storage: neither old nor new slot or cursor was mutated by stale fallback")
+            } finally {
+                NeoForge.EVENT_BUS.unregister(listener)
+                fixtures.remove(player)
+            }
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic
+    @GameTest(template = "inventory_menu_empty", batch = "issue21_dynamic_inventory")
+    fun stackedOnOtherEqualCursorReplacementDoesNotResumeWithStaleReference(helper: GameTestHelper) {
+        GameTestPlayers.withPlayer(helper) { player ->
+            val backing = Backing().also { fixtures[player] = it }
+            val menu = player.containerMenu
+            val original = ItemStack(Items.APPLE, 2)
+            val replacement = original.copy()
+            val listener = Consumer<ItemStackedOnOtherEvent> {
+                if (it.player === player) it.carriedSlotAccess.set(replacement)
+            }
+            NeoForge.EVENT_BUS.addListener(listener)
+            try {
+                val host = DynamicInventoryTestHost(player)
+                val group = host.expand(module).stock!!.stock.dynamicGroups.single()
+                menu.carried = original
+                val result = host.click(host.capture(group.target()))
+                assert(result.status != 0 && result.nativeStateId == menu.stateId &&
+                    menu.carried === replacement && menu.carried.count == 2 && original.count == 2 &&
+                    backing.inventory.isEmpty && backing.notifications == 0,
+                    "equal contents do not authorize vanilla fallback to mutate the replaced cursor reference")
             } finally {
                 NeoForge.EVENT_BUS.unregister(listener)
                 fixtures.remove(player)

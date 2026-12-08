@@ -7,8 +7,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.objectweb.asm.Opcodes
 import org.objectweb.asm.Handle
-import org.objectweb.asm.tree.AnnotationNode
 import org.objectweb.asm.tree.InvokeDynamicInsnNode
+import org.objectweb.asm.tree.AnnotationNode
 import org.objectweb.asm.tree.MethodInsnNode
 
 /** Pinned 1.21.1 descriptors and injection sites only, not woven Screen or GPU behavior. */
@@ -110,7 +110,7 @@ class NativeScreenContractTest {
         assertTrue(guard.instructions.filterIsInstance<MethodInsnNode>().any { it.name == "call" && it.owner.endsWith("/Operation") })
     }
 
-    @Test fun `both hosts give control target capture priority and terminate before invoking the native button fallback`() {
+    @Test fun `both hosts give temporary title capture priority over the native button fallback`() {
         val prefix = "com/nullsora/latticeui/client/"
         val panel = prefix + "editing/ManagementPanel"
         fun previousCode(node: org.objectweb.asm.tree.AbstractInsnNode): org.objectweb.asm.tree.AbstractInsnNode {
@@ -118,40 +118,79 @@ class NativeScreenContractTest {
             while (previous.opcode < 0) previous = requireNotNull(previous.previous)
             return previous
         }
-        for ((name, pressName, releaseName, captureName) in listOf(
+        for ((name, fallbackName, releaseName, captureName) in listOf(
             listOf("LatticeInventoryScreen", "mouseClickedContent", "mouseReleasedContent", "overlayCapturedButton"),
             listOf("SharedOverlayHost", "mousePressedAttached", "mouseReleasedAttached", "capturedButton"),
         )) {
             val host = readCompiledClass(prefix + "host/$name")
-            val press = host.methods.single { it.name == pressName }
+            val title = host.methods.single { it.name == "pressTitle" }
+            val titleCalls = title.instructions.filterIsInstance<MethodInsnNode>()
+            val keepCapture = titleCalls.single { it.name == "keepMouseCapture" }
+            val nextTitle = titleCalls.single { it.owner == panel && it.name == "pressTitle" }
+            assertTrue(titleCalls.indexOf(keepCapture) < titleCalls.indexOf(nextTitle),
+                "$name checks its existing native control capture before starting a title press")
+            val fallback = host.methods.single { it.name == fallbackName }
+            val press = if (name == "LatticeInventoryScreen") fallback else host.methods.single { method ->
+                method.instructions.filterIsInstance<MethodInsnNode>().any { it.owner == host.name && it.name == "pressTitle" }
+            }
             val instructions = press.instructions.toArray().toList()
-            val priority = instructions.filterIsInstance<MethodInsnNode>().single { it.owner == panel && it.name == "beginControlPress" }
-            val callback = previousCode(priority) as org.objectweb.asm.tree.VarInsnNode
-            assertEquals(Opcodes.ALOAD, callback.opcode)
+            val priority = instructions.filterIsInstance<MethodInsnNode>().single { it.owner == host.name && it.name == title.name }
             val branch = instructions.drop(instructions.indexOf(priority) + 1).first { it.opcode >= 0 } as org.objectweb.asm.tree.JumpInsnNode
-            assertEquals(Opcodes.IFEQ, branch.opcode, "$name falls back only when shared capture returned false")
+            assertEquals(Opcodes.IFEQ, branch.opcode, "$name only falls back when title capture returned false")
             val success = instructions.subList(instructions.indexOf(branch) + 1, instructions.indexOf(branch.label))
             val returned = success.single { it.opcode == Opcodes.IRETURN }
-            assertEquals(Opcodes.ICONST_1, previousCode(returned).opcode, "$name must return consumed on shared capture")
-            assertFalse(success.filterIsInstance<MethodInsnNode>().any { it.name == "invoke" || it.name == "mouseClicked" })
-            val fallback = instructions.drop(instructions.indexOf(branch.label)).filterIsInstance<MethodInsnNode>()
-                .first { it.owner == "kotlin/jvm/functions/Function0" && it.name == "invoke" }
-            val fallbackCallback = previousCode(fallback) as org.objectweb.asm.tree.VarInsnNode
-            assertEquals(Opcodes.ALOAD, fallbackCallback.opcode)
-            assertEquals(callback.`var`, fallbackCallback.`var`, "$name must defer this exact native callback to the shared seam")
-            val nativeCallbacks = instructions.filterIsInstance<InvokeDynamicInsnNode>().flatMap { it.bsmArgs.filterIsInstance<Handle>() }
-                .filter { it.owner == host.name }.mapNotNull { handle -> host.methods.firstOrNull { it.name == handle.name && it.desc == handle.desc } }
-            assertTrue(nativeCallbacks.any { method -> method.instructions.filterIsInstance<MethodInsnNode>().any {
+            assertEquals(Opcodes.ICONST_1, previousCode(returned).opcode, "$name returns consumed on a title capture")
+            assertTrue(success.none { it is MethodInsnNode })
+            val afterTitle = instructions.drop(instructions.indexOf(branch.label))
+            if (press !== fallback) assertTrue(afterTitle.filterIsInstance<MethodInsnNode>()
+                .any { it.owner == host.name && it.name == fallback.name })
+            val fallbackInstructions = if (press === fallback) afterTitle else fallback.instructions.toList()
+            assertTrue(fallbackInstructions.filterIsInstance<MethodInsnNode>().any {
                 it.owner == "net/minecraft/client/gui/components/Button" && it.name == "mouseClicked"
-            } }, "$name uses a real native Button callback, not a test-only routing branch")
+            }, "$name uses a real native Button callback after title routing declines")
             val release = host.methods.single { it.name == releaseName }.instructions.toArray().toList()
             val commonRelease = release.filterIsInstance<MethodInsnNode>().single { it.owner == panel && it.name == "mouseReleased" }
             val nativeCapture = release.filterIsInstance<org.objectweb.asm.tree.FieldInsnNode>().first { it.name == captureName }
             assertTrue(release.indexOf(commonRelease) < release.indexOf(nativeCapture), "$name releases the common capture before native control ownership")
         }
         val common = readCompiledClass(panel)
-        for (method in listOf("beginControlPress", "mouseReleased")) assertTrue(common.methods.single { it.name == method }
-            .instructions.filterIsInstance<MethodInsnNode>().any { it.owner == prefix + "editing/LayoutUiSession" && it.name == method })
+        for (method in listOf("pressTitle", "mouseReleased")) assertTrue(common.methods.filter { it.name == method }.any { candidate ->
+            candidate.instructions.filterIsInstance<MethodInsnNode>().any { it.owner == prefix + "editing/LayoutUiSession" && it.name == method }
+        })
+    }
+
+    @Test fun `retired key repeat is checked before either host and retirement is released at the native boundary`() {
+        val prefix = "com/nullsora/latticeui/client/"
+        val retirement = prefix + "extensions/ClientModuleInputRetirement"
+        val events = readCompiledClass(prefix + "LatticeUIClientEvents")
+        val press = events.methods.single { it.name == "sharedKey" }.instructions.filterIsInstance<MethodInsnNode>()
+        val retired = press.indexOfFirst { it.owner == retirement && it.name == "isRetiredKey" }
+        assertTrue(retired >= 0 && retired < press.indexOfFirst { it.name == "preModuleKey" })
+        assertTrue(retired < press.indexOfFirst { it.name == "keyPressed" && it.owner.endsWith("/SharedOverlayHost") })
+        assertTrue(events.methods.single { it.name == "sharedKeyRelease" }.instructions.filterIsInstance<MethodInsnNode>()
+            .any { it.owner == retirement && it.name == "consumeKeyRelease" })
+    }
+
+    @Test fun `backpack tick retains owned pages while Ready stock is pending`() {
+        val prefix = "com/nullsora/latticeui/client/"
+        val owner = prefix + "actions/carried/CarriedContainerClientState"
+        val tick = readCompiledClass(prefix + "host/LatticeInventoryScreen").methods.single { it.name == "containerTick" }
+        val calls = tick.instructions.filterIsInstance<MethodInsnNode>().filter { it.owner == owner }
+        assertTrue(calls.any { it.name.startsWith("ownsPage") })
+        assertFalse(calls.any { it.name == "readyTokens" })
+    }
+
+    @Test fun `both hosts use the shared title and raised inventory submission order`() {
+        val prefix = "com/nullsora/latticeui/client/"
+        val presentation = prefix + "rendering/ModuleTitlePresentation"
+        val titlePass = readCompiledClass(presentation).methods.single { it.name == "render" }
+            .instructions.filterIsInstance<MethodInsnNode>()
+        val trim = titlePass.indexOfFirst { it.owner == prefix + "rendering/LatticeModuleRenderer" && it.name == "renderTitleTrim" }
+        assertTrue(trim >= 0, "Title-only hover must paint the perimeter without a raised inventory")
+        for ((host, method) in listOf("LatticeInventoryScreen" to "renderLabels", "SharedOverlayHost" to "renderForeground")) {
+            val render = readCompiledClass(prefix + "host/$host").methods.single { it.name == method }
+            assertTrue(render.instructions.filterIsInstance<MethodInsnNode>().any { it.owner == presentation && it.name == "render" })
+        }
     }
 
     @Test fun `vanilla inventory routing consumes real Opening final installation explicit close and lifecycle invalidation`() {
@@ -210,12 +249,12 @@ class NativeScreenContractTest {
         }
     }
 
-    @Test fun `both real hosts register descriptor widgets but only the inventory host offers guarded departure`() {
+    @Test fun `both real hosts register a gear but only the backpack menu offers guarded departure`() {
         val prefix = "com/nullsora/latticeui/client/"
         for ((name, rebuild) in listOf("LatticeInventoryScreen" to "rebuildInventoryWidgetsContent", "SharedOverlayHost" to "rebuildWidgetsContent")) {
             val host = readCompiledClass(prefix + "host/$name")
             assertTrue(host.methods.single { it.name == rebuild }.instructions.filterIsInstance<MethodInsnNode>().any {
-                it.owner == prefix + "rendering/ControlModuleGeometry" && it.name == "createButtons"
+                it.owner == prefix + "rendering/ControlModuleGeometry" && it.name == "createButton"
             })
             val all = host.methods.flatMap { it.instructions.filterIsInstance<MethodInsnNode>() }
             assertEquals(name == "LatticeInventoryScreen", all.any { it.owner == prefix + "session/VanillaInventoryNavigation" && it.name == "open" })
@@ -227,7 +266,21 @@ class NativeScreenContractTest {
             assertTrue(calls.any { it.name == name }, "the real departure guard must retain $name")
         assertTrue(calls.any { it.name.startsWith("mayAcceptCarriedContainerState") })
         assertTrue(calls.any { it.name == "getInventoryDragButton" })
-        assertFalse(inventory.methods.single { it.name == "activateControl" }.instructions.filterIsInstance<MethodInsnNode>().any { it.name == "setScreen" })
+        val open = inventory.methods.single { it.name == "openVanillaInventory" }.instructions.filterIsInstance<MethodInsnNode>()
+        assertTrue(open.any { it.owner == prefix + "session/VanillaInventoryNavigation" && it.name == "open" })
+        assertFalse(open.any { it.name == "setScreen" })
+        val toggle = inventory.methods.single { it.name == "toggleManagement" }.instructions.filterIsInstance<MethodInsnNode>()
+        assertFalse(toggle.any { it.owner == prefix + "session/VanillaInventoryNavigation" })
+
+        val events = readCompiledClass(prefix + "LatticeUIClientEvents")
+        assertTrue(events.methods.single { it.name == "sharedKey" }.instructions.filterIsInstance<MethodInsnNode>().any {
+            it.owner == inventory.name && it.name == "preModuleKey"
+        })
+        val beforeNative = inventory.methods.filter { it.name.startsWith("preModuleKey") }
+            .flatMap { it.instructions.filterIsInstance<MethodInsnNode>() }
+        assertTrue(beforeNative.any { it.owner == prefix + "editing/ManagementPanel" && it.name == "routeKey" &&
+            "Lnet/minecraft/client/gui/components/events/GuiEventListener;" in it.desc },
+            "The live Screen focus must reach the menu before the native inventory FIFO")
     }
 
     @Test fun `property narration uses the native non rendering widget bridge and retires with its host without new input hooks`() {
@@ -301,6 +354,36 @@ class NativeScreenContractTest {
         assertTrue(forwards.any { it.owner == "com/nullsora/latticeui/client/session/NativeScreenLifecycle" && it.name == "rawKey" && it.desc == "(III)V" })
         val release = events.methods.single { it.name == "sharedKeyRelease" }.instructions.filterIsInstance<MethodInsnNode>()
         assertTrue(release.any { it.name == "consumeKeyRelease" }, "GUI matching releases remain consumed before reaching their native handler")
+    }
+
+    @Test fun `gameplay key retirement is injected before vanilla changes the mapping on repeat`() {
+        val adapter = "ClientKeyboardRetirementMixin"
+        val mixin = readCompiledClass("com/nullsora/latticeui/mixin/$adapter")
+        val handler = mixin.methods.single { it.name == "latticeui\$beforeGameKey" }
+        val inject = handler.visibleAnnotations.single { it.desc.endsWith("/Inject;") }
+        val settings = inject.values.chunked(2).associate { it[0] as String to it[1] }
+        val at = (settings["at"] as List<*>).filterIsInstance<AnnotationNode>().single()
+            .values.chunked(2).associate { it[0] as String to it[1] }
+        assertEquals(listOf("keyPress(JIIII)V"), settings["method"])
+        assertEquals(true, settings["cancellable"])
+        assertEquals(1, settings["require"])
+        assertEquals(1, settings["allow"])
+        assertEquals("INVOKE", at["value"])
+
+        val calls = readCompiledClass("net/minecraft/client/KeyboardHandler").methods
+            .single { it.name == "keyPress" && it.desc == "(JIIII)V" }.instructions.filterIsInstance<MethodInsnNode>()
+        val beforeMappings = calls.indexOf(calls.single { "L${it.owner};${it.name}${it.desc}" == at["target"] })
+        val gui = calls.indexOfFirst { it.name == "wrapScreenError" }
+        val firstMapping = calls.indexOfFirst { it.owner == "net/minecraft/client/KeyMapping" && it.name == "set" }
+        val click = calls.indexOfFirst { it.owner == "net/minecraft/client/KeyMapping" && it.name == "click" }
+        assertTrue(gui >= 0 && gui < beforeMappings && beforeMappings < firstMapping && firstMapping < click)
+        assertEquals(listOf("blocksGameRepeat", "cancel"), handler.instructions.filterIsInstance<MethodInsnNode>().map { it.name })
+
+        val config = requireNotNull(javaClass.classLoader.getResourceAsStream("latticeui.mixins.json")).reader().use {
+            com.google.gson.JsonParser.parseReader(it).asJsonObject
+        }
+        assertTrue(config.getAsJsonArray("client").any { it.asString == adapter })
+        assertFalse(config.getAsJsonArray("mixins").any { it.asString == adapter })
     }
 
     @Test fun `public geometry accessor is backed by both real hosts publishing and revoking the shared projection`() {

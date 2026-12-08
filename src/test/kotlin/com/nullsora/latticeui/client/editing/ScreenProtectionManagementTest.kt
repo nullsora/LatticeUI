@@ -8,6 +8,7 @@ import com.nullsora.latticeui.client.interaction.sharedOverlayNativeWidgetClick
 import com.nullsora.latticeui.client.interaction.sharedOverlayOwnsCloseKey
 import com.nullsora.latticeui.client.rendering.InventorySlotDisplay
 import com.nullsora.latticeui.client.rendering.UiTooltipQueue
+import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
 import com.nullsora.latticeui.client.support.nativeTestFont
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.nullsora.latticeui.api.LayoutKind
@@ -171,7 +172,7 @@ class ScreenProtectionManagementTest {
     }
 
     @Test
-    fun `protection entry is safe and return restores entry mode while a later mode button wins`() {
+    fun `protection is an explicit subpage that owns native input until returning to use`() {
         val editor = Editor(settings())
         editor.safe = false
         editor.protect()
@@ -180,24 +181,26 @@ class ScreenProtectionManagementTest {
         editor.safe = true; editor.protect()
         assertTrue(editor.panel.isProtectionOpen)
         assertEquals(LayoutMode.EDIT, editor.layout.mode)
+        assertTrue(editor.panel.blocksInventoryInput(799.0, 599.0))
         editor.panel.toggleOpen(); editor.rebuild()
         assertTrue(editor.panel.isProtectionOpen)
+        assertTrue(editor.panel.blocksInventoryInput(799.0, 599.0), "collapse does not end protection editing")
         editor.panel.toggleOpen(); editor.back()
         assertEquals(LayoutMode.USE, editor.layout.mode)
         assertTrue(editor.panel.isOpen)
-        assertTrue(editor.panel.toggleEditMode(true, false)); editor.rebuild()
-        editor.protect(); editor.back()
-        assertEquals(LayoutMode.EDIT, editor.layout.mode)
-        editor.protect()
-        assertTrue(editor.panel.toggleEditMode(true, false))
-        assertEquals(LayoutMode.EDIT, editor.layout.mode)
         assertFalse(editor.panel.isProtectionOpen)
-        assertTrue(editor.panel.toggleEditMode(true, false))
-        assertEquals(LayoutMode.USE, editor.layout.mode)
-        assertTrue(editor.panel.isOpen)
-        editor.rebuild()
+        assertFalse(editor.panel.blocksInventoryInput(799.0, 599.0))
         assertTrue(editor.buttons.any { it.message == text("open") })
         assertFalse(editor.buttons.any { it.message == Component.translatable("screen.latticeui.manage.back") })
+
+        editor.protect()
+        editor.panel.toggleOpen()
+        assertFalse(editor.panel.isOpen)
+        assertEquals(ManagementPage.PROTECTION, editor.panel.page)
+        assertTrue(editor.panel.handleEscape(), "Esc explicitly exits the resident protection tool even when the panel is collapsed")
+        assertEquals(ManagementPage.MAIN, editor.panel.page)
+        assertEquals(LayoutMode.USE, editor.layout.mode)
+        assertFalse(editor.panel.blocksInventoryInput(799.0, 599.0))
     }
 
     @Test
@@ -307,25 +310,37 @@ class ScreenProtectionManagementTest {
     }
 
     @Test
-    fun `escape collapse tool exit GUI close and automatic geometry changes cancel preview and swallow only its matching release`() {
-        val cancellations: List<(Editor) -> Unit> = listOf(
-            { assertTrue(it.panel.handleEscape()) },
-            { it.panel.toggleOpen() },
-            { assertTrue(it.panel.toggleEditMode(true, false)) },
-            { it.panel.close() },
-            { it.settings.updateGeometry(body.translated(10.0, 0.0), emptyMap()); it.panel.syncGeometry(800, 600) },
-            { it.width = 801; it.panel.syncGeometry(801, 600) },
+    fun `escape collapse tool exit close and geometry changes cancel preview and swallow only its matching release`() {
+        val cancellations: List<Pair<String, (Editor) -> Unit>> = listOf(
+            "escape" to { editor: Editor -> assertTrue(editor.panel.handleEscape()) },
+            "collapse" to { editor: Editor -> editor.panel.toggleOpen() },
+            "exit" to { editor: Editor -> editor.panel.ui.back(); editor.rebuild() },
+            "close" to { editor: Editor -> editor.panel.close() },
+            "geometry" to { editor: Editor ->
+                editor.settings.updateGeometry(body.translated(10.0, 0.0), emptyMap())
+                editor.panel.syncGeometry(800, 600)
+            },
+            "resize" to { editor: Editor ->
+                editor.width = 801
+                editor.layout.resize(801, 600)
+                editor.panel.syncGeometry(801, 600)
+            },
         )
-        cancellations.forEachIndexed { index, cancel ->
-            val store = ScreenProtectionStore(root.resolve("cancel-$index"))
+        for ((kind, cancel) in cancellations) {
+            val store = ScreenProtectionStore(root.resolve("cancel-$kind"))
             val settings = store.open(scope, key).also { it.updateGeometry(body, emptyMap()) }
             val editor = Editor(settings); editor.protect()
             assertTrue(editor.panel.mouseClicked(350.0, 240.0, 0))
             assertTrue(editor.panel.mouseDragged(378.0, 251.0, 0))
             cancel(editor)
             assertFalse(editor.panel.hasPointerCapture)
-            assertFalse(editor.panel.mouseReleased(378.0, 251.0, 1), "an unrelated release is not the cancelled gesture")
-            assertTrue(editor.panel.mouseReleased(378.0, 251.0, 0))
+            if (kind == "close") {
+                assertTrue(ClientModuleInputRetirement.consumeMouseRelease(0), "the closing host transfers the release fence")
+                assertFalse(ClientModuleInputRetirement.consumeMouseRelease(0))
+            } else {
+                assertFalse(editor.panel.mouseReleased(378.0, 251.0, 1), "an unrelated release is not the cancelled gesture")
+                assertTrue(editor.panel.mouseReleased(378.0, 251.0, 0))
+            }
             assertFalse(editor.panel.mouseReleased(378.0, 251.0, 0), "matching release is swallowed exactly once")
             assertEquals(UiRect(0.0, 0.0, 176.0, 166.0), settings.regions.single().relativeBounds)
             assertFalse(Files.exists(store.path(scope, key)), "cancel must not create a protection snapshot")
@@ -442,6 +457,7 @@ class ScreenProtectionManagementTest {
         assertArrayEquals(external, Files.readAllBytes(file))
         assertFalse(editor.panel.isProtectionOpen)
         assertEquals(ManagementPage.MAIN, editor.panel.page)
+        assertEquals(LayoutMode.USE, editor.layout.mode)
         assertFalse(editor.reveal(text("disable")).active)
     }
 

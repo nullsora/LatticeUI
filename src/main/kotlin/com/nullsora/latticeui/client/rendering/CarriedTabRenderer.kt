@@ -28,12 +28,21 @@ import kotlin.math.floor
 /** Draws the same screen-space cells that own input; no independently rounded native button geometry. */
 @EventBusSubscriber(modid = LatticeUI.MODID, value = [Dist.CLIENT], bus = EventBusSubscriber.Bus.MOD)
 internal object CarriedTabRenderer {
-    fun render(gui: GuiGraphics, font: Font, controls: CarriedTabControls, x: Double, y: Double) {
-        val rows = controls.rowsAt(x, y)
-        if (rows.isEmpty()) return
-        UiLayers.render(gui, UiSurface.MODULE_LABEL, NativeUiPath.NONE) {
-            rows.forEach { row ->
-                row.tabs.forEach { drawTab(gui, font, it, multiPage = row.tabs.size > 1) }
+    fun render(gui: GuiGraphics, font: Font, rows: List<CarriedTabControls.RowView>) {
+        val stages = rows.groupBy { requireNotNull(it.group.title).surface }
+        for ((surface, stage) in stages.entries.sortedBy { it.key.z }) {
+            UiLayers.render(gui, surface, NativeUiPath.NONE) {
+                stage.forEach { row ->
+                    val title = requireNotNull(row.group.title)
+                    for (visible in title.visibleBounds) {
+                        val draw = {
+                            row.tabs.filter { it.cell.bounds.intersects(visible) }.forEach {
+                                drawTab(gui, font, it, multiPage = row.tabs.size > 1, surface = surface)
+                            }
+                        }
+                        if (visible == title.bounds) draw() else clippedTo(gui, visible, draw)
+                    }
+                }
             }
         }
     }
@@ -41,11 +50,10 @@ internal object CarriedTabRenderer {
     fun renderPreview(gui: GuiGraphics, controls: CarriedTabControls) {
         val preview = controls.dropPreview ?: return
         UiLayers.render(gui, UiSurface.EDIT_OUTLINE, NativeUiPath.NONE) {
-            val row = preview.titlePreview?.row
-            row?.let {
-                fill(gui, it.bounds, PREVIEW_TITLE)
-                it.cells.forEach { cell ->
-                    fill(gui, cell.bounds, if (preview.titlePreview.selected == preview.titlePreview.pages[cell.index].id)
+            preview.titlePreview?.let { title ->
+                fill(gui, preview.bounds.copy(height = CarriedTabRow.HEIGHT), PREVIEW_TITLE)
+                title.row.cells.forEach { cell ->
+                    fill(gui, cell.bounds, if (cell.index == title.selectedIndex)
                         PREVIEW_SELECTED else PREVIEW_TAB)
                     fill(gui, cell.bounds.copy(top = cell.bounds.bottom - 1.0, height = 1.0), ACTIVE_LINE)
                 }
@@ -110,7 +118,7 @@ internal object CarriedTabRenderer {
         }
     }
 
-    private fun drawTab(gui: GuiGraphics, font: Font, tab: CarriedTabControls.TabView, multiPage: Boolean) {
+    private fun drawTab(gui: GuiGraphics, font: Font, tab: CarriedTabControls.TabView, multiPage: Boolean, surface: UiSurface) {
         val cell = tab.cell
         if (multiPage) {
             fill(gui, cell.bounds, when {
@@ -127,20 +135,21 @@ internal object CarriedTabRenderer {
         val stack = tab.page.icon?.takeIf { multiPage && !it.isEmpty }
         val layout = cell.label(tab.showClose, hasIcon = stack != null)
         val icon = layout.icon
-        if (stack != null && icon != null) drawItem(gui, stack, icon)
+        if (stack != null && icon != null) drawItem(gui, stack, icon, surface)
         drawName(gui, font, tab.page.name, layout.text,
-            if (tab.selected || tab.hovered || !multiPage) ACTIVE_TEXT else INACTIVE_TEXT, layout.scale, allowIconOnly = icon != null)
+            if (tab.selected || tab.hovered || !multiPage) ACTIVE_TEXT else INACTIVE_TEXT,
+            (layout.text.height / font.lineHeight).toFloat(), allowIconOnly = icon != null)
         if (tab.showClose && cell.close.width >= font.width(CLOSE_TEXT)) {
             val x = cell.close.left + (cell.close.width - font.width(CLOSE_TEXT)) / 2.0
             gui.drawString(font, CLOSE_TEXT, x.toFloat(), cell.close.top.toFloat(), if (tab.closeFocused) ACTIVE_TEXT else CLOSE_COLOR, false)
         }
     }
 
-    private fun drawItem(gui: GuiGraphics, stack: ItemStack, bounds: UiRect) = clippedTo(gui, bounds) {
+    private fun drawItem(gui: GuiGraphics, stack: ItemStack, bounds: UiRect, surface: UiSurface) = clippedTo(gui, bounds) {
         val pose = gui.pose()
         pose.pushPose()
         try {
-            UiLayers.place(pose, UiSurface.MODULE_LABEL_ITEM, NativeUiPath.ITEM)
+            UiLayers.place(pose, surface, NativeUiPath.ITEM)
             pose.translate(bounds.left.toFloat(), bounds.top.toFloat(), 0f)
             val scale = (bounds.width / 16.0).toFloat()
             pose.scale(scale, scale, 1f) // Do not scale vanilla's native Z offset.

@@ -4,6 +4,7 @@ import com.nullsora.latticeui.client.actions.carried.PreparedCarriedView
 import com.nullsora.latticeui.client.actions.carried.RestoredCarriedViews
 import com.nullsora.latticeui.layout.CarriedContainerPlacement
 import com.nullsora.latticeui.layout.LayoutSession
+import com.nullsora.latticeui.layout.ModulePresentation
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel
 import com.nullsora.latticeui.shared.carried.CarriedKind
 import com.nullsora.latticeui.shared.carried.CarriedLocations
@@ -12,7 +13,7 @@ import net.minecraft.core.component.DataComponents
 import net.minecraft.world.item.ItemStack
 
 /** Local presentation only. The action owner alone decides Ready/BatchReady/Close.
- * A tentative candidate owns exact live bindings, never a durable presentation write. */
+ * A tentative candidate owns exact live bindings; only an accepted manual Open may settle a preference. */
 internal class CarriedPresentationTransaction(
     private val session: LayoutSession,
     private val persistence: LayoutPresentationPersistence,
@@ -34,7 +35,8 @@ internal class CarriedPresentationTransaction(
         if (!requestMatches()) return null
         fun current(): Boolean = available() && validSource(grant, source) && requestMatches() &&
             ItemStack.matches(sourceAtPrepare, source(grant.source) ?: ItemStack.EMPTY)
-        return preparePlacement(opening.placement, grant, tabAppearance(sourceAtPrepare), ::current, noRoom)
+        return preparePlacement(opening.placement, grant, tabAppearance(sourceAtPrepare), ::current, noRoom,
+            persistence.recentlyClosed(opening.placement.type))
     }
 
     /** Match only fresh grants at their original direct source, then place the valid subset as one group. */
@@ -83,6 +85,12 @@ internal class CarriedPresentationTransaction(
             val grant = tabs.page(id) ?: continue
             val hasDisplay = persistence.presentation(grant.source)?.type == grant.kind.moduleType()
             val retained = revoke(grant, hasDisplay)
+            if (tabs.page(id) !== grant) {
+                // The request owner already rolled back this tentative page. Its prior
+                // display record, if any, did not belong to the page being removed.
+                retired = true
+                continue
+            }
             if (!retained && !preserveDisplay) persistence.forgetPresentation(grant.source)
             retired = tabs.remove(id, rememberPosition) != null || retired
         }
@@ -98,34 +106,63 @@ internal class CarriedPresentationTransaction(
     }
 
     private fun preparePlacement(placement: CarriedContainerPlacement, grant: CarriedAccessModel.State,
-        sourceAppearance: ItemStack, current: () -> Boolean, noRoom: () -> Unit): PreparedCarriedView {
+        sourceAppearance: ItemStack, current: () -> Boolean, noRoom: () -> Unit, preference: ModulePresentation?,
+    ): PreparedCarriedView {
         var id: CarriedPageId? = null
         var attempted = false
         var rolledBack = false
-        return PreparedCarriedView(commit = {
-            if (attempted) false else {
-                attempted = true
-                val view = if (current() && tabs.canActivate(grant)) session.activateCarriedContainer(placement) else null
-                if (view == null) { noRoom(); false } else {
-                    id = tabs.activate(view.instanceId, grant, sourceAppearance)
-                    if (id == null) {
-                        session.endCarriedContainer(view.instanceId, rememberPosition = false)
-                        noRoom()
-                        false
-                    } else true
-                }
-            }
-        }, visible = {
+        var settlementAttempted = false
+        var settled = false
+        var consumePositions: (() -> Unit)? = null
+        var checkpoint: LayoutSession.TransferCheckpoint? = null
+        var candidateRevision: Pair<Long, Long>? = null
+        fun visible(): Boolean =
             !rolledBack && current() && id?.let {
                 tabs.page(it) === grant && tabs.groupForPage(it)?.let { group ->
                     group.current == it && session.captureCarriedContainerPresentation(group.instanceId) != null
                 } == true
             } == true
-        }, rollback = {
-            if (!rolledBack) {
+        return PreparedCarriedView(commit = {
+            if (attempted) false else {
+                attempted = true
+                val view = if (current() && tabs.canActivate(grant)) {
+                    if (preference != null) checkpoint = session.checkpoint()
+                    if (preference == null) session.activateCarriedContainer(placement)
+                    else session.activateCarriedContainer(placement) { consumePositions = it }
+                } else null
+                if (view == null) { noRoom(); false } else {
+                    id = tabs.activate(view.instanceId, grant, sourceAppearance)
+                    if (id == null) {
+                        session.endCarriedContainer(view.instanceId, rememberPosition = false)
+                        checkpoint?.let(session::restore)
+                        noRoom()
+                        false
+                    } else {
+                        if (checkpoint != null) candidateRevision = session.layoutRevision to tabs.revision
+                        true
+                    }
+                }
+            }
+        }, visible = ::visible, rollback = {
+            if (!rolledBack && !settled) {
                 rolledBack = true
                 attempted = true
+                val restoreGeometry = id?.let(tabs::page) === grant &&
+                    candidateRevision == (session.layoutRevision to tabs.revision)
                 removeCandidate(grant)
+                // Restore the allocator only while no newer layout or tab state can be overwritten.
+                // Idle history was never mutated by this candidate.
+                if (restoreGeometry) checkpoint?.let(session::restore)
+            }
+        }, settle = preference?.let { captured ->
+            {
+                if (settlementAttempted || !visible()) false else {
+                    settlementAttempted = true
+                    persistence.settlePreferredOpen(grant, captured).also {
+                        settled = it
+                        if (it) consumePositions?.invoke()
+                    }
+                }
             }
         })
     }

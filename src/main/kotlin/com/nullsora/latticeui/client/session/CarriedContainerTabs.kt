@@ -1,5 +1,6 @@
 package com.nullsora.latticeui.client.session
 
+import com.nullsora.latticeui.api.ModuleTitleDisplay
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.LayoutSession.CarriedLayoutEdit
 import com.nullsora.latticeui.layout.ModuleSize
@@ -57,9 +58,10 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
         private set
 
     init {
-        session.carriedDisplayAllowed = { id, variant, size ->
+        session.carriedDisplayAllowed = { id, variant, size, titleDisplay ->
             val group = groupByInstance[id]
-            group == null || supportsDisplay(group.pages, variant, size)
+            group == null || (group.pages.size <= 1 || titleDisplay == ModuleTitleDisplay.ALWAYS) &&
+                supportsDisplay(group.pages, variant, size)
         }
     }
 
@@ -178,36 +180,31 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
             is MoveSource.Module -> group(source.instanceId)
         } ?: return null
         if (!isVisible(from.instanceId)) return null
-        val sourceView = session.captureCarriedContainerPresentation(from.instanceId) ?: return null
+        if (!session.isCarriedExpanded(from.instanceId)) return null
         return when (destination) {
             is MoveDestination.Insert -> {
                 val into = group(destination.targetInstanceId) ?: return null
                 if (!isVisible(into.instanceId) || destination.index !in 0..into.pages.size) return null
-                val pageId = when (source) {
-                    is MoveSource.Page -> source.pageId
-                    is MoveSource.Module -> from.pages.singleOrNull()?.takeIf { sourceView.variantId == "untitled" }
-                } ?: return null
+                val pageId = (source as? MoveSource.Page)?.pageId ?: return null
                 if (from.instanceId == into.instanceId) {
-                    if (source !is MoveSource.Page || sourceView.variantId != "titled") return null
+                    if (from.pages.size < 2) return null
                     val sourceIndex = from.pages.indexOf(pageId)
                     val index = destination.index - if (sourceIndex < destination.index) 1 else 0
                     val order = (from.pages - pageId).toMutableList().apply { add(index, pageId) }.toList()
-                    val layout = session.previewCarriedInsertion(from.instanceId, into.instanceId, "titled", false) ?: return null
+                    val layout = session.previewCarriedInsertion(from.instanceId, into.instanceId, ModuleTitleDisplay.ALWAYS, false)
+                        ?: return null
                     MovePlan(this, revision, from, null, from.copy(pages = order), null, null, layout, addsTitle = false)
                 } else {
                     if (into.pages.size >= MAX_CARRIED_TAB_PAGES || (into.pages + pageId).any { page(it)?.kind != CarriedKind.SHULKER })
                         return null
-                    val targetView = session.captureCarriedContainerPresentation(into.instanceId) ?: return null
-                    val insert = if (source is MoveSource.Module) into.pages.size else destination.index
-                    val order = into.pages.toMutableList().apply { add(insert, pageId) }.toList()
-                    val footprint = ModuleType.CARRIED_SHULKER.variants.firstOrNull { it.stableId == "titled" }
-                        ?: return null
-                    if (!supportsDisplay(order, "titled", footprint.size)) return null
+                    val target = session.captureModulePresentation(into.instanceId) ?: return null
+                    val order = into.pages.toMutableList().apply { add(destination.index, pageId) }.toList()
+                    if (!supportsDisplay(order, target.variantId, target.size)) return null
                     val remaining = withoutPage(from, pageId)
-                    val layout = session.previewCarriedInsertion(from.instanceId, into.instanceId, "titled", remaining == null)
+                    val layout = session.previewCarriedInsertion(from.instanceId, into.instanceId, ModuleTitleDisplay.ALWAYS, remaining == null)
                         ?: return null
                     MovePlan(this, revision, from, into, remaining, into.copy(pages = order, current = pageId),
-                        null, layout, addsTitle = targetView.variantId != "titled")
+                        null, layout, addsTitle = target.titleDisplay != ModuleTitleDisplay.ALWAYS)
                 }
             }
             is MoveDestination.Place, MoveDestination.DetachNearby -> {
@@ -255,8 +252,7 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
     }
 
     private fun supportsDisplay(members: List<CarriedPageId>, variant: String?, size: ModuleSize): Boolean =
-        (members.size <= 1 || variant == "titled") &&
-            members.all { id -> page(id)?.let { supportsDisplay(it, variant, size) } == true }
+        members.all { id -> page(id)?.let { supportsDisplay(it, variant, size) } == true }
 
     private fun supportsDisplay(grant: State, variant: String?, size: ModuleSize): Boolean =
         grant.kind.moduleType().variants.any { it.stableId == variant && it.supports(size) }

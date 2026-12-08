@@ -26,6 +26,7 @@ internal class ClientModuleContent(
     inventoryHost: ClientModuleInventoryHost? = null,
     cursorHeld: () -> Boolean = { false },
     hoverHost: () -> ModuleInventoryHoverHost? = { null },
+    keepContentInEdit: () -> Boolean = { false },
 ) : AutoCloseable {
     val runtime = ClientModuleRuntime(session, kind, clients, { store?.settingsPort(session, it) }, commandPort,
         live, pointerOwner, { ids ->
@@ -36,7 +37,7 @@ internal class ClientModuleContent(
                 val validation = type?.definition?.settings?.validate(type.definition.settings.version, record.settings?.values ?: emptyMap<String, Any>())
                 if (validation is SettingsValidation.Valid) record.copy(settings = validation.settings) else null
             }
-        }, inputAllowed, nativePage, inventoryHost, cursorHeld, hoverHost)
+        }, inputAllowed, nativePage, inventoryHost, cursorHeld, hoverHost, keepContentInEdit)
     init { ClientModuleDispatcher.attach(runtime) }
 
     fun availabilitySnapshot(): Map<ModuleType, ModuleAvailability> {

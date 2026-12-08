@@ -40,9 +40,9 @@ class VariantLayoutTest {
 
         fun rooms(leftWidth: Double, leftHeight: Double, rightWidth: Double, rightHeight: Double) {
             session.setProtectedRegions(listOf(
-                UiRect(0.0, 0.0, leftWidth, 180.0 - leftHeight),
+                UiRect(0.0, 0.0, leftWidth, 180.0 - leftHeight - MODULE_TITLE_HEIGHT),
                 UiRect(leftWidth, 0.0, 360.0 - leftWidth - rightWidth, 180.0),
-                UiRect(360.0 - rightWidth, 0.0, rightWidth, 180.0 - rightHeight),
+                UiRect(360.0 - rightWidth, 0.0, rightWidth, 180.0 - rightHeight - MODULE_TITLE_HEIGHT),
             ))
         }
 
@@ -60,7 +60,8 @@ class VariantLayoutTest {
         rooms(162.0, 126.0, 144.0, 144.0)
         val keepsWidth = requireNotNull(session.addModule(type))
         assertEquals(ModuleSize(162, 126), keepsWidth.size, "both keep one side; preserve width over area")
-        assertEquals(UiRect(0.0, 54.0, 162.0, 126.0), keepsWidth.displayBounds)
+        assertEquals(UiRect(0.0, 45.0, 162.0, 135.0), keepsWidth.displayBounds)
+        assertEquals(UiRect(0.0, 54.0, 162.0, 126.0), keepsWidth.contentBounds)
         assertEquals(LayoutAnchor.BOTTOM_RIGHT, keepsWidth.anchor)
         assertEquals("stepped", keepsWidth.variantId)
         assertTrue(store.saveEdit(session))
@@ -106,8 +107,43 @@ class VariantLayoutTest {
         val control = layout.moduleViews.single()
         assertTrue(control.isTemporarilyCollapsed)
         val added = requireNotNull(layout.addModule(type))
-        assertEquals(UiRect(0.0, 63.0, 90.0, 144.0), added.displayBounds)
+        assertEquals(UiRect(0.0, 36.0, 90.0, 153.0), added.displayBounds)
         assertEquals(control, layout.moduleViews.first())
+    }
+
+    @Test
+    fun `manual add tries committed preferred presentation exactly then relocates it before falling back`() {
+        val kind = LayoutKind.SHARED_OVERLAY
+        val definition = ModuleDefinition("examplemod:preferred", "examplemod.preferred", setOf(kind), InstancePolicy.MULTIPLE,
+            listOf(DisplayVariant("small", "examplemod.small", FootprintSpec.Fixed(ModuleGridSize(2, 2))),
+                DisplayVariant("wide", "examplemod.wide", FootprintSpec.Fixed(ModuleGridSize(4, 2)))),
+            supportsHoverTitle = true, defaultTitleDisplay = ModuleTitleDisplay.ON_HOVER)
+        val registry = ModuleRegistry.Builder(includeBuiltIns = false).apply { register(definition) }.freeze()
+        val type = registry.types.single()
+        val layout = LayoutSession(kind, registry).also { it.resize(181, 91) }
+        val preferred = ModulePresentation(type, CarriedContainerPosition(LayoutAnchor.BOTTOM_RIGHT, GridOffset(-1, -1)),
+            ModuleSize(36, 18), "wide", ModuleTitleDisplay.ALWAYS)
+        assertEquals(preferred, (layout.planModuleAddition(type, preferred) as ModuleAddition.Ready).presentation)
+        assertTrue(layout.moduleViews.isEmpty())
+        val exact = requireNotNull(layout.addModule(type, preferred))
+        assertEquals(preferred, layout.captureModulePresentation(exact.instanceId))
+        val moved = requireNotNull(layout.addModule(type, preferred))
+        val actual = requireNotNull(layout.captureModulePresentation(moved.instanceId))
+        assertNotEquals(preferred.position, actual.position)
+        assertEquals(preferred.copy(position = actual.position), actual)
+        assertEquals(exact, layout.visibleModuleViews.first())
+
+        val narrow = LayoutSession(kind, registry).also { it.resize(27, 63) }
+        val fallback = requireNotNull(narrow.addModule(type, preferred))
+        assertEquals("small", fallback.variantId)
+        assertEquals(ModuleTitleDisplay.ON_HOVER, fallback.titleDisplay)
+        assertEquals(LayoutMode.USE, narrow.mode)
+        narrow.setProtectedBounds(UiRect(0.0, 0.0, 27.0, 63.0))
+        val before = narrow.savedModules()
+        val revision = narrow.layoutRevision
+        assertNull(narrow.addModule(type, preferred))
+        assertEquals(before, narrow.savedModules())
+        assertEquals(revision, narrow.layoutRevision)
     }
 
     @Test

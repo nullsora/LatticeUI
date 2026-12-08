@@ -11,6 +11,8 @@ import com.nullsora.latticeui.client.storage.layout.ModuleDefaultsStore
 import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.client.config.ModuleDefaultsEntryScreen
 import com.nullsora.latticeui.client.config.ModuleDefaultsScreen
+import com.nullsora.latticeui.client.rendering.ModuleTitleSwitch
+import com.nullsora.latticeui.client.session.NativeScreenLifecycle
 import com.nullsora.latticeui.client.support.nativeTestFont
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import net.minecraft.client.Minecraft
@@ -26,6 +28,8 @@ import sun.misc.Unsafe
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.lwjgl.glfw.GLFW.GLFW_KEY_SPACE
+import org.lwjgl.glfw.GLFW.GLFW_RELEASE
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -43,7 +47,7 @@ class ModuleDefaultsEditingTest {
     private val file get() = directory.resolve("module-defaults.json")
     private fun vector(vararg values: Int) = JsonArray().apply { values.forEach(::add) }
 
-    /** Set up only the native font/list; drive the actual CycleButton without starting a client. */
+    /** Set up only the native font/list; drive the real settings widgets without starting a client. */
     private fun widgets(editor: ModuleDefaultsStore.Editor, type: ModuleType, kind: LayoutKind, draft: JsonObject): List<AbstractWidget> {
         val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").let { it.isAccessible = true; it.get(null) as Unsafe }
         val parent = unsafe.allocateInstance(ModuleDefaultsScreen::class.java) as ModuleDefaultsScreen
@@ -80,14 +84,12 @@ class ModuleDefaultsEditingTest {
         }
     }
 
-    @Test fun `defaults cycle keeps control variants grouped and skips backpack only variants in shared layouts`() {
+    @Test fun `defaults cycle offers the same two control sizes in both layouts`() {
         withNativeWidgetAudio {
             val type = ModuleType.INVENTORY_CONTROLS
             val editor = ModuleDefaultsStore(directory, {}).openEditor(registry())
-            val two = listOf("standard_vertical", "standard_horizontal", "compact_vertical", "compact_horizontal")
-            val three = listOf("standard_vertical_three", "standard_horizontal_three", "compact_vertical_three", "compact_horizontal_three")
+            val expected = listOf("roomy", "compact")
             for (kind in LayoutKind.entries) {
-                val expected = if (kind == LayoutKind.BACKPACK) two + three else two
                 val draft = editor.entry(type, kind)
                 val button = widgets(editor, type, kind, draft).filterIsInstance<CycleButton<*>>().first()
                 val actual = expected.map {
@@ -96,8 +98,44 @@ class ModuleDefaultsEditingTest {
                     id
                 }
                 assertEquals(expected, actual, kind.name)
-                assertEquals("standard_vertical", draft["variant"].asString, "the cycle wraps to the original default")
+                assertEquals("roomy", draft["variant"].asString, "the cycle wraps to the original default")
             }
+        }
+    }
+
+    @Test fun `defaults hover title switch edits only the draft and startup snapshot changes on reload`() {
+        withNativeWidgetAudio {
+            val registry = registry()
+            val type = ModuleType.INVENTORY_OFFHAND
+            val kind = LayoutKind.BACKPACK
+            val store = ModuleDefaultsStore(directory, {})
+            val startup = store.load(registry)
+            val editor = store.openEditor(registry)
+            val draft = editor.entry(type, kind)
+            val toggle = widgets(editor, type, kind, draft).filterIsInstance<ModuleTitleSwitch>().single()
+            assertTrue(toggle.hoverEnabled)
+            val scan = 57
+            toggle.setFocused(true)
+            try {
+                assertTrue(toggle.keyPressed(GLFW_KEY_SPACE, scan, 0))
+                assertFalse(toggle.hoverEnabled)
+                repeat(3) {
+                    assertTrue(toggle.keyPressed(GLFW_KEY_SPACE, scan, 0))
+                    assertFalse(toggle.hoverEnabled, "holding the activation key must not flip the draft again")
+                }
+                NativeScreenLifecycle.rawKey(GLFW_KEY_SPACE, scan, GLFW_RELEASE)
+                assertTrue(toggle.keyPressed(GLFW_KEY_SPACE, scan, 0))
+                assertTrue(toggle.hoverEnabled)
+            } finally {
+                NativeScreenLifecycle.rawKey(GLFW_KEY_SPACE, scan, GLFW_RELEASE)
+            }
+            assertTrue(toggle.mouseClicked(toggle.x + toggle.width / 2.0, toggle.y + toggle.height / 2.0, 0))
+            assertFalse(toggle.hoverEnabled)
+            assertEquals("always", draft["titleDisplay"].asString)
+            assertEquals("on_hover", editor.entry(type, kind)["titleDisplay"].asString)
+            assertEquals(DefaultsSaveResult.SAVED, editor.save(type, kind, draft))
+            assertEquals(ModuleTitleDisplay.ON_HOVER, startup.forModule(type, kind).titleDisplay)
+            assertEquals(ModuleTitleDisplay.ALWAYS, ModuleDefaultsStore(directory, {}).load(registry).forModule(type, kind).titleDisplay)
         }
     }
 
@@ -106,7 +144,7 @@ class ModuleDefaultsEditingTest {
         val control = ModuleType.INVENTORY_CONTROLS
         val modules = JsonObject().apply {
             repeat(2047) { add("missing_$it:panel", JsonObject()) }
-            add(control.definition.id, JsonObject().apply { add("backpack", JsonObject().apply { addProperty("variant", "compact_horizontal") }) })
+            add(control.definition.id, JsonObject().apply { add("backpack", JsonObject().apply { addProperty("variant", "compact") }) })
         }
         Files.writeString(file, JsonObject().apply { addProperty("schema", 1); add("modules", modules) }.toString())
         val store = ModuleDefaultsStore(directory, {}); val startup = store.load(registry)
@@ -128,7 +166,7 @@ class ModuleDefaultsEditingTest {
         val next = ModuleDefaultsStore(directory, {}).load(registry)
         assertNotSame(ModuleDefaults.AUTHOR, next)
         assertEquals(21, next.forModule(control, LayoutKind.BACKPACK).order)
-        assertEquals("compact_horizontal", next.forModule(control, LayoutKind.BACKPACK).variantId)
+        assertEquals("compact", next.forModule(control, LayoutKind.BACKPACK).variantId)
     }
 
     @Test fun `CU-R1 object field limit is checked before writing and preserves another layout context`() {

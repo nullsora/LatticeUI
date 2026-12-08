@@ -38,10 +38,11 @@ internal class ClientModuleHostContent(
     inventoryHost: ClientModuleInventoryHost? = null,
     cursorHeld: () -> Boolean = { false },
     hoverHost: () -> ModuleInventoryHoverHost? = { null },
+    keepContentInEdit: () -> Boolean = { false },
 ) : AutoCloseable {
     private val content = ClientModuleContent(session, kind, definitions, clients, store, commandPort,
         { live() && enabled() }, { x, y -> if (enabled()) owner(x, y) else null },
-        { enabled() && usable() && !gesture() }, nativePage, inventoryHost, cursorHeld, hoverHost)
+        { enabled() && usable() && !gesture() }, nativePage, inventoryHost, cursorHeld, hoverHost, keepContentInEdit)
     val runtime get() = content.runtime
 
     private fun blocked() = !usable()
@@ -91,7 +92,11 @@ internal class ClientModuleHostContent(
         if (higher()) { runtime.cancelInput(); return true }
         if (blocked()) { runtime.cancelInput(); return true }
         if (!enabled() || gesture()) return false
-        if (session.mode == LayoutMode.EDIT) { runtime.cancelInput(); return !closeKey }
+        if (session.mode == LayoutMode.EDIT) {
+            runtime.cancelInput()
+            if (!closeKey) ClientModuleInputRetirement.retireKey(key, scan)
+            return !closeKey
+        }
         if (externalTextFocus && !runtime.hasTextFocus) return false
         if (!runtime.hasFocus && (closeKey || nativeFocus)) return false
         return runtime.keyPressed(key, scan, mods, x, y, closeKey)

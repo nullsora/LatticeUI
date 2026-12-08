@@ -204,6 +204,7 @@ class ModuleDefaultsStore(private val directory: Path, private val warn: (String
 
     private fun encode(value: ModuleInitialState): JsonObject = JsonObject().apply {
         value.variantId?.let { addProperty("variant", it) }
+        addProperty("titleDisplay", value.titleDisplay.id)
         add("size", ints(value.size.width / 9, value.size.height / 9))
         addProperty("anchor", value.anchor.name); add("gridOffset", ints(value.gridOffset.x, value.gridOffset.y))
         addProperty("present", value.present); addProperty("hidden", value.hidden); addProperty("order", value.order)
@@ -250,8 +251,13 @@ class ModuleDefaultsStore(private val directory: Path, private val warn: (String
     }
 
     private fun decodeEntry(entry: JsonObject, type: ModuleType, kind: LayoutKind): ModuleInitialState {
-        require(entry.keySet().all { it in setOf("variant", "size", "anchor", "gridOffset", "present", "hidden", "order", "settings") }) { "unknown creation field" }
+        require(entry.keySet().all { it in setOf("variant", "titleDisplay", "size", "anchor", "gridOffset", "present", "hidden", "order", "settings") }) { "unknown creation field" }
         val base = ModuleDefaults.author(type, kind)
+        val titleDisplay = entry["titleDisplay"]?.let {
+            val id = string(it)
+            ModuleTitleDisplay.entries.firstOrNull { it.id == id } ?: error("unknown title display $id")
+        } ?: base.titleDisplay
+        require(type.supports(titleDisplay)) { "unsupported title display" }
         val variant = entry["variant"]?.let(::string) ?: base.variantId
         val selected = type.variantsFor(kind).firstOrNull { it.stableId == variant }
         require(variant == null || selected != null) { "unknown variant $variant" }
@@ -288,7 +294,7 @@ class ModuleDefaultsStore(private val directory: Path, private val warn: (String
         } } }.toMap()
         val checked = schema.validate(schema.version, settings)
         require(checked is SettingsValidation.Valid) { "invalid settings: $checked" }
-        return ModuleInitialState(variant, size, anchor, offset, present, hidden, order, checked.settings)
+        return ModuleInitialState(variant, size, anchor, offset, present, hidden, order, checked.settings, titleDisplay)
     }
 
     private fun integer(value: JsonElement?): Int {

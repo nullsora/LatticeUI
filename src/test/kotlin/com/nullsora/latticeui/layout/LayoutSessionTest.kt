@@ -5,6 +5,7 @@ import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.shared.catalog.ModuleVariant
 import com.nullsora.latticeui.client.interaction.*
 import com.nullsora.latticeui.api.LayoutKind
+import com.nullsora.latticeui.api.ModuleTitleDisplay
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -51,7 +52,7 @@ class LayoutSessionTest {
         layout.setProtectedRegions(regions.toList())
         assertTrue(layout.hasInputCapture)
         assertEquals(GridOffset(2, 1), layout.moduleViews.single().dragPreviewOffset)
-        layout.setProtectedRegions(regions + UiRect(18.0, 9.0, 36.0, 63.0))
+        layout.setProtectedRegions(regions + UiRect(18.0, 9.0, 36.0, 36.0))
         assertFalse(layout.hasInputCapture)
         assertEquals(GridOffset(1, 1), layout.moduleViews.single().gridOffset)
         assertEquals(0L, layout.layoutRevision)
@@ -141,6 +142,56 @@ class LayoutSessionTest {
     }
 
     @Test
+    fun `title toggle preserves exact content bounds for all anchors on odd viewports`() {
+        val type = ModuleType.INVENTORY_OFFHAND
+        for (anchor in LayoutAnchor.entries) {
+            val layout = LayoutSession(availableTypes = listOf(type)).also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
+            val offset = GridOffset(
+                when (anchor.horizontalFactor) { 0.0 -> 3; 1.0 -> -3; else -> 0 },
+                when (anchor.verticalFactor) { 0.0 -> 3; 1.0 -> -3; else -> 0 },
+            )
+            val original = SavedModule(type.stableId, "offhand", offset, anchor, type.defaultSize, false,
+                variantId = type.defaultVariantId, titleDisplay = ModuleTitleDisplay.ON_HOVER)
+            layout.loadSaved(listOf(original))
+            val content = requireNotNull(layout.visibleModuleViews.single().contentBounds)
+            assertEquals(ModuleTitleDisplay.entries, layout.titleDisplays("offhand"))
+            assertTrue(layout.setTitleDisplay("offhand", ModuleTitleDisplay.ALWAYS), anchor.name)
+            val expanded = layout.visibleModuleViews.single()
+            assertEquals(content, expanded.contentBounds)
+            assertEquals(content, expanded.committedContentBounds)
+            assertEquals(content.copy(top = content.top - 9, height = content.height + 9), expanded.committedBounds)
+            assertEquals(type.defaultSize, expanded.size)
+            assertEquals(GridOffset(offset.x, offset.y - if (anchor.verticalFactor == 1.0) 0 else 1), expanded.gridOffset)
+            assertTrue(layout.setTitleDisplay("offhand", ModuleTitleDisplay.ON_HOVER))
+            assertEquals(content, layout.visibleModuleViews.single().displayBounds)
+            assertEquals(offset, layout.visibleModuleViews.single().gridOffset)
+        }
+    }
+
+    @Test
+    fun `management adds restores and recovers in use with a single rollback boundary`() {
+        val type = ModuleType.INVENTORY_OFFHAND
+        val layout = LayoutSession(availableTypes = listOf(type)).also { it.resize(801, 601) }
+        val old = layout.visibleModuleViews.single()
+        assertFalse(layout.removeModule(old.instanceId), "management does not enable unrelated property edits")
+        assertTrue(layout.closeModule(old.instanceId))
+        val absent = layout.layoutRevision
+        assertFalse(layout.commitEdit(persist = { false }) { layout.addModule(type) != null })
+        assertEquals(absent, layout.layoutRevision)
+        assertTrue(layout.moduleViews.isEmpty())
+        val added = requireNotNull(layout.addModule(type))
+        layout.setMode(LayoutMode.EDIT)
+        assertTrue(layout.hideModule(added.instanceId))
+        layout.setMode(LayoutMode.USE)
+        assertTrue(layout.commitEdit(persist = { true }) { layout.restoreModule(added.instanceId) })
+        layout.setProtectedBounds(added.displayBounds)
+        assertTrue(layout.moduleViews.single().isTemporarilyCollapsed)
+        assertTrue(layout.commitEdit(persist = { true }) { layout.recoverModule(added.instanceId) })
+        assertFalse(requireNotNull(layout.visibleModuleViews.single().displayBounds).intersects(requireNotNull(added.displayBounds)))
+        assertEquals(LayoutMode.USE, layout.mode)
+    }
+
+    @Test
     fun `default grid offsets preserve the visible backpack arrangement with corner anchors`() {
         val layout = LayoutSession().also { it.resize(800, 600) }
         val expected = mapOf(
@@ -155,7 +206,7 @@ class LayoutSessionTest {
             assertEquals(position.first, module.gridOffset, "$type offset")
             assertEquals(position.second, module.displayBounds, "$type visible bounds")
         }
-        assertEquals(UiRect(9.0, 9.0, 36.0, 63.0),
+        assertEquals(UiRect(9.0, 9.0, 36.0, 36.0),
             layout.visibleModuleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }.displayBounds)
     }
 
@@ -167,7 +218,7 @@ class LayoutSessionTest {
             ModuleType.INVENTORY_EQUIPMENT to ModuleGridSize(2, 8),
             ModuleType.INVENTORY_OFFHAND to ModuleGridSize(2, 2),
             ModuleType.PLAYER_PREVIEW to ModuleGridSize(6, 8),
-            ModuleType.INVENTORY_CONTROLS to ModuleGridSize(4, 7),
+            ModuleType.INVENTORY_CONTROLS to ModuleGridSize(4, 4),
         )
         sizes.forEach { (type, gridSize) ->
             assertEquals(gridSize, type.defaultGridSize)
@@ -182,19 +233,19 @@ class LayoutSessionTest {
     }
 
     @Test
-    fun `even and odd footprints share the center grid origin and anchor switching stays near the old bounds`() {
+    fun `even and odd occupied footprints share the center grid origin and anchor switching stays near the old bounds`() {
         val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CONTROLS, ModuleType.INVENTORY_MAIN))
             .also { it.resize(801, 601) }
         layout.loadSaved(listOf(
             SavedModule(ModuleType.INVENTORY_CONTROLS.stableId, "controls-1", GridOffset(12, 0),
                 LayoutAnchor.CENTER, ModuleType.INVENTORY_CONTROLS.defaultSize, false,
-                variantId = ModuleType.INVENTORY_CONTROLS.defaultVariantId),
+                variantId = ModuleType.INVENTORY_CONTROLS.defaultVariantId, titleDisplay = ModuleTitleDisplay.ALWAYS),
             SavedModule(ModuleType.INVENTORY_MAIN.stableId, "main-2", GridOffset(-9, -3),
                 LayoutAnchor.CENTER, ModuleType.INVENTORY_MAIN.defaultSize, false, variantId = "default"),
         ))
         val control = layout.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }
         val main = layout.moduleViews.single { it.type == ModuleType.INVENTORY_MAIN }
-        assertEquals(UiRect(508.5, 300.5, 36.0, 63.0), control.displayBounds)
+        assertEquals(UiRect(508.5, 300.5, 36.0, 45.0), control.displayBounds)
         assertEquals(UiRect(319.5, 273.5, 162.0, 54.0), main.displayBounds)
         assertEquals(EditGridGuide(400.5, 300.5, 400.5, 300.5), layout.editGridGuide(control.instanceId))
         assertEquals(layout.editGridGuide(control.instanceId), layout.editGridGuide(main.instanceId))
@@ -211,7 +262,7 @@ class LayoutSessionTest {
         layout.resize(803, 603)
         assertEquals(beforeResize.translated(2.0, 2.0),
             layout.moduleViews.single { it.instanceId == main.instanceId }.displayBounds)
-        assertEquals(UiRect(509.5, 301.5, 36.0, 63.0),
+        assertEquals(UiRect(509.5, 301.5, 36.0, 45.0),
             layout.moduleViews.single { it.instanceId == control.instanceId }.displayBounds)
     }
 
@@ -271,34 +322,31 @@ class LayoutSessionTest {
     }
 
     @Test
-    fun `invalid overlap preview does not commit but retains last valid location`() {
+    fun `invalid release leaves the committed position even after a valid preview elsewhere`() {
         val layout = session()
         layout.setMode(LayoutMode.EDIT)
         val main = layout.moduleViews.first()
         val bounds = main.displayBounds!!
-        assertTrue(layout.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
+        assertTrue(layout.beginEditPreview(main.instanceId))
+        assertTrue(layout.moveEditPreview(bounds.left + 9, bounds.top))
+        assertTrue(layout.moduleViews.first().isDragPreviewValid)
+        assertNotEquals(bounds, layout.moduleViews.first().displayBounds)
         val hotbar = layout.moduleViews.last().displayBounds!!
-        assertTrue(layout.mouseDragged(hotbar.left + 1, hotbar.top + 1, 0))
+        assertTrue(layout.moveEditPreview(hotbar.left, hotbar.top))
         assertFalse(layout.moduleViews.first().isDragPreviewValid)
-        assertTrue(layout.mouseReleased(hotbar.left + 1, hotbar.top + 1, 0))
+        assertFalse(layout.commitEditPreview(hotbar.left, hotbar.top))
+        assertFalse(layout.hasInputCapture)
         assertEquals(main.gridOffset, layout.moduleViews.first().gridOffset)
         assertEquals(bounds, layout.moduleViews.first().displayBounds)
     }
 
     @Test
-    fun `wrong-button release and edit non-primary presses remain captured until matching release`() {
+    fun `module preview has a single owner and close clears it`() {
         val layout = session()
         layout.setMode(LayoutMode.EDIT)
-        val b = layout.moduleViews.first().displayBounds!!
-        assertTrue(layout.mouseClicked(b.left + 1, b.top + 1, 1))
+        assertTrue(layout.beginEditPreview(layout.moduleViews.first().instanceId))
+        assertFalse(layout.beginEditPreview(layout.moduleViews.last().instanceId))
         assertTrue(layout.hasInputConsumption)
-        assertTrue(layout.mouseReleased(b.left + 1, b.top + 1, 0))
-        assertTrue(layout.hasInputConsumption)
-        assertTrue(layout.mouseReleased(b.left + 1, b.top + 1, 1))
-        assertFalse(layout.hasInputConsumption)
-        assertTrue(layout.mouseClicked(b.left + 1, b.top + 1, 0))
-        assertTrue(layout.mouseReleased(b.left + 1, b.top + 1, 1))
-        assertTrue(layout.hasInputCapture)
         layout.close()
         assertFalse(layout.hasInputConsumption)
     }
@@ -347,7 +395,7 @@ class LayoutSessionTest {
         assertEquals(ModuleType.INVENTORY_CONTROLS, control.type)
         assertEquals(LayoutAnchor.TOP_LEFT, control.anchor)
         assertEquals(GridOffset(1, 1), control.gridOffset)
-        assertEquals(UiRect(9.0, 9.0, 36.0, 63.0), control.displayBounds)
+        assertEquals(UiRect(9.0, 9.0, 36.0, 36.0), control.displayBounds)
         overlay.setMode(LayoutMode.EDIT)
         assertTrue(overlay.moduleTypes.isEmpty())
         for (type in ModuleType.entries) {
@@ -383,11 +431,12 @@ class LayoutSessionTest {
         assertTrue(overlay.mouseReleased(bounds.left + 10, bounds.top + 1, 0))
         assertEquals(bounds.translated(9.0, 0.0), overlay.moduleViews.single { it.instanceId == first.instanceId }.displayBounds)
         assertTrue(overlay.setAnchor(first.instanceId, LayoutAnchor.BOTTOM_RIGHT))
-        assertTrue(overlay.setVariant(first.instanceId, "untitled"))
+        assertTrue(overlay.setTitleDisplay(first.instanceId, ModuleTitleDisplay.ON_HOVER))
         val edited = overlay.moduleViews.single { it.instanceId == first.instanceId }
         assertEquals(LayoutAnchor.BOTTOM_RIGHT, edited.anchor)
         assertEquals(ModuleSize(162, 54), edited.size)
-        assertEquals("untitled", edited.variantId)
+        assertEquals("default", edited.variantId)
+        assertEquals(ModuleTitleDisplay.ON_HOVER, edited.titleDisplay)
         assertEquals(EditGridGuide(738.0, 540.0, 900.0, 594.0), overlay.editGridGuide(first.instanceId))
         assertEquals(neighbors, overlay.moduleViews.filter { it.instanceId != first.instanceId }
             .associate { it.instanceId to it.displayBounds })
@@ -432,7 +481,7 @@ class LayoutSessionTest {
     }
 
     @Test
-    fun `overlay anchor and variant conflicts reject in place while explicit recovery may relocate`() {
+    fun `overlay anchor and title conflicts reject in place while explicit recovery may relocate`() {
         val overlay = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(901, 595) }
         val active = requireNotNull(overlay.activateCarriedContainer(requireNotNull(overlay.planCarriedContainerOpen(false))))
         assertEquals(UiRect(450.5, 297.5, 162.0, 54.0), active.displayBounds)
@@ -442,23 +491,28 @@ class LayoutSessionTest {
         assertFalse(overlay.setAnchor(active.instanceId, LayoutAnchor.TOP_LEFT), "rounding up cannot expand into the native GUI")
         assertEquals(active, overlay.moduleViews.single { it.instanceId == active.instanceId })
 
-        val growthBlocker = UiRect(450.0, 351.5, 180.0, 180.0)
+        val growthBlocker = UiRect(450.0, 288.0, 180.0, 9.0)
         overlay.setProtectedRegions(listOf(UiRect(0.0, 0.0, 1.0, 1.0), growthBlocker))
         val before = overlay.moduleViews
         val revision = overlay.layoutRevision
-        assertFalse(overlay.setVariant(active.instanceId, "titled"))
+        assertFalse(overlay.setTitleDisplay(active.instanceId, ModuleTitleDisplay.ALWAYS))
         assertEquals(before, overlay.moduleViews)
         assertEquals(revision, overlay.layoutRevision)
 
         overlay.setProtectedRegions(emptyList())
-        assertTrue(overlay.setVariant(active.instanceId, "titled"))
+        assertFalse(overlay.commitEdit(persist = { false }) {
+            overlay.setTitleDisplay(active.instanceId, ModuleTitleDisplay.ALWAYS)
+        })
+        assertEquals(before, overlay.moduleViews, "failed title save restores both mode and grid offset")
+        assertTrue(overlay.setTitleDisplay(active.instanceId, ModuleTitleDisplay.ALWAYS))
         val titled = overlay.moduleViews.single { it.instanceId == active.instanceId }
-        assertEquals(active.gridOffset, titled.gridOffset)
+        assertEquals(GridOffset(active.gridOffset.x, active.gridOffset.y - 1), titled.gridOffset)
         assertEquals(active.anchor, titled.anchor)
-        assertEquals(UiRect(450.5, 297.5, 162.0, 63.0), titled.displayBounds)
+        assertEquals(UiRect(450.5, 288.5, 162.0, 63.0), titled.displayBounds)
+        assertEquals(active.contentBounds, titled.contentBounds)
         assertEquals(before.filter { it.instanceId != active.instanceId },
             overlay.moduleViews.filter { it.instanceId != active.instanceId })
-        assertEquals(ModuleSize(162, 63), titled.size)
+        assertEquals(ModuleSize(162, 54), titled.size)
 
         overlay.setProtectedBounds(UiRect(0.0, 0.0, 901.0, 595.0))
         assertFalse(overlay.setAnchor(active.instanceId, LayoutAnchor.BOTTOM_RIGHT))
@@ -468,7 +522,7 @@ class LayoutSessionTest {
         assertTrue(overlay.recoverModule(active.instanceId))
         val recovered = overlay.moduleViews.single { it.instanceId == active.instanceId }
         assertFalse(recovered.displayBounds!!.intersects(requireNotNull(titled.displayBounds)))
-        assertEquals("titled", recovered.variantId)
+        assertEquals(ModuleTitleDisplay.ALWAYS, recovered.titleDisplay)
     }
 
     @Test

@@ -1,4 +1,5 @@
 package com.nullsora.latticeui.layout
+import com.nullsora.latticeui.api.ModuleTitleDisplay
 import com.nullsora.latticeui.client.session.importLayout
 import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
 import com.nullsora.latticeui.client.storage.layout.LayoutStore
@@ -75,7 +76,7 @@ class ShulkerLayoutTest {
         assertTrue(old.mouseClicked(originalBounds.left + 1, originalBounds.top + 1, 0))
         assertTrue(old.mouseReleased(10.0, 19.0, 0))
         assertTrue(old.setAnchor(first.instanceId, LayoutAnchor.TOP_LEFT))
-        assertTrue(old.setVariant(first.instanceId, "untitled"))
+        assertTrue(old.setTitleDisplay(first.instanceId, ModuleTitleDisplay.ON_HOVER))
         val moved = old.moduleViews.single { it.instanceId == first.instanceId }
         val from = moved.displayBounds!!
         assertTrue(old.mouseClicked(from.left + 1, from.top + 1, 0))
@@ -83,16 +84,16 @@ class ShulkerLayoutTest {
         // Capture committed placement, never the in-progress drag preview.
         val firstPresentation = old.captureCarriedContainerPresentation(first.instanceId)!!
         val secondPresentation = old.captureCarriedContainerPresentation(second.instanceId)!!
-        assertEquals(CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(1, 2)), firstPresentation.position)
-        assertEquals("untitled", firstPresentation.variantId)
+        assertEquals(CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(1, 3)), firstPresentation.position)
+        assertEquals(ModuleTitleDisplay.ON_HOVER, firstPresentation.titleDisplay)
         old.close()
         val fresh = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(900, 600) }
         val restoredFirst = fresh.activateCarriedContainer(fresh.planCarriedContainerRestore(firstPresentation)!!)!!
         val restoredSecond = fresh.activateCarriedContainer(fresh.planCarriedContainerRestore(secondPresentation)!!)!!
         assertEquals(firstPresentation.position, CarriedContainerPosition(restoredFirst.anchor, restoredFirst.gridOffset))
-        assertEquals("untitled", restoredFirst.variantId)
+        assertEquals(ModuleTitleDisplay.ON_HOVER, restoredFirst.titleDisplay)
         assertEquals(secondPresentation.position, CarriedContainerPosition(restoredSecond.anchor, restoredSecond.gridOffset))
-        assertEquals("titled", restoredSecond.variantId)
+        assertEquals(ModuleTitleDisplay.ALWAYS, restoredSecond.titleDisplay)
         assertTrue(fresh.shulkerPositions.isEmpty())
     }
 
@@ -138,7 +139,7 @@ class ShulkerLayoutTest {
         val fresh = store.open(scope, LayoutKind.BACKPACK).also { it.resize(900, 600) }
         assertTrue(fresh.moduleViews.none { it.type.isCarried })
         val restored = fresh.activateCarriedContainer(fresh.planCarriedContainerRestore(presentation)!!)!!
-        assertEquals("untitled", restored.variantId)
+        assertEquals(ModuleTitleDisplay.ON_HOVER, restored.titleDisplay)
         val exported = store.exportLayout(fresh) as LayoutTransferResult.Exported
         val transferText = java.nio.file.Files.readString(exported.path)
         assertFalse(transferText.contains("carried_shulker"))
@@ -181,15 +182,15 @@ class ShulkerLayoutTest {
     }
 
     @Test
-    fun `shulker variants have twenty seven cells below their optional title and cannot be added manually`() {
+    fun `shulker content has twenty seven cells independent of its optional title and cannot be added manually`() {
         val type = ModuleType.CARRIED_SHULKER
         assertFalse(type.singleton)
-        assertEquals(listOf(ModuleSize(162, 63), ModuleSize(162, 54)), type.variants.map { it.size })
-        type.variants.forEachIndexed { index, variant ->
-            assertEquals(27, variant.slotOffsets.size)
-            assertEquals(ModuleSlotOffset(0, if (index == 0) 9 else 0), variant.slotOffsets.first())
-            assertEquals(ModuleSlotOffset(144, if (index == 0) 45 else 36), variant.slotOffsets.last())
-        }
+        val variant = type.variants.single()
+        assertEquals("default", variant.stableId)
+        assertEquals(ModuleSize(162, 54), variant.size)
+        assertEquals(27, variant.slotOffsets.size)
+        assertEquals(ModuleSlotOffset(0, 0), variant.slotOffsets.first())
+        assertEquals(ModuleSlotOffset(144, 36), variant.slotOffsets.last())
         val session = LayoutSession().also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
         assertFalse(type in session.moduleTypes)
         assertFalse(session.canAdd(type))
@@ -202,18 +203,19 @@ class ShulkerLayoutTest {
         val placement = session.planCarriedContainerOpen(showTitle = true)!!
         assertTrue(session.moduleViews.none { it.type == ModuleType.CARRIED_SHULKER })
         val active = session.activateCarriedContainer(placement)!!
-        assertEquals("titled", active.variantId)
-        assertEquals(ModuleSize(162, 63), active.size)
+        assertEquals(ModuleTitleDisplay.ALWAYS, active.titleDisplay)
+        assertEquals(ModuleSize(162, 54), active.size)
+        assertEquals(63.0, active.displayBounds?.height)
         assertNotNull(active.displayBounds)
         assertFalse(session.hideModule(active.instanceId))
         session.setMode(LayoutMode.EDIT)
         assertFalse(session.hideModule(active.instanceId))
-        assertTrue(session.setVariant(active.instanceId, "untitled"))
+        assertTrue(session.setTitleDisplay(active.instanceId, ModuleTitleDisplay.ON_HOVER))
         assertEquals(ModuleSize(162, 54), session.moduleViews.single { it.instanceId == active.instanceId }.size)
         assertTrue(session.endCarriedContainer(active.instanceId, rememberPosition = true))
         assertTrue(session.moduleViews.none { it.type == ModuleType.CARRIED_SHULKER })
         session.setMode(LayoutMode.USE)
-        assertEquals("untitled", session.activateCarriedContainer(session.planCarriedContainerOpen(showTitle = false)!!)!!.variantId)
+        assertEquals(ModuleTitleDisplay.ON_HOVER, session.activateCarriedContainer(session.planCarriedContainerOpen(showTitle = false)!!)!!.titleDisplay)
     }
 
     @Test
@@ -229,6 +231,37 @@ class ShulkerLayoutTest {
     }
 
     @Test
+    fun `recent close presentation takes precedence over the position pool and does not publish on preflight`() {
+        val type = ModuleType.CARRIED_SHULKER
+        val session = LayoutSession(availableTypes = listOf(type)).also { it.resize(900, 600) }
+        val pool = CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(1, 1))
+        session.loadShulkerPositions(listOf(pool))
+        val preferred = ModulePresentation(type, CarriedContainerPosition(LayoutAnchor.BOTTOM_RIGHT, GridOffset(-1, -1)),
+            type.defaultSize, type.defaultVariantId, ModuleTitleDisplay.ON_HOVER)
+        val exact = requireNotNull(session.planCarriedContainerOpen(type = type, preferred = preferred))
+        assertEquals(preferred.position, exact.position)
+        assertEquals(preferred.titleDisplay, exact.titleDisplay)
+        assertEquals(listOf(pool), session.shulkerPositions)
+        assertTrue(session.moduleViews.isEmpty())
+        val active = requireNotNull(session.activateCarriedContainer(exact))
+        assertEquals(preferred, session.captureModulePresentation(active.instanceId))
+        val next = requireNotNull(session.planCarriedContainerOpen(type = type, preferred = preferred))
+        assertNotEquals(preferred.position, next.position)
+        assertEquals(preferred.position.anchor, next.position.anchor)
+        assertEquals(preferred.titleDisplay, next.titleDisplay)
+        assertEquals(active, session.visibleModuleViews.single())
+
+        val kind = LayoutKind.BACKPACK
+        val defaults = ModuleDefaults(mapOf((type.definition.id to kind) to
+            ModuleDefaults.author(type, kind).copy(titleDisplay = ModuleTitleDisplay.ON_HOVER)))
+        val tight = LayoutSession(kind, listOf(type), defaults = defaults).also { it.resize(162, 54) }
+        val fallback = requireNotNull(tight.planCarriedContainerOpen(
+            preferred = preferred.copy(titleDisplay = ModuleTitleDisplay.ALWAYS),
+        ))
+        assertEquals(ModuleTitleDisplay.ON_HOVER, fallback.titleDisplay, "ordinary opening rules still work if the saved title does not fit")
+    }
+
+    @Test
     fun `sixteen position preferences survive in MRU order and the seventeenth evicts only the oldest`() {
         val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(1800, 1200) }
         val active = (0 until 17).map { session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!! }
@@ -239,7 +272,7 @@ class ShulkerLayoutTest {
         assertEquals(active.drop(1).reversed().map { CarriedContainerPosition(it.anchor, it.gridOffset) }, session.shulkerPositions)
         val reused = session.planCarriedContainerOpen(false)!!
         assertEquals(CarriedContainerPosition(active.last().anchor, active.last().gridOffset), reused.position)
-        assertEquals("untitled", session.activateCarriedContainer(reused)!!.variantId)
+        assertEquals(ModuleTitleDisplay.ON_HOVER, session.activateCarriedContainer(reused)!!.titleDisplay)
         assertEquals(15, session.shulkerPositions.size)
         assertTrue(session.endCarriedContainer(session.moduleViews.single().instanceId, rememberPosition = false))
         assertEquals(15, session.shulkerPositions.size)
@@ -340,12 +373,14 @@ class ShulkerLayoutTest {
         assertEquals(otherPosition, CarriedContainerPosition(occupied.anchor, occupied.gridOffset))
         // Editing the active module into the remaining empty preference makes that preference stale.
         session.setMode(LayoutMode.EDIT)
-        val oldBounds = LayoutGeometry.bounds(900, 600, oldPosition.gridOffset, occupied.size, oldPosition.anchor)
+        val oldBounds = LayoutGeometry.bounds(900, 600, oldPosition.gridOffset, occupied.size.withTitle(occupied.titleDisplay), oldPosition.anchor)
         val from = occupied.displayBounds!!
         assertTrue(session.mouseClicked(from.left + 1, from.top + 1, 0))
         assertTrue(session.mouseReleased(oldBounds.left + 1, oldBounds.top + 1, 0))
         session.setMode(LayoutMode.USE)
-        session.planCarriedContainerOpen(true)
+        val next = requireNotNull(session.planCarriedContainerOpen(true))
+        assertEquals(listOf(oldPosition), session.shulkerPositions, "preflight does not publish a history change")
+        assertNotNull(session.activateCarriedContainer(next))
         assertTrue(session.shulkerPositions.isEmpty())
     }
 
@@ -426,9 +461,10 @@ class ShulkerLayoutTest {
             addProperty("gridY", 0)
             addProperty("anchor", "CENTER")
             addProperty("width", 162)
-            addProperty("height", 63)
+            addProperty("height", 54)
             addProperty("hidden", false)
-            addProperty("variant", "titled")
+            addProperty("variant", "default")
+            addProperty("titleDisplay", "always")
         })
         root.addProperty("nextInstanceNumber", 1000)
         java.nio.file.Files.writeString(exported.path, root.toString())

@@ -3,6 +3,7 @@ import com.nullsora.latticeui.client.interaction.*
 
 import com.nullsora.latticeui.client.support.placeVariantTestModule
 import com.nullsora.latticeui.client.support.setVariantWithoutMovingSiblings
+import com.nullsora.latticeui.api.ModuleTitleDisplay
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.shared.catalog.ModuleType
@@ -36,9 +37,9 @@ class ModuleDrawingPlanTest {
     }
 
     @Test
-    fun titledShulkerGridDoesNotShowForeignDiagonalCornerPixelsInTitles() {
-        val rowMajor = titleCornerScene((0..8).toList(), titled = true)
-        val reverseOpening = titleCornerScene((8 downTo 0).toList(), titled = true)
+    fun shulkerGridWithAlwaysVisibleTitlesDoesNotShowForeignDiagonalCornerPixelsInTitles() {
+        val rowMajor = alwaysTitleCornerScene((0..8).toList())
+        val reverseOpening = alwaysTitleCornerScene((8 downTo 0).toList())
         val ordinary = visibleDiagonalCorners(rowMajor)
         val changedIdentity = visibleDiagonalCorners(reverseOpening)
         val rowPlan = ModuleDrawingPlan.create(rowMajor.modules)
@@ -54,7 +55,7 @@ class ModuleDrawingPlanTest {
 
     @Test
     fun positiveFractionalGapsPreserveEdgesAndOnlyCropOccupiedCornerPixelsWithTheirOriginalUv() {
-        val scene = titleCornerScene(listOf(4, 0), titled = true)
+        val scene = alwaysTitleCornerScene(listOf(4, 0))
         val source = scene.modules.single { it.instanceId.endsWith("cell-0") }
         val target = scene.modules.single { it.instanceId.endsWith("cell-4") }.copy(
             displayBounds = UiRect(267.0, 166.0, 162.0, 63.0), committedBounds = UiRect(267.0, 166.0, 162.0, 63.0))
@@ -72,15 +73,17 @@ class ModuleDrawingPlanTest {
     }
 
     @Test
-    fun mixedShulkerEnderAndTitleVariantsKeepAllCornersOutsideCommittedFootprintsUnderEitherIdentityOrder() {
+    fun mixedShulkerEnderAndTitleDisplaysKeepAllCornersOutsideCommittedFootprintsUnderEitherIdentityOrder() {
         for (sourceType in listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)) {
             val targetType = if (sourceType == ModuleType.CARRIED_ENDER) ModuleType.CARRIED_SHULKER else ModuleType.CARRIED_ENDER
-            for (sourceTitled in listOf(true, false)) for (targetTitled in listOf(true, false)) {
+            for (sourceDisplay in ModuleTitleDisplay.entries) for (targetDisplay in ModuleTitleDisplay.entries) {
                 val session = LayoutSession(availableTypes = listOf(sourceType, targetType)).also { it.resize(1201, 901) }
-                val source = session.activateCarriedContainer(session.planCarriedContainerOpen(sourceTitled, sourceType)!!)!!
-                val target = session.activateCarriedContainer(session.planCarriedContainerOpen(targetTitled, targetType)!!)!!
-                val from = source.copy(instanceId = "z-source", displayBounds = UiRect(100.5, 100.5, 162.0, source.size.height.toDouble()))
-                val to = target.copy(instanceId = "a-target", displayBounds = UiRect(262.5, 100.5 + source.size.height, 162.0, target.size.height.toDouble()))
+                val source = session.activateCarriedContainer(session.planCarriedContainerOpen(sourceDisplay == ModuleTitleDisplay.ALWAYS, sourceType)!!)!!
+                val target = session.activateCarriedContainer(session.planCarriedContainerOpen(targetDisplay == ModuleTitleDisplay.ALWAYS, targetType)!!)!!
+                val sourceHeight = requireNotNull(source.displayBounds).height
+                val targetHeight = requireNotNull(target.displayBounds).height
+                val from = source.copy(instanceId = "z-source", displayBounds = UiRect(100.5, 100.5, 162.0, sourceHeight))
+                val to = target.copy(instanceId = "a-target", displayBounds = UiRect(262.5, 100.5 + sourceHeight, 162.0, targetHeight))
                 for (modules in listOf(listOf(from, to), listOf(from.copy(instanceId = "a-source"), to.copy(instanceId = "z-target")))) {
                     val plan = ModuleDrawingPlan.create(modules)
                     assertTrue(plan.background.filter { it.u in listOf(0, 18) && it.v in listOf(0, 18) }.none { quad ->
@@ -100,7 +103,7 @@ class ModuleDrawingPlanTest {
 
     @Test
     fun diagonalFootprintClippingIgnoresHiddenAndCollapsedViewsAndRetainsCommittedDragAndPreviewSemantics() {
-        val scene = titleCornerScene(listOf(4, 0), titled = true)
+        val scene = alwaysTitleCornerScene(listOf(4, 0))
         val source = scene.modules.single { it.instanceId.endsWith("cell-0") }
         val target = scene.modules.single { it.instanceId.endsWith("cell-4") }
         val baseline = ModuleDrawingPlan.create(scene.modules)
@@ -126,18 +129,18 @@ class ModuleDrawingPlanTest {
 
     private data class CornerScene(val modules: List<ModuleView>, val colors: Map<String, Int>)
 
-    private fun titleCornerScene(openOrder: List<Int>, titled: Boolean): CornerScene {
+    private fun alwaysTitleCornerScene(openOrder: List<Int>): CornerScene {
         val colors = listOf(0x835432, 0xfed83d, 0x474f52, 0xb02e26, 0x3ab3da, 0x5e7c16, 0x3c44aa, 0x80c71f, 0x169c9c)
         val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(1201, 901) }
         val tintColors = linkedMapOf<String, Int>()
         val modules = openOrder.mapIndexed { openedIndex, cell ->
-            val view = session.activateCarriedContainer(session.planCarriedContainerOpen(titled)!!)!!
+            val view = session.activateCarriedContainer(session.planCarriedContainerOpen(showTitle = true)!!)!!
             val id = "opened-%02d-cell-%d".format(openedIndex + 1, cell)
             tintColors[id] = colors[cell]
-            // Use actual session variants/cells, then the screenshot's exact 9px-grid contacts.
+            // Use actual session footprints and cells, then the screenshot's exact 9px-grid contacts.
             // The same physical cell/color keeps its place; only opening-assigned identity changes.
-            val bounds = UiRect(100.5 + cell % 3 * 162, 100.5 + cell / 3 * if (titled) 63 else 54,
-                162.0, if (titled) 63.0 else 54.0)
+            val footprint = requireNotNull(view.displayBounds)
+            val bounds = footprint.copy(left = 100.5 + cell % 3 * footprint.width, top = 100.5 + cell / 3 * footprint.height)
             view.copy(instanceId = id, displayBounds = bounds, committedBounds = bounds)
         }
         return CornerScene(modules, tintColors)
@@ -228,16 +231,23 @@ class ModuleDrawingPlanTest {
         // bake a global tint into cached tiles or create a second item-icon drawing pass.
         assertSame(plan, cache.forLayout(session.layoutMetrics.calculationCount, session.visibleModuleViews.reversed()))
         assertEquals(plan.committedQuads, ModuleDrawingPlan.create(session.visibleModuleViews.reversed()).committedQuads)
+        // The former upper-left drop intersects the required controls module. Use clear,
+        // grid-aligned space instead; this fixture is exercising tint, not rejecting a drop.
+        val destination = requireNotNull(a.displayBounds).copy(left = 897.5, top = 720.5)
+        assertTrue(session.visibleModuleViews.none { it.displayBounds?.intersects(destination) == true })
         session.setMode(LayoutMode.EDIT)
-        val from = a.displayBounds!!
-        assertTrue(session.mouseClicked(from.left + 3, from.top + 3, 0))
-        assertTrue(session.mouseDragged(21.5, 21.5, 0))
+        assertTrue(session.beginEditPreview(a.instanceId))
+        assertTrue(session.moveEditPreview(destination.left, destination.top))
+        val activePreview = session.visibleModuleViews.single { it.instanceId == a.instanceId }
+        assertTrue(activePreview.isDragPreviewValid)
+        assertEquals(destination, activePreview.displayBounds)
         val dragged = ModuleDrawingPlan.create(session.visibleModuleViews)
         assertTrue(dragged.preview.isNotEmpty())
         assertTrue(dragged.preview.all { it.tintInstanceId == a.instanceId })
         assertEquals(27, dragged.slots.count { it.tintInstanceId == b.instanceId })
         assertEquals(27, dragged.slots.count { it.tintInstanceId == null && it.rect.intersects(ender.displayBounds!!) })
-        assertTrue(session.mouseReleased(21.5, 21.5, 0))
+        assertTrue(session.commitEditPreview(destination.left, destination.top))
+        assertEquals(destination, session.visibleModuleViews.single { it.instanceId == a.instanceId }.committedBounds)
         assertTrue(session.endCarriedContainer(b.instanceId))
         val afterClose = ModuleDrawingPlan.create(session.visibleModuleViews)
         assertEquals(setOf(a.instanceId), afterClose.committedQuads.mapNotNull { it.tintInstanceId }.toSet())
@@ -326,6 +336,28 @@ class ModuleDrawingPlanTest {
     }
 
     @Test
+    fun `raised title joins the body perimeter and is clipped without moving or covering slot geometry`() {
+        val owner = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
+            .single { it.type == ModuleType.INVENTORY_OFFHAND }
+        val body = UiRect(20.5, 18.5, 36.0, 36.0)
+        val title = UiRect(20.5, 9.5, 63.0, 9.0)
+        val viewport = UiRect(0.0, 3.5, 80.0, 80.0)
+        val protected = UiRect(66.5, 8.5, 4.5, 18.0)
+        val frame = ModuleDrawingPlan.hoverFrame(owner, body, viewport, listOf(protected), title)
+        assertEquals(body, frame.bounds)
+        assertTrue(frame.containsSurface(62.5, 12.5), "the separately painted title still counts as inside")
+        assertFalse(frame.containsSurface(68.5, 12.5), "the title and its trim obey protection")
+        assertFalse(frame.containsSurface(80.0, 12.5), "the frame clips to the half-open viewport")
+        assertFalse(frame.containsSurface(75.5, 36.5), "do not fill the bounding box of the body and overhanging title")
+        assertTrue(frame.quads.none { it.rect.intersects(title) }, "the stock atlas leaves the joined title to its own pass")
+        assertEquals(1, frame.quads.count { it.rect.contains(57.0, 20.0) }, "the raised frame paints its concave join once")
+        val cell = UiRect(body.left, body.top, 18.0, 18.0)
+        val slot = frame.withSlotBackgrounds(listOf(cell)).last()
+        assertEquals(cell, slot.rect)
+        assertEquals(27, slot.u)
+    }
+
+    @Test
     fun `raised pane keeps its entire perimeter over adjacent and underlying ordinary modules`() {
         val source = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews.first()
         val body = UiRect(100.5, 100.5, 36.0, 36.0)
@@ -349,7 +381,7 @@ class ModuleDrawingPlanTest {
 
     @Test
     fun `raised owner is removed without replanning neighbours and ordinary paint returns on close`() {
-        val (modules) = titleCornerScene(listOf(0, 1), titled = true)
+        val (modules) = alwaysTitleCornerScene(listOf(0, 1))
         val (owner, neighbour) = modules
         val bounds = owner.displayBounds!!
         var creates = 0
@@ -566,6 +598,15 @@ class ModuleDrawingPlanTest {
         assertEquals(27, dragging.preview.count { it.u == 27 && preview.displayBounds!!.contains(it.rect.left, it.rect.top) })
         assertEquals(19, dragging.slots.size)
         assertEquals(dragging.background + dragging.slots + dragging.arrows, dragging.committedQuads)
+
+        val crafting = session.visibleModuleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
+        val content = requireNotNull(crafting.contentBounds)
+        val footprint = content.copy(top = content.top - 9, height = content.height + 9)
+        val movingCrafting = ModuleDrawingPlan.create(listOf(crafting.copy(titleDisplay = ModuleTitleDisplay.ALWAYS,
+            displayBounds = footprint.translated(18.0, 27.0), committedBounds = footprint, isDragging = true)))
+        assertTrue(movingCrafting.committedQuads.isEmpty())
+        assertEquals(5, movingCrafting.preview.count { it.u == 27 })
+        assertEquals(plan.arrows.single().rect.translated(18.0, 27.0), movingCrafting.preview.single { it.u == 45 }.rect)
     }
 
     @Test
@@ -582,16 +623,16 @@ class ModuleDrawingPlanTest {
         assertSame(initial, frame()) // Edit outlines and guide are dynamic; geometry stays put.
         val offhand = session.visibleModuleViews.single { it.type == ModuleType.INVENTORY_OFFHAND }
         val bounds = offhand.displayBounds!!
-        assertTrue(session.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
+        assertTrue(session.beginEditPreview(offhand.instanceId))
         val captured = frame()
         assertNotSame(initial, captured)
         assertSame(captured, frame())
-        session.mouseDragged(bounds.left + 10, bounds.top + 1, 0)
+        session.moveEditPreview(bounds.left + 9, bounds.top)
         val dragged = frame()
         assertNotSame(captured, dragged)
         assertTrue(dragged.preview.isNotEmpty())
         assertSame(dragged, frame())
-        session.mouseReleased(bounds.left + 10, bounds.top + 1, 0)
+        session.commitEditPreview(bounds.left + 9, bounds.top)
         val committed = frame()
         assertNotSame(dragged, committed)
         assertTrue(committed.preview.isEmpty())

@@ -8,6 +8,7 @@ import com.nullsora.latticeui.client.interaction.*
 import com.nullsora.latticeui.client.editing.ManagementPanel
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.mojang.blaze3d.vertex.VertexConsumer
+import com.nullsora.latticeui.api.ModuleTitleDisplay
 import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.layout.LayoutSession
@@ -18,9 +19,11 @@ import com.nullsora.latticeui.layout.LayoutAnchor
 import com.nullsora.latticeui.shared.layout.LayoutScope
 import com.nullsora.latticeui.client.storage.layout.LayoutStore
 import net.minecraft.client.Minecraft
+import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.renderer.MultiBufferSource
 import net.minecraft.client.renderer.RenderType
+import net.minecraft.network.chat.FormattedText
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -56,7 +59,7 @@ class ControlModuleRenderingTest {
         assertTrue(session.setAnchor(bankId, LayoutAnchor.TOP_LEFT))
         move(bankId, 0.0, 0.0)
         session.setMode(LayoutMode.USE)
-        session.setProtectedRegions(listOf(UiRect(270.0, 9.0, 36.0, 63.0)))
+        session.setProtectedRegions(listOf(UiRect(270.0, 9.0, 36.0, 36.0)))
         assertTrue(session.moduleViews.single { it.instanceId == controlId }.isTemporarilyCollapsed)
         assertFalse(session.moduleViews.single { it.instanceId == bankId }.isTemporarilyCollapsed)
         assertTrue(store.saveIfChanged(session))
@@ -68,10 +71,8 @@ class ControlModuleRenderingTest {
         val modules = panel.sharedDisplayModules()
         val plan = ModuleDrawingPlan.create(modules)
         val x = 2.5; val y = 31.5
-        val fallbackGeometry = ControlModuleGeometry(fallback, ControlModuleLayout.STANDARD_VERTICAL)
-        assertTrue(fallbackGeometry.buttons.indices.none {
-            fallbackGeometry.visibleButton(it).contains(x, y)
-        }, "sample the standard control's gap, not a native button")
+        val fallbackGeometry = ControlModuleGeometry(fallback, ControlModuleLayout.ROOMY)
+        assertFalse(fallbackGeometry.visibleButton.contains(x, y), "sample the roomy control's margin, not the native button")
         val display = InventorySlotDisplay(session.visibleModuleViews, mapOf(bankId to 46))
         val slotIndex = display.visibleSlotIndices.single { display.hits(it, x, y) }
         val item = requireNotNull(display.rect(slotIndex))
@@ -111,10 +112,10 @@ class ControlModuleRenderingTest {
         val control = session.visibleModuleViews.single()
         val bounds = requireNotNull(control.displayBounds)
         val geometry = ControlModuleGeometry(bounds, ControlModuleLayout.forVariant(control.variantId))
-        // Outside both native buttons: local (2.5,31.5), in a center tile at UV (11.5,13.5).
+        // In the margin: local (2.5,31.5), in a center tile at UV (11.5,13.5).
         val x = bounds.left + 2.5
         val y = bounds.top + 31.5
-        assertTrue(geometry.buttons.indices.none { geometry.visibleButton(it).contains(x, y) })
+        assertFalse(geometry.visibleButton.contains(x, y))
         val atlas = ImageIO.read(requireNotNull(javaClass.getResourceAsStream("/assets/latticeui/textures/gui/module_atlas.png")))
         val expected = atlas.getRGB(11, 13)
         assertEquals(255, expected ushr 24, "the reference is an actual opaque center texel")
@@ -126,7 +127,7 @@ class ControlModuleRenderingTest {
         assertTrue(output.quads.none { it.contains(x, y) && it.vertices.first().u != null }, "controls are not also submitted at 2000")
         LatticeModuleRenderer.renderControls(gui, 200, 150, plan)
         assertEquals(expected, output.frontAt(x, y).sample(atlas, x, y), "ordinary generator's control atlas submission")
-        LatticeModuleRenderer.renderEditing(gui, 200, 150, session.visibleModuleViews, plan)
+        LatticeModuleRenderer.renderEditing(gui, 200, 150, control)
 
         val front = output.frontAt(x, y)
         val actual = front.sample(atlas, x, y)
@@ -136,14 +137,14 @@ class ControlModuleRenderingTest {
                 "textured=${front.vertices.first().u != null}, material=${front.material}")
         assertTrue(front.vertices.all { it.z == 2600f }, "the ordinary module plan supplies the full control once at its native button depth")
         assertEquals(1, output.quads.count { it.contains(x, y) && it.vertices.first().u != null })
-        val insideEditButtonX = bounds.left + 10.5
-        val insideEditButtonY = bounds.top + 12.5
-        assertEquals(atlas.getRGB(10, 12), output.frontAt(insideEditButtonX, insideEditButtonY).sample(atlas, insideEditButtonX, insideEditButtonY),
-            "an edit helper must not place a solid green cover over the L10 native button area")
+        val insideControlX = bounds.left + 10.5
+        val insideControlY = bounds.top + 12.5
+        assertEquals(atlas.getRGB(10, 12), output.frontAt(insideControlX, insideControlY).sample(atlas, insideControlX, insideControlY),
+            "the target outline must not obscure content inside the control module")
     }
 
     @Test
-    fun `grid output is below all eight backpack control centers without repaint`() = withNativeWidgetAudio {
+    fun `grid output is below both backpack control sizes without repaint`() = withNativeWidgetAudio {
         val session = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CONTROLS))
             .also { it.resize(201, 151); it.setMode(LayoutMode.EDIT) }
         val id = session.visibleModuleViews.single().instanceId
@@ -160,7 +161,7 @@ class ControlModuleRenderingTest {
             assertTrue(grid.all { quad -> quad.vertices.all { it.z == 1000f } }, "grid output belongs to the L05 underlay, not L20")
             LatticeModuleRenderer.renderContent(gui, 201, 151, plan)
             LatticeModuleRenderer.renderControls(gui, 201, 151, plan)
-            LatticeModuleRenderer.renderEditing(gui, 201, 151, session.visibleModuleViews, plan)
+            LatticeModuleRenderer.renderEditing(gui, 201, 151, session.visibleModuleViews.single())
             assertTrue(output.quads.take(grid.size).all { quad -> quad.vertices.all { it.z == 1000f } }, "grid is submitted before module contents")
             // A grid crossing inside each control footprint; inspect before native button sprites.
             val x = bounds.left + 9.5
@@ -200,6 +201,54 @@ class ControlModuleRenderingTest {
             assertEquals(variant.stableId, display.variantId)
             assertEquals(saved, session.savedModules())
             assertTrue(session.moduleViews.single().isTemporarilyCollapsed, "a render projection is not a layout relocation")
+        }
+    }
+
+    @Test
+    fun `hover frames keep the ordinary title style and submit their rim after lower titles`() = withNativeWidgetAudio {
+        val viewport = UiRect(0.0, 0.0, 201.0, 151.0)
+        val content = UiRect(40.5, 40.5, 18.0, 18.0)
+        val offhand = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
+            .single { it.type == ModuleType.INVENTORY_OFFHAND }.copy(displayBounds = content)
+        val neighbour = offhand.copy(instanceId = "neighbour", titleDisplay = ModuleTitleDisplay.ALWAYS,
+            displayBounds = UiRect(content.right, content.top, 18.0, 27.0))
+        val x = content.right + 1.5
+        val y = content.top + 4.5
+        val atlas = ImageIO.read(requireNotNull(javaClass.getResourceAsStream("/assets/latticeui/textures/gui/module_atlas.png")))
+        val sideTexel = atlas.getRGB(19, 13)
+        assertEquals(255, sideTexel ushr 24)
+        val font = object : Font({ error("This fixture only records title backings") }, false) {
+            override fun width(text: FormattedText) = Int.MAX_VALUE
+        }
+
+        val stockBody = content.copy(height = 36.0)
+        val always = offhand.copy(titleDisplay = ModuleTitleDisplay.ALWAYS,
+            displayBounds = content.copy(top = content.top - 9.0, height = content.height + 9.0))
+        for ((module, body) in listOf(offhand to null, offhand to stockBody, always to stockBody)) {
+            val output = RecordedOutput()
+            val gui = UploadRecordingGui(output)
+            val raised = module.instanceId.takeIf { body != null }
+            val titles = ModuleTitlePresentation()
+            titles.update(listOf(module, neighbour), viewport, emptyList(), 45.0, 45.0, true, raised, body, null)
+            val title = requireNotNull(titles.title(module.instanceId)).bounds
+            titles.render(gui, font, 45.0, 45.0, raised, UiSurface.MODULE, emptyList(), { emptyMap() }) {
+                if (body != null) {
+                    val frame = ModuleDrawingPlan.hoverFrame(module, body, viewport, emptyList(), title)
+                    LatticeModuleRenderer.renderHoverFrame(gui, 201, 151, frame, emptyList())
+                }
+            }
+            val titleX = title.left + 2.5
+            val backingY = title.top + 3.5
+            val seamY = title.bottom - 0.5
+            val scene = "${module.titleDisplay}, expanded=${body != null}"
+            assertEquals(0xFF303942.toInt(), output.frontAt(titleX, backingY).sample(atlas, titleX, backingY), scene)
+            assertEquals(0xFF25303C.toInt(), output.frontAt(titleX, seamY).sample(atlas, titleX, seamY), scene)
+            val front = output.frontAt(x, y)
+            assertEquals(UiSurface.MODULE_HOVER.z.toFloat(), front.vertices.first().z)
+            assertEquals(sideTexel, front.sample(atlas, x, y))
+            val ordinary = output.quads.indexOfFirst { it.contains(x, y) && it.vertices.first().z == UiSurface.MODULE_TITLE.z.toFloat() }
+            assertTrue(ordinary in 0 until output.quads.indexOf(front),
+                "the ordinary title must be in the color buffer before a translucent rim is blended")
         }
     }
 
@@ -252,7 +301,7 @@ class ControlModuleRenderingTest {
             LatticeModuleRenderer.renderGridGuide(gui, 201, 151, session.editGridGuide())
             LatticeModuleRenderer.renderContent(gui, 201, 151, plan)
             LatticeModuleRenderer.renderControls(gui, 201, 151, plan)
-            LatticeModuleRenderer.renderEditing(gui, 201, 151, modules, plan)
+            LatticeModuleRenderer.renderEditing(gui, 201, 151, modules.single())
             val x = bounds.left + 9.5; val y = bounds.top + 9.5
             val front = output.frontAt(x, y)
             assertEquals(atlas.getRGB(9, 9), front.sample(atlas, x, y), variant.stableId)

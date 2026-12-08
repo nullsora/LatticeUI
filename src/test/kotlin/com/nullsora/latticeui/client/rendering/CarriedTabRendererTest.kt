@@ -2,6 +2,7 @@ package com.nullsora.latticeui.client.rendering
 
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.datafixers.util.Either
+import com.nullsora.latticeui.api.ModuleTitleDisplay
 import com.nullsora.latticeui.client.interaction.CarriedTabControls
 import com.nullsora.latticeui.client.session.CarriedPageId
 import com.nullsora.latticeui.client.support.nativeTestFont
@@ -31,11 +32,11 @@ import java.util.function.Function
 
 /** Capture draw calls and real pose geometry, without a window or GPU. */
 class CarriedTabRendererTest {
-    @Test fun `hover only shortens the hovered label and five pages reduce names by one GUI pixel`() = withNativeWidgetAudio {
+    @Test fun `hover only shortens the hovered label and each title name is eight GUI pixels high`() = withNativeWidgetAudio {
         val font = nativeTestFont()
         val four = draw(font, 4, pointerX = 400.0)
         val five = draw(font, 5, pointerX = 400.0)
-        val hovered = draw(font, 5, pointerX = 15.0)
+        val hovered = draw(font, 5, pointerX = 25.0)
         assertTrue(five.closeLabels.isEmpty())
         assertEquals(listOf("×"), hovered.closeLabels)
         val normalLabel = five.names.first()
@@ -44,18 +45,18 @@ class CarriedTabRendererTest {
         assertEquals(8.0, normalLabel.clip.width - hoverLabel.clip.width)
         assertTrue(normalLabel.text.length > hoverLabel.text.length)
         assertEquals(five.names.drop(1), hovered.names.drop(1))
-        assertEquals(1f, four.names.first().scale)
+        assertEquals(8f / 9f, four.names.first().scale, 0.0001f)
         assertEquals(8f / 9f, normalLabel.scale, 0.0001f)
         assertEquals(5f, normalLabel.origin.y, 0.0001f)
     }
 
-    @Test fun `draws each real item at text height without moving the icon on hover or adding icons to a single title`() = withNativeWidgetAudio {
+    @Test fun `draws each real item on the title stage without moving it on hover or adding icons to a single title`() = withNativeWidgetAudio {
         val red = ItemStack(Items.RED_SHULKER_BOX)
         val blue = ItemStack(Items.BLUE_SHULKER_BOX)
         val font = nativeTestFont()
         val wide = draw(font, 4, pointerX = 400.0, icons = listOf(red, blue))
         val narrow = draw(font, 5, pointerX = 400.0, icons = listOf(red, blue))
-        val hover = draw(font, 5, pointerX = 15.0, icons = listOf(red, blue))
+        val hover = draw(font, 5, pointerX = 25.0, icons = listOf(red, blue))
         assertEquals(listOf(red, blue), wide.items.map { it.stack })
         assertEquals(listOf(red, blue), narrow.items.map { it.stack })
         assertEquals(narrow.items, hover.items)
@@ -64,18 +65,24 @@ class CarriedTabRendererTest {
         val first = wide.items.first()
         assertEquals(8f, first.size, 0.0001f)
         assertEquals(7f, narrow.items.first().size, 0.0001f)
-        assertEquals(15.5f, first.center.x, 0.0001f)
-        assertEquals(8.5f, first.center.y, 0.0001f)
-        assertTrue(first.center.z > wide.names.first().origin.z)
-        assertTrue(first.center.z < UiSurface.CONTROLS.z)
+        assertEquals(23.5f, first.center.x, 0.0001f)
+        assertEquals(9f, first.center.y, 0.0001f)
+        assertEquals(UiSurface.MODULE_TITLE.z.toFloat(), first.center.z)
         assertTrue(first.clip.contains(first.center.x.toDouble(), first.center.y.toDouble()))
-        assertEquals(20.5f, wide.names.first().origin.x, 0.0001f)
-        assertEquals(narrow.names.first().origin, hover.names.first().origin)
+        assertEquals(28.5f, wide.names.first().origin.x, 0.0001f)
+        // With X displayed the first cell can legitimately be icon-only. Subsequent
+        // names stay put regardless of whether the first emits a text draw.
+        val firstName = narrow.names.first()
+        assertEquals(narrow.names.drop(1), hover.names.filter { it.origin.x > firstName.origin.x })
+
+        val floating = draw(font, 4, pointerX = 25.0, icons = listOf(red), surface = UiSurface.HOVER_TITLE)
+        assertEquals(UiSurface.HOVER_TITLE.z.toFloat(), floating.items.single().center.z)
+        assertEquals(UiSurface.HOVER_TITLE.z.toFloat(), floating.names.first().origin.z)
     }
 
     @Test fun `when no name can fit beside the visible close it still draws the icon and close`() = withNativeWidgetAudio {
         val box = ItemStack(Items.SHULKER_BOX)
-        val tiny = draw(nativeTestFont(), 5, pointerX = 15.0, icons = listOf(box), width = 110.0)
+        val tiny = draw(nativeTestFont(), 5, pointerX = 25.0, icons = listOf(box), width = 110.0)
         assertEquals(listOf(box), tiny.items.map { it.stack })
         assertEquals(listOf("×"), tiny.closeLabels)
         assertTrue(tiny.names.none { it.origin.x < 31.5f }, "an ellipsis by itself is not useful beside the icon")
@@ -116,17 +123,21 @@ class CarriedTabRendererTest {
     }
 
     private fun draw(font: Font, count: Int, pointerX: Double, icons: List<ItemStack> = emptyList(),
-        width: Double = 162.0): RecordingGui {
+        width: Double = 162.0, surface: UiSurface = UiSurface.MODULE_TITLE): RecordingGui {
         val pages = (1..count).map {
             CarriedTabControls.Page(CarriedPageId(1L, it.toLong()), Component.literal("Long label $it"), Component.empty(),
                 icons.getOrNull(it - 1))
         }
-        val group = CarriedTabControls.Group("box", UiRect(9.5, 4.5, width, 63.0), "titled", true, pages, pages.first().id)
+        val bounds = UiRect(9.5, 4.5, width, 63.0)
+        val row = bounds.copy(height = 9.0)
+        val title = ModuleTitle("box", row, surface, row.copy(width = 8.0, height = 8.0),
+            row.copy(left = row.right - 8.0, width = 8.0), bounds, row, listOf(row), "")
+        val group = CarriedTabControls.Group("box", bounds, "default", ModuleTitleDisplay.ALWAYS, pages, pages.first().id, title)
         val controls = CarriedTabControls(
             { CarriedTabControls.Snapshot(listOf(group), UiRect(0.0, 0.0, 500.0, 400.0), false, false) },
-            { _, _ -> UiSurface.MODULE }, {}, {}, { null }, {},
+            { _, _ -> surface }, {}, {}, { null }, {},
         )
-        return RecordingGui().also { CarriedTabRenderer.render(it, font, controls, pointerX, 7.0) }
+        return RecordingGui().also { CarriedTabRenderer.render(it, font, controls.rowsAt(pointerX, 7.0)) }
     }
 
     private data class Name(val text: String, val origin: Vector3f, val scale: Float, val clip: UiRect)

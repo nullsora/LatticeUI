@@ -42,7 +42,8 @@ class ConfigLocalizationTest {
             }
             assertTrue(json.keySet().none { it.startsWith("latticeui.configuration.shulker") || it.startsWith("latticeui.configuration.ender") },
                 "retired title defaults must not leave obsolete config translations in $language")
-            assertTrue(json.has("screen.latticeui.carried_container.titled"), "live title-variant labels are not obsolete")
+            assertTrue(json.has("screen.latticeui.title_display.always"))
+            assertTrue(json.has("screen.latticeui.title_display.on_hover"))
             assertTrue(json.has("latticeui.configuration.carriedShulkerAccess"), "live server permissions are not obsolete")
         }
     }

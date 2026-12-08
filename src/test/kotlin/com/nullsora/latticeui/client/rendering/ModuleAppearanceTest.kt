@@ -11,6 +11,7 @@ import com.nullsora.latticeui.api.client.HostGeometryPublisher
 import com.nullsora.latticeui.api.client.HostGuiRect
 import com.nullsora.latticeui.client.diagnostics.UiPerformanceMeasurement
 import com.nullsora.latticeui.api.ModuleRegistry
+import com.nullsora.latticeui.api.ModuleTitleDisplay
 import com.nullsora.latticeui.api.client.ClientModuleRegistry
 import com.nullsora.latticeui.api.client.ClientModuleRegistrationResult
 import com.nullsora.latticeui.api.client.ClientModuleRegistrationFailure
@@ -288,6 +289,21 @@ class ModuleAppearanceTest {
         assertEquals(UiRect(32.0, 16.0, 36.0, 32.0), native.source)
         val stretched = ModuleDrawingPlan.create(listOf(module), snapshot(skin(4.0, 0.0, 9.0, ModuleSkin.Fit.STRETCH))).background.single()
         assertEquals(UiRect(18.25, 30.5, 9.0, 9.0), stretched.rect)
+    }
+
+    @Test fun `a stretched image uses the content rect and leaves the committed title as a separate footprint`() {
+        val content = UiRect(20.5, 30.5, 18.0, 18.0)
+        val footprint = content.copy(top = content.top - 9, height = content.height + 9)
+        val module = module().copy(titleDisplay = ModuleTitleDisplay.ALWAYS, displayBounds = footprint, committedBounds = footprint)
+        val appearance = snapshot(skin(fit = ModuleSkin.Fit.STRETCH))
+        val plan = ModuleDrawingPlan.create(listOf(module), appearance)
+        assertEquals(content, plan.background.single().rect)
+        assertTrue(plan.containsSurface(21.0, 22.0, includeDecoration = false))
+
+        val preview = module.copy(isDragging = true, displayBounds = footprint.translated(100.0, 100.0))
+        val livePlan = ModuleDrawingPlan.create(listOf(preview), appearance)
+        val published = HostAreaProjection.project(200, 200, listOf(preview), livePlan, emptyList(), null)
+        assertEquals(listOf(HostGuiRect(footprint.left, footprint.top, footprint.width, footprint.height)), published)
     }
 
     @Test fun `image decoration clips neighbour occupancy and protection without splitting its internal border`() {

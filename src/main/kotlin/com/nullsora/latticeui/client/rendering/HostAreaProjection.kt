@@ -8,10 +8,10 @@ import com.nullsora.latticeui.layout.UiRect
 internal object HostAreaProjection {
     fun project(width: Int, height: Int, modules: List<ModuleView>, plan: ModuleDrawingPlan,
         surfaces: List<UiRect>, controls: UiRect?, modulesVisible: Boolean = true): List<HostGuiRect> {
-        val footprints = if (modulesVisible) modules.filter { it.isVisible && !it.isTemporarilyCollapsed }.mapNotNull { it.displayBounds } else emptyList()
+        val footprints = if (modulesVisible) modules.filter { it.isVisible && !it.isTemporarilyCollapsed }.mapNotNull { it.committedBounds } else emptyList()
         val painted = buildList {
             addAll(footprints)
-            if (modulesVisible) (plan.committedQuads + plan.controls + plan.preview).forEach { quad ->
+            if (modulesVisible) (plan.committedQuads + plan.committedControls).forEach { quad ->
                 // Footprints already cover interior tiles. Keep the actual clipped exterior pieces.
                 if (footprints.none { quad.rect.left >= it.left && quad.rect.top >= it.top && quad.rect.right <= it.right && quad.rect.bottom <= it.bottom }) add(quad.rect)
             }

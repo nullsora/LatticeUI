@@ -56,7 +56,7 @@ class SharedOverlayHostRoutingTest {
         val store = LayoutStore(root)
         val earlier = store.open(scope, kind, playerId = player)
         val dormant = CarriedGroupPresentation(listOf(playerMain(9), playerMain(11)), playerMain(11), CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
-            CarriedContainerPosition(LayoutAnchor.TOP_RIGHT, GridOffset(-1, 10)), "titled"))
+             CarriedContainerPosition(LayoutAnchor.TOP_RIGHT, GridOffset(-1, 10)), "default"))
         assertTrue(store.saveCarriedContainerPresentationsEdit(earlier, listOf(dormant)))
         val foreign = store.open(scope, kind, playerId = player)
         val tabs = CarriedContainerTabs(foreign)

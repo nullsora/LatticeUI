@@ -41,7 +41,7 @@ class ScreenProtectionSessionTest {
         assertTrue(layout.mouseClicked(10.0, 10.0, 0))
         assertTrue(layout.mouseReleased(100.0, 10.0, 0))
         assertTrue(layouts.saveIfChanged(layout))
-        val savedBounds = UiRect(99.0, 9.0, 36.0, 63.0)
+        val savedBounds = UiRect(99.0, 9.0, 36.0, 36.0)
         assertEquals(savedBounds, layout.moduleViews.single().displayBounds)
         val layoutFile = layouts.path(world, LayoutKind.SHARED_OVERLAY)
         val layoutBytes = Files.readAllBytes(layoutFile)

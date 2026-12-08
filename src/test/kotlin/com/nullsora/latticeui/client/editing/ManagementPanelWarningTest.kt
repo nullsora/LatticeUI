@@ -21,8 +21,7 @@ class ManagementPanelWarningTest {
     @Test
     fun `warning strip stays outside even a scrolled open panel without moving its toolbar edge`() {
         val session = LayoutSession()
-        session.resize(800, 600)
-        session.setMode(LayoutMode.EDIT)
+        session.resize(400, 300)
         val panel = ManagementPanel(session, {}, {})
         panel.toggleOpen()
         panel.rebuild(400, 300, warningInset = 19) { it }
@@ -34,6 +33,7 @@ class ManagementPanelWarningTest {
         panel.mouseScrolled(380.0, 200.0, -10.0)
         assertFalse(panel.blocksPointer(380.0, 285.0))
 
+        session.resize(400, 180)
         panel.rebuild(400, 180, warningInset = 19) { it }
         assertTrue(panel.blocksPointer(380.0, 40.0))
         assertTrue(panel.blocksPointer(380.0, 145.0))
@@ -41,6 +41,7 @@ class ManagementPanelWarningTest {
         panel.mouseScrolled(380.0, 100.0, -10.0)
         assertFalse(panel.blocksPointer(380.0, 165.0))
 
+        session.resize(400, 300)
         panel.rebuild(400, 300) { it }
         assertTrue(panel.blocksPointer(380.0, 285.0)) // no warning: previous height retained
     }
@@ -58,7 +59,6 @@ class ManagementPanelWarningTest {
         assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.reset") && it.active })
         assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.manage.close") })
         buttons.clear()
-        session.setMode(LayoutMode.EDIT)
         panel.rebuild(800, 600, controls = UiRect(8.0, 8.0, 36.0, 63.0)) { it.also(buttons::add) }
         assertFalse(panel.blocksPointer(16.0, 20.0))
         assertTrue(panel.blocksPointer(60.0, 20.0))

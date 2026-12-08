@@ -3,6 +3,7 @@ package com.nullsora.latticeui.client.session
 
 import com.google.gson.JsonParser
 import com.nullsora.latticeui.api.LayoutKind
+import com.nullsora.latticeui.api.ModuleTitleDisplay
 import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
 import com.nullsora.latticeui.client.storage.layout.CarriedGroupPresentation
 import com.nullsora.latticeui.client.storage.layout.LayoutStore
@@ -138,7 +139,7 @@ class CarriedPresentationTransactionTest {
             val layout = store.open(scope, kind, playerId = player).also { it.resize(1200, 900) }
             val group = CarriedGroupPresentation(listOf(playerMain(9), playerMain(10), playerMain(11)), playerMain(10),
                 CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
-                    CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(6, 6)), "titled"))
+                    CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(6, 6)), "default", ModuleTitleDisplay.ALWAYS))
             assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(group)))
             val file = store.presentationPath(scope, player, kind)
             val document = JsonParser.parseString(Files.readString(file)).asJsonObject
@@ -193,6 +194,145 @@ class CarriedPresentationTransactionTest {
         val reopened = LayoutStore(root)
         assertEquals(listOf(record), reopened.carriedContainerPresentations(reopened.open(scope, LayoutKind.BACKPACK, playerId = player)))
         layout.close()
+    }
+
+    @Test fun `closing a whole group leaves only one display preference and only a fresh settled manual open consumes it`() {
+        for (kind in LayoutKind.entries) {
+            val store = LayoutStore(root.resolve(kind.name))
+            val scope = LayoutEnvironment.multiplayer("title-closed.example")
+            val type = ModuleType.CARRIED_SHULKER
+            val layout = store.open(scope, kind, listOf(type), player).also { it.resize(1200, 900) }
+            val tabs = CarriedContainerTabs(layout)
+            val persistence = LayoutPresentationPersistence(layout, { store }, tabs)
+            val transaction = CarriedPresentationTransaction(layout, persistence, tabs)
+            val first = State(1, 2, playerMain(4), 0, epoch = 1)
+            val second = State(2, 3, playerMain(9), 0, bankId = 1, epoch = 1)
+            fun open(grant: State) {
+                val opened = prepare(transaction, layout.planCarriedContainerOpen(true)!!, grant)
+                assertNull(opened.settle, "normal receipt uses the original best-effort preference save")
+                assertTrue(opened.commit())
+                assertTrue(persistence.rememberOpen(grant))
+            }
+            open(first)
+            open(second)
+            val target = tabs.groupForPage(CarriedPageId(1, 3))!!.instanceId
+            layout.setMode(LayoutMode.EDIT)
+            val move = tabs.previewMove(MoveSource.Page(CarriedPageId(1, 2)), MoveDestination.Insert(target, 1))!!
+            assertTrue(tabs.commitMove(move, persistence::saveCarriedTabEdit))
+            layout.setMode(LayoutMode.USE)
+            val display = requireNotNull(layout.captureModulePresentation(target))
+            val retired = mutableListOf<State>()
+            assertTrue(persistence.closeModule(target) { id ->
+                assertTrue(transaction.retire(tabs.group(id)!!.pages, rememberPosition = false) { grant, _ ->
+                    retired += grant // The real host revokes exactly these grants with restore=false.
+                    false
+                })
+            })
+            assertEquals(listOf(second, first), retired)
+            assertTrue(tabs.accesses.isEmpty())
+            assertTrue(layout.shulkerPositions.isEmpty())
+            assertTrue(persistence.presentations.isEmpty())
+            assertEquals(display, persistence.recentlyClosed(type))
+            val path = store.presentationPath(scope, player, kind)
+            val closedBytes = Files.readString(path)
+
+            val fresh = State(3, 4, playerMain(11), 0, epoch = 1)
+            assertTrue(transaction.prepareRestore(listOf(first, fresh), { ItemStack(Items.SHULKER_BOX) }, { true })
+                .commit().grants.isEmpty(), "a closed record cannot bind even a granted restore source")
+            var current = true
+            fun plan() = layout.planCarriedContainerOpen(type = type, preferred = persistence.recentlyClosed(type))!!
+            assertEquals(display.position, plan().position)
+            val stale = prepare(transaction, plan(), fresh, { current })
+            assertTrue(stale.commit())
+            current = false
+            assertFalse(stale.visible())
+            assertFalse(stale.settle!!())
+            stale.rollback()
+            assertEquals(closedBytes, Files.readString(path))
+            assertEquals(display, persistence.recentlyClosed(type))
+            assertTrue(tabs.accesses.isEmpty())
+
+            current = true
+            // The tentative activation cannot claim an idle position until its save succeeds.
+            layout.loadShulkerPositions(listOf(display.position))
+            val revision = layout.layoutRevision
+            val rejected = prepare(transaction, plan(), fresh)
+            FileChannel.open(path.resolveSibling("${path.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->
+                channel.lock().use {
+                    assertTrue(rejected.commit())
+                    assertEquals(listOf(display.position), layout.shulkerPositions)
+                    assertTrue(rejected.visible())
+                    assertFalse(rejected.settle!!())
+                    rejected.rollback()
+                }
+            }
+            assertEquals(listOf(display.position), layout.shulkerPositions)
+            assertEquals(revision, layout.layoutRevision)
+            assertTrue(tabs.accesses.isEmpty())
+            assertEquals(display, persistence.recentlyClosed(type))
+            assertEquals(closedBytes, Files.readString(path))
+
+            val replacement = fresh.copy(requestId = 4, token = 5)
+            val accepted = prepare(transaction, plan(), replacement)
+            assertTrue(accepted.commit())
+            assertTrue(accepted.visible())
+            assertEquals(listOf(display.position), layout.shulkerPositions)
+            assertTrue(accepted.settle!!())
+            assertTrue(layout.shulkerPositions.isEmpty())
+            assertFalse(accepted.settle())
+            assertNull(persistence.recentlyClosed(type))
+            assertEquals(listOf(replacement.source), persistence.presentations.single().sources)
+            assertEquals(display.titleDisplay, persistence.presentations.single().presentation.titleDisplay)
+            FileChannel.open(path.resolveSibling("${path.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->
+                channel.lock().use { assertTrue(persistence.rememberOpen(replacement), "confirmed callback does not write twice") }
+            }
+            assertSame(replacement, tabs.accesses.values.single())
+            val reload = LayoutStore(path.parent)
+            val next = reload.open(scope, kind, listOf(type), player)
+            assertNull(reload.recentlyClosed(next, type))
+            assertEquals(persistence.presentations, reload.carriedContainerPresentations(next))
+        }
+    }
+
+    @Test fun `a failed carried title close never revives the grant or replaces the old close preference`() {
+        val store = LayoutStore(root)
+        val scope = LayoutEnvironment.multiplayer("title-close-failed.example")
+        val kind = LayoutKind.BACKPACK
+        val type = ModuleType.CARRIED_SHULKER
+        val layout = store.open(scope, kind, listOf(type), player).also { it.resize(900, 650) }
+        val tabs = CarriedContainerTabs(layout)
+        val view = layout.activateCarriedContainer(layout.planCarriedContainerOpen(false)!!)!!
+        val display = requireNotNull(layout.captureModulePresentation(view.instanceId))
+        val previous = display.copy(titleDisplay = ModuleTitleDisplay.ALWAYS)
+        val grant = State(1, 2, playerMain(4), 0, epoch = 2)
+        assertNotNull(tabs.activate(view.instanceId, grant))
+        assertTrue(store.saveRecentlyClosed(layout, type, previous))
+        val persistence = LayoutPresentationPersistence(layout, { store }, tabs)
+        val transaction = CarriedPresentationTransaction(layout, persistence, tabs)
+        assertTrue(persistence.rememberOpen(grant))
+        val path = store.presentationPath(scope, player, kind)
+        val original = Files.readString(path)
+        val retired = mutableListOf<State>()
+        FileChannel.open(path.resolveSibling("${path.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->
+            channel.lock().use {
+                assertFalse(persistence.closeModule(view.instanceId) { id ->
+                    assertTrue(transaction.retire(tabs.group(id)!!.pages, rememberPosition = false) { old, _ ->
+                        retired += old
+                        false
+                    })
+                })
+            }
+        }
+        assertEquals(listOf(grant), retired)
+        assertTrue(tabs.accesses.isEmpty())
+        assertTrue(layout.moduleViews.isEmpty())
+        assertTrue(layout.shulkerPositions.isEmpty())
+        assertTrue(persistence.presentations.isEmpty(), "revoked display leaves no live restore association")
+        assertEquals(previous, persistence.recentlyClosed(type))
+        assertEquals(original, Files.readString(path))
+        assertTrue(persistence.saveAfterCarriedAction())
+        assertTrue(store.carriedContainerPresentations(layout).isEmpty())
+        assertEquals(previous, persistence.recentlyClosed(type), "retrying passive cleanup cannot publish the failed close")
     }
 
     @Test fun `discarding an unconfirmed open in either layout leaves its previous preference and newer grants untouched`() {
@@ -298,7 +438,8 @@ class CarriedPresentationTransactionTest {
             assertEquals(listOf(5L), tabs.eligibleTokens(false))
             assertEquals(listOf(5L, 3L), tabs.eligibleTokens(true), "tab order does not reorder access candidates")
             assertEquals(1, persistence.presentations.size, "committing the merge stores one group, not independent positions")
-            assertFalse(layout.setVariant(target, "untitled"), "active multi-page group must retain its title row")
+            assertEquals(listOf(ModuleTitleDisplay.ALWAYS), layout.titleDisplays(target))
+            assertFalse(layout.setTitleDisplay(target, ModuleTitleDisplay.ON_HOVER), "active multi-page group must retain its title row")
 
             val display = requireNotNull(layout.captureCarriedContainerPresentation(target))
             assertEquals(CarriedGroupPresentation(listOf(playerMain(9), playerMain(4)), playerMain(4), display), persistence.presentations.single())
@@ -324,7 +465,8 @@ class CarriedPresentationTransactionTest {
             assertEquals(listOf(3L), tabs.eligibleTokens(false))
             assertSame(second, tabs.remove(secondPage))
             assertSame(first, tabs.currentAccesses[target])
-            assertEquals("titled", layout.captureCarriedContainerPresentation(target)?.variantId)
+            assertEquals(ModuleTitleDisplay.ALWAYS, layout.captureCarriedContainerPresentation(target)?.titleDisplay)
+            assertEquals(ModuleTitleDisplay.entries, layout.titleDisplays(target))
             assertTrue(layout.shulkerPositions.isEmpty(), "partial removal does not create a free group position")
             assertSame(first, tabs.remove(firstPage))
             assertTrue(tabs.groups.isEmpty())
@@ -339,14 +481,14 @@ class CarriedPresentationTransactionTest {
         val transaction = CarriedPresentationTransaction(layout, LayoutPresentationPersistence(layout, { null }, tabs), tabs)
         fun open(token: Long, offset: GridOffset, title: Boolean = true, kind: CarriedKind = CarriedKind.SHULKER): CarriedPageId {
             val display = CarriedContainerPresentation(kind.moduleType(), CarriedContainerPosition(LayoutAnchor.TOP_LEFT, offset),
-                if (title) "titled" else "untitled")
+                "default", if (title) ModuleTitleDisplay.ALWAYS else ModuleTitleDisplay.ON_HOVER)
             val placement = layout.planCarriedContainerRestore(display)!!
             val grant = State(token, token, playerMain(token.toInt()), 0, kind, epoch = 7)
             assertTrue(prepare(transaction, placement, grant).commit())
             return CarriedPageId(7, token)
         }
-        val a = open(1, GridOffset(0, 0), title = false)
-        val b = open(2, GridOffset(0, 6))
+        val a = open(1, GridOffset(0, 7), title = false)
+        val b = open(2, GridOffset(0, 0))
         val c = open(3, GridOffset(18, 0))
         val d = open(4, GridOffset(36, 0))
         val ender = open(5, GridOffset(54, 0), kind = CarriedKind.ENDER)
@@ -367,13 +509,15 @@ class CarriedPresentationTransactionTest {
         assertNull(tabs.previewMove(MoveSource.Page(c), MoveDestination.Place(-180.0, 0.0)))
         assertNull(tabs.previewMove(MoveSource.Page(c), MoveDestination.Place(324.0, 0.0)))
 
-        val join = tabs.previewMove(MoveSource.Module(source), MoveDestination.Insert(group(c), 0))!!
+        assertNull(tabs.previewMove(MoveSource.Module(source), MoveDestination.Insert(group(c), 1)),
+            "an entire group never merges, even when its single title is hover-only")
+        val join = insert(a, group(c), 1)!!
         var saves = 0
         assertFalse(tabs.commitMove(join, { saves++; true }) { it != group(c) })
         assertEquals(0, saves, "an obscured release cannot commit its previously visible preview")
         val joined = group(c)
         commit(join)
-        assertEquals(listOf(c, a), tabs.group(joined)?.pages, "untitled whole-module drops append")
+        assertEquals(listOf(c, a), tabs.group(joined)?.pages, "the hover-title page uses the destination insertion index")
         commit(insert(b, joined, 1))
         assertEquals(listOf(c, b, a), tabs.group(joined)?.pages)
         val beforeNoOp = tabs.revision
@@ -396,6 +540,8 @@ class CarriedPresentationTransactionTest {
         commit(tabs.previewMove(MoveSource.Page(c), MoveDestination.DetachNearby))
         assertNotEquals(target, group(c))
         assertEquals(d, tabs.group(target)?.current)
+        assertEquals(ModuleTitleDisplay.ALWAYS, layout.captureCarriedContainerPresentation(group(c))?.titleDisplay)
+        assertEquals(ModuleTitleDisplay.ALWAYS, layout.captureCarriedContainerPresentation(target)?.titleDisplay)
         assertEquals(beforeDetach, tabs.accesses, "moving tabs does not replace or reorder any access")
     }
 
@@ -406,7 +552,7 @@ class CarriedPresentationTransactionTest {
         val transaction = CarriedPresentationTransaction(layout, LayoutPresentationPersistence(layout, { null }, tabs), tabs)
         val pages = (1L..6L).map { token ->
             val display = CarriedContainerPresentation(type,
-                CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(18 * (token.toInt() - 1), 0)), "titled")
+                CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(18 * (token.toInt() - 1), 0)), "default", ModuleTitleDisplay.ALWAYS)
             assertTrue(prepare(transaction, layout.planCarriedContainerRestore(display)!!,
                 State(token, token, playerMain(token.toInt()), 0, epoch = 1)).commit())
             CarriedPageId(1, token)
@@ -441,12 +587,12 @@ class CarriedPresentationTransactionTest {
         val bId = CarriedPageId(0, 2)
         fun open(grant: State, offset: GridOffset, title: Boolean) {
             val display = CarriedContainerPresentation(ModuleType.CARRIED_SHULKER, CarriedContainerPosition(LayoutAnchor.TOP_LEFT, offset),
-                if (title) "titled" else "untitled")
+                "default", if (title) ModuleTitleDisplay.ALWAYS else ModuleTitleDisplay.ON_HOVER)
             assertTrue(prepare(transaction, layout.planCarriedContainerRestore(display)!!, grant).commit())
             assertTrue(persistence.rememberOpen(grant))
         }
         open(a, GridOffset(0, 0), true)
-        open(b, GridOffset(18, 0), false)
+        open(b, GridOffset(18, 1), false)
         val target = tabs.groupForPage(bId)!!.instanceId
         layout.setMode(LayoutMode.EDIT)
         val original = tabs.groups
@@ -468,6 +614,8 @@ class CarriedPresentationTransactionTest {
         assertEquals(geometry, layout.visibleModuleViews)
         assertFalse(tabs.commitMove(stale, persistence::saveCarriedTabEdit), "a rolled back attempt must be previewed again")
         assertTrue(tabs.commitMove(tabs.previewMove(source, destination)!!, persistence::saveCarriedTabEdit))
+        assertEquals(geometry.single { it.instanceId == target }.contentBounds,
+            layout.visibleModuleViews.single { it.instanceId == target }.contentBounds, "merge adds the title above unchanged content")
 
         val relocate = tabs.previewMove(MoveSource.Module(target), MoveDestination.Place(324.0, 0.0))!!
         assertTrue(tabs.commitMove(relocate, persistence::saveCarriedTabEdit))
@@ -475,7 +623,7 @@ class CarriedPresentationTransactionTest {
         val committed = persistence.presentations.single()
         assertEquals(CarriedContainerPosition(LayoutAnchor.TOP_RIGHT, GridOffset(-26, 0)), committed.presentation.position)
         assertEquals(listOf(playerMain(4), playerMain(8)), committed.sources)
-        assertEquals("titled", committed.presentation.variantId)
+        assertEquals(ModuleTitleDisplay.ALWAYS, committed.presentation.titleDisplay)
         val protection = UiRect(324.0, 0.0, 162.0, 63.0)
         val retired = mutableListOf<Long>()
         FileChannel.open(path.resolveSibling("${path.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->
@@ -521,7 +669,7 @@ class CarriedPresentationTransactionTest {
             val layout = store.open(scope, kind, listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER), player)
                 .also { it.resize(1000, 800) }
             val display = CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
-                CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(12, 12)), "titled")
+                CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(12, 12)), "default", ModuleTitleDisplay.ALWAYS)
             val grouped = CarriedGroupPresentation(listOf(12, 11, 4, 19, 15).map(::playerMain), playerMain(4), display)
             val solo = CarriedGroupPresentation(playerMain(9), display.copy(position = display.position.copy(gridOffset = GridOffset(40, 12))))
             assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(grouped, solo)))

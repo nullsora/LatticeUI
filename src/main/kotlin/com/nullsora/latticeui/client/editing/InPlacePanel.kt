@@ -1,6 +1,7 @@
 package com.nullsora.latticeui.client.editing
 
 import com.nullsora.latticeui.client.rendering.ClientText
+import com.nullsora.latticeui.client.rendering.ModuleTitleSwitch
 import com.nullsora.latticeui.client.rendering.ModuleVariantPresentation
 import com.nullsora.latticeui.client.rendering.NativeUiPath
 import com.nullsora.latticeui.client.rendering.UiLayers
@@ -9,12 +10,14 @@ import com.nullsora.latticeui.layout.LayoutAnchor
 import com.nullsora.latticeui.layout.GRID_SIZE
 import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.api.FootprintSpec
+import com.nullsora.latticeui.api.ModuleTitleDisplay
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.AbstractWidget
 import net.minecraft.client.gui.components.Button
 import net.minecraft.client.gui.ComponentPath
+import net.minecraft.client.gui.navigation.CommonInputs
 import net.minecraft.client.gui.navigation.FocusNavigationEvent
 import net.minecraft.client.gui.narration.NarratableEntry
 import net.minecraft.client.gui.narration.NarrationElementOutput
@@ -29,11 +32,25 @@ internal class InPlacePanel(
     private val detachedSaveFailure: () -> Unit,
 ) {
     private data class NumberRow(val key: String, val box: NumericEditBox)
-    private data class ChoiceRow(val key: String, val dropdown: InPlaceDropdown)
+    private sealed interface ChoiceRow {
+        val key: String
+        val field: AbstractWidget?
+
+        data class Menu(override val key: String, val dropdown: InPlaceDropdown) : ChoiceRow {
+            override val field get() = dropdown.widgets.firstOrNull()
+        }
+
+        data class TitleSwitch(override val field: ModuleTitleSwitch) : ChoiceRow {
+            override val key get() = "title_display"
+        }
+    }
+    private data class ModuleRows(val variant: String?, val footprint: FootprintSpec, val hoverTitle: Boolean)
+
     private var identity: Any? = null
-    private var variantPolicy: Pair<String?, FootprintSpec>? = null
+    private var moduleRows: ModuleRows? = null
     private val numbers = mutableListOf<NumberRow>()
     private val choices = mutableListOf<ChoiceRow>()
+    private val dropdowns get() = choices.mapNotNull { (it as? ChoiceRow.Menu)?.dropdown }
     private val actions = mutableListOf<ModuleAction>()
     private val actionWidgets = mutableMapOf<ModuleAction, Button>()
     private val rowCount get() = numbers.size + choices.size + if (actions.isEmpty()) 0 else 1
@@ -53,12 +70,13 @@ internal class InPlacePanel(
     private var placement: InPlacePlacement.Placement? = null
     private var managementBounds: UiRect? = null
     private var failure: EditResult? = null
+    private var titleFailure: EditResult? = null
     private var inputRevision = ui.inputRevision
     private data class FieldPointer(val box: NumericEditBox, val button: Int, val bounds: UiRect, var x: Double, var y: Double)
     private var fieldPointer: FieldPointer? = null
     val bounds get() = placement?.bounds?.takeIf { ui.inPlaceVisible }
-    val popupBounds get() = choices.firstOrNull { it.dropdown.open }?.dropdown?.popupBounds
-    val widgets: List<AbstractWidget> get() = controls.toList() + choices.flatMap { it.dropdown.widgets }.filter { it.visible && it !in controls }
+    val popupBounds get() = popup?.popupBounds
+    val widgets: List<AbstractWidget> get() = controls.toList() + dropdowns.flatMap { it.widgets }.filter { it.visible && it !in controls }
     val numberFields get() = numbers.map { it.box }
     val status: Component? get() = when {
         bounds == null -> null
@@ -66,7 +84,7 @@ internal class InPlacePanel(
         failure == EditResult.SAVE_FAILED || ui.editFailure -> text("save_failed")
         else -> null
     }
-    private val popup get() = choices.firstOrNull { it.dropdown.open }?.dropdown
+    private val popup get() = dropdowns.firstOrNull { it.open }
     private val narrationTarget: AbstractWidget? get() = if (popup != null)
         popup?.widgets?.firstOrNull { it is InPlaceDropdown.Item && it.isHovered }
             ?: popup?.widgets?.firstOrNull { it is InPlaceDropdown.Item && it.candidate }
@@ -88,16 +106,17 @@ internal class InPlacePanel(
         if (inputRevision != ui.inputRevision) {
             cancelFieldPointer()
             blur(false)
-            choices.forEach { it.dropdown.close() }
+            closePopup()
             inputRevision = ui.inputRevision
         }
         val token = ui.editTargetIdentity
         if (token == null || identity != null && !ui.ownsEditTarget(requireNotNull(identity))) clear()
         val policy = if (ui.protectionEditable) null else ui.selectedModule?.let { module ->
-            module.variantId to module.type.variants.single { it.stableId == module.variantId }.footprint
+            ModuleRows(module.variantId, module.type.variants.single { it.stableId == module.variantId }.footprint,
+                ui.layout.titleDisplays(module.instanceId).size > 1)
         }
-        if (identity != null && variantPolicy != policy) clear() // Same target, different constraints: retire drafts/widgets.
-        if (token != null && identity == null) { identity = token; variantPolicy = policy; createRows(token) }
+        if (identity != null && moduleRows != policy) clear() // Same target, different constraints: retire drafts/widgets.
+        if (token != null && identity == null) { identity = token; moduleRows = policy; createRows(token) }
         if (!ui.inPlaceVisible) { hide(); placement = null; return }
         numbers.forEach { it.box.refreshBaseline() }
         val target = ui.targetBounds ?: run { hide(); placement = null; return }
@@ -108,7 +127,7 @@ internal class InPlacePanel(
             if (numbers.isEmpty()) MIN_CHOICE_WIDTH else MIN_NUMBER_WIDTH,
             (HEADER_HEIGHT + ROW_HEIGHT + PADDING + footerHeight).toDouble(), width, height, management,
             gap = if (ui.protectionEditable) 3.0 else 0.0)
-        if (placement?.bounds != next.bounds) { cancelFieldPointer(); blur(false); choices.forEach { it.dropdown.close() } }
+        if (placement?.bounds != next.bounds) { cancelFieldPointer(); blur(false); closePopup() }
         placement = next
         readable = next.readable
         layoutWidgets()
@@ -130,7 +149,7 @@ internal class InPlacePanel(
             numbers += NumberRow(key, box)
         }
         fun choice(key: String, options: () -> List<Pair<String, Component>>, current: () -> String, submit: (String) -> EditResult) {
-            choices += ChoiceRow(key, InPlaceDropdown(options, current, { valid(token) }, font) { value ->
+            choices += ChoiceRow.Menu(key, InPlaceDropdown(options, current, { valid(token) }, font) { value ->
                 submit(value).also { failure = it.takeUnless { result -> result == EditResult.SAVED }; changed() }
             })
         }
@@ -153,6 +172,18 @@ internal class InPlacePanel(
             if (type.variantsFor(ui.layout.kind).size > 1) {
                 choice("variant", { type.variantsFor(ui.layout.kind).map { it.stableId to ModuleVariantPresentation.label(it, requireNotNull(ui.selectedModule).size) } },
                     { ui.selectedModule?.variantId.orEmpty() }) { value -> moduleEdit { id -> ui.layout.setVariant(id, value) } }
+            }
+            if (moduleRows?.hoverTitle == true) {
+                val toggle = ModuleTitleSwitch(text("title_display"), 28,
+                    { ui.selectedModule?.titleDisplay ?: ModuleTitleDisplay.ALWAYS }) { next ->
+                    if (valid(token)) {
+                        val result = moduleEdit { id -> ui.layout.setTitleDisplay(id, next) }
+                        titleFailure = result.takeUnless { it == EditResult.SAVED }
+                        failure = titleFailure
+                        changed()
+                    }
+                }
+                choices += ChoiceRow.TitleSwitch(toggle)
             }
             val variant = type.variants.single { it.stableId == module.variantId }
             if (variant.footprint is FootprintSpec.Resizable) {
@@ -179,13 +210,14 @@ internal class InPlacePanel(
 
     private fun layoutWidgets() {
         val panel = placement?.bounds ?: return
-        val owners = choices.mapNotNull { it.dropdown.widgets.firstOrNull() }
+        val owners = choices.mapNotNull { it.field }
         controls.filter { it !is NumericEditBox && it !in owners && it !in actionWidgets.values }
             .forEach { it.visible = false; it.setFocused(false); it.setTooltip(null) }
         controls.clear(); tips.clear(); steps.clear(); rowLayouts.clear()
         if (!readable) {
             numbers.forEach { it.box.visible = false; it.box.setFocused(false) }
-            choices.forEach { it.dropdown.hide() }
+            owners.forEach { it.visible = false; it.setFocused(false) }
+            dropdowns.forEach(InPlaceDropdown::hide)
             actionWidgets.values.forEach { it.visible = false; it.setFocused(false) }
             return
         }
@@ -235,7 +267,19 @@ internal class InPlacePanel(
         choices.forEachIndexed { index, row ->
             val geometry = rowGeometry(row.key, numbers.size + index, CHOICE_LABEL_WIDTH)
             val controlLeft = left + geometry.labelWidth + LABEL_GAP
-            controls += row.dropdown.bind(controlLeft, geometry.top, right - controlLeft, width, height, geometry.visible)
+            when (row) {
+                is ChoiceRow.Menu -> controls += row.dropdown.bind(controlLeft, geometry.top, right - controlLeft, width, height, geometry.visible)
+                is ChoiceRow.TitleSwitch -> {
+                    val toggle = row.field
+                    toggle.x = controlLeft
+                    toggle.y = geometry.top
+                    toggle.width = right - controlLeft
+                    toggle.visible = geometry.visible
+                    if (!toggle.visible) toggle.setFocused(false)
+                    controls += toggle
+                    tips[toggle] = ModuleTitleSwitch.hint()
+                }
+            }
         }
         val actionRow = if (actions.isNotEmpty()) rowGeometry("", numbers.size + choices.size, 0) else null
         val actionWidth = if (actions.isEmpty()) 0 else ((right - left - (actions.size - 1) * PANEL_GAP) / actions.size).coerceAtLeast(1)
@@ -277,13 +321,13 @@ internal class InPlacePanel(
         cancelFieldPointer()
         blur(false)
         controls.forEach { it.visible = false; it.setFocused(false); it.setTooltip(null) }
-        choices.forEach { it.dropdown.hide() }
+        dropdowns.forEach(InPlaceDropdown::hide)
     }
     fun clear() {
         hide()
         numbers.clear(); choices.clear(); actions.clear(); actionWidgets.clear(); controls.clear()
         tips.clear(); steps.clear(); rowLayouts.clear()
-        identity = null; variantPolicy = null; placement = null; scroll = 0; failure = null
+        identity = null; moduleRows = null; placement = null; scroll = 0; failure = null; titleFailure = null
     }
 
     fun click(x: Double, y: Double, button: Int): Boolean {
@@ -351,7 +395,7 @@ internal class InPlacePanel(
         if (!ui.inPlaceVisible) return false
         if (popup?.keyPressed(key) == true) return true
         if (key == GLFW_KEY_TAB) {
-            val fields = numbers.map { it.box } + choices.mapNotNull { it.dropdown.widgets.firstOrNull() } +
+            val fields = numbers.map { it.box } + choices.mapNotNull { it.field } +
                 actions.mapNotNull(actionWidgets::get)
             val visible = fields.filter { it.visible && it.active }
             if (visible.isEmpty()) return false
@@ -369,8 +413,8 @@ internal class InPlacePanel(
             return true // Includes an inventory close key awaiting its charTyped event.
         }
         val focused = controls.firstOrNull { it.visible && it.active && it.isFocused }
-        if (focused != null && (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER || key == GLFW_KEY_SPACE)) {
-            focused.keyPressed(GLFW_KEY_ENTER, scan, modifiers); return true
+        if (focused != null && CommonInputs.selected(key)) {
+            focused.keyPressed(key, scan, modifiers); return true
         }
         return false
     }
@@ -391,7 +435,7 @@ internal class InPlacePanel(
         return true
     }
 
-    fun closePopup() { choices.forEach { it.dropdown.close() } }
+    fun closePopup() { dropdowns.forEach(InPlaceDropdown::close) }
 
     fun tooltip(x: Double, y: Double): Component? {
         popup?.let { return it.tooltip(x, y) }
@@ -401,9 +445,10 @@ internal class InPlacePanel(
         val widget = controls.asReversed().firstOrNull {
             it.visible && x >= it.x && x < it.x + it.width && y >= it.y && y < it.y + it.height
         } ?: return null
-        val result = (widget as? NumericEditBox)?.failure ?: choices.firstOrNull { widget in it.dropdown.widgets }?.dropdown?.failure
+        val dropdown = dropdowns.firstOrNull { widget in it.widgets }
+        val result = if (widget is ModuleTitleSwitch) titleFailure else (widget as? NumericEditBox)?.failure ?: dropdown?.failure
         return if (result == EditResult.GEOMETRY) text("geometry_rejected")
-            else choices.firstOrNull { widget in it.dropdown.widgets }?.dropdown?.tooltip(x, y) ?: tips[widget]
+            else dropdown?.tooltip(x, y) ?: tips[widget]
     }
 
     fun render(gui: GuiGraphics, font: Font, mouseX: Int, mouseY: Int, partialTick: Float) {
@@ -421,9 +466,13 @@ internal class InPlacePanel(
                     val label = if (row.key == "x" || row.key == "y") Component.literal(row.key.uppercase()) else text(row.key)
                     ClientText.draw(gui, font, label, row.labelLeft, row.top + (CONTROL_HEIGHT - 8) / 2, row.labelWidth, -1)
                 }
+                val menus = dropdowns
+                val covered = managementBounds?.contains(mouseX.toDouble(), mouseY.toDouble()) == true || popup != null
                 controls.forEach { widget ->
-                    widget.render(gui, if (managementBounds?.contains(mouseX.toDouble(), mouseY.toDouble()) == true || popup != null) -1 else mouseX, mouseY, partialTick)
-                    choices.firstOrNull { widget in it.dropdown.widgets }?.dropdown?.feedback?.color?.let {
+                    widget.render(gui, if (covered) -1 else mouseX, mouseY, partialTick)
+                    val feedback = if (widget is ModuleTitleSwitch && titleFailure != null) EditFeedback.ERROR
+                        else menus.firstOrNull { widget in it.widgets }?.feedback
+                    feedback?.color?.let {
                         if (widget.visible) gui.renderOutline(widget.x, widget.y, widget.width, widget.height, it)
                     }
                 }

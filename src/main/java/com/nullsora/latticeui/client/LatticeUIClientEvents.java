@@ -110,6 +110,9 @@ public final class LatticeUIClientEvents {
         if (NativeScreenLifecycle.blockedKey(event.getScreen(), event.getKeyCode(), event.getScanCode())) {
             ClientModuleInputRetirement.INSTANCE.retireKey(event.getKeyCode(), event.getScanCode()); event.setCanceled(true); return;
         }
+        if (ClientModuleInputRetirement.isRetiredKey(event.getKeyCode(), event.getScanCode())) {
+            event.setCanceled(true); return;
+        }
         // F8 belongs to the host recorder, including while a module text editor has focus.
         if (event.getKeyCode() == GLFW.GLFW_KEY_F8 && UiPerformanceRecording.enabled()) {
             if (event.getScreen() instanceof LatticeInventoryScreen measuredInventory

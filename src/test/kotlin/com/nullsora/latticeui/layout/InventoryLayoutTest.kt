@@ -448,7 +448,7 @@ class InventoryLayoutTest {
         val session = LayoutSession().also { it.resize(800, 600) }
         val controls = session.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }
         assertEquals(LayoutAnchor.TOP_LEFT, controls.anchor)
-        assertEquals(UiRect(9.0, 9.0, 36.0, 63.0), controls.displayBounds)
+        assertEquals(UiRect(9.0, 9.0, 36.0, 36.0), controls.displayBounds)
         assertFalse(ModuleType.INVENTORY_CONTROLS in session.moduleTypes)
 
         session.setMode(LayoutMode.EDIT)
@@ -460,7 +460,7 @@ class InventoryLayoutTest {
         assertTrue(session.moduleViews.single().isVisible)
 
         session.loadSaved(listOf(SavedModule(ModuleType.INVENTORY_CONTROLS.stableId,
-            "inventory_controls-9", GridOffset(1, 1), LayoutAnchor.TOP_LEFT, ModuleSize(36, 63), true,
+            "inventory_controls-9", GridOffset(1, 1), LayoutAnchor.TOP_LEFT, ModuleType.INVENTORY_CONTROLS.defaultSize, true,
             variantId = ModuleType.INVENTORY_CONTROLS.defaultVariantId)))
         assertEquals("inventory_controls-9", session.moduleViews.single().instanceId)
         assertTrue(session.moduleViews.single().isVisible)

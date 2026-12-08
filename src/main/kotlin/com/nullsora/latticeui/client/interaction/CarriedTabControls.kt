@@ -1,6 +1,9 @@
 package com.nullsora.latticeui.client.interaction
 
+import com.nullsora.latticeui.api.ModuleTitleDisplay
+import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
 import com.nullsora.latticeui.client.rendering.CarriedTabRow
+import com.nullsora.latticeui.client.rendering.ModuleTitle
 import com.nullsora.latticeui.client.session.CarriedPageId
 import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.shared.geometry.UiSurface
@@ -27,20 +30,24 @@ internal class CarriedTabControls(
     private val preview: (DropRequest) -> Preview?,
     private val commit: (DropRequest) -> Unit,
     private val focusNative: (AbstractWidget) -> Unit = {},
-    private val untitledClick: (String) -> Unit = {},
     private val keyboardAvailable: () -> Boolean = { true },
+    private val canOrganize: () -> Boolean = { true },
+    private val organizingChanged: (Boolean) -> Unit = {},
 ) {
     data class Page(val id: CarriedPageId, val name: Component, val source: Component, val icon: ItemStack? = null)
     data class Group(
         val id: String,
         val bounds: UiRect,
         val variantId: String,
-        val titled: Boolean,
+        val titleDisplay: ModuleTitleDisplay,
         val pages: List<Page>,
         val selected: CarriedPageId,
+        val title: ModuleTitle? = null,
+        val content: UiRect = bounds,
         val projectedTitle: UiRect? = null,
     ) {
-        val row get() = if (titled && pages.isNotEmpty()) CarriedTabRow(bounds, pages.size) else null
+        val row = title?.let { CarriedTabRow.at(it, pages.size) }
+        val hoverSingle get() = titleDisplay == ModuleTitleDisplay.ON_HOVER && pages.size == 1
     }
 
     data class Snapshot(
@@ -61,24 +68,27 @@ internal class CarriedTabControls(
 
     data class DropRequest(val sourceGroupId: String, val pageId: CarriedPageId, val destination: Destination)
     data class Preview(val bounds: UiRect, val addsTitle: Boolean = false)
-    data class DropPreview(val bounds: UiRect, val marker: UiRect?, val titlePreview: Group?) {
+    data class TitlePreview(val row: CarriedTabRow, val selectedIndex: Int)
+    data class DropPreview(val bounds: UiRect, val marker: UiRect?, val titlePreview: TitlePreview?) {
         val addsTitle get() = titlePreview != null
         val insertRow get() = titlePreview?.row?.bounds
     }
 
-    private data class GroupStamp(val id: String, val bounds: UiRect, val variant: String, val titled: Boolean,
-        val pages: List<CarriedPageId>, val selected: CarriedPageId)
-    private data class Stamp(val viewport: UiRect, val editing: Boolean, val revision: Long, val groups: List<GroupStamp>)
+    private data class GroupStamp(val id: String, val bounds: UiRect, val variant: String,
+        val titleDisplay: ModuleTitleDisplay, val pages: List<CarriedPageId>, val selected: CarriedPageId)
+    private data class Stamp(val viewport: UiRect, val editing: Boolean, val revision: Long, val groups: List<GroupStamp>) {
+        fun matches(current: Stamp, startingOrganization: Boolean) =
+            this == if (startingOrganization) current.copy(editing = editing, revision = revision) else current
+    }
     private fun Snapshot.stamp() = Stamp(viewport, editing, inputRevision, groups.map {
-        GroupStamp(it.id, it.bounds, it.variantId, it.titled, it.pages.map(Page::id), it.selected)
+        GroupStamp(it.id, it.bounds, it.variantId, it.titleDisplay, it.pages.map(Page::id), it.selected)
     })
 
     private data class Tab(val group: Group, val page: Page, val cell: CarriedTabRow.Cell)
-    private enum class Action { SELECT, CLOSE_BUTTON, CLOSE_MIDDLE, UNTITLED_MOVE }
+    private enum class Action { SELECT, CLOSE_BUTTON, CLOSE_MIDDLE }
     private data class Capture(val button: Int, val group: Group, val page: CarriedPageId, val action: Action,
-        val startX: Double, val startY: Double, val stamp: Stamp) {
+        val startX: Double, val startY: Double, var stamp: Stamp) {
         var dragging = false
-        val canDrag get() = stamp.editing && (action == Action.SELECT || action == Action.UNTITLED_MOVE)
         fun crossed(x: Double, y: Double): Boolean {
             val dx = x - startX
             val dy = y - startY
@@ -87,6 +97,14 @@ internal class CarriedTabControls(
     }
 
     private var capture: Capture? = null
+    private var organizingGroupId: String? = null
+    private var organizationTitle: ModuleTitle? = null
+    private var startingOrganization = false
+    private var hostClosed = false
+    private var deliveringRelease: Int? = null
+    val organizing: Boolean get() = organizingGroupId != null
+    val capturedGroupId: String? get() = organizingGroupId ?: capture?.group?.id ?: auxiliary?.groupId
+    val pinnedTitle: ModuleTitle? get() = organizationTitle ?: capture?.group?.title
     private val retiredButtons = mutableSetOf<Int>()
     private val heldKeys = mutableSetOf<Pair<Int, Int>>()
     private var hovered: Tab? = null
@@ -96,7 +114,7 @@ internal class CarriedTabControls(
     private var focus: Focus? = null
     private var pointer: Pair<Double, Double>? = null
 
-    private data class Auxiliary(val groupId: String, var pageId: CarriedPageId, val stamp: Stamp,
+    private data class Auxiliary(val groupId: String, var pageId: CarriedPageId, var stamp: Stamp, val ownsOrganization: Boolean,
         var targets: Boolean = false, var scroll: Int = 0, var cursor: AuxAction? = null, var invalid: Boolean = false)
     private sealed interface AuxAction {
         data class Page(val id: CarriedPageId) : AuxAction
@@ -177,12 +195,11 @@ internal class CarriedTabControls(
         val plan = preview(request) ?: return null
         val insert = request.destination as? Destination.Insert ?: return DropPreview(plan.bounds, null, null)
         val target = state.groups.first { it.id == insert.groupId }
-        val title = if (plan.addsTitle) {
-            val page = original.group.pages.first { it.id == original.page }
-            val pages = target.pages.toMutableList().apply { add(insert.index, page) }
-            target.copy(bounds = plan.bounds, titled = true, pages = pages, selected = page.id)
-        } else null
-        return DropPreview(plan.bounds, (title ?: target).row?.insertionMarker(insert.index), title)
+        val title = if (plan.addsTitle) TitlePreview(
+            CarriedTabRow.projected(plan.bounds.copy(height = CarriedTabRow.HEIGHT), target.pages.size + 1),
+            insert.index,
+        ) else null
+        return DropPreview(plan.bounds, (title?.row ?: target.row)?.insertionMarker(insert.index), title)
     }
     val hasPointerCapture: Boolean get() {
         if (capture == null && auxiliaryPress == null) return false
@@ -193,7 +210,7 @@ internal class CarriedTabControls(
         live()
         return capture?.button == button || auxiliaryPress?.button == button || button in retiredButtons
     }
-    fun ownsRow(x: Double, y: Double): Boolean = tabAt(snapshot(), x, y) != null
+    fun ownsRow(x: Double, y: Double): Boolean = !hostClosed && tabAt(snapshot(), x, y) != null
 
     fun tooltipAt(x: Double, y: Double): List<Component>? = tabAt(live(), x, y)?.page?.let {
         listOf(it.name, text("close_hint"))
@@ -225,19 +242,22 @@ internal class CarriedTabControls(
             val tab = Tab(group, page, cell)
             val body = cell.bounds.copy(width = cell.close.left - cell.bounds.left)
             buildList {
-                if (focusable(state, body, page.id)) add(FocusTarget(Stop(group.id, page.id, false), tab))
-                if (focusable(state, cell.close, page.id)) add(FocusTarget(Stop(group.id, page.id, true), tab))
+                 if (focusable(state, tab, body)) add(FocusTarget(Stop(group.id, page.id, false), tab))
+                 if (focusable(state, tab, cell.close)) add(FocusTarget(Stop(group.id, page.id, true), tab))
             }
         }.orEmpty()
     }
 
-    private fun focusable(state: Snapshot, bounds: UiRect, id: CarriedPageId): Boolean {
-        val left = maxOf(bounds.left, state.viewport.left)
-        val right = minOf(bounds.right, state.viewport.right)
-        val top = maxOf(bounds.top, state.viewport.top)
-        val bottom = minOf(bounds.bottom, state.viewport.bottom)
-        if (right <= left || bottom <= top) return false
-        return tabAt(state, (left + right) / 2.0, (top + bottom) / 2.0)?.page?.id == id
+    private fun focusable(state: Snapshot, tab: Tab, bounds: UiRect): Boolean {
+        val title = tab.group.title ?: return false
+        return title.visibleBounds.any { piece ->
+            val left = maxOf(bounds.left, state.viewport.left, piece.left)
+            val right = minOf(bounds.right, state.viewport.right, piece.right)
+            val top = maxOf(bounds.top, state.viewport.top, piece.top)
+            val bottom = minOf(bounds.bottom, state.viewport.bottom, piece.bottom)
+            right > left && bottom > top &&
+                tabAt(state, (left + right) / 2.0, (top + bottom) / 2.0)?.page?.id == tab.page.id
+        }
     }
 
     private fun focusedTarget(state: Snapshot, targets: List<FocusTarget> = focusTargets(state)): FocusTarget? {
@@ -266,26 +286,35 @@ internal class CarriedTabControls(
     }
 
     private fun tabAt(state: Snapshot, x: Double, y: Double): Tab? {
-        if (!state.viewport.contains(x, y) || pointerOwner(x, y) != UiSurface.MODULE) return null
-        val group = state.groups.asReversed().firstOrNull { it.bounds.contains(x, y) } ?: return null
+        if (!state.viewport.contains(x, y)) return null
+        val group = titleGroupAt(state, x, y, pointerOwner(x, y)) ?: return null
         val cell = group.row?.hit(x, y) ?: return null
         return Tab(group, group.pages[cell.index], cell)
     }
 
+    private fun titleGroupAt(state: Snapshot, x: Double, y: Double, owner: UiSurface?): Group? {
+        if (owner != UiSurface.MODULE_TITLE && owner != UiSurface.HOVER_TITLE) return null
+        return state.groups.lastOrNull { it.title?.let { title -> title.surface == owner && title.contains(x, y) } == true }
+    }
+
+    /** A new physical press supersedes an old unused release, even if routed elsewhere. */
+    fun observePress(button: Int) { retiredButtons.remove(button) }
+
     fun press(x: Double, y: Double, button: Int): Boolean {
+        if (hostClosed) return false
         val state = live()
         val existing = capture?.button ?: auxiliaryPress?.button
         if (existing != null) {
             if (existing != button) retiredButtons += button
             return true
         }
-        retiredButtons.remove(button) // A real new press supersedes an already-ended gesture.
+        observePress(button)
         val menu = auxiliary
         if (menu != null) {
             val layout = auxiliaryLayout(state)
             if (layout?.bounds?.contains(x, y) != true || pointerOwner(x, y) != UiSurface.POPUP) {
-                closeAuxiliary()
                 retiredButtons += button
+                closeAuxiliary()
             } else {
                 val hit = visibleAuxRows(menu, layout).firstOrNull { it.bounds.contains(x, y) }
                 if (button == GLFW_MOUSE_BUTTON_LEFT && !state.busy && hit?.command?.enabled == true) {
@@ -296,17 +325,8 @@ internal class CarriedTabControls(
             }
             return true
         }
-        val tab = tabAt(state, x, y)
-        if (tab == null) {
-            if (!state.editing || button != GLFW_MOUSE_BUTTON_LEFT || !state.viewport.contains(x, y) ||
-                pointerOwner(x, y) != UiSurface.MODULE) return false
-            val plain = state.groups.asReversed().firstOrNull { it.bounds.contains(x, y) }
-                ?.takeIf { !it.titled && it.pages.size == 1 } ?: return false
-            if (state.busy) retiredButtons += button
-            else capture = Capture(button, plain, plain.pages.single().id, Action.UNTITLED_MOVE, x, y, state.stamp())
-            return true
-        }
-        if (button == GLFW_MOUSE_BUTTON_RIGHT && state.editing) return false
+        val tab = tabAt(state, x, y) ?: return false
+        if (button == GLFW_MOUSE_BUTTON_RIGHT) return false
         val action = when (button) {
             GLFW_MOUSE_BUTTON_LEFT -> if (tab.cell.close.contains(x, y)) Action.CLOSE_BUTTON else Action.SELECT
             GLFW_MOUSE_BUTTON_MIDDLE -> Action.CLOSE_MIDDLE
@@ -331,14 +351,26 @@ internal class CarriedTabControls(
         val original = capture ?: return false
         if (original.button != button) return false
         if (!x.isFinite() || !y.isFinite()) cancelCapture()
-        else if (original.canDrag && (original.dragging || original.crossed(x, y))) {
-            original.dragging = true
+        else if (original.action == Action.SELECT && (original.dragging || original.crossed(x, y))) {
             pointer = x to y
+            if (!original.dragging) startDrag(original)
         }
         return true
     }
 
     fun release(x: Double, y: Double, button: Int): Boolean {
+        if (hostClosed) return false
+        val owned = capture?.button == button || auxiliaryPress?.button == button || button in retiredButtons
+        val previousRelease = deliveringRelease
+        deliveringRelease = button
+        try {
+            return releaseMatching(x, y, button) || owned
+        } finally {
+            deliveringRelease = previousRelease
+        }
+    }
+
+    private fun releaseMatching(x: Double, y: Double, button: Int): Boolean {
         val state = live()
         if (retiredButtons.remove(button)) return true
         auxiliaryPress?.let { original ->
@@ -358,16 +390,22 @@ internal class CarriedTabControls(
         if (original.button != button) return false
         capture = null // A callback may synchronously reconcile geometry; this release already arrived.
         pointer = null
-        if (original.canDrag && (original.dragging || original.crossed(x, y))) {
-            val request = proposal(state, original, x, y)
-            if (request != null && preview(request) != null) commit(request)
+        if (!x.isFinite() || !y.isFinite()) {
+            if (original.dragging) finishOrganization()
             return true
         }
-        if (original.action == Action.UNTITLED_MOVE) {
-            if (original.group.bounds.contains(x, y) && pointerOwner(x, y) == UiSurface.MODULE)
-                untitledClick(original.group.id)
+        if (original.dragging) {
+            try {
+                val request = proposal(state, original, x, y)
+                if (request != null && preview(request) != null) commit(request)
+            } finally {
+                finishOrganization()
+            }
             return true
         }
+        // A release that jumps past the threshold without an observed drag is neither
+        // a short click nor a new organization gesture.
+        if (original.action == Action.SELECT && original.crossed(x, y)) return true
         val tab = tabAt(state, x, y)?.takeIf { it.group.id == original.group.id && it.page.id == original.page }
             ?: return true
         val isClose = tab.cell.close.contains(x, y)
@@ -375,33 +413,40 @@ internal class CarriedTabControls(
             Action.SELECT -> if (!isClose) select(original.page)
             Action.CLOSE_BUTTON -> if (isClose) close(original.page)
             Action.CLOSE_MIDDLE -> close(original.page)
-            Action.UNTITLED_MOVE -> Unit
         }
         return true
+    }
+
+    private fun startDrag(original: Capture) {
+        if (!canOrganize()) {
+            cancelCapture()
+            return
+        }
+        original.dragging = true
+        startOrganization(original.group.id, original.group.title)
+        live(acceptOrganizationTransition = true).also { original.stamp = it.stamp() }
     }
 
     private fun proposal(state: Snapshot, source: Capture, x: Double, y: Double): DropRequest? {
         if (!state.viewport.contains(x, y)) return null
         val owner = pointerOwner(x, y)
-        val target = state.groups.asReversed().firstOrNull { it.bounds.contains(x, y) }
-        val wholeUntitled = source.action == Action.UNTITLED_MOVE
+        val titleTarget = titleGroupAt(state, x, y, owner)
+        val contentTarget = if (owner == UiSurface.MODULE) state.groups.lastOrNull { it.content.contains(x, y) } else null
         // A cross-group insert can vacate the only page's old module. Its former
         // content is not an obstruction to a projected title that now sits there.
-        val projected = if (owner == null || owner == UiSurface.MODULE && target?.id == source.group.id && source.group.pages.size == 1)
+        val projected = if (owner == null || contentTarget?.id == source.group.id && source.group.pages.size == 1)
             projectedInsertion(state, source, x, y) else null
         val destination = when {
-            projected != null -> projected
-            owner == null || owner == UiSurface.MODULE && wholeUntitled && target?.id == source.group.id ->
-                Destination.Place(source.group.bounds.left + x - source.startX, source.group.bounds.top + y - source.startY)
-            owner == UiSurface.MODULE && target != null -> {
-                val index = when {
-                    wholeUntitled -> target.pages.size
-                    target.titled -> target.row?.insertionAt(x, y)
-                    y < target.bounds.top + CarriedTabRow.HEIGHT -> target.pages.size
-                    else -> null
-                } ?: return null // A page cannot be dropped in the content of a titled module.
-                Destination.Insert(target.id, index)
+            titleTarget != null -> {
+                val index = titleTarget.row?.insertionAt(x, y) ?: return null
+                Destination.Insert(titleTarget.id, index)
             }
+            projected != null -> projected
+            owner == null || (source.group.hoverSingle && contentTarget?.id == source.group.id) ->
+                Destination.Place(source.group.bounds.left + x - source.startX, source.group.bounds.top + y - source.startY)
+            contentTarget != null && (source.group.hoverSingle ||
+                contentTarget.hoverSingle && y < contentTarget.content.top + CarriedTabRow.HEIGHT) ->
+                Destination.Insert(contentTarget.id, contentTarget.pages.size)
             else -> return null // Includes higher bands, other modules, and native protected regions.
         }
         return DropRequest(source.group.id, source.page, destination)
@@ -409,18 +454,23 @@ internal class CarriedTabControls(
 
     /** Growing an anchored module can put the new row above its previous hit area. */
     private fun projectedInsertion(state: Snapshot, source: Capture, x: Double, y: Double): Destination.Insert? =
-        state.groups.lastOrNull { it.id != source.group.id && it.projectedTitle?.contains(x, y) == true }
+        state.groups.lastOrNull {
+            it.id != source.group.id && it.projectedTitle?.let { bounds ->
+                CarriedTabRow.projected(bounds, it.pages.size + 1).bounds.contains(x, y)
+            } == true
+        }
             ?.let { Destination.Insert(it.id, it.pages.size) }
             ?.takeIf { preview(DropRequest(source.group.id, source.page, it))?.addsTitle == true }
 
     fun keyPressed(key: Int, scan: Int, mods: Int): Boolean {
+        if (hostClosed) return false
         val keyId = key to scan
-        if (keyId in heldKeys) return true
+        if (keyId in heldKeys || ClientModuleInputRetirement.isRetiredKey(key, scan)) return true
         val state = live()
         if (key == GLFW_KEY_ESCAPE && (capture != null || auxiliary != null)) {
+            heldKeys += keyId
             cancelCapture()
             closeAuxiliary()
-            heldKeys += keyId
             return true
         }
         if (!keyboardAvailable()) return false
@@ -431,6 +481,7 @@ internal class CarriedTabControls(
             val menu = auxiliary ?: return false
             val layout = auxiliaryLayout(state) ?: return false
             if (key == GLFW_KEY_TAB || backwards || forwards) {
+                heldKeys += keyId
                 stepAuxiliary(menu, layout, backwards || key == GLFW_KEY_TAB && mods and GLFW_MOD_SHIFT != 0)
                 return true
             }
@@ -453,6 +504,7 @@ internal class CarriedTabControls(
                 if (current.stop.close) close(current.stop.pageId) else select(current.stop.pageId)
             }
         } else {
+            heldKeys += keyId
             val next = Math.floorMod(targets.indexOf(current) + if (backwards) -1 else 1, targets.size)
             focus = Focus(targets[next].stop, fromKeyboard = true)
         }
@@ -462,14 +514,29 @@ internal class CarriedTabControls(
     @Suppress("UNUSED_PARAMETER")
     fun keyReleased(key: Int, scan: Int, mods: Int): Boolean = heldKeys.remove(key to scan)
 
+    /** Used if an already-dispatched keyboard action opened the auxiliary popup. */
+    fun holdKeyUntilRelease(key: Int, scan: Int) {
+        if (!hostClosed) heldKeys += key to scan
+    }
+
     /** May be opened synchronously by a host button while that button still owns its press. */
     fun openAuxiliary(groupId: String): Boolean {
+        if (hostClosed || startingOrganization) return false
         val state = live()
-        if (!state.editing || capture != null || auxiliaryPress != null) return false
+        if (capture != null || auxiliary != null || organizing) return false
         val group = state.groups.firstOrNull { it.id == groupId && it.pages.isNotEmpty() } ?: return false
-        auxiliary = Auxiliary(groupId, group.selected, state.stamp(), cursor = AuxAction.Page(group.selected))
-        val menu = requireNotNull(auxiliary)
-        val layout = auxiliaryLayout(state) ?: run { auxiliary = null; return false }
+        val menu = Auxiliary(groupId, group.selected, state.stamp(), ownsOrganization = !state.editing,
+            cursor = AuxAction.Page(group.selected))
+        val layout = auxiliaryLayout(state, menu) ?: return false
+        // The invoking property button can still own its native press. The host's
+        // organization admission excludes that press, while state.busy still blocks commands.
+        if (menu.ownsOrganization && !canOrganize()) return false
+        auxiliary = menu
+        if (menu.ownsOrganization) {
+            startOrganization(groupId, group.title)
+            menu.stamp = live(acceptOrganizationTransition = true).stamp()
+            if (auxiliary !== menu) return false
+        }
         if (layout.commands.indexOfFirst { it.action == menu.cursor } >= layout.rows)
             menu.scroll = layout.commands.indexOfFirst { it.action == menu.cursor } - layout.rows + 1
         focus = null // The popup uses its own cursor, not the last tab navigation stop.
@@ -486,8 +553,8 @@ internal class CarriedTabControls(
         return true
     }
 
-    private fun auxiliaryLayout(state: Snapshot): AuxLayout? {
-        val menu = auxiliary ?: return null
+    private fun auxiliaryLayout(state: Snapshot, menu: Auxiliary? = auxiliary): AuxLayout? {
+        menu ?: return null
         val group = state.groups.firstOrNull { it.id == menu.groupId } ?: return null
         val index = group.pages.indexOfFirst { it.id == menu.pageId }
         if (index < 0 || state.viewport.width < 60.0) return null
@@ -556,11 +623,16 @@ internal class CarriedTabControls(
                 return
             }
             AuxAction.Command.DETACH -> Destination.DetachNearby
-            AuxAction.Command.CLOSE -> { closeAuxiliary(); close(menu.pageId); return }
+            AuxAction.Command.CLOSE -> { completeAuxiliary(menu) { close(menu.pageId) }; return }
         }
         val request = DropRequest(group.id, menu.pageId, destination)
         if (preview(request) == null) menu.invalid = true
-        else { closeAuxiliary(); commit(request) }
+        else completeAuxiliary(menu) { commit(request) }
+    }
+
+    private fun completeAuxiliary(menu: Auxiliary, action: () -> Unit) {
+        closeAuxiliary(keepOrganization = true)
+        try { action() } finally { if (menu.ownsOrganization) finishOrganization() }
     }
 
     private fun narrate(output: NarrationElementOutput) {
@@ -584,18 +656,53 @@ internal class CarriedTabControls(
         output.add(NarratedElementType.USAGE, text(if (target?.stop?.close == true) "close_hint" else "select_hint"))
     }
 
-    private fun live(): Snapshot {
+    private fun live(acceptOrganizationTransition: Boolean = false): Snapshot {
+        if (hostClosed) return Snapshot(emptyList(), viewport = UiRect(0.0, 0.0, 0.0, 0.0), editing = false, busy = true)
         val state = snapshot()
-        if (capture?.let { state.busy || it.stamp != state.stamp() } == true) cancelCapture()
-        if (auxiliary?.let { it.stamp != state.stamp() } == true) closeAuxiliary()
-        if (state.busy) cancelAuxiliaryPress()
-        return state
+        // The mode callback can inspect capture/popup while native focus is being retired.
+        // Validate once it returns, rather than cancelling against its intermediate state.
+        if (startingOrganization) return state
+        val wasOrganizing = organizing
+        if (capture?.let { original ->
+                val pressedTitle = requireNotNull(original.group.title)
+                state.busy || !original.stamp.matches(state.stamp(), acceptOrganizationTransition) ||
+                    (!original.dragging && state.groups.firstOrNull { it.id == original.group.id }?.title?.let {
+                        it.bounds == pressedTitle.bounds && it.surface == pressedTitle.surface && it.tabBounds == pressedTitle.tabBounds
+                    } != true)
+            } == true) cancelCapture()
+        if (auxiliary?.let { !it.stamp.matches(state.stamp(), acceptOrganizationTransition) } == true) closeAuxiliary()
+        val current = if (wasOrganizing && !organizing) snapshot() else state
+        if (current.busy) cancelAuxiliaryPress()
+        return current
+    }
+
+    private fun startOrganization(groupId: String, title: ModuleTitle?) {
+        organizingGroupId = groupId
+        organizationTitle = title
+        startingOrganization = true
+        try {
+            organizingChanged(true)
+        } finally {
+            startingOrganization = false
+            // An explicit retirement during start takes logical effect immediately, but
+            // must not run the inverse native mode callback inside the first one.
+            if (!organizing) organizingChanged(false)
+        }
+    }
+
+    private fun finishOrganization() {
+        if (organizingGroupId == null) return
+        organizingGroupId = null
+        organizationTitle = null
+        if (!startingOrganization) organizingChanged(false)
     }
 
     private fun cancelCapture() {
-        capture?.let { retiredButtons += it.button }
+        val original = capture ?: return
+        retiredButtons += original.button
         capture = null
         pointer = null
+        if (original.dragging) finishOrganization()
     }
 
     private fun cancelAuxiliaryPress() {
@@ -603,12 +710,13 @@ internal class CarriedTabControls(
         auxiliaryPress = null
     }
 
-    private fun closeAuxiliary() {
+    private fun closeAuxiliary(keepOrganization: Boolean = false) {
         cancelAuxiliaryPress()
         val old = auxiliary ?: return
         auxiliary = null
         // Resume Tab navigation from this page without treating popup dismissal as tab navigation.
         focus = Focus(Stop(old.groupId, old.pageId, close = false), fromKeyboard = false)
+        if (old.ownsOrganization && !keepOrganization) finishOrganization()
     }
 
     fun retire() {
@@ -617,6 +725,18 @@ internal class CarriedTabControls(
         focus = null
         hovered = null
         narration.setFocused(false)
+    }
+
+    /** Terminal host disposal; a replacement Screen must not inherit these releases. */
+    fun retireForHostClose() {
+        if (hostClosed) return
+        hostClosed = true
+        retire()
+        finishOrganization()
+        retiredButtons.filter { it != deliveringRelease }.forEach(ClientModuleInputRetirement::retireMousePress)
+        heldKeys.forEach { (key, scan) -> ClientModuleInputRetirement.retireKey(key, scan) }
+        retiredButtons.clear()
+        heldKeys.clear()
     }
 
     companion object {

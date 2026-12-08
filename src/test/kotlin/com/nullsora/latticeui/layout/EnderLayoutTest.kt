@@ -1,4 +1,5 @@
 package com.nullsora.latticeui.layout
+import com.nullsora.latticeui.api.ModuleTitleDisplay
 import com.nullsora.latticeui.client.session.importLayout
 import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
 import com.nullsora.latticeui.client.storage.layout.LayoutStore
@@ -26,7 +27,7 @@ class EnderLayoutTest {
         old.close()
         val fresh = LayoutSession(availableTypes = types).also { it.resize(900, 600) }
         val restored = fresh.activateCarriedContainer(fresh.planCarriedContainerRestore(presentation)!!)!!
-        assertEquals("untitled", restored.variantId)
+        assertEquals(ModuleTitleDisplay.ON_HOVER, restored.titleDisplay)
         val otherPosition = fresh.planCarriedContainerOpen(true)!!.position
         val before = fresh.moduleViews
         assertNull(fresh.planCarriedContainerRestore(presentation.copy(position = otherPosition)))
@@ -43,17 +44,19 @@ class EnderLayoutTest {
         assertTrue(session.moduleViews.none { it.type.isCarried })
         val active = session.activateCarriedContainer(placement)!!
         assertEquals(ModuleType.CARRIED_ENDER, active.type)
-        assertEquals(ModuleSize(162, 63), active.size)
+        assertEquals(ModuleSize(162, 54), active.size)
+        assertEquals(63.0, active.displayBounds?.height)
         assertNull(session.planCarriedContainerOpen(false, ModuleType.CARRIED_ENDER))
         session.setMode(LayoutMode.EDIT)
         assertFalse(ModuleType.CARRIED_ENDER in session.moduleTypes)
         assertFalse(session.hideModule(active.instanceId))
         assertNull(session.addModule(ModuleType.CARRIED_ENDER))
-        assertTrue(session.setVariant(active.instanceId, "untitled"))
+        assertTrue(session.setTitleDisplay(active.instanceId, ModuleTitleDisplay.ON_HOVER))
         assertEquals(ModuleSize(162, 54), session.moduleViews.single { it.type.isCarried }.size)
         assertTrue(session.endCarriedContainer(active.instanceId))
         session.setMode(LayoutMode.USE)
-        assertEquals("titled", session.activateCarriedContainer(session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!)!!.variantId)
+        assertEquals(ModuleTitleDisplay.ALWAYS,
+            session.activateCarriedContainer(session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!)!!.titleDisplay)
     }
     @Test
     fun `ender remembers only its last location independently of the shulker MRU`() {
@@ -217,9 +220,10 @@ class EnderLayoutTest {
                 addProperty("gridY", 0)
                 addProperty("anchor", "CENTER")
                 addProperty("width", 162)
-                addProperty("height", 63)
+                addProperty("height", 54)
                 addProperty("hidden", false)
-                addProperty("variant", "titled")
+                addProperty("variant", "default")
+                addProperty("titleDisplay", "always")
             })
         }
         root.addProperty("nextInstanceNumber", 1000)

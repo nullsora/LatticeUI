@@ -1,6 +1,7 @@
 package com.nullsora.latticeui.mixin;
 
 import com.nullsora.latticeui.server.CarriedContainerAccess;
+import com.nullsora.latticeui.server.carried.NativeClickSettlement;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.sugar.Local;
@@ -37,7 +38,8 @@ public abstract class MenuClickGuardMixin {
             target = "Lnet/minecraft/world/inventory/AbstractContainerMenu;getCarried()Lnet/minecraft/world/item/ItemStack;"), require = 1, allow = 1)
     private ItemStack latticeui$settleCursorAfterDynamicClick(AbstractContainerMenu menu, Operation<ItemStack> original,
                                                               @Local(argsOnly = true) Player player) {
-        return CarriedContainerAccess.deferRemovedCursor(menu, player) ? ItemStack.EMPTY : original.call(menu);
+        var click = NativeClickSettlement.active(menu);
+        return click != null && click.deferRemovedCursor(player) ? ItemStack.EMPTY : original.call(menu);
     }
 
     @Inject(method = "clicked", at = @At("HEAD"), cancellable = true)
@@ -56,8 +58,9 @@ public abstract class MenuClickGuardMixin {
             if (server) CarriedContainerAccess.beginOperation(menu);
             List<Slot> previous = latticeui$pickupAllSlots;
             try {
-                latticeui$pickupAllSlots = type == ClickType.PICKUP_ALL
-                        ? CarriedContainerAccess.pickupAllSlots(menu) : null;
+                var click = NativeClickSettlement.active(menu);
+                latticeui$pickupAllSlots = type == ClickType.PICKUP_ALL && click != null
+                        ? click.getCollectionCandidates() : null;
                 original.call(menu, slot, button, type, player);
             } finally {
                 latticeui$pickupAllSlots = previous;
@@ -75,7 +78,7 @@ public abstract class MenuClickGuardMixin {
             opcode = Opcodes.GETSTATIC)), at = @At(value = "INVOKE",
             target = "Lnet/minecraft/core/NonNullList;get(I)Ljava/lang/Object;", ordinal = 1), require = 1, allow = 1)
     private Object latticeui$collectCandidate(NonNullList<?> slots, int index, Operation<Object> original) {
-        var candidates = latticeui$pickupAllSlots != null ? latticeui$pickupAllSlots : CarriedContainerAccess.pickupAllSlots((AbstractContainerMenu)(Object)this);
+        var candidates = latticeui$collectCandidates();
         return candidates == null ? original.call(slots, index) : candidates.get(index);
     }
 
@@ -84,7 +87,31 @@ public abstract class MenuClickGuardMixin {
             opcode = Opcodes.GETSTATIC)), at = @At(value = "INVOKE",
             target = "Lnet/minecraft/world/inventory/Slot;hasItem()Z", ordinal = 1), require = 1, allow = 1)
     private boolean latticeui$collectLiveCell(Slot slot, Operation<Boolean> original) {
-        return CarriedContainerAccess.operationDynamicSlotUsable((AbstractContainerMenu)(Object)this, slot) && original.call(slot);
+        var click = NativeClickSettlement.active((AbstractContainerMenu)(Object)this);
+        return (click == null || click.canScanCollectionCell(slot)) && original.call(slot);
+    }
+
+    @WrapOperation(method = "doClick", slice = @Slice(from = @At(value = "FIELD",
+            target = "Lnet/minecraft/world/inventory/ClickType;PICKUP_ALL:Lnet/minecraft/world/inventory/ClickType;",
+            opcode = Opcodes.GETSTATIC)), at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/world/inventory/AbstractContainerMenu;getCarried()Lnet/minecraft/world/item/ItemStack;"),
+            require = 1, allow = 1)
+    private ItemStack latticeui$captureCollectCursor(AbstractContainerMenu menu, Operation<ItemStack> original) {
+        ItemStack cursor = original.call(menu);
+        var click = NativeClickSettlement.active(menu);
+        if (click != null) click.captureCollectionCursor(cursor);
+        return cursor;
+    }
+
+    @WrapOperation(method = "doClick", slice = @Slice(from = @At(value = "FIELD",
+            target = "Lnet/minecraft/world/inventory/ClickType;PICKUP_ALL:Lnet/minecraft/world/inventory/ClickType;",
+            opcode = Opcodes.GETSTATIC)), at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/world/inventory/Slot;safeTake(IILnet/minecraft/world/entity/player/Player;)Lnet/minecraft/world/item/ItemStack;"),
+            require = 1, allow = 1)
+    private ItemStack latticeui$collectTake(Slot slot, int count, int limit, Player player, Operation<ItemStack> original) {
+        var click = NativeClickSettlement.active((AbstractContainerMenu)(Object)this);
+        return click == null ? original.call(slot, count, limit, player)
+                : click.takeCollectionCell(slot, () -> original.call(slot, count, limit, player));
     }
 
     @WrapOperation(method = "doClick", slice = @Slice(from = @At(value = "FIELD",
@@ -92,7 +119,14 @@ public abstract class MenuClickGuardMixin {
             opcode = Opcodes.GETSTATIC)), at = @At(value = "INVOKE",
             target = "Lnet/minecraft/core/NonNullList;size()I"), require = 2, allow = 2)
     private int latticeui$collectSize(NonNullList<?> slots, Operation<Integer> original) {
-        var candidates = latticeui$pickupAllSlots != null ? latticeui$pickupAllSlots : CarriedContainerAccess.pickupAllSlots((AbstractContainerMenu)(Object)this);
+        var candidates = latticeui$collectCandidates();
         return candidates == null ? original.call(slots) : candidates.size();
+    }
+
+    @Unique
+    private List<Slot> latticeui$collectCandidates() {
+        if (latticeui$pickupAllSlots != null) return latticeui$pickupAllSlots;
+        var click = NativeClickSettlement.active((AbstractContainerMenu)(Object)this);
+        return click == null ? null : click.getCollectionCandidates();
     }
 }

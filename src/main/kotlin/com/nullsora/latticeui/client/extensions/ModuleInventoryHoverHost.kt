@@ -10,6 +10,9 @@ internal data class ModuleInventoryHoverHost(
     val mouseX: Double,
     val mouseY: Double,
     val gesture: Boolean,
+    /** Last resolved title geometry, not a callback that recomputes pointer ownership. */
+    val titleBounds: (String) -> UiRect? = { null },
+    val pinnedInstance: String? = null,
 )
 
 internal data class InventoryHoverPlacement(val area: ModuleInventoryHoverArea, val anchor: UiRect) {
@@ -32,6 +35,8 @@ internal data class InventoryHoverPlacement(val area: ModuleInventoryHoverArea, 
 
     fun fits(host: ModuleInventoryHoverHost): Boolean =
         host.viewport.encloses(body) && host.protectedAreas.none(body::intersects)
+
+    fun fitsAt(anchor: UiRect?, host: ModuleInventoryHoverHost): Boolean = this.anchor == anchor && fits(host)
 
     companion object {
         private const val PITCH = 18.0

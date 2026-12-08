@@ -8,6 +8,7 @@ import com.google.gson.internal.LazilyParsedNumber
 import com.nullsora.latticeui.api.*
 import com.nullsora.latticeui.client.storage.layout.DefaultsSaveResult
 import com.nullsora.latticeui.client.storage.layout.ModuleDefaultsStore
+import com.nullsora.latticeui.client.rendering.ModuleTitleSwitch
 import com.nullsora.latticeui.client.rendering.ModuleVariantPresentation
 import com.nullsora.latticeui.layout.GRID_SIZE
 import com.nullsora.latticeui.layout.LayoutAnchor
@@ -123,6 +124,13 @@ internal class ModuleDefaultsEntryScreen(
             .withValues(type.variantsFor(kind)).withInitialValue(variant).displayOnlyValue()
             .create(0, 0, 150, 20, text("variant")) { button, next -> switchVariant(next); button.setValue(next) }
         row(text("variant"), variants, text("variant_hint"))
+        if (type.supportsHoverTitle) {
+            val field = text("title_display")
+            val control = ModuleTitleSwitch(field, 150,
+                { ModuleTitleDisplay.entries.first { it.id == draft["titleDisplay"].asString } },
+                { draft.addProperty("titleDisplay", it.id) })
+            row(field, control, ModuleTitleSwitch.hint())
+        }
         val fixed = variant.footprint is FootprintSpec.Fixed
         val sizeHint = footprintHint(variant)
         widthRow = number(text("width"), draft.getAsJsonArray("size")[0], sizeHint, { literal ->

@@ -9,7 +9,7 @@ import net.minecraft.world.inventory.Slot
 internal class InventorySlotDisplay(modules: List<ModuleView>, firstSlots: Map<String, Int> = emptyMap()) {
     private val slots: Map<Int, UiRect> = buildMap {
         modules.forEach { module ->
-            val origin = module.displayBounds ?: return@forEach
+            val origin = module.contentBounds ?: return@forEach
             when (module.type) {
                 ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR -> {
                     val start = if (module.type == ModuleType.INVENTORY_MAIN) 9 else 36

@@ -7,7 +7,9 @@ import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.Button
 import net.minecraft.client.gui.components.Tooltip
+import net.minecraft.client.gui.components.events.GuiEventListener
 import net.minecraft.network.chat.Component
+import org.lwjgl.glfw.GLFW.GLFW_MOUSE_BUTTON_LEFT
 
 internal const val PANEL_GAP = 3
 internal const val PANEL_CONTROL_HEIGHT = 20
@@ -22,6 +24,8 @@ internal class ManagementSurface {
     private val widgets = mutableListOf<Button>()
     private val navigationWidgets = mutableSetOf<Button>()
     private val fixedWidgets = mutableSetOf<Button>()
+    private val releaseWidgets = mutableSetOf<Button>()
+    private var pressedReleaseWidget: Button? = null
     private var headerHeight = 0
 
     val left: Int get() = viewport.left.toInt()
@@ -35,6 +39,8 @@ internal class ManagementSurface {
         widgets.clear()
         navigationWidgets.clear()
         fixedWidgets.clear()
+        releaseWidgets.clear()
+        cancelPress()
         addWidget = null
     }
 
@@ -60,8 +66,24 @@ internal class ManagementSurface {
     fun click(x: Double, y: Double, button: Int): Boolean {
         if (!contains(x, y)) return false
         val target = widgets.asReversed().firstOrNull { it.visible && it.active && it.isMouseOver(x, y) } ?: return false
+        if (button == GLFW_MOUSE_BUTTON_LEFT && target in releaseWidgets) {
+            pressedReleaseWidget = target
+            return true
+        }
         return target.mouseClicked(x, y, button)
     }
+
+    fun takeRelease(x: Double, y: Double, button: Int): Button? {
+        if (button != GLFW_MOUSE_BUTTON_LEFT) return null
+        val target = pressedReleaseWidget
+        cancelPress()
+        return target?.takeIf { contains(x, y) && it.isMouseOver(x, y) }
+    }
+
+    fun cancelPress() { pressedReleaseWidget = null }
+
+    fun focusedReleaseAction(focus: GuiEventListener?): Button? =
+        (focus as? Button)?.takeIf { it in releaseWidgets && it.isFocused && it.visible && it.active }
 
     fun confirmsDraftAt(x: Double, y: Double): Boolean = navigationWidgets.none { it.visible && it.active && it.isMouseOver(x, y) }
 
@@ -81,6 +103,7 @@ internal class ManagementSurface {
         tooltip: Tooltip? = null,
         confirmDraft: Boolean = true,
         fixed: Boolean = false,
+        activateOnRelease: Boolean = false,
         onPress: () -> Unit,
     ): Button {
         val top = if (fixed) viewport.top.toInt() + relativeTop else y(relativeTop)
@@ -96,6 +119,7 @@ internal class ManagementSurface {
         widgets += widget
         if (!confirmDraft) navigationWidgets += widget
         if (fixed) fixedWidgets += widget
+        if (activateOnRelease) releaseWidgets += widget
         return widget
     }
 

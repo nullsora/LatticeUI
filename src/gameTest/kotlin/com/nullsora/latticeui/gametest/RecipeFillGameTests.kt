@@ -339,6 +339,12 @@ object RecipeFillGameTests {
         var callbacks = 0
         var shortWithdrawal = false
         var shortActual = 0
+        var failAfterDonorTake = false
+        var failedTakeCount = 0
+        var revokeLaterDonorOnTake = false
+        var laterDonorRevoked = false
+        var replaceTargetAfterPlacement = false
+        var targetGeneration = 0L
         var failBeforeApply = false
         var failAfterFirst = false
         var failAfterApply = false
@@ -357,7 +363,7 @@ object RecipeFillGameTests {
             val original = (10 until 46).map {
                 val native = table.getSlot(it)
                 // Test a real inventory-backed donor with the same physical identity, not an independent test copy.
-                if (native.containerSlot !in listOf(2, 10, 11)) RecipeMaterialCell(native)
+                if (native.containerSlot !in listOf(1, 2, 10, 11)) RecipeMaterialCell(native)
                 else RecipeMaterialCell(object : Slot(native.container, native.containerSlot, native.x, native.y) {
                     override fun remove(amount: Int): ItemStack =
                         if (!shortWithdrawal || native.containerSlot != 2) super.remove(amount)
@@ -366,6 +372,11 @@ object RecipeFillGameTests {
                         super.onTake(player, stack)
                         if (disableInputOnTake && native.containerSlot == 2) inputEnabled = false
                         if (revokeFallbackOnTake && native.containerSlot == 2) fallbackRevoked = true
+                        if (revokeLaterDonorOnTake && native.containerSlot == 1) laterDonorRevoked = true
+                        if (failAfterDonorTake && native.containerSlot == 2) {
+                            failedTakeCount = stack.count
+                            error("fixture donor failed after returning its actual withdrawal")
+                        }
                     }
                     override fun setByPlayer(stack: ItemStack, prior: ItemStack) {
                         if (rejectReturn && native.containerSlot == 11 && stack.`is`(Items.IRON_INGOT))
@@ -376,8 +387,9 @@ object RecipeFillGameTests {
                     }
                 })
             }
+            val eligible = original.filterNot { laterDonorRevoked && it.cellIndex == 2 }
             object : RecipeFillTarget {
-                override val generation = 0L
+                override val generation = targetGeneration
                 override val width = 3
                 override val height = 3
                 override val inputs = (1..9).map {
@@ -391,8 +403,8 @@ object RecipeFillGameTests {
                         }
                     })
                 }
-                override val originalMaterials = listOf(RecipeMaterialSource { original },
-                    RecipeMaterialSource { original.map { RecipeMaterialCell(it.slot, it.inventoryIdentity, it.cellIndex) } })
+                override val originalMaterials = listOf(RecipeMaterialSource { eligible },
+                    RecipeMaterialSource { eligible.map { RecipeMaterialCell(it.slot, it.inventoryIdentity, it.cellIndex) } })
                 override val returns = original.filterNot {
                     fallbackRevoked && it.cellIndex == 12 || returnRevokedByTarget && it.cellIndex == 10 ||
                         returnRevokedByDeposit && it.cellIndex == 11
@@ -411,6 +423,7 @@ object RecipeFillGameTests {
                         error("fixture callback failed after one native input write")
                     }
                     if (failAfterApply) error("fixture callback failed after real native input placement")
+                    if (replaceTargetAfterPlacement) targetGeneration++
                 }
             }
         }
@@ -572,6 +585,55 @@ object RecipeFillGameTests {
                 depositRevoked.stock?.stock?.playerInventory?.let { ItemStack.matches(it[10], ItemStack(Items.GOLD_INGOT, 7)) &&
                     it[11].isEmpty && ItemStack.matches(it[12], ItemStack(Items.IRON_INGOT, 6)) } == true,
                 "a successful first return setter revokes the later return; retain the first, never write to the stale cell")
+
+            returnRevokedByDeposit = false
+            (4..6).forEach { menu.getSlot(it).set(ItemStack.EMPTY) }
+            val firstDonor = ItemStack(Items.SUGAR_CANE)
+            val secondDonor = ItemStack(Items.SUGAR_CANE, 2)
+            val cursor = ItemStack(Items.DIAMOND, 2)
+            player.inventory.setItem(1, firstDonor.copy())
+            player.inventory.setItem(2, secondDonor.copy())
+            menu.carried = cursor.copy()
+            val beforeFailedTake = preview(player, target, query)
+            failAfterDonorTake = true
+            val failedTake = try { perform(player, target.fill, applyPayload(query, beforeFailedTake)) }
+                finally { failAfterDonorTake = false }
+            ensure(failedTake.result == CommandFinal.Rejected(CommandRejection.REFRESH_REQUIRED, mayHaveApplied = true) &&
+                failedTakeCount == secondDonor.count && callbacks == 9 &&
+                (0..9).all { menu.getSlot(it).item.isEmpty } && ItemStack.matches(menu.carried, cursor) &&
+                failedTake.stock?.stock?.let {
+                    ItemStack.matches(it.playerInventory[1], firstDonor) &&
+                        ItemStack.matches(it.playerInventory[2], secondDonor) && ItemStack.matches(it.cursor, cursor)
+                } == true,
+                "a donor throwing in onTake refunds both measured withdrawals and settles with an unchanged cursor receipt")
+
+            player.enderChestInventory.setItem(0, ItemStack(Items.SUGAR_CANE, 8))
+            val beforeDonorRevocation = preview(player, target, query)
+            revokeLaterDonorOnTake = true
+            val revokedDonor = try { perform(player, target.fill, applyPayload(query, beforeDonorRevocation)) }
+                finally { revokeLaterDonorOnTake = false }
+            ensure(laterDonorRevoked && revokedDonor.result ==
+                CommandFinal.Rejected(CommandRejection.REFRESH_REQUIRED, mayHaveApplied = true) &&
+                callbacks == 9 && (0..9).all { menu.getSlot(it).item.isEmpty } &&
+                revokedDonor.stock?.stock?.let {
+                    ItemStack.matches(it.playerInventory[1], firstDonor) && ItemStack.matches(it.playerInventory[2], secondDonor)
+                } == true && player.enderChestInventory.getItem(0).count == 8,
+                "a donor callback revoking the next original cell neither touches that still-writable cell nor falls back to unselected Ender stock")
+
+            laterDonorRevoked = false
+            val beforeTargetGeneration = preview(player, target, query)
+            val generationRequest = request(player, target.fill, applyPayload(query, beforeTargetGeneration))
+            replaceTargetAfterPlacement = true
+            val replacedTarget = try { HostCommands.execute(player, generationRequest) }
+                finally { replaceTargetAfterPlacement = false }
+            ensure(targetGeneration == 1L && player.containerMenu === menu &&
+                replacedTarget.result == CommandFinal.Rejected(CommandRejection.REFRESH_REQUIRED, mayHaveApplied = true) &&
+                callbacks == 10 && (4..6).all { ItemStack.matches(menu.getSlot(it).item, firstDonor) } &&
+                menu.getSlot(0).item.`is`(Items.PAPER) &&
+                replacedTarget.stock?.stock?.let {
+                    it.playerInventory[1].isEmpty && it.playerInventory[2].isEmpty && ItemStack.matches(it.cursor, cursor)
+                } == true && HostCommands.execute(player, generationRequest).result == CommandFinal.Rejected(CommandRejection.OUT_OF_ORDER),
+                "the same Menu and exact old grid cannot prove completion once native placement replaces the target generation")
         }
         helper.succeed()
     }

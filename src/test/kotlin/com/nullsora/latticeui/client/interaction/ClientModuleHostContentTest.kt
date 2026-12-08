@@ -25,9 +25,56 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import org.lwjgl.glfw.GLFW
 import com.nullsora.latticeui.client.host.SharedOverlayHostRouting
+import com.nullsora.latticeui.client.editing.ManagementPanel
+import com.nullsora.latticeui.client.host.openTitleProperties
+import com.nullsora.latticeui.shared.catalog.ModuleType
 
 class ClientModuleHostContentTest {
     @TempDir lateinit var directory: Path
+
+    @TestFactory fun `title editor fences consumed key repeats until the matching physical release`() =
+        LayoutKind.entries.map { kind -> DynamicTest.dynamicTest(kind.name) {
+            val session = LayoutSession(kind).also { it.resize(801, 601) }
+            val id = session.visibleModuleViews.first { it.type == ModuleType.INVENTORY_CONTROLS }.instanceId
+            val panel = ManagementPanel(session, {}, {})
+            val drop = GLFW.GLFW_KEY_Q
+            val esc = GLFW.GLFW_KEY_ESCAPE
+            try {
+                panel.openTitleProperties(session, id, 801, 601)
+                assertTrue(panel.routeKey(drop, 16, 0, closeKey = false))
+                assertTrue(panel.routeKey(esc, 1, 0, closeKey = true))
+                assertEquals(LayoutMode.USE, session.mode)
+                assertTrue(panel.routeKey(esc, 1, 0, closeKey = true), "held Esc must not close the native screen")
+                assertTrue(panel.routeKey(drop, 16, 0, closeKey = false), "held drop must not reach the native inventory")
+                assertTrue(ClientModuleInputRetirement.consumeKeyRelease(esc, 1))
+                assertTrue(ClientModuleInputRetirement.consumeKeyRelease(drop, 16))
+                assertFalse(panel.routeKey(esc, 1, 0, closeKey = true))
+                assertFalse(panel.routeKey(drop, 16, 0, closeKey = false))
+            } finally {
+                panel.close()
+                session.close()
+                ClientModuleInputRetirement.clear()
+            }
+        } }
+
+    @TestFactory fun `a second button cannot replace the original overlay press or its release`() =
+        listOf(listOf(0, 1), listOf(1, 0)).map { order -> DynamicTest.dynamicTest("release $order") {
+            var gear: Int? = 0
+            try {
+                ClientModuleInputRetirement.newMousePress(0)
+                ClientModuleInputRetirement.newMousePress(1)
+                assertTrue(ClientModuleInputRetirement.keepMouseCapture(gear, 1))
+                for (button in order) {
+                    val fenced = ClientModuleInputRetirement.consumeMouseRelease(button)
+                    assertEquals(button == 1, fenced)
+                    if (!fenced && gear == button) gear = null
+                }
+                assertNull(gear, "the gear release must reach the original capture in either order")
+                assertFalse(ClientModuleInputRetirement.keepMouseCapture(gear, 1))
+            } finally {
+                ClientModuleInputRetirement.clear()
+            }
+        } }
 
     /** Paired seam traces, not constructed/woven Minecraft Screens. Bytecode contracts below
      * independently pin the actual adapter entries that use these seams. */
@@ -50,7 +97,7 @@ class ClientModuleHostContentTest {
             }.freeze()
             val session = LayoutSession(LayoutKind.BACKPACK, definitions.types).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
             requireNotNull(session.addModule(definitions.types.single())); session.setMode(LayoutMode.USE)
-            val bounds = requireNotNull(session.visibleModuleViews.single().displayBounds)
+            val bounds = requireNotNull(session.visibleModuleViews.single().contentBounds)
             val x = bounds.left + 2; val y = bounds.top + 2
             var waiting = false; var higher = false; var shape = true; var gesture = false
             val nativePress = NativePointerPress()
@@ -199,7 +246,7 @@ class ClientModuleHostContentTest {
                 ClientModuleDispatcher.tick(listOf(content.runtime))
                 val generation = context.generation
                 val revision = requireNotNull(context.settings.snapshot()).revision
-                val bounds = requireNotNull(session.visibleModuleViews.single().displayBounds)
+                val bounds = requireNotNull(session.visibleModuleViews.single().contentBounds)
                 assertTrue(content.press(bounds.left + 2, bounds.top + 3, 0) { false })
                 assertTrue(content.key(65, 30, 0, bounds.left + 2, bounds.top + 3, false, {}, false) { false })
                 assertTrue(pressed && held)
@@ -207,7 +254,7 @@ class ClientModuleHostContentTest {
 
                 content.geometryChanged()
                 session.resize(900, 700)
-                assertEquals(bounds, session.visibleModuleViews.single().displayBounds)
+                assertEquals(bounds, session.visibleModuleViews.single().contentBounds)
                 assertFalse(pressed, "An unfocused capture must receive cancellation even when resize preserves its bounds")
                 assertFalse(held)
                 assertEquals(listOf(ModuleInvalidation.GEOMETRY_CHANGED), notifications,
@@ -298,7 +345,7 @@ class ClientModuleHostContentTest {
                 { _, _ -> UiSurface.MODULE }, pointerModifiers = { samples++; mask })
             try {
                 ClientModuleDispatcher.tick(listOf(content.runtime))
-                val bounds = requireNotNull(session.visibleModuleViews.single().displayBounds)
+                val bounds = requireNotNull(session.visibleModuleViews.single().contentBounds)
                 assertTrue(content.press(bounds.left + 2, bounds.top + 3, 0) { false })
                 mask = GLFW.GLFW_MOD_ALT or GLFW.GLFW_MOD_SUPER
                 assertTrue(content.drag(bounds.left + 3, bounds.top + 4, 0, 1.0, 1.0) { false })
@@ -364,7 +411,7 @@ class ClientModuleHostContentTest {
             try {
                 ClientModuleDispatcher.tick(listOf(content.runtime))
                 val generation = context.generation
-                val bounds = requireNotNull(session.visibleModuleViews.single().displayBounds)
+                val bounds = requireNotNull(session.visibleModuleViews.single().contentBounds)
                 assertTrue(content.press(bounds.left + 2, bounds.top + 3, 0) { false })
                 assertEquals(ModuleFocus.TEXT, requireNotNull(context.snapshot()).focus)
                 assertTrue(content.key(65, 30, 0, bounds.left + 2, bounds.top + 3, false, {}, false) { false })
@@ -377,7 +424,7 @@ class ClientModuleHostContentTest {
                 // The production init/resize/geometry entry calls this before changing layout geometry.
                 content.geometryChanged()
                 session.resize(900, 700)
-                assertEquals(bounds, session.visibleModuleViews.single().displayBounds, "This resize cannot be detected by comparing module bounds")
+                assertEquals(bounds, session.visibleModuleViews.single().contentBounds, "This resize cannot be detected by comparing module bounds")
                 assertEquals(ModuleFocus.NONE, requireNotNull(context.snapshot()).focus,
                     "Resize must cancel TEXT focus without destroying the module even when its bounds are unchanged")
                 assertEquals(listOf(ModuleInput.FocusChanged(ModuleFocus.TEXT, ModuleFocusChange.ORDINARY),
@@ -434,12 +481,12 @@ class ClientModuleHostContentTest {
             val content = ClientModuleHostContent(session, kind, definitions, factories, store,
                 { _, _ -> error("read-only provider does not acquire inventory") }, { true }, { true }, { usable }, { false },
                 { x, y -> UiSurfaceOrder.pointerOwner(x, y, buildList {
-                    session.visibleModuleViews.forEach { it.displayBounds?.let { bounds -> add(UiSurfaceHit(UiSurface.MODULE, bounds)) } }
+                    session.visibleModuleViews.forEach { it.contentBounds?.let { bounds -> add(UiSurfaceHit(UiSurface.MODULE, bounds)) } }
                     if (covered) add(UiSurfaceHit(UiSurface.MANAGEMENT, UiRect(0.0, 0.0, 800.0, 600.0)))
                 }) })
             try {
                 ClientModuleDispatcher.tick(listOf(content.runtime))
-                val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == visible.instanceId }.displayBounds)
+                val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == visible.instanceId }.contentBounds)
                 assertTrue(content.press(bounds.left + 3, bounds.top + 4, 0) { covered }, "host Pre must claim external blank content")
                 assertEquals(1, presses)
                 var closes = 0

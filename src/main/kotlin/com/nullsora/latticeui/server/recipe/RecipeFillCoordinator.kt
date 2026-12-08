@@ -5,18 +5,14 @@ import com.nullsora.latticeui.api.commands.CommandRejection
 import com.nullsora.latticeui.api.commands.recipe.RecipeFillCommands
 import com.nullsora.latticeui.api.commands.recipe.RecipeFillPreview
 import com.nullsora.latticeui.api.commands.recipe.RecipeFillQuery
-import com.nullsora.latticeui.api.commands.recipe.RecipeFillReport
 import com.nullsora.latticeui.api.server.commands.ServerCommandContext
 import com.nullsora.latticeui.api.server.commands.ServerCommands
-import com.nullsora.latticeui.api.server.recipe.RecipeFillTarget
 import com.nullsora.latticeui.api.server.recipe.RecipeFillTargetAdapter
-import com.nullsora.latticeui.api.server.recipe.RecipeInputChange
 import com.nullsora.latticeui.api.server.recipe.RecipeMaterialCell
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.shared.carried.CarriedKind
 import net.minecraft.nbt.NbtIo
 import net.minecraft.server.level.ServerPlayer
-import net.minecraft.world.inventory.Slot
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.crafting.CraftingRecipe
 import net.minecraft.world.item.crafting.RecipeHolder
@@ -31,7 +27,6 @@ import java.util.UUID
 
 internal object RecipeFillCoordinator {
     private val ticketKey = ByteArray(32).also(SecureRandom()::nextBytes)
-    private const val MAX_ORIGINAL_CELLS = 1024
 
     fun register(commands: RecipeFillCommands, adapter: RecipeFillTargetAdapter) {
         ServerCommands.registerPreview(commands.preview) { context, query ->
@@ -45,11 +40,9 @@ internal object RecipeFillCoordinator {
             when (val resolved = resolve(context, request.query, adapter)) {
                 is Refusal -> CommandFinal.Rejected(resolved.reason)
                 is Prepared -> {
-                    val plan = resolved.result.plan
-                    if (plan == null || request.preview != stamp(context, commands, request.query, resolved, next = false) ||
-                        !stillCurrent(context, request.query, resolved))
+                    if (resolved.result.plan == null || request.preview != stamp(context, commands, request.query, resolved, next = false))
                         CommandFinal.Rejected(CommandRejection.REFRESH_REQUIRED)
-                    else apply(context, adapter, resolved, plan)
+                    else RecipeFillExecution.execute(context, adapter, resolved.snapshot, resolved.result)
                 }
             }
         }
@@ -57,17 +50,7 @@ internal object RecipeFillCoordinator {
 
     private sealed interface Resolution
     private data class Refusal(val reason: CommandRejection) : Resolution
-    private data class Prepared(
-        val generation: Long,
-        val width: Int,
-        val height: Int,
-        val recipe: RecipeHolder<CraftingRecipe>,
-        val old: List<RecipeStock>,
-        val original: List<RecipeStock>,
-        val extras: List<List<RecipeStock>>,
-        val returns: List<RecipeStock>,
-        val result: RecipeFillPlanner.Result,
-    ) : Resolution
+    private data class Prepared(val snapshot: RecipeFillSnapshot, val result: RecipeFillPlanner.Result) : Resolution
 
     private fun resolve(context: ServerCommandContext, query: RecipeFillQuery, adapter: RecipeFillTargetAdapter): Resolution {
         val (player, menu) = context.sender to context.menu
@@ -120,10 +103,10 @@ internal object RecipeFillCoordinator {
             val bank = authority.banks[access.bankId]
             if (bank == null || bank.session?.token != access.token || bank.session?.ready != true ||
                 access.kind !in setOf(CarriedKind.SHULKER, CarriedKind.ENDER)) return Refusal(CommandRejection.STALE_TARGET)
-            bank.slots.mapNotNull { slot ->
+            RecipeFillBank(access.token, access.bankId, bank.slots.mapNotNull { slot ->
                 val identity = bank.stockIdentity
                 if (seen.add(PhysicalCell(identity, slot.containerSlot))) stock(RecipeMaterialCell(slot, identity)) else null
-            }
+            })
         }
         val returnCells = target.returns
         if (returnCells.size > MAX_ORIGINAL_CELLS) return Refusal(CommandRejection.UNAVAILABLE)
@@ -134,19 +117,14 @@ internal object RecipeFillCoordinator {
         }
         if (player.containerMenu !== menu || player.server.recipeManager.byKey(query.recipe).orElse(null) !== holder)
             return Refusal(CommandRejection.STALE_TARGET)
-        return Prepared(generation, width, height, holder, old, original, extras, returns,
-            RecipeFillPlanner.plan(context, target, recipe, needs, query.amount, old, original, extras, returns))
-    }
-
-    private fun recipeAllowed(player: ServerPlayer, recipe: RecipeHolder<CraftingRecipe>): Boolean {
-        val level = player.level()
-        return (recipe.value().isSpecial || !level.gameRules.getBoolean(GameRules.RULE_LIMITED_CRAFTING) ||
-            player.recipeBook.contains(recipe)) && recipe.value().getResultItem(player.registryAccess()).isItemEnabled(level.enabledFeatures())
+        return Prepared(RecipeFillSnapshot(generation, width, height, holder, old, original, extras, returns),
+            RecipeFillPlanner.plan(context, target, recipe, needs, query.amount, old, original, extras.map { it.cells }, returns))
     }
 
     /** No reservations or client-supplied counts: this is a fingerprint of the fresh server inputs. */
     private fun stamp(context: ServerCommandContext, commands: RecipeFillCommands, query: RecipeFillQuery,
-                      prepared: Prepared, next: Boolean): UUID {
+                       prepared: Prepared, next: Boolean): UUID {
+        val (snapshot, result) = prepared
         val access = CarriedContainerAccess.controller(context.menu)
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update(ticketKey)
@@ -156,8 +134,8 @@ internal object RecipeFillCoordinator {
             out.writeLong(requireNotNull(access.commandHost).epoch); out.writeLong(access.epoch); out.writeLong(access.revision)
             out.writeInt(context.menu.stateId)
             out.writeLong(access.lastIntentSequence + if (next) 1 else 0)
-            out.writeInt(System.identityHashCode(prepared.recipe))
-            out.writeLong(prepared.generation); out.writeInt(prepared.width); out.writeInt(prepared.height)
+            out.writeInt(System.identityHashCode(snapshot.recipe))
+            out.writeLong(snapshot.generation); out.writeInt(snapshot.width); out.writeInt(snapshot.height)
             fun tokens(values: List<Long>) { out.writeInt(values.size); values.sorted().forEach(out::writeLong) }
             tokens(query.scope.ready); tokens(query.scope.participating)
             fun stack(stack: ItemStack) {
@@ -173,139 +151,36 @@ internal object RecipeFillCoordinator {
                     stack(cell.before)
                 }
             }
-            stock(prepared.old); stock(prepared.original); out.writeInt(prepared.extras.size)
-            prepared.extras.forEach(::stock); stock(prepared.returns)
-            val plan = requireNotNull(prepared.result.plan)
-            out.writeInt(prepared.result.report.status.ordinal); out.writeInt(prepared.result.report.copies)
+            stock(snapshot.inputs); stock(snapshot.original); out.writeInt(snapshot.extras.size)
+            snapshot.extras.forEach { stock(it.cells) }; stock(snapshot.returns)
+            val plan = requireNotNull(result.plan)
+            out.writeInt(result.report.status.ordinal); out.writeInt(result.report.copies)
             plan.grid.forEach(::stack)
         }
         return ByteBuffer.wrap(digest.digest()).let { UUID(it.long, it.long) }
     }
+}
 
-    private fun stillCurrent(context: ServerCommandContext, query: RecipeFillQuery, prepared: Prepared): Boolean {
-        val (player, menu) = context.sender to context.menu
-        return player.containerMenu === menu && menu.stillValid(player) && CarriedContainerAccess.hasNativeShape(menu) &&
-            player.server.recipeManager.byKey(query.recipe).orElse(null) === prepared.recipe &&
-            (prepared.old.asSequence() + prepared.original.asSequence() + prepared.extras.asSequence().flatten() +
-                prepared.returns.asSequence()).all { ItemStack.matches(it.before, it.slot.item) }
-    }
+internal const val MAX_ORIGINAL_CELLS = 1024
 
-    private fun apply(context: ServerCommandContext, adapter: RecipeFillTargetAdapter, prepared: Prepared,
-                      plan: RecipeFillPlanner.Plan): CommandFinal<RecipeFillReport> {
-        val (player, menu) = context.sender to context.menu
-        val authority = CarriedContainerAccess.controller(menu)
-        val host = authority.commandHost
-        fun stillOwnsMenu(): Boolean = player.containerMenu === menu && authority.commandHost === host &&
-            menu.stillValid(player) && CarriedContainerAccess.hasNativeShape(menu)
-        fun liveTarget(): RecipeFillTarget? {
-            if (!stillOwnsMenu()) return null
-            val live = adapter.resolve(context) ?: return null
-            return live.takeIf { matchesTarget(prepared, it, it.inputs) && stillOwnsMenu() }
-        }
-        val returnKeys = prepared.returns.map { it.key }.toSet()
-        fun qualifiedReturns(target: RecipeFillTarget): Map<PhysicalCell, Slot>? {
-            val legal = target.returns
-            if (legal.size > MAX_ORIGINAL_CELLS) return null
-            val proofs = authority.banks.values.mapNotNull { it.session?.sourceStack }
-            val qualified = linkedMapOf<PhysicalCell, Slot>()
-            for (fresh in legal) {
-                val key = PhysicalCell(fresh.inventoryIdentity, fresh.cellIndex)
-                if (key in returnKeys && proofs.none { it === fresh.slot.item }) qualified.putIfAbsent(key, fresh.slot)
-            }
-            return qualified.takeIf { stillOwnsMenu() }
-        }
-        fun returnsAreReady(target: RecipeFillTarget): Boolean {
-            if (plan.returns.isEmpty()) return true
-            val qualified = qualifiedReturns(target) ?: return false
-            return plan.returns.all { deposit -> qualified[deposit.cell.key]?.let { canDeposit(it, deposit) } == true }
-        }
-        val observed = (prepared.old + prepared.original + prepared.extras.flatten() + prepared.returns).distinctBy { it.key }
-        val withdrawals = RecipeFillWithdrawals(observed)
-        var targetStarted = false
-        var failedReturn: PhysicalCell? = null
-        CarriedContainerAccess.beginOperation(menu)
-        try {
-            for (take in plan.takes) {
-                if (!stillOwnsMenu() || !withdrawals.take(player, take)) {
-                    withdrawals.restoreUncredited(::stillOwnsMenu)
-                    return CommandFinal.Rejected(CommandRejection.REFRESH_REQUIRED, mayHaveApplied = withdrawals.attempted)
-                }
-            }
-            // A real donor's remove/onTake can change an otherwise live target's capability.
-            // Repeat endpoint and permission checks before writing any input.
-            val target = liveTarget()
-            val changes = target?.let { revalidateInputs(context, prepared, plan, it) }
-            if (target == null || changes == null || !returnsAreReady(target) || !stillOwnsMenu()) {
-                withdrawals.restoreUncredited(::stillOwnsMenu)
-                return CommandFinal.Rejected(CommandRejection.REFRESH_REQUIRED, mayHaveApplied = withdrawals.attempted)
-            }
-            if (changes.isNotEmpty()) {
-                targetStarted = true
-                target.applyInputs(context, prepared.recipe, changes)
-            }
-            check(stillOwnsMenu() && prepared.old.indices.all { ItemStack.matches(prepared.old[it].slot.item, plan.grid[it]) })
-            for (deposit in plan.returns) {
-                failedReturn = deposit.cell.key
-                // Input setters and earlier returns are effectful. A still-empty native cell
-                // is not proof that the target continues to authorize a return there.
-                val slot = checkNotNull(liveTarget()?.let(::qualifiedReturns)?.get(deposit.cell.key))
-                check(canDeposit(slot, deposit) && stillOwnsMenu())
-                slot.setByPlayer(deposit.stack.copy(), deposit.afterExtraction.copy())
-                check(ItemStack.matches(deposit.stack, slot.item))
-                failedReturn = null
-            }
-            return CommandFinal.Completed(prepared.result.report)
-        } catch (failure: Throwable) {
-            if (failure is VirtualMachineError || failure is ThreadDeath) throw failure
-            fun suppress(compensation: Throwable) {
-                if (compensation is VirtualMachineError || compensation is ThreadDeath) throw compensation
-                if (compensation !== failure) failure.addSuppressed(compensation)
-            }
-            try { withdrawals.restoreUncredited(::stillOwnsMenu) }
-            catch (compensation: Throwable) { suppress(compensation) }
-            if (targetStarted) {
-                try {
-                    RecipeFillDisplacedInputs(prepared.old, plan.grid, observed)
-                        .restore(failedReturn, { liveTarget()?.let(::qualifiedReturns) }, ::suppress)
-                } catch (compensation: Throwable) { suppress(compensation) }
-            }
-            throw failure
-        } finally {
-            CarriedContainerAccess.endOperation(menu)
-            if (authority.epoch > 0) authority.revision++
-        }
-    }
+internal data class RecipeFillBank(val token: Long, val bankId: Int, val cells: List<RecipeStock>)
 
-    private fun revalidateInputs(context: ServerCommandContext, prepared: Prepared, plan: RecipeFillPlanner.Plan,
-                                 target: RecipeFillTarget): List<RecipeInputChange>? {
-        val player = context.sender
-        val liveInputs = target.inputs
-        if (!matchesTarget(prepared, target, liveInputs) ||
-            player.server.recipeManager.byKey(prepared.recipe.id()).orElse(null) !== prepared.recipe ||
-            !recipeAllowed(player, prepared.recipe)) return null
-        val changes = mutableListOf<RecipeInputChange>()
-        for ((index, cell) in liveInputs.withIndex()) {
-            val before = prepared.old[index]
-            val slot = cell.slot
-            val desired = plan.grid[index]
-            if (!ItemStack.matches(before.before, slot.item)) return null
-            if (!desired.isEmpty && (!slot.isActive || !slot.mayPlace(desired) || slot.getMaxStackSize(desired) < desired.count))
-                return null
-            if (ItemStack.matches(before.before, desired)) continue
-            if (!before.before.isEmpty && (!slot.isActive || !slot.allowModification(player))) return null
-            changes += RecipeInputChange(slot, before.before.copy(), desired.copy())
-        }
-        return changes
-    }
+internal data class RecipeFillSnapshot(
+    val generation: Long,
+    val width: Int,
+    val height: Int,
+    val recipe: RecipeHolder<CraftingRecipe>,
+    val inputs: List<RecipeStock>,
+    val original: List<RecipeStock>,
+    val extras: List<RecipeFillBank>,
+    val returns: List<RecipeStock>,
+) {
+    fun cells(): Sequence<RecipeStock> =
+        inputs.asSequence() + original.asSequence() + extras.asSequence().flatMap { it.cells.asSequence() } + returns.asSequence()
+}
 
-    private fun matchesTarget(prepared: Prepared, target: RecipeFillTarget, inputs: List<RecipeMaterialCell>): Boolean =
-        target.generation == prepared.generation && target.width == prepared.width && target.height == prepared.height &&
-            inputs.size == prepared.old.size && inputs.indices.all { index ->
-                val cell = inputs[index]
-                prepared.old[index].key == PhysicalCell(cell.inventoryIdentity, cell.cellIndex)
-            }
-
-    private fun canDeposit(slot: Slot, deposit: RecipeFillPlanner.Deposit): Boolean =
-        ItemStack.matches(deposit.afterExtraction, slot.item) && slot.isActive && slot.mayPlace(deposit.stack) &&
-            slot.getMaxStackSize(deposit.stack) >= deposit.stack.count
+internal fun recipeAllowed(player: ServerPlayer, recipe: RecipeHolder<CraftingRecipe>): Boolean {
+    val level = player.level()
+    return (recipe.value().isSpecial || !level.gameRules.getBoolean(GameRules.RULE_LIMITED_CRAFTING) ||
+        player.recipeBook.contains(recipe)) && recipe.value().getResultItem(player.registryAccess()).isItemEnabled(level.enabledFeatures())
 }

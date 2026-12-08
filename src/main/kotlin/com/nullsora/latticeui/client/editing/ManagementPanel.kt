@@ -1,14 +1,17 @@
 package com.nullsora.latticeui.client.editing
 
+import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.api.client.ModuleAvailability
+import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
 import com.nullsora.latticeui.client.rendering.ClientText
-import com.nullsora.latticeui.client.rendering.ControlModuleGeometry
+import com.nullsora.latticeui.client.rendering.ModuleTitle
 import com.nullsora.latticeui.client.rendering.NativeUiPath
 import com.nullsora.latticeui.client.rendering.UiLayers
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.shared.geometry.UiSurfaceHit
 import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.LayoutSession
+import com.nullsora.latticeui.layout.ModuleAddition
 import com.nullsora.latticeui.client.storage.layout.LayoutTransferFailure
 import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
 import com.nullsora.latticeui.layout.ModuleView
@@ -22,6 +25,8 @@ import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.Button
 import net.minecraft.client.gui.components.Tooltip
+import net.minecraft.client.gui.components.events.GuiEventListener
+import net.minecraft.client.gui.navigation.CommonInputs
 import net.minecraft.network.chat.Component
 import java.nio.file.Path
 
@@ -51,10 +56,14 @@ internal class ManagementPanel(
     private val knownModuleTypes: () -> List<ModuleType> = { session.moduleTypes },
     private val saveModuleAction: (ModuleView) -> Boolean = { true },
     organizeCarriedTabs: ((String) -> Boolean)? = null,
+    closeModule: (String) -> Boolean = { false },
+    addModule: (ModuleType) -> ModuleView? = { session.addModule(it) },
+    planModuleAddition: (ModuleType) -> ModuleAddition = { session.planModuleAddition(it) },
+    openVanillaInventory: (() -> Unit)? = null,
 ) {
     private val surface = ManagementSurface()
     val ui = LayoutUiSession(session, protection, protectionEditAllowed, protectionChanged, saveLayoutEdit, saveModuleAction,
-        endCarriedContainer, organizeCarriedTabs)
+        endCarriedContainer, organizeCarriedTabs, closeModule)
     private val inPlace = InPlacePanel(ui, inputFont, requestRebuild, ::showDetachedSaveFailure)
     val tool get() = ui.tool
     val modulesEditable get() = ui.modulesEditable
@@ -62,10 +71,11 @@ internal class ManagementPanel(
     val page get() = ui.page
     private val add = ManagementAddContent(session, surface, ::showNotice, requestRebuild, moduleAvailability,
         textHeight = { text, width -> inputFont()?.let { font -> font.split(text, width.coerceAtLeast(1)).size * font.lineHeight }
-            ?: PANEL_NOTICE_HEIGHT }, knownModuleTypes = knownModuleTypes)
+            ?: PANEL_NOTICE_HEIGHT }, knownModuleTypes = knownModuleTypes, editAllowed = protectionEditAllowed,
+        addModule = addModule, planModuleAddition = planModuleAddition)
     private val list = ManagementListContent(ui, surface, ::showNotice, ::openAdd, ::openTransfer, requestRebuild,
         if (protection == null) null else ::openProtection, protection, ::setProtectionEnabled, protectionTextHeight,
-        hasRegisteredTypes = add::hasCatalog)
+        hasRegisteredTypes = add::hasCatalog, openVanillaInventory = openVanillaInventory.takeIf { session.kind == LayoutKind.BACKPACK })
     private val transfer = ManagementTransferContent(surface, ::showNotice,
         exportFileName, listTransferFiles, exportLayout, importLayout, openExportDirectory, requestRebuild)
     private val showingProtection get() = ui.page == ManagementPage.PROTECTION
@@ -75,6 +85,7 @@ internal class ManagementPanel(
     private var bounds: UiRect? = null
     private var notice: Component? = null
     private var resetConfirmationUntil = 0L
+    private val heldEditKeys = mutableSetOf<Pair<Int, Int>>()
 
     val isOpen: Boolean get() = ui.visible
     val pointerBounds: UiRect? get() = bounds?.takeIf { isOpen }
@@ -98,14 +109,12 @@ internal class ManagementPanel(
     fun awaitingRelease(button: Int): Boolean = ui.awaitingRelease(button)
     val isProtectionOpen: Boolean get() = showingProtection
     val gridReferenceInstanceId: String? get() = ui.moduleTarget
+    val modulePanelOpen get() = ui.modulesEditable && ui.inPlaceExpanded
+    val showGrid get() = ui.draggingModule || ui.organizingTabs
 
     fun blurModuleProperties() = inPlace.blur(false)
-    fun toggleModuleProperties(id: String) {
-        if (ui.toggleModuleProperties(id)) {
-            clearNativeInput()
-            requestRebuild()
-        }
-    }
+
+    fun pressTitle(title: ModuleTitle, x: Double, y: Double, button: Int) = ui.pressTitle(title, x, y, button)
 
     /** Runtime fallback only; the collapsed control's saved anchor/offset are not relocated. */
     fun sharedControlsBounds(): UiRect {
@@ -125,23 +134,6 @@ internal class ManagementPanel(
         val bounds = sharedControlsBounds()
         return visible + controls.copy(displayBounds = bounds, committedBounds = bounds, isVisible = true,
             isOffscreen = false, isTemporarilyCollapsed = false, isDragging = false, isDragPreviewValid = true, dragPreviewOffset = null)
-    }
-
-    fun toggleEditMode(cursorEmpty: Boolean, nativeGestureActive: Boolean, waiting: Boolean = false): Boolean {
-        val previousPage = page
-        if (!ui.toggleMode(cursorEmpty, nativeGestureActive, waiting)) {
-            showNotice(Component.translatable("screen.latticeui.inventory.edit_requires_empty_cursor"))
-            return false
-        }
-        inPlace.clear()
-        protectionContent?.cancelDraft()
-        if (page != previousPage) surface.resetScroll()
-        cancelInput()
-        retireWidgets()
-        clearNotice()
-        clearNativeInput()
-        requestRebuild()
-        return true
     }
 
     fun toggleOpen() {
@@ -194,7 +186,9 @@ internal class ManagementPanel(
     }
 
     fun cancelInput() {
+        surface.cancelPress()
         ui.cancelInput()
+        retireEditKeys()
         inPlace.hide()
         val hadTransferConfirmation = transfer.hasConfirmation
         transfer.cancelConfirmation()
@@ -212,6 +206,7 @@ internal class ManagementPanel(
             retireWidgets()
             clearNativeInput()
         }
+        if (session.mode != LayoutMode.EDIT) retireEditKeys()
         inPlace.sync(management = pointerBounds)
     }
 
@@ -292,13 +287,23 @@ internal class ManagementPanel(
         return ui.release(button)
     }
 
-    fun beginControlPress(geometry: ControlModuleGeometry, mouseX: Double, mouseY: Double, button: Int, click: () -> Unit): Boolean =
-        ui.beginControlPress(geometry, mouseX, mouseY, button, click)
-
     /** Hosts dispatch this before native widgets/slots; blank panel space is also an owner. */
     fun mouseClicked(mouseX: Double, mouseY: Double, button: Int): Boolean {
         validation()
-        if (hasPointerCapture || ui.awaitingRelease(button)) return true
+        if (hasPointerCapture || ui.awaitingRelease(button)) return ui.mouseClicked(mouseX, mouseY, button)
+        surface.cancelPress()
+        if (modulePanelOpen) {
+            if (popupPointerBounds?.contains(mouseX, mouseY) == true || inPlacePointerBounds?.contains(mouseX, mouseY) == true) {
+                ui.capture(button)
+                inPlace.click(mouseX, mouseY, button)
+            } else {
+                inPlace.clear()
+                ui.dismissModuleProperties(button)
+                clearNativeInput()
+                requestRebuild()
+            }
+            return true
+        }
         if (popupPointerBounds != null) {
             ui.capture(button)
             inPlace.click(mouseX, mouseY, button)
@@ -326,20 +331,37 @@ internal class ManagementPanel(
     fun mouseDragged(mouseX: Double, mouseY: Double, button: Int): Boolean {
         validation()
         if (inPlace.mouseDragged(mouseX, mouseY, button)) return true
-        return ui.mouseDragged(mouseX, mouseY, button).also { inPlace.sync() }
+        val mode = session.mode
+        return ui.mouseDragged(mouseX, mouseY, button).also {
+            if (mode != session.mode) clearNativeInput()
+            inPlace.sync()
+        }
     }
 
-    fun mouseReleased(mouseX: Double, mouseY: Double, button: Int): Boolean {
+    @JvmOverloads
+    fun mouseReleased(mouseX: Double, mouseY: Double, button: Int, title: ModuleTitle? = null): Boolean {
         validation()
         inPlace.mouseReleased(mouseX, mouseY, button)
-        return ui.mouseReleased(mouseX, mouseY, button).also {
+        val action = surface.takeRelease(mouseX, mouseY, button).takeIf { ui.capturedButton == button }
+        val mode = session.mode
+        return ui.mouseReleased(mouseX, mouseY, button, title).also {
+            if (mode != session.mode) clearNativeInput()
             validation()
-            if (it) requestRebuild()
+            if (it && action != null && action.visible && action.active) {
+                // The panel no longer owns a down button when the new Screen is installed.
+                action.playDownSound(Minecraft.getInstance().soundManager)
+                action.onPress()
+            } else if (it && !hasPointerCapture) requestRebuild()
         }
     }
 
     fun mouseScrolled(mouseX: Double, mouseY: Double, scrollY: Double): Boolean {
         validation()
+        if (modulePanelOpen) {
+            if (inPlacePointerBounds?.contains(mouseX, mouseY) == true || popupPointerBounds?.contains(mouseX, mouseY) == true)
+                inPlace.scroll(mouseX, mouseY, scrollY)
+            return true
+        }
         if (popupPointerBounds?.contains(mouseX, mouseY) == true)
             return inPlace.scroll(mouseX, mouseY, scrollY)
         if (popupPointerBounds != null && pointerBounds?.contains(mouseX, mouseY) == true) inPlace.closePopup()
@@ -357,6 +379,46 @@ internal class ManagementPanel(
         validation()
         if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE) return handleEscape()
         return inPlace.keyPressed(keyCode, scanCode, modifiers).also { if (it) validation() }
+    }
+
+    fun routeKey(keyCode: Int, scanCode: Int, modifiers: Int, closeKey: Boolean, nativeFocus: GuiEventListener? = null): Boolean {
+        if (session.mode != LayoutMode.EDIT) retireEditKeys()
+        if (ClientModuleInputRetirement.isRetiredKey(keyCode, scanCode)) return true
+        val editing = session.mode == LayoutMode.EDIT
+        if (keyPressed(keyCode, scanCode, modifiers)) {
+            if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE || editing && session.mode != LayoutMode.EDIT)
+                retireKey(keyCode, scanCode)
+            else if (editing && !ClientModuleInputRetirement.isRetiredKey(keyCode, scanCode)) heldEditKeys += keyCode to scanCode
+            return true
+        }
+        if (ClientModuleInputRetirement.isRetiredKey(keyCode, scanCode)) return true
+        if (CommonInputs.selected(keyCode)) {
+            val action = surface.focusedReleaseAction(nativeFocus)
+            if (action != null) {
+                // A focused menu action isn't an inventory callback. Consume this physical
+                // activation before the native queue, even if its guard rejects or changes Screen.
+                retireKey(keyCode, scanCode)
+                if (isOpen && !editing && !hasPointerCapture && popupPointerBounds == null)
+                    action.keyPressed(keyCode, scanCode, modifiers)
+                return true
+            }
+        }
+        if (closeKey || !editing && !hasPointerCapture && popupPointerBounds == null) return false
+        retireKey(keyCode, scanCode)
+        return true
+    }
+
+    fun releaseKey(key: Int, scan: Int): Boolean = heldEditKeys.remove(key to scan)
+
+    private fun retireKey(key: Int, scan: Int) {
+        releaseKey(key, scan)
+        ClientModuleInputRetirement.retireKey(key, scan)
+    }
+
+    private fun retireEditKeys() {
+        // Focused fields may repeat during editing. Their held keys cannot repeat into stock.
+        heldEditKeys.forEach { (key, scan) -> ClientModuleInputRetirement.retireKey(key, scan) }
+        heldEditKeys.clear()
     }
 
     fun charTyped(char: Char, modifiers: Int): Boolean { validation(); return inPlace.charTyped(char, modifiers) }
@@ -387,7 +449,9 @@ internal class ManagementPanel(
         retireWidgets()
         if (!isOpen) { inPlace.sync(screenWidth, screenHeight, null); return }
 
-        val panel = panelBounds(screenWidth, screenHeight, warningInset, controls)
+        val committedControls = if (ui.draggingModule)
+            session.visibleModuleViews.firstOrNull { it.type == ModuleType.INVENTORY_CONTROLS }?.committedBounds else null
+        val panel = panelBounds(screenWidth, screenHeight, warningInset, committedControls ?: controls)
         bounds = panel
         surface.prepare(contentBoundsFor(panel))
         inPlace.sync(screenWidth, screenHeight, panel)
@@ -530,7 +594,6 @@ internal class ManagementPanel(
             selected === list && list.protectionExplanation != null -> null
             selected === protectionContent -> notice
             selected === transfer -> notice
-            session.mode == LayoutMode.USE -> Component.translatable("screen.latticeui.manage.edit_required")
             selected.selectedModule == null -> null
             else -> moduleNotice(selected.selectedModule!!)
         }

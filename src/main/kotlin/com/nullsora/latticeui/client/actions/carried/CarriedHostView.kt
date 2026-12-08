@@ -24,14 +24,21 @@ internal interface CarriedHostView {
     fun prepareRestore(grants: List<CarriedAccessModel.State>): PreparedCarriedRestore?
     fun reject(requestId: Long)
     fun denied(grant: CarriedAccessModel.State) { reject(grant.requestId) }
+    /** Candidate and mirror have already been removed. Only retire the request UI and redraw. */
+    fun preferredOpenFailed(grant: CarriedAccessModel.State) { denied(grant) }
     fun resolvedOpen(grant: CarriedAccessModel.State)
     fun resolvedRestore(restored: RestoredCarriedViews)
     fun invalidated(grant: CarriedAccessModel.State)
     fun lifecycleEnded(lifecycleLoss: Boolean)
 }
 
-/** One-use, rollback-capable presentation. Preparation never expands a module. */
-internal class PreparedCarriedView(val commit: () -> Boolean, val visible: () -> Boolean, val rollback: () -> Unit)
+/** One-use, rollback-capable presentation. A preference settles only after Ready stock is applied. */
+internal class PreparedCarriedView(
+    val commit: () -> Boolean,
+    val visible: () -> Boolean,
+    val rollback: () -> Unit,
+    val settle: (() -> Boolean)? = null,
+)
 
 /** A whole restore catalog settles once; no widget or file callbacks during tentative placement. */
 internal class PreparedCarriedRestore(val commit: () -> RestoredCarriedViews, val rollback: () -> Unit)

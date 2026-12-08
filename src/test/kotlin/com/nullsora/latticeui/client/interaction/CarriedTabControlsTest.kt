@@ -1,7 +1,9 @@
 package com.nullsora.latticeui.client.interaction
 
+import com.nullsora.latticeui.api.ModuleTitleDisplay
 import com.nullsora.latticeui.client.interaction.CarriedTabControls.*
 import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
+import com.nullsora.latticeui.client.rendering.ModuleTitle
 import com.nullsora.latticeui.client.session.CarriedPageId
 import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.shared.geometry.UiSurface
@@ -12,6 +14,167 @@ import org.junit.jupiter.api.Test
 import org.lwjgl.glfw.GLFW.*
 
 class CarriedTabControlsTest {
+    @Test
+    fun `held item permits short selection but crossing without organization admission retires the press`() {
+        val f = Fixture()
+        f.canOrganize = false
+        assertTrue(f.controls.press(70.0, 6.0, 0))
+        assertTrue(f.controls.drag(72.0, 6.0, 0))
+        assertFalse(f.controls.organizing)
+        assertTrue(f.controls.release(72.0, 6.0, 0))
+        assertEquals(listOf(f.b.id), f.selected)
+
+        assertTrue(f.controls.press(70.0, 6.0, 0))
+        assertTrue(f.controls.drag(76.0, 6.0, 0))
+        f.canOrganize = true
+        assertTrue(f.controls.release(76.0, 6.0, 0))
+        assertEquals(listOf(f.b.id), f.selected)
+        assertTrue(f.organizationChanges.isEmpty())
+    }
+
+    @Test
+    fun `organization starts at threshold from use and retains its lifetime through synchronous commit`() {
+        val f = Fixture()
+        f.onOrganization = {
+            f.editing = it
+            f.inputRevision++
+            if (it) assertTrue(f.controls.hasPointerCapture)
+        }
+        f.validate = { Preview(f.group.bounds) }
+        f.onCommit = {
+            assertTrue(f.controls.organizing)
+            assertEquals(f.group.id, f.controls.capturedGroupId)
+            assertTrue(f.editing)
+            f.controls.retire() // Host display refresh can rebuild its widgets in this callback.
+            assertTrue(f.controls.organizing)
+        }
+        assertTrue(f.controls.press(70.0, 6.0, 0))
+        assertEquals(f.group.id, f.controls.capturedGroupId)
+        assertTrue(f.controls.drag(73.0, 6.0, 0))
+        assertFalse(f.controls.organizing)
+        assertTrue(f.controls.drag(20.0, 6.0, 0))
+        assertNotNull(f.controls.dropPreview)
+        assertTrue(f.controls.release(20.0, 6.0, 0))
+        assertEquals(listOf(true, false), f.organizationChanges)
+        assertFalse(f.controls.organizing)
+        assertNull(f.controls.capturedGroupId)
+        assertEquals(listOf(DropRequest(f.group.id, f.b.id, Destination.Insert(f.group.id, 0))), f.committed)
+
+        assertTrue(f.controls.press(70.0, 6.0, 0))
+        assertTrue(f.controls.drag(20.0, 6.0, 0))
+        f.inputRevision++ // A later, unrelated host input change still retires the gesture.
+        assertNull(f.controls.dropPreview)
+        assertTrue(f.controls.release(20.0, 6.0, 0))
+        assertEquals(listOf(true, false, true, false), f.organizationChanges)
+        assertEquals(1, f.committed.size)
+    }
+
+    @Test
+    fun `mode callback can inspect transient state or retire the drag without a recursive callback`() {
+        val f = Fixture()
+        f.onOrganization = { active ->
+            if (active) {
+                f.editing = true
+                f.inputRevision++
+                f.busy = true
+                assertTrue(f.controls.hasPointerCapture)
+                f.busy = false
+                f.controls.retire()
+                assertEquals(listOf(true), f.organizationChanges, "mode reset waits for this callback to unwind")
+            } else {
+                assertFalse(f.controls.organizing)
+                f.editing = false
+            }
+        }
+        assertTrue(f.controls.press(70.0, 6.0, GLFW_MOUSE_BUTTON_LEFT))
+        assertTrue(f.controls.drag(20.0, 6.0, GLFW_MOUSE_BUTTON_LEFT))
+        assertEquals(listOf(true, false), f.organizationChanges)
+        assertTrue(f.controls.release(20.0, 6.0, GLFW_MOUSE_BUTTON_LEFT))
+        assertFalse(f.controls.release(20.0, 6.0, GLFW_MOUSE_BUTTON_LEFT))
+        assertTrue(f.committed.isEmpty())
+    }
+
+    @Test
+    fun `only terminal retirement fences held mouse buttons and keys across screens`() {
+        val f = Fixture()
+        val left = GLFW_MOUSE_BUTTON_LEFT
+        val middle = GLFW_MOUSE_BUTTON_MIDDLE
+        val key = GLFW_KEY_ENTER
+        val scan = 29
+        try {
+            assertTrue(f.controls.openAuxiliary(f.group.id))
+            f.controls.holdKeyUntilRelease(key, scan)
+            assertTrue(f.controls.press(420.0, 100.0, left))
+            f.controls.retire()
+            assertFalse(ClientModuleInputRetirement.consumeMouseRelease(left))
+            assertFalse(ClientModuleInputRetirement.isRetiredKey(key, scan))
+
+            f.controls.observePress(left) // The new physical press was routed to native inventory.
+            assertFalse(f.controls.release(420.0, 100.0, left))
+            assertTrue(f.controls.press(70.0, 6.0, left))
+            assertTrue(f.controls.press(420.0, 100.0, middle))
+            assertTrue(f.controls.drag(420.0, 100.0, middle))
+            f.controls.retireForHostClose()
+            f.controls.retireForHostClose()
+            assertFalse(f.controls.awaitingRelease(left))
+            assertFalse(f.controls.press(70.0, 6.0, left))
+            assertTrue(ClientModuleInputRetirement.consumeMouseRelease(left))
+            assertFalse(ClientModuleInputRetirement.consumeMouseRelease(left))
+            assertTrue(ClientModuleInputRetirement.consumeMouseRelease(middle))
+            assertTrue(Fixture().controls.keyPressed(key, scan, 0), "replacement swallows held-key repeats")
+            assertTrue(ClientModuleInputRetirement.consumeKeyRelease(key, scan))
+            assertFalse(ClientModuleInputRetirement.isRetiredKey(key, scan))
+            assertTrue(f.closed.isEmpty())
+        } finally {
+            ClientModuleInputRetirement.consumeMouseRelease(left)
+            ClientModuleInputRetirement.consumeMouseRelease(middle)
+            ClientModuleInputRetirement.consumeKeyRelease(key, scan)
+        }
+    }
+
+    @Test
+    fun `reentrant host close during a release fences only buttons that are still down`() {
+        val f = Fixture()
+        val left = GLFW_MOUSE_BUTTON_LEFT
+        val right = GLFW_MOUSE_BUTTON_RIGHT
+        try {
+            f.onOrganization = { active -> if (!active) f.controls.retireForHostClose() }
+            assertTrue(f.controls.press(70.0, 6.0, left))
+            assertTrue(f.controls.drag(20.0, 6.0, left))
+            assertTrue(f.controls.press(70.0, 6.0, right))
+            f.busy = true
+            assertTrue(f.controls.release(20.0, 6.0, left))
+            assertFalse(ClientModuleInputRetirement.consumeMouseRelease(left))
+            assertTrue(ClientModuleInputRetirement.consumeMouseRelease(right))
+            assertTrue(f.committed.isEmpty())
+        } finally {
+            ClientModuleInputRetirement.consumeMouseRelease(left)
+            ClientModuleInputRetirement.consumeMouseRelease(right)
+        }
+    }
+
+    @Test
+    fun `a hidden group claims only its visible title page lane and not either whole group action`() {
+        val f = Fixture()
+        f.groups = listOf(f.target)
+        assertTrue(f.controls.rowsAt(205.0, 18.0).isEmpty())
+        assertFalse(f.controls.press(205.0, 31.0, 0))
+        assertFalse(f.controls.press(205.0, 18.0, 0))
+
+        val title = f.title(f.target.id, f.target.projectedTitle!!, UiSurface.HOVER_TITLE)
+        f.groups = listOf(f.target.copy(title = title.copy(visibleBounds = listOf(title.bounds.copy(width = 80.0),
+            title.bounds.copy(left = title.bounds.right - 8.0, width = 8.0)))))
+        assertFalse(f.controls.press(193.0, 18.0, 0), "whole-group grip")
+        assertFalse(f.controls.press(350.0, 18.0, 0), "whole-group close")
+        assertFalse(f.controls.press(300.0, 18.0, 0), "clipped title lane")
+        assertFalse(f.controls.press(205.0, 18.0, GLFW_MOUSE_BUTTON_RIGHT), "title properties")
+        assertFalse(f.controls.press(205.0, 31.0, 0), "inventory fallback")
+        assertTrue(f.controls.press(205.0, 18.0, 0))
+        f.groups = listOf(f.target)
+        assertTrue(f.controls.release(205.0, 18.0, 0))
+        assertTrue(f.selected.isEmpty())
+    }
+
     @Test
     fun `matching releases select or close a page without reaching inventory`() {
         val f = Fixture()
@@ -87,7 +250,9 @@ class CarriedTabControlsTest {
     fun `a projected title row accepts a drop from the footprint that the move vacates`() {
         val f = Fixture()
         f.editing = true
-        val source = f.group.copy(bounds = UiRect(190.5, 0.5, 162.0, 23.0), pages = listOf(f.a))
+        val bounds = UiRect(190.5, 0.5, 162.0, 23.0)
+        val source = f.group.copy(bounds = bounds, pages = listOf(f.a), title = f.title("source", bounds),
+            content = bounds.copy(top = 9.5, height = 14.0))
         f.groups = listOf(source, f.target)
         val insert = DropRequest("source", f.a.id, Destination.Insert("target", 1))
         f.validate = { if (it == insert) Preview(UiRect(190.5, 14.5, 162.0, 63.0), addsTitle = true) else null }
@@ -102,17 +267,18 @@ class CarriedTabControlsTest {
     }
 
     @Test
-    fun `an incompatible invisible projection does not steal a legal untitled module move`() {
+    fun `an incompatible invisible projection does not steal a legal hidden title page placement`() {
         val f = Fixture()
-        f.editing = true
-        val source = Group("source", UiRect(190.5, 0.5, 162.0, 23.0), "untitled", false, listOf(f.a), f.a.id)
+        val bounds = UiRect(190.5, 4.5, 162.0, 19.0)
+        val source = Group("source", bounds, "default", ModuleTitleDisplay.ON_HOVER, listOf(f.a), f.a.id,
+            title = f.title("source", bounds, UiSurface.HOVER_TITLE))
         f.groups = listOf(source, f.target)
         f.validate = { if (it.destination is Destination.Place) Preview(source.bounds.translated(9.0, 0.0)) else null }
-        assertTrue(f.controls.press(205.0, 18.0, GLFW_MOUSE_BUTTON_LEFT))
+        assertTrue(f.controls.press(205.0, 6.0, GLFW_MOUSE_BUTTON_LEFT))
         assertTrue(f.controls.drag(215.0, 18.0, GLFW_MOUSE_BUTTON_LEFT))
         assertEquals(source.bounds.translated(9.0, 0.0), f.controls.dropPreview?.bounds)
         assertTrue(f.controls.release(215.0, 18.0, GLFW_MOUSE_BUTTON_LEFT))
-        assertEquals(listOf(Destination.Place(200.5, 0.5)), f.committed.map { it.destination })
+        assertEquals(listOf(Destination.Place(200.5, 16.5)), f.committed.map { it.destination })
     }
 
     @Test
@@ -126,7 +292,7 @@ class CarriedTabControlsTest {
         assertTrue(f.controls.press(70.0, 6.0, 0))
         assertTrue(f.controls.drag(200.0, 25.0, 0))
         assertTrue(f.controls.dropPreview?.addsTitle == true)
-        assertEquals(UiRect(190.5, 14.5, 162.0, 9.0), f.controls.dropPreview?.insertRow)
+        assertEquals(UiRect(198.5, 14.5, 146.0, 9.0), f.controls.dropPreview?.insertRow)
         f.upper = f.target.bounds
         assertTrue(f.controls.release(200.0, 25.0, 0))
         assertTrue(f.committed.isEmpty())
@@ -145,17 +311,17 @@ class CarriedTabControlsTest {
     }
 
     @Test
-    fun `untitled whole module can append anywhere in an effective target but titled content remains a group move`() {
+    fun `a hidden title page can append in target content but source content does not capture`() {
         val f = Fixture()
-        f.editing = true
-        f.groups = listOf(f.group, f.target)
+        f.groups = listOf(f.group, f.target.copy(title = f.title(f.target.id, f.target.projectedTitle!!, UiSurface.HOVER_TITLE)))
         val request = DropRequest("target", f.c.id, Destination.Insert("source", 2))
         f.validate = { if (it == request) Preview(f.group.bounds) else null }
         assertFalse(f.controls.press(75.0, 45.0, 0))
         assertFalse(f.controls.press(150.0, 6.0, 0))
-        assertTrue(f.controls.press(200.0, 54.0, 0))
+        assertFalse(f.controls.press(200.0, 54.0, 0))
+        assertTrue(f.controls.press(205.0, 18.0, 0))
         assertTrue(f.controls.drag(70.0, 45.0, 0))
-        assertEquals(UiRect(117.0, 4.5, 1.0, 9.0), f.controls.dropPreview?.marker)
+        assertEquals(f.group.row?.insertionMarker(2), f.controls.dropPreview?.marker)
         assertTrue(f.controls.release(70.0, 45.0, 0))
         assertEquals(listOf(request), f.committed)
     }
@@ -170,7 +336,7 @@ class CarriedTabControlsTest {
         f.validate = { Preview(f.group.bounds) }
         assertTrue(f.controls.press(70.0, 6.0, 0))
         assertTrue(f.controls.drag(20.0, 6.0, 0))
-        assertEquals(UiRect(9.5, 4.5, 1.0, 9.0), f.controls.dropPreview?.marker)
+        assertEquals(UiRect(17.5, 4.5, 1.0, 9.0), f.controls.dropPreview?.marker)
         assertTrue(f.controls.release(20.0, 6.0, 0))
         assertTrue(f.controls.press(70.0, 6.0, 0))
         assertTrue(f.controls.drag(290.0, 105.0, 0))
@@ -289,7 +455,7 @@ class CarriedTabControlsTest {
     fun `dismissing a different group's auxiliary popup does not transfer old keyboard focus`() {
         val f = Fixture()
         f.editing = true
-        val target = f.target.copy(titled = true, variantId = "titled")
+        val target = f.target.copy(titleDisplay = ModuleTitleDisplay.ALWAYS, title = f.title(f.target.id, f.target.bounds))
         f.groups = listOf(f.group, target)
         val controls = f.controls
         val tab = FocusNavigationEvent.TabNavigation(true)
@@ -336,6 +502,50 @@ class CarriedTabControlsTest {
         ), f.committed)
     }
 
+    @Test
+    fun `auxiliary from use acquires edit only when allowed and holds it through a keyboard command`() {
+        val f = Fixture()
+        f.onOrganization = { f.editing = it; f.inputRevision++ }
+        f.validate = { Preview(f.group.bounds) }
+        f.onCommit = { assertTrue(f.editing && f.controls.organizing) }
+        f.canOrganize = false
+        assertFalse(f.controls.openAuxiliary(f.group.id))
+        assertTrue(f.organizationChanges.isEmpty())
+        f.canOrganize = true
+        f.busy = true // The property button keeps its own native press until release.
+        assertTrue(f.controls.openAuxiliary(f.group.id))
+        assertFalse(f.controls.release(20.0, 35.0, GLFW_MOUSE_BUTTON_LEFT))
+        f.busy = false
+        assertEquals(f.group.id, f.controls.capturedGroupId)
+        assertTrue(f.controls.keyPressed(GLFW_KEY_LEFT, 1, 0)) // Previous enabled action wraps to this page's close.
+        assertTrue(f.controls.keyPressed(GLFW_KEY_LEFT, 1, 0)) // Repeated key-down must not step again.
+        assertTrue(f.controls.keyReleased(GLFW_KEY_LEFT, 1, 0))
+        assertTrue(f.controls.keyPressed(GLFW_KEY_LEFT, 1, 0)) // Detach.
+        assertTrue(f.controls.keyPressed(GLFW_KEY_ENTER, 2, 0))
+        assertEquals(listOf(DropRequest(f.group.id, f.a.id, Destination.DetachNearby)), f.committed)
+        assertEquals(listOf(true, false), f.organizationChanges)
+        assertNull(f.controls.popupBounds)
+    }
+
+    @Test
+    fun `held keyboard page close is executed once and never falls through after the popup ends`() {
+        val f = Fixture()
+        val enter = GLFW_KEY_ENTER
+        f.onOrganization = { f.editing = it; f.inputRevision++ }
+        assertTrue(f.controls.openAuxiliary(f.group.id))
+        f.controls.holdKeyUntilRelease(enter, 28) // The property editor opened the menu with this Enter.
+        assertTrue(f.controls.keyPressed(GLFW_KEY_LEFT, 1, 0)) // Focus Close.
+        assertTrue(f.controls.keyPressed(enter, 28, 0))
+        assertTrue(f.closed.isEmpty())
+        assertTrue(f.controls.keyReleased(enter, 28, 0))
+        assertTrue(f.controls.keyPressed(enter, 28, 0))
+        assertEquals(listOf(f.a.id), f.closed)
+        assertEquals(listOf(true, false), f.organizationChanges)
+        assertTrue(f.controls.keyPressed(enter, 28, 0))
+        assertTrue(f.controls.keyReleased(enter, 28, 0))
+        assertEquals(listOf(f.a.id), f.closed)
+    }
+
     private fun clickAux(controls: CarriedTabControls, label: Component) {
         val row = requireNotNull(controls.popupView).rows.single { it.label == label }
         val x = row.bounds.left + 1.0
@@ -348,30 +558,45 @@ class CarriedTabControlsTest {
         val a = page(1, "First", "Slot one")
         val b = page(2, "Second", "Slot two")
         val c = page(3, "Third", "Slot three")
-        val group = Group("source", UiRect(9.5, 4.5, 162.0, 63.0), "titled", true, listOf(a, b), a.id)
-        val target = Group("target", UiRect(190.5, 23.5, 162.0, 54.0), "plain", false, listOf(c), c.id,
+        val sourceBounds = UiRect(9.5, 4.5, 162.0, 63.0)
+        val group = Group("source", sourceBounds, "default", ModuleTitleDisplay.ALWAYS, listOf(a, b), a.id,
+            title = title("source", sourceBounds), content = sourceBounds.copy(top = 13.5, height = 54.0))
+        val target = Group("target", UiRect(190.5, 23.5, 162.0, 54.0), "default", ModuleTitleDisplay.ON_HOVER, listOf(c), c.id,
             projectedTitle = UiRect(190.5, 14.5, 162.0, 9.0))
         var groups = listOf(group)
         var busy = false
         var editing = false
+        var canOrganize = true
+        var inputRevision = 0L
         var keyboardAvailable = true
         var upper: UiRect? = null
         var validate: (DropRequest) -> Preview? = { null }
         val selected = mutableListOf<CarriedPageId>()
         val closed = mutableListOf<CarriedPageId>()
         val committed = mutableListOf<DropRequest>()
+        val organizationChanges = mutableListOf<Boolean>()
+        var onOrganization: (Boolean) -> Unit = {}
+        var onCommit: () -> Unit = {}
         val controls: CarriedTabControls = CarriedTabControls(
-            snapshot = { Snapshot(groups, UiRect(0.0, 0.0, 450.0, 250.0), editing, busy) },
+            snapshot = { Snapshot(groups, UiRect(0.0, 0.0, 450.0, 250.0), editing, busy, inputRevision) },
             pointerOwner = ::pointerOwner, select = selected::add, close = closed::add,
-            preview = { validate(it) }, commit = committed::add, focusNative = { it.setFocused(true) },
+            preview = { validate(it) }, commit = { committed += it; onCommit() }, focusNative = { it.setFocused(true) },
             keyboardAvailable = { keyboardAvailable },
+            canOrganize = { canOrganize },
+            organizingChanged = { organizationChanges += it; onOrganization(it) },
         )
 
         private fun pointerOwner(x: Double, y: Double): UiSurface? = when {
             controls.popupBounds?.contains(x, y) == true -> UiSurface.POPUP
             upper?.contains(x, y) == true -> UiSurface.MANAGEMENT
-            groups.any { it.bounds.contains(x, y) } -> UiSurface.MODULE
-            else -> null
+            else -> groups.mapNotNull { it.title }.filter { it.contains(x, y) }.maxByOrNull { it.surface.z }?.surface
+                ?: UiSurface.MODULE.takeIf { groups.any { it.content.contains(x, y) } }
+        }
+
+        fun title(id: String, bounds: UiRect, surface: UiSurface = UiSurface.MODULE_TITLE): ModuleTitle {
+            val row = bounds.copy(height = 9.0)
+            return ModuleTitle(id, row, surface, row.copy(width = 8.0, height = 8.0),
+                row.copy(left = row.right - 8.0, width = 8.0), bounds, row, listOf(row), "")
         }
 
         private fun page(token: Long, name: String, source: String) =

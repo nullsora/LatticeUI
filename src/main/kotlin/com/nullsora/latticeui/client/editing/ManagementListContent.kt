@@ -21,6 +21,7 @@ internal class ManagementListContent(
     private val setProtectionEnabled: (Boolean) -> Unit = {},
     private val textHeight: (Component, Int) -> Int = { _, _ -> PANEL_NOTICE_HEIGHT },
     private val hasRegisteredTypes: () -> Boolean = { false },
+    private val openVanillaInventory: (() -> Unit)? = null,
 ) : ManagementContent {
     private val session get() = ui.layout
     private var page = 0
@@ -49,12 +50,17 @@ internal class ManagementListContent(
             layout = Layout(0, noticeTop, 0, noticeTop + PANEL_NOTICE_HEIGHT)
             return
         }
-        val all = session.moduleViews.filter { !it.isVisible || it.isOffscreen || it.isTemporarilyCollapsed }
+        val all = session.moduleViews.filter { !it.type.isCarried && (!it.isVisible || it.isOffscreen || it.isTemporarilyCollapsed) }
         pageCount = ((all.size + PAGE_SIZE - 1) / PAGE_SIZE).coerceAtLeast(1)
         page = page.coerceIn(0, pageCount - 1)
         entries = all.drop(page * PAGE_SIZE).take(PAGE_SIZE)
 
-        explanationTop = (PANEL_CONTROL_HEIGHT + PANEL_GAP) * if (openProtection == null) 1 else 3
+        val headerRows = when {
+            openProtection != null -> 3
+            openVanillaInventory != null -> 2
+            else -> 1
+        }
+        explanationTop = (PANEL_CONTROL_HEIGHT + PANEL_GAP) * headerRows
         val entryTop = explanationTop + explanationHeight
         val noticeTop = entryTop + entries.size * ENTRY_HEIGHT + PANEL_GAP
         val pageTop = noticeTop + PANEL_NOTICE_HEIGHT + PANEL_GAP
@@ -72,6 +78,11 @@ internal class ManagementListContent(
         surface.button(surface.left, 0, surface.width, Component.translatable("screen.latticeui.manage.add.open"), confirmDraft = false) {
             openAdd()
         }.active = session.moduleTypes.isNotEmpty() || hasRegisteredTypes()
+        openVanillaInventory?.let { open ->
+            surface.button(surface.left, PANEL_CONTROL_HEIGHT + PANEL_GAP, surface.width,
+                Component.translatable("screen.latticeui.controls.show_vanilla_inventory"),
+                confirmDraft = false, activateOnRelease = true, onPress = open)
+        }
         openProtection?.let { open ->
             surface.button(surface.left, PANEL_CONTROL_HEIGHT + PANEL_GAP, surface.width,
                 Component.translatable("screen.latticeui.protection.open"), confirmDraft = false) { open() }
@@ -118,7 +129,7 @@ internal class ManagementListContent(
                 EditResult.INVALID -> Component.translatable("screen.latticeui.manage.change_rejected")
             })
             requestRebuild()
-        }.active = ui.modulesEditable && action in ui.moduleActions(module.instanceId)
+        }.active = ui.canRecoverModule(module.instanceId)
     }
 
     private val actionWidth get() = minOf(ACTION_WIDTH, surface.width.coerceAtLeast(1))

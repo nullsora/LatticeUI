@@ -1,10 +1,15 @@
 package com.nullsora.latticeui.client.editing
+import com.google.gson.JsonParser
 import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
+import com.nullsora.latticeui.client.session.NativeScreenLifecycle
+import com.nullsora.latticeui.client.rendering.ModuleTitleSwitch
 import com.nullsora.latticeui.client.storage.layout.LayoutStore
 
 import com.nullsora.latticeui.api.*
 import com.nullsora.latticeui.client.support.chooseInPlace
 import com.nullsora.latticeui.client.support.nativeTestFont
+import com.nullsora.latticeui.client.support.openModuleProperties
+import com.nullsora.latticeui.client.support.projectModuleTitle
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.nullsora.latticeui.layout.*
 import net.minecraft.client.gui.components.Button
@@ -163,16 +168,68 @@ class VariantPropertyPanelTest {
                 assertEquals(2, editor.panel.inPlaceNumberFields.size)
                 val choices = editor.panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Field>()
                 assertEquals(1, choices.size, "Only Anchor remains when there is one arrangement")
+                assertTrue(editor.panel.inPlaceWidgets.none { it is ModuleTitleSwitch })
             }
         } }
 
-    private inner class Editor(val kind: LayoutKind, variants: List<DisplayVariant>) : AutoCloseable {
+    @Test fun `hover title is a direct switch and a failed save retains the old setting`() {
+        editor(LayoutKind.BACKPACK, flexible.take(1), supportsHoverTitle = true).use { editor ->
+            val content = editor.view().contentBounds
+            val key = "screen.latticeui.inplace.title_display"
+            for (language in listOf("en_us", "zh_cn")) {
+                val translations = requireNotNull(javaClass.getResourceAsStream("/assets/latticeui/lang/$language.json"))
+                    .bufferedReader().use { JsonParser.parseReader(it).asJsonObject }
+                assertFalse(translations.get(key)?.asString.isNullOrBlank(), "$language is missing $key")
+            }
+            assertEquals(1, editor.panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Field>().size,
+                "Anchor is the only dropdown for this single-variant module")
+            fun switch() = editor.panel.inPlaceWidgets.filterIsInstance<ModuleTitleSwitch>().single()
+            fun clickSwitch() {
+                val widget = switch()
+                val x = widget.x + widget.width / 2.0
+                val y = widget.y + widget.height / 2.0
+                assertTrue(withNativeWidgetAudio { editor.panel.mouseClicked(x, y, 0) })
+                assertTrue(editor.panel.mouseReleased(x, y, 0))
+                assertNull(editor.panel.popupPointerBounds)
+            }
+            clickSwitch()
+            assertTrue(switch().hoverEnabled)
+            assertEquals(ModuleTitleDisplay.ON_HOVER, editor.view().titleDisplay)
+            assertEquals(content, editor.view().contentBounds)
+            editor.saveAllowed = false
+            clickSwitch()
+            assertTrue(switch().hoverEnabled)
+            assertEquals(ModuleTitleDisplay.ON_HOVER, editor.view().titleDisplay)
+            assertEquals(Component.translatable("screen.latticeui.inplace.save_failed"), editor.panel.inPlaceStatus)
+            val reopened = editor.store.open(editor.scope, editor.kind)
+            assertEquals(ModuleTitleDisplay.ON_HOVER, reopened.moduleViews.single().titleDisplay)
+            reopened.close()
+            editor.saveAllowed = true
+            switch().setFocused(true)
+            val scan = 57
+            try {
+                withNativeWidgetAudio {
+                    assertTrue(editor.panel.routeKey(GLFW_KEY_SPACE, scan, 0, closeKey = false))
+                    assertEquals(ModuleTitleDisplay.ALWAYS, editor.view().titleDisplay)
+                    switch().setFocused(true)
+                    assertTrue(editor.panel.routeKey(GLFW_KEY_SPACE, scan, 0, closeKey = false))
+                    assertFalse(switch().hoverEnabled, "a repeat must not switch back after the panel rebuilds")
+                    assertEquals(content, editor.view().contentBounds)
+                }
+            } finally {
+                NativeScreenLifecycle.rawKey(GLFW_KEY_SPACE, scan, GLFW_RELEASE)
+            }
+        }
+    }
+
+    private inner class Editor(val kind: LayoutKind, variants: List<DisplayVariant>, supportsHoverTitle: Boolean) : AutoCloseable {
         val definitions = ModuleRegistry.Builder(includeBuiltIns = false).apply {
-            register(ModuleDefinition("test:panel", "test.panel", LayoutKind.entries.toSet(), InstancePolicy.SINGLE, variants))
+            register(ModuleDefinition("test:panel", "test.panel", LayoutKind.entries.toSet(), InstancePolicy.SINGLE, variants,
+                supportsHoverTitle = supportsHoverTitle))
         }.freeze()
-        val store = LayoutStore(root.resolve("${kind.fileId}-${variants.size}"), registry = definitions)
+        val store = LayoutStore(root.resolve("${kind.fileId}-${variants.size}-$supportsHoverTitle"), registry = definitions)
         val scope = LayoutEnvironment.singleplayer(root.resolve("world"))
-        val layout = store.open(scope, kind).also { it.resize(1400, 900); it.setMode(LayoutMode.EDIT) }
+        val layout = store.open(scope, kind).also { it.resize(1400, 900) }
         val id = requireNotNull(layout.addModule(definitions.types.single())).instanceId
         var saveAllowed = true
         val panel = ManagementPanel(layout, {}, {}, inputFont = ::nativeTestFont,
@@ -181,9 +238,7 @@ class VariantPropertyPanelTest {
             withNativeWidgetAudio { Unit }
             assertTrue(store.saveEdit(layout))
             panel.syncGeometry(1400, 900)
-            val bounds = requireNotNull(view().displayBounds)
-            assertTrue(panel.mouseClicked(bounds.left + 2, bounds.top + 2, 0))
-            assertTrue(panel.mouseReleased(bounds.left + 2, bounds.top + 2, 0))
+            panel.openModuleProperties(projectModuleTitle(layout.visibleModuleViews, id, 1400, 900))
             rebuild()
         }
         fun view() = layout.moduleViews.single()
@@ -192,5 +247,6 @@ class VariantPropertyPanelTest {
         fun choose(variant: DisplayVariant) { chooseInPlace(panel, Component.translatable(variant.titleTranslationKey)); rebuild() }
         override fun close() { panel.close(); layout.close() }
     }
-    private fun editor(kind: LayoutKind, variants: List<DisplayVariant>) = Editor(kind, variants)
+    private fun editor(kind: LayoutKind, variants: List<DisplayVariant>, supportsHoverTitle: Boolean = false) =
+        Editor(kind, variants, supportsHoverTitle)
 }

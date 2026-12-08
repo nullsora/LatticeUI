@@ -1,6 +1,7 @@
 package com.nullsora.latticeui.client.actions.carried
 
 import com.nullsora.latticeui.api.LayoutKind
+import com.nullsora.latticeui.api.ModuleTitleDisplay
 import com.nullsora.latticeui.client.actions.HostActionQueue
 import com.nullsora.latticeui.client.actions.carried.CarriedRequestBarrier.Kind
 import com.nullsora.latticeui.client.session.CarriedContainerTabs
@@ -69,6 +70,10 @@ class CarriedRestoreBatchTest {
                     assertTrue(f.requests.blocks { true }, "the old request owns input until callback/confirmation completes")
                     assertTrue(fifo.waitingStock, "the catalog and confirmation are not stock")
                     assertInstanceOf(CarriedRestoreBatch.Settlement.Placed::class.java, settled).let { placed ->
+                        if (fits) {
+                            val group = f.tabs.groups.single()
+                            assertEquals(f.record.presentation, f.layout.captureCarriedContainerPresentation(group.instanceId))
+                        } else assertTrue(f.tabs.groups.isEmpty())
                         f.persistence.finishRestore(placed.views.grants.map { it.source }.toSet())
                     }
                 }
@@ -157,8 +162,9 @@ class CarriedRestoreBatchTest {
         val layout = store.open(LayoutEnvironment.multiplayer("reply.example"), kind, listOf(ModuleType.CARRIED_SHULKER), UUID(0, 27))
             .also { it.resize(900, 600) }
         val tabs = CarriedContainerTabs(layout)
-        val record = CarriedGroupPresentation(listOf(playerMain(9), playerMain(11), playerMain(12)), playerMain(11), CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
-            CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(12, 12)), "titled"))
+        val record = CarriedGroupPresentation(listOf(playerMain(9), playerMain(11), playerMain(12)), playerMain(11),
+            CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+                CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(12, 12)), "default", ModuleTitleDisplay.ALWAYS))
         init { assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(record))) }
         val persistence = LayoutPresentationPersistence(layout, { store }, tabs)
         private val transaction = CarriedPresentationTransaction(layout, persistence, tabs)

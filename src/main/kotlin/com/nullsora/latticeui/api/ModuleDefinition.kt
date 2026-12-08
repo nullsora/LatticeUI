@@ -4,6 +4,12 @@ import java.util.Collections
 
 enum class InstancePolicy { SINGLE, MULTIPLE }
 
+enum class ModuleTitleDisplay(val id: String) {
+    ALWAYS("always"),
+    ON_HOVER("on_hover"),
+}
+
+/** Legal content sizes in grid units; a permanently displayed title adds a separate grid row. */
 sealed interface FootprintSpec {
     data class Resizable(
         val minimum: ModuleGridSize,
@@ -28,6 +34,8 @@ class ModuleDefinition(
     variants: List<DisplayVariant>,
     val defaultVariantId: String = variants.firstOrNull()?.id.orEmpty(),
     val settings: SettingsSchema = SettingsSchema.EMPTY,
+    val supportsHoverTitle: Boolean = false,
+    val defaultTitleDisplay: ModuleTitleDisplay = ModuleTitleDisplay.ALWAYS,
 ) {
     val contexts: Set<LayoutKind> = Collections.unmodifiableSet(LinkedHashSet(contexts))
     val variants: List<DisplayVariant> = Collections.unmodifiableList(variants.map {

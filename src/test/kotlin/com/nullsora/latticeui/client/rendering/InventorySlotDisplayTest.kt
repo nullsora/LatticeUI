@@ -5,8 +5,11 @@ import com.nullsora.latticeui.client.interaction.*
 import com.nullsora.latticeui.client.host.NativeProtectionRegions.sharedOverlayProtectedRegions
 import com.nullsora.latticeui.client.support.placeVariantTestModule
 import com.nullsora.latticeui.client.support.setVariantWithoutMovingSiblings
+import com.nullsora.latticeui.layout.GRID_SIZE
+import com.nullsora.latticeui.layout.LayoutGeometry
 import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.api.LayoutKind
+import com.nullsora.latticeui.api.ModuleTitleDisplay
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.ModuleSize
 import com.nullsora.latticeui.shared.catalog.ModuleType
@@ -311,7 +314,7 @@ class InventorySlotDisplayTest {
     }
 
     @Test
-    fun `two shulkers and ender retain explicit twenty seven slot bindings through reorder drag variant and selected close`() {
+    fun `two shulkers and ender retain explicit twenty seven slot bindings through reorder drag title change and selected close`() {
         val session = LayoutSession().also { it.resize(1201, 901) }
         val a = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
         val b = session.activateCarriedContainer(session.planCarriedContainerOpen(false)!!)!!
@@ -339,11 +342,20 @@ class InventorySlotDisplayTest {
         assertTrue((46..126).all { InventorySlotDisplay(session.visibleModuleViews).rect(it) == null },
             "a layout view without an access binding cannot invent an interactive inventory")
         session.setMode(LayoutMode.EDIT)
-        val from = a.displayBounds!!
-        assertTrue(session.mouseClicked(from.left + 3, from.top + 3, 0))
-        assertTrue(session.mouseReleased(21.5, 21.5, 0))
-        assertTrue(session.setVariant(a.instanceId, "untitled"))
+        assertTrue(session.beginEditPreview(a.instanceId))
+        val original = requireNotNull(a.displayBounds)
+        val movedTo = LayoutGeometry.candidateOffsets(1201, 901).drop(1)
+            .map { original.translated(it.x * GRID_SIZE, it.y * GRID_SIZE) }
+            .first { candidate ->
+                assertTrue(session.moveEditPreview(candidate.left, candidate.top))
+                session.moduleViews.single { it.instanceId == a.instanceId }.isDragPreviewValid
+            }
+        assertTrue(session.commitEditPreview(movedTo.left, movedTo.top))
+        assertNotEquals(original, session.visibleModuleViews.single { it.instanceId == a.instanceId }.displayBounds)
+        val beforeTitleChange = session.moduleViews.single { it.instanceId == a.instanceId }.contentBounds
+        assertTrue(session.setTitleDisplay(a.instanceId, ModuleTitleDisplay.ON_HOVER))
         val movedA = session.moduleViews.single { it.instanceId == a.instanceId }
+        assertEquals(beforeTitleChange, movedA.contentBounds)
         assertNotEquals(a.displayBounds, movedA.displayBounds)
         val moved = InventorySlotDisplay(session.visibleModuleViews.reversed(), firstSlots)
         val bounds = movedA.displayBounds!!
@@ -369,6 +381,26 @@ class InventorySlotDisplayTest {
     }
 
     @Test
+    fun `switching a native module to an always visible title does not move the item or padded hit geometry`() {
+        val session = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_MAIN)).also {
+            it.resize(801, 601)
+            it.setMode(LayoutMode.EDIT)
+        }
+        val before = session.visibleModuleViews.single()
+        val oldSlot = InventorySlotDisplay(listOf(before)).rect(9)
+        assertTrue(session.setTitleDisplay(before.instanceId, ModuleTitleDisplay.ALWAYS))
+        val after = session.visibleModuleViews.single()
+        val footprint = requireNotNull(after.displayBounds)
+        val content = requireNotNull(after.contentBounds)
+        val display = InventorySlotDisplay(listOf(after))
+        assertEquals(before.displayBounds, after.contentBounds)
+        assertEquals(content.top - 9.0, footprint.top)
+        assertEquals(oldSlot, display.rect(9))
+        assertTrue(display.hits(9, content.left, content.top))
+        assertFalse(display.hits(9, content.left, content.top - 0.25))
+    }
+
+    @Test
     fun `crafting result and inputs use original menu indices and visible module cells`() {
         val session = LayoutSession().also { it.resize(801, 601) }
         val crafting = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
@@ -385,8 +417,8 @@ class InventorySlotDisplayTest {
         assertTrue(session.hideModule(crafting.instanceId))
         assertTrue((0..4).all { InventorySlotDisplay(session.visibleModuleViews).rect(it) == null })
         assertTrue(session.restoreModule(crafting.instanceId))
-        assertTrue(session.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
-        assertTrue(session.mouseReleased(bounds.left + 10, bounds.top + 1, 0))
+        assertTrue(session.beginEditPreview(crafting.instanceId))
+        assertTrue(session.commitEditPreview(bounds.left + 9, bounds.top))
         val moved = InventorySlotDisplay(session.visibleModuleViews)
         assertEquals(display.rect(0)!!.translated(9.0, 0.0), moved.rect(0))
         assertEquals(display.rect(4)!!.translated(9.0, 0.0), moved.rect(4))
@@ -528,9 +560,10 @@ class InventorySlotDisplayTest {
         assertNull(display.rect(45))
 
         session.setMode(LayoutMode.EDIT)
-        val main = session.moduleViews.first().displayBounds!!
-        assertTrue(session.mouseClicked(main.left + 1, main.top + 1, 0))
-        assertTrue(session.mouseReleased(main.left + 10, main.top + 1, 0))
+        val main = session.moduleViews.first()
+        val bounds = requireNotNull(main.displayBounds)
+        assertTrue(session.beginEditPreview(main.instanceId))
+        assertTrue(session.commitEditPreview(bounds.left + 9, bounds.top))
         val moved = InventorySlotDisplay(session.visibleModuleViews)
         assertEquals(UiRect(329.5, 274.5, 16.0, 16.0), moved.rect(9))
         assertEquals(display.rect(36), moved.rect(36))

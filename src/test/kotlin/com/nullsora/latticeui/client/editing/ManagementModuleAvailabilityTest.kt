@@ -86,7 +86,6 @@ class ManagementModuleAvailabilityTest {
             assertFalse(session.moduleTypes.contains(disabled))
             assertEquals(ModuleAvailability.Waiting(waitingReason), host.runtime.availabilitySnapshot()[waiting])
             assertEquals(ModuleAvailability.Unavailable(unavailableReason), host.runtime.availabilitySnapshot()[disabled])
-            session.setMode(LayoutMode.EDIT)
             val beforeReads = reads
             val beforeAdvances = advances
             displaying = true
@@ -100,6 +99,12 @@ class ManagementModuleAvailabilityTest {
             assertTrue(panel.mouseReleased(add.x + 1.0, add.y + 1.0, 0))
             rebuild()
             assertEquals(ManagementPage.ADD, panel.page)
+            assertEquals(LayoutMode.USE, session.mode)
+            for (type in listOf(waiting, disabled)) {
+                val row = widgets.single { it.message == Component.translatable(type.addTranslationKey) }
+                assertTrue(row.visible)
+                assertFalse(row.active)
+            }
             // Observe actual native widget labels and the status text consumed by ManagementPanel.render.
             // No alternative layout, private-field reflection or GPU is needed to inspect that feedback.
             val feedback = Component.empty()

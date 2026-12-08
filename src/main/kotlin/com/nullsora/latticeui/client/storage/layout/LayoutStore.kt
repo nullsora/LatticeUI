@@ -5,6 +5,7 @@ import com.nullsora.latticeui.layout.GridOffset
 import com.nullsora.latticeui.layout.LayoutAnchor
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.MAX_LAYOUT_MODULES
+import com.nullsora.latticeui.layout.ModulePresentation
 import com.nullsora.latticeui.layout.ModuleSize
 import com.nullsora.latticeui.layout.SHULKER_POSITION_HISTORY_CAPACITY
 import com.nullsora.latticeui.layout.SavedModule
@@ -92,6 +93,28 @@ class LayoutStore(
     internal fun carriedContainerPresentations(session: LayoutSession): List<CarriedGroupPresentation> =
         presentations[session]?.baseline?.toList() ?: emptyList()
 
+    internal fun recentlyClosed(session: LayoutSession, type: ModuleType): ModulePresentation? =
+        presentations[session]?.recentlyClosed?.get(type.stableId)?.let {
+            ModulePresentation(type, it.position, it.size, it.variantId, it.titleDisplay)
+        }
+
+    /** Keep the restoration catalog and a one-shot close independent, even when sharing a file. */
+    internal fun saveRecentlyClosed(
+        session: LayoutSession,
+        type: ModuleType,
+        preference: ModulePresentation?,
+        records: List<CarriedGroupPresentation> = carriedContainerPresentations(session),
+        commitLayout: Boolean = false,
+    ): Boolean {
+        val loaded = presentations[session] ?: return false
+        require(preference == null || preference.type == type)
+        val closed = loaded.recentlyClosed.toMutableMap()
+        if (preference == null) closed.remove(type.stableId)
+        else closed[type.stableId] = ClosedPresentation(preference.position, preference.size, preference.variantId, preference.titleDisplay)
+        return savePresentations(session, records, acceptUnchanged = true, recentlyClosed = closed,
+            clearUnavailableGroups = false, commitBase = commitLayout)
+    }
+
     /** Only committed display preferences; this API cannot create a module or grant access. */
     internal fun saveCarriedContainerPresentations(session: LayoutSession, records: List<CarriedGroupPresentation>): Boolean =
         savePresentations(session, records, acceptUnchanged = false)
@@ -100,17 +123,25 @@ class LayoutStore(
         session: LayoutSession,
         records: List<CarriedGroupPresentation>,
         acceptUnchanged: Boolean,
-        commitLayout: (() -> Boolean)? = null,
+        recentlyClosed: Map<String, ClosedPresentation> = presentations[session]?.recentlyClosed.orEmpty(),
+        clearUnavailableGroups: Boolean = records.isEmpty(),
+        commitBase: Boolean = false,
     ): Boolean {
         val loaded = presentations[session] ?: return false
-        val clearingUnavailable = records.isEmpty() && loaded.hasUnavailableAddresses
-        if (!loaded.writable || !acceptUnchanged && records == loaded.baseline && !clearingUnavailable) return false
+        val clearingUnavailable = clearUnavailableGroups && loaded.hasUnavailableAddresses
+        val unchanged = records == loaded.baseline && recentlyClosed == loaded.recentlyClosed && !clearingUnavailable
+        if (!loaded.writable || !acceptUnchanged && unchanged) return false
         var temporary: Path? = null
         var committed = false
         try {
-            val bytes = gson.toJson(encodePresentations(records, loaded.kind)).toByteArray(Charsets.UTF_8)
-            val validated = decodePresentations(bytes, loaded.kind).groups
-            require(validated == records) { "Cannot save unavailable source addresses" }
+            val document = encodePresentations(records, recentlyClosed, loaded.kind)
+            // A change to closed preferences alone must not drop temporarily unknown restore addresses.
+            if (records == loaded.baseline && loaded.hasUnavailableAddresses && !clearingUnavailable) {
+                document.add("groups", JsonParser.parseString(loaded.source!!.toString(Charsets.UTF_8)).asJsonObject.getAsJsonArray("groups"))
+            }
+            val bytes = gson.toJson(document).toByteArray(Charsets.UTF_8)
+            val validated = decodePresentations(bytes, loaded.kind)
+            require(validated.groups == records && validated.recentlyClosed == recentlyClosed) { "Invalid presentation records" }
             require(safeTransferPath(loaded.file)) { "Unsafe presentation path" }
             Files.createDirectories(directory)
             require(safeTransferPath(loaded.file)) { "Unsafe presentation path" }
@@ -127,18 +158,16 @@ class LayoutStore(
                     }
                     require(current == null || Files.isWritable(loaded.file)) { "Read-only presentation file" }
                     // Reset/import is also a disk clear, not just an empty in-memory projection.
-                    if (acceptUnchanged && validated == loaded.baseline && current != null && !clearingUnavailable) {
-                        if (commitLayout?.invoke() == false) return false
+                    if (acceptUnchanged && unchanged && current != null) {
+                        if (commitBase && !save(session, force = true)) return false
                         loaded.warning = null
-                        loaded.resetRevision = session.restoreResetRevision
                         committed = true
                         return true
                     }
                     temporary = Files.createTempFile(directory, ".latticeui-presentation-", ".tmp")
                     Files.write(temporary, bytes)
-                    // Keep the original under this same lock until the accompanying import
-                    // succeeds. A rejected base save must not erase restoration preferences.
-                    val rollback = if (commitLayout != null && current != null)
+                    // A rejected base save must not erase or replace local preferences.
+                    val rollback = if (commitBase && current != null)
                         Files.createTempFile(directory, ".latticeui-presentation-rollback-", ".tmp") else null
                     var presentationWritten = false
                     var layoutSaved = false
@@ -146,14 +175,13 @@ class LayoutStore(
                         if (rollback != null) Files.write(rollback, current!!)
                         replace(temporary!!, loaded.file)
                         presentationWritten = true
-                        layoutSaved = commitLayout?.invoke() != false
+                        layoutSaved = !commitBase || save(session, force = true)
                         if (!layoutSaved) return false
                         loaded.source = bytes
-                        loaded.baseline = validated
-                        loaded.hasUnavailableAddresses = false
+                        loaded.baseline = validated.groups
+                        loaded.recentlyClosed = validated.recentlyClosed
+                        loaded.hasUnavailableAddresses = validated.hasUnavailableAddresses
                         loaded.warning = null
-                        // A post-reset save replaces the old intent too; close must not clear it later.
-                        loaded.resetRevision = session.restoreResetRevision
                         committed = true
                     } finally {
                         if (presentationWritten && !layoutSaved) {
@@ -184,7 +212,7 @@ class LayoutStore(
     internal fun saveCarriedContainerPresentationsEdit(session: LayoutSession, records: List<CarriedGroupPresentation>): Boolean =
         savePresentations(session, records, acceptUnchanged = true)
 
-    /** Base layouts remain shared. Only restoration display preferences are player-isolated. */
+    /** Base layouts remain shared. Local restoration and closed presentation preferences are player-isolated. */
     fun presentationPath(scope: LayoutScope, playerId: UUID, kind: LayoutKind = LayoutKind.BACKPACK): Path {
         val hash = MessageDigest.getInstance("SHA-256")
             .digest("${scope.type}:${scope.identity}:$playerId".toByteArray(Charsets.UTF_8))
@@ -305,10 +333,14 @@ class LayoutStore(
 
     /** Joint file transaction: locks, backups, conflict checks, atomic replace and recovery
      * remain together, independently of who owns the active editing session. */
-    internal fun commitReplacement(session: LayoutSession): Boolean =
-        if (presentations[session] != null) savePresentations(session, emptyList(), acceptUnchanged = true) {
-            save(session, force = true)
-        } else save(session, force = true)
+    internal fun commitReplacement(session: LayoutSession, records: List<CarriedGroupPresentation> = emptyList()): Boolean {
+        val loaded = presentations[session] ?: return save(session, force = true)
+        if (!savePresentations(session, records, acceptUnchanged = true, recentlyClosed = emptyMap(),
+                clearUnavailableGroups = true, commitBase = true))
+            return false
+        loaded.resetRevision = session.restoreResetRevision
+        return true
+    }
 
     fun path(scope: LayoutScope, kind: LayoutKind): Path {
         val hash = MessageDigest.getInstance("SHA-256")
@@ -377,12 +409,16 @@ class LayoutStore(
                     loaded.source = readPresentations(presentationFile)
                     val decoded = decodePresentations(loaded.source!!, kind)
                     loaded.baseline = decoded.groups
+                    loaded.recentlyClosed = decoded.recentlyClosed
                     loaded.hasUnavailableAddresses = decoded.hasUnavailableAddresses
-                    require(Files.isWritable(presentationFile)) { "Read-only presentation file" }
+                    // Read-only is a write restriction, not proof that a close preference is absent.
+                    loaded.writable = try { Files.isWritable(presentationFile) } catch (_: SecurityException) { false }
+                    if (!loaded.writable) loaded.warning = LayoutWarning.READ_ONLY
                 }
             } catch (exception: Exception) {
                 // Unlike ordinary layout recovery, a bad restore cache is never archived/replaced.
                 loaded.baseline = emptyList()
+                loaded.recentlyClosed = emptyMap()
                 loaded.writable = false
                 loaded.warning = LayoutWarning.READ_ONLY
                 logger.warn("LatticeUI presentations {} unavailable; original preserved", presentationFile, exception)
@@ -397,7 +433,11 @@ class LayoutStore(
         return readBounded(file, MAX_PRESENTATION_BYTES.toLong())
     }
 
-    private fun encodePresentations(records: List<CarriedGroupPresentation>, kind: LayoutKind): JsonObject = JsonObject().apply {
+    private fun encodePresentations(
+        records: List<CarriedGroupPresentation>,
+        recentlyClosed: Map<String, ClosedPresentation>,
+        kind: LayoutKind,
+    ): JsonObject = JsonObject().apply {
         addProperty("version", PRESENTATION_VERSION)
         addProperty("kind", kind.fileId)
         add("groups", JsonArray().also { array -> records.forEach { record ->
@@ -409,6 +449,19 @@ class LayoutStore(
                 addProperty("gridX", record.presentation.position.gridOffset.x)
                 addProperty("gridY", record.presentation.position.gridOffset.y)
                 addProperty("variant", record.presentation.variantId)
+                addProperty("titleDisplay", record.presentation.titleDisplay.id)
+            })
+        } })
+        add("recentlyClosed", JsonArray().also { array -> recentlyClosed.forEach { (typeId, record) ->
+            array.add(JsonObject().apply {
+                addProperty("type", typeId)
+                addProperty("anchor", record.position.anchor.name)
+                addProperty("gridX", record.position.gridOffset.x)
+                addProperty("gridY", record.position.gridOffset.y)
+                addProperty("width", record.size.width)
+                addProperty("height", record.size.height)
+                addProperty("variant", record.variantId)
+                addProperty("titleDisplay", record.titleDisplay.id)
             })
         } })
     }
@@ -418,7 +471,7 @@ class LayoutStore(
         val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
         require(nestingWithinLimit(text))
         val root = JsonParser.parseString(text).asJsonObject
-        require(root.keySet() == setOf("version", "kind", "groups"))
+        require(root.keySet() == setOf("version", "kind", "groups", "recentlyClosed"))
         require(root.int("version") == PRESENTATION_VERSION && root.string("kind") == kind.fileId)
         val entries = root.getAsJsonArray("groups")
         require(entries.size() <= MAX_PRESENTATION_GROUPS)
@@ -427,18 +480,17 @@ class LayoutStore(
         var hasUnavailableAddresses = false
         val groups = entries.mapNotNull { element ->
             val record = element.asJsonObject
-            require(record.keySet() == setOf("sources", "selectedSource", "type", "anchor", "gridX", "gridY", "variant"))
+            require(record.keySet() == GROUP_FIELDS)
             val members = record.getAsJsonArray("sources")
             require(members.size() in 1..MAX_CARRIED_TAB_PAGES)
             val sources = members.map { decodeSourceAddress(it.asJsonObject) }
             val type = ModuleType.entries.single { it.stableId == record.string("type") && it.isCarried }
             val variant = record.string("variant")
             require(type.variantsFor(kind).any { it.stableId == variant })
-            val x = record.int("gridX")
-            val y = record.int("gridY")
-            require(x in -MAX_OFFSET..MAX_OFFSET && y in -MAX_OFFSET..MAX_OFFSET)
+            val titleDisplay = record.titleDisplay()
+            require(type.supports(titleDisplay))
             val group = CarriedGroupPresentation(sources, decodeSourceAddress(record.getAsJsonObject("selectedSource")),
-                CarriedContainerPresentation(type, CarriedContainerPosition(LayoutAnchor.valueOf(record.string("anchor")), GridOffset(x, y)), variant))
+                CarriedContainerPresentation(type, record.presentationPosition(), variant, titleDisplay))
             require(group.validShape())
             // A well-formed address can still be unavailable. Keep the other pages and
             // their order without inferring a new binding for the missing address.
@@ -449,7 +501,34 @@ class LayoutStore(
             if (type == ModuleType.CARRIED_ENDER) { require(!ender); ender = true }
             retained
         }
-        return DecodedPresentations(groups, hasUnavailableAddresses)
+        val closed = root.getAsJsonArray("recentlyClosed")
+        val recentlyClosed = buildMap {
+            for (element in closed) {
+                val record = element.asJsonObject
+                require(record.keySet() == CLOSED_FIELDS)
+                val typeId = record.string("type")
+                val variantId = record.string("variant")
+                require(typeId.matches(TYPE_ID) && typeId != ModuleType.INVENTORY_CONTROLS.stableId && variantId.matches(TYPE_ID))
+                val size = ModuleSize(record.int("width"), record.int("height"))
+                require(size.width in 1..MAX_SIZE && size.height in 1..MAX_SIZE)
+                // An unavailable definition remains a preference, not a layout instance. The
+                // planner validates current variant/size support when a definition is available.
+                require(put(typeId, ClosedPresentation(record.presentationPosition(), size, variantId, record.titleDisplay())) == null)
+            }
+        }
+        return DecodedPresentations(groups, recentlyClosed, hasUnavailableAddresses)
+    }
+
+    private fun JsonObject.presentationPosition(): CarriedContainerPosition {
+        val x = int("gridX")
+        val y = int("gridY")
+        require(x in -MAX_OFFSET..MAX_OFFSET && y in -MAX_OFFSET..MAX_OFFSET)
+        return CarriedContainerPosition(LayoutAnchor.valueOf(string("anchor")), GridOffset(x, y))
+    }
+
+    private fun JsonObject.titleDisplay(): ModuleTitleDisplay {
+        val id = string("titleDisplay")
+        return ModuleTitleDisplay.entries.single { it.id == id }
     }
 
     private fun encodeSourceAddress(source: SourceAddress): JsonObject = JsonObject().apply {
@@ -468,16 +547,8 @@ class LayoutStore(
     /** Call after session.close() on screen removal; returns false for unchanged or protected layouts. */
     fun saveIfChanged(session: LayoutSession): Boolean {
         val loaded = presentations[session]
-        val cleared = loaded != null && loaded.resetRevision != session.restoreResetRevision && saveResetPresentations(session)
-        return save(session, force = false) || cleared
-    }
-
-    /** Explicit reset boundary only; ordinary module edits never touch the presentation file.
-     * No IO without a pending reset, and a failed clear remains pending for a later retry. */
-    fun saveResetPresentations(session: LayoutSession): Boolean {
-        val loaded = presentations[session] ?: return true
-        if (loaded.resetRevision == session.restoreResetRevision) return true
-        return saveCarriedContainerPresentationsEdit(session, emptyList())
+        return if (loaded != null && loaded.resetRevision != session.restoreResetRevision) commitReplacement(session)
+        else save(session, force = false)
     }
 
     /**
@@ -632,6 +703,7 @@ class LayoutStore(
                 addProperty("height", module.size.height)
                 addProperty("hidden", module.hidden)
                 module.variantId?.let { addProperty("variant", it) }
+                module.titleDisplay?.let { addProperty("titleDisplay", it.id) }
                 module.settings?.takeIf { it.schema.keys.isNotEmpty() || it.schema.version != 1 }?.let { settings ->
                     addProperty("schemaVersion", settings.schema.version)
                     add("settings", JsonObject().apply {
@@ -698,16 +770,21 @@ class LayoutStore(
             // Unavailable definitions are opaque. Preserve their local JSON or skip them on
             // transfer; only modules we can instantiate may constrain a variant's representation.
             var variantId: String? = null
-            if (type != null && type in availableTypes) {
+            var titleDisplay: ModuleTitleDisplay? = null
+            if (type != null) {
                 variantId = if (raw.has("variant")) raw.string("variant").also { id ->
                     require(id.matches(TYPE_ID)) { "Invalid module variant ID" }
                 } else null
                 require(type.supports(kind, variantId, size)) { "Unsupported module variant or size" }
+                if (raw.has("titleDisplay")) {
+                    titleDisplay = raw.titleDisplay()
+                    require(type.supports(titleDisplay)) { "Unsupported module title display" }
+                }
                 require(!type.singleton || singletonTypes.add(typeId)) { "Duplicate singleton module" }
             }
             SavedModule(typeId, id, offset, anchor, size, hidden, variantId,
                 original = if (type == null) raw.deepCopy() else null,
-                settings = type?.let { decodeSettings(raw, it.definition.settings) })
+                settings = type?.let { decodeSettings(raw, it.definition.settings) }, titleDisplay = titleDisplay)
         }
         val minimum = modules.mapNotNull { it.instanceId.substringAfterLast('-').toIntOrNull()?.takeIf { number -> number > 0 } }
             .maxOrNull()?.let { if (it == Int.MAX_VALUE) Int.MAX_VALUE else it + 1 } ?: 1
@@ -867,6 +944,7 @@ class LayoutStore(
         val file: Path,
         val kind: LayoutKind,
         var baseline: List<CarriedGroupPresentation> = emptyList(),
+        var recentlyClosed: Map<String, ClosedPresentation> = emptyMap(),
         var source: ByteArray? = null,
         var hasUnavailableAddresses: Boolean = false,
         var writable: Boolean = true,
@@ -874,7 +952,11 @@ class LayoutStore(
         var resetRevision: Long = 0L,
     )
 
-    private data class DecodedPresentations(val groups: List<CarriedGroupPresentation>, val hasUnavailableAddresses: Boolean)
+    private data class ClosedPresentation(val position: CarriedContainerPosition, val size: ModuleSize,
+        val variantId: String, val titleDisplay: ModuleTitleDisplay)
+
+    private data class DecodedPresentations(val groups: List<CarriedGroupPresentation>,
+        val recentlyClosed: Map<String, ClosedPresentation>, val hasUnavailableAddresses: Boolean)
 
     private data class LoadedLayout(
         val modules: List<SavedModule>, val nextInstanceNumber: Int?, val shulkerPositionHistory: List<CarriedContainerPosition>,
@@ -885,7 +967,7 @@ class LayoutStore(
 
     private companion object {
         const val VERSION = 1
-        const val PRESENTATION_VERSION = 3
+        const val PRESENTATION_VERSION = 4
         const val MAX_PRESENTATION_GROUPS = 36
         const val MAX_MODULES = MAX_LAYOUT_MODULES
         const val MAX_FILE_BYTES = 4L * 1024 * 1024
@@ -900,7 +982,9 @@ class LayoutStore(
         val INSTANCE_ID = Regex("[A-Za-z0-9_.:-]{1,128}")
         val TRANSFER_ROOT_FIELDS = setOf("version", "kind", "nextInstanceNumber", "modules")
         val POSITION_FIELDS = setOf("anchor", "gridX", "gridY")
-        val TRANSFER_MODULE_FIELDS = setOf("type", "instanceId", "gridX", "gridY", "anchor", "width", "height", "hidden", "variant", "schemaVersion", "settings")
+        val TRANSFER_MODULE_FIELDS = setOf("type", "instanceId", "gridX", "gridY", "anchor", "width", "height", "hidden", "variant", "titleDisplay", "schemaVersion", "settings")
+        val CLOSED_FIELDS = POSITION_FIELDS + setOf("type", "width", "height", "variant", "titleDisplay")
+        val GROUP_FIELDS = POSITION_FIELDS + setOf("sources", "selectedSource", "type", "variant", "titleDisplay")
         val EXPORT_TIMESTAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd_HH-mm-ss-SSS")
     }
 }

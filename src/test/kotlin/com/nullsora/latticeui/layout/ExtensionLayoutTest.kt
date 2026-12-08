@@ -350,8 +350,8 @@ class ExtensionLayoutTest {
             val session = store.open(scope, kind).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
             assertEquals(listOf(type), session.moduleTypes)
             val first = requireNotNull(session.addModule(type))
-            val second = requireNotNull(session.addModule(type))
             assertTrue(session.resizeModule(first.instanceId, 45, 45))
+            val second = requireNotNull(session.addModule(type))
             val port = requireNotNull(store.settingsPort(session, first.instanceId))
             val snapshot = requireNotNull(port.snapshot())
             val before = session.layoutMetrics.calculationCount

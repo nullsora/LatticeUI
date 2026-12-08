@@ -2,6 +2,7 @@ package com.nullsora.latticeui.client.actions.carried
 
 
 import com.nullsora.latticeui.client.actions.ClientHostCommands
+import com.nullsora.latticeui.client.actions.ClientHostInteraction
 import com.nullsora.latticeui.client.actions.HostOwnerIdentity
 import com.nullsora.latticeui.client.actions.carried.CarriedRequestBarrier.Kind
 import com.nullsora.latticeui.client.actions.carried.CarriedRequestBarrier.Request
@@ -50,17 +51,24 @@ object CarriedContainerClientState {
     private var owner: Owner? = null
     private val active = linkedMapOf<Long, CarriedAccessModel.State>()
     private val grantOwners = mutableMapOf<Long, Owner>()
+    private data class PendingReady(val owner: Owner, val grant: CarriedAccessModel.State, val view: PreparedCarriedView)
+    private var pendingReady: PendingReady? = null
     private data class Closing(val grant: CarriedAccessModel.State?, val owner: Owner?, var sentRestore: Boolean? = null)
     private val closing = mutableMapOf<Long, Closing>()
     private val requests = CarriedRequestBarrier<Owner>()
     private val requestSequence = AtomicLong(System.currentTimeMillis() * 1000)
     internal fun nextRequestId(): Long = requestSequence.incrementAndGet()
-    val accesses: List<CarriedAccessModel.State> get() = active.values.toList()
-    val readyTokens: List<Long> get() = active.keys.toList()
-    fun readyTokens(containerId: Int): List<Long> = active.values.filter { it.containerId == containerId }.map { it.token }
+    val accesses: List<CarriedAccessModel.State> get() = active.values.filter { pendingReady?.grant !== it }
+    val readyTokens: List<Long> get() = accesses.map { it.token }
+    fun readyTokens(containerId: Int): List<Long> = accesses.filter { it.containerId == containerId }.map { it.token }
+    /** Presentation can exist while Ready stock is pending, without granting inventory input. */
+    internal fun ownsPage(grant: CarriedAccessModel.State): Boolean = active[grant.token] === grant
+
+    internal fun stockBindings(host: ClientHostInteraction, containerId: Int, epoch: Long): List<CarriedAccessModel.State> =
+        active.values.filter { it.containerId == containerId && it.epoch == epoch && grantOwners[it.token]?.view?.interactions === host }
     private fun relevant(original: Owner?): Boolean = owner == null || original == null || original.connection === owner?.connection
     val awaitingClose: Boolean get() = closing.values.any { relevant(it.owner) }
-    val awaitingOpen: Boolean get() = requests.blocks(::relevant)
+    val awaitingOpen: Boolean get() = pendingReady?.owner?.let(::relevant) == true || requests.blocks(::relevant)
     val awaitingRestore: Boolean get() = requests.pending?.kind == Kind.SAVED
     val maySendVanillaClick: Boolean get() = active.isEmpty() && !awaitingClose && !awaitingOpen && !awaitingRestore
 
@@ -92,6 +100,11 @@ object CarriedContainerClientState {
         owner = null // Unbind before any reentrant presentation callback.
         val retiredRequest = requests.pending?.takeIf { it.owner === original }
         retiredRequest?.let { retirePendingRequest(it.id) }
+        // Remove a preferred candidate before the host captures displays or elects restore=true.
+        pendingReady?.takeIf { it.owner === original }?.let {
+            invalidated(it.grant.token)
+            sendClose(it.grant, original)
+        }
         // Let the host capture committed displays and retain only actually displayed grants
         // before revoking any remaining authority. The owner is already unbound for reentrancy.
         val grants = active.values.filter { grantOwners[it.token] === original }
@@ -122,7 +135,10 @@ object CarriedContainerClientState {
     }
     private fun requestStarted(id: Long, kind: Kind): Boolean =
         !awaitingOpen && !awaitingClose && requests.start(id, kind, owner)
-    internal fun retirePendingRequest(id: Long) = requests.retire(id)
+    internal fun retirePendingRequest(id: Long) {
+        requests.retire(id)
+        pendingReady?.takeIf { it.grant.requestId == id }?.let(::abandonPreferredOpen)
+    }
     internal fun hostRequestSent(view: CarriedHostView?, id: Long): Boolean {
         val request = requests.pending?.takeIf { it.id == id && it.owner?.view === view && !it.cancelled && !it.sent } ?: return false
         request.sent = true
@@ -159,6 +175,7 @@ object CarriedContainerClientState {
         requests.requests.filter { request ->
             request.owner?.let { it.view.layoutKind == view.layoutKind && it.view.layoutScope == layout && it.identity.sameEnvironment(identity) } == true
         }.forEach { it.cancelled = true }
+        pendingReady?.takeIf { it.owner === original }?.let(::abandonPreferredOpen)
         restoreCancellation.cancel(layout, identity, view.layoutKind)
         return true
     }
@@ -187,15 +204,20 @@ object CarriedContainerClientState {
     /** Close barriers track only in-flight authority. Retained intent lives on the server,
      * not in a client queue that would block this same screen or schedule another open. */
     internal fun retirePage(grant: CarriedAccessModel.State, notifyServer: Boolean, restore: Boolean): Boolean {
-        if (active[grant.token] !== grant) return false
-        if (!notifyServer) {
+        if (!ownsPage(grant)) return false
+        val pending = pendingReady?.takeIf { it.grant === grant }
+        val retain = if (notifyServer) {
+            val original = grantOwners[grant.token] ?: return false
+            val keep = restore && pending == null && matchesRestoreScope(original.view.layoutScope)
+            if (!beginClosing(grant.token)) return false
+            sendClose(grant, original, keep)
+            keep
+        } else {
             invalidated(grant.token)
-            return false
+            false
         }
-        val original = grantOwners[grant.token] ?: return false
-        val retain = restore && matchesRestoreScope(original.view.layoutScope)
-        if (!beginClosing(grant.token)) return false
-        sendClose(grant, original, retain)
+        // Geometry may remove a tentative page even though the original Screen stays open.
+        if (pending != null && owner === pending.owner && pending.owner.live()) pending.owner.view.reject(grant.requestId)
         return retain
     }
     private fun sendClose(grant: CarriedAccessModel.State, original: Owner, restore: Boolean = false) {
@@ -245,6 +267,7 @@ object CarriedContainerClientState {
     fun beginClosing(closeToken: Long): Boolean {
         if (closeToken == 0L || closeToken in closing) return false
         closing[closeToken] = Closing(active[closeToken], grantOwners[closeToken])
+        pendingReady?.takeIf { it.grant.token == closeToken }?.let { it.owner.view.interactions.awaitRetiredBankStock(it.grant) }
         invalidated(closeToken)
         return true
     }
@@ -257,7 +280,14 @@ object CarriedContainerClientState {
     fun invalidated(token: Long) {
         val grant = active.remove(token)
         val original = grantOwners.remove(token)
-        if (grant != null && original != null) ClientBankMirror.setClientBank(original.menu, grant.bankId, null)
+        if (grant != null && original != null) {
+            ClientBankMirror.removeClientBank(original.menu, grant.bankId, grant.token, grant.epoch)
+            pendingReady?.takeIf { it.grant === grant }?.let {
+                pendingReady = null
+                try { it.view.rollback() }
+                catch (failure: Exception) { LogUtils.getLogger().warn("Could not roll back carried presentation {}", token, failure) }
+            }
+        }
     }
     fun invalidated(state: CarriedAccessModel.State): Boolean {
         val grant = active[state.token] ?: return false
@@ -305,6 +335,7 @@ object CarriedContainerClientState {
                 !CarriedContainerAccess.hasNativeShape(original.menu)) return false
             opened(grant)
             grantOwners[grant.token] = original
+            if (prepared.settle != null) pendingReady = PendingReady(original, grant, prepared)
             committed = true
             return true
         } catch (failure: Exception) {
@@ -336,21 +367,59 @@ object CarriedContainerClientState {
         if (!currentReceiptConnection(connection)) return
         if (state.requestId == 0L) {
             val original = grantOwners[state.token]
-            if (invalidated(state)) original?.view?.invalidated(state)
+            val preferred = pendingReady?.takeIf { it.grant.token == state.token }
+            if (invalidated(state)) {
+                if (preferred == null) original?.view?.invalidated(state)
+                else if (owner === preferred.owner && preferred.owner.live()) {
+                    preferred.owner.view.interactions.awaitRetiredBankStock(preferred.grant)
+                    preferred.owner.view.preferredOpenFailed(preferred.grant.copy(status = state.status))
+                }
+            }
             return
         }
         val expected = requests.lookup(state.requestId, Kind.OPEN) ?: return
         if (expected.owner?.let { connection != null && it.connection !== connection || state.containerId != it.menu.containerId } == true) return
         requests.settle(expected) {
             if (activateOpen(state, expected)) {
+                val waitsForReadyStock = pendingReady?.grant === state
                 ClientActionTransport.current.send(CarriedAccessModel.Ready(state.token, state.containerId, state.epoch))
-                expected.owner?.view?.resolvedOpen(state)
+                if (!waitsForReadyStock) expected.owner?.view?.resolvedOpen(state)
             } else {
                 rejectGrant(state, expected)
                 if (expected.owner === owner) expected.owner?.view?.denied(state)
                 else expected.owner?.view?.reject(state.requestId)
             }
         }
+    }
+
+    /** Called inside the current owner's FIFO apply callback, after associated bank/player/cursor stock. */
+    internal fun appliedStock(host: ClientHostInteraction, snapshot: HostStockReceipt) {
+        val pending = pendingReady ?: return
+        val (original, grant, prepared) = pending
+        val stock = snapshot.stock
+        if (owner !== original || host !== original.view.interactions || stock.owner != original.playerId ||
+            stock.epoch != grant.epoch || snapshot.containerId != grant.containerId || !ownsPage(grant) ||
+            grantOwners[grant.token] !== original ||
+            stock.banks.none { it.token == grant.token && it.bankId == grant.bankId && it.items.size == CarriedContainerAccess.SLOT_COUNT }) return
+        val stored = try {
+            snapshot.status == 0 && original.live() && original.view.mayAccept(grant.requestId, false) &&
+                CarriedContainerAccess.hasNativeShape(original.menu) && prepared.visible() && prepared.settle?.invoke() == true
+        } catch (failure: Exception) {
+            LogUtils.getLogger().warn("Could not settle carried presentation {}", grant.token, failure)
+            false
+        }
+        if (pendingReady !== pending) return
+        if (stored) {
+            pendingReady = null
+            original.view.resolvedOpen(grant)
+        } else abandonPreferredOpen(pending)
+    }
+
+    private fun abandonPreferredOpen(pending: PendingReady) {
+        if (pendingReady !== pending) return
+        val (original, grant) = pending
+        if (beginClosing(grant.token)) sendClose(grant, original, restore = false)
+        if (owner === original && original.live()) original.view.preferredOpenFailed(grant)
     }
     @JvmStatic @JvmOverloads fun acceptRestoreCancelled(state: CarriedAccessModel.RestoreCancelled, connection: Connection? = null) {
         if (connection == null || !currentReceiptConnection(connection)) return
@@ -446,7 +515,7 @@ object CarriedContainerClientState {
     @JvmStatic fun reset() {
         restoreCancellation.resetEnvironment()
         owner?.let { endOwner(it, lifecycle = true) }
-        active.clear(); grantOwners.clear(); closing.clear(); requests.clear()
+        active.clear(); grantOwners.clear(); pendingReady = null; closing.clear(); requests.clear()
         restoreScope = null; restoreDiscardNotice = false
     }
     @JvmStatic @JvmOverloads fun resetForLifecycle(connection: Connection? = null) {

@@ -1,5 +1,6 @@
 package com.nullsora.latticeui.client.host
 
+import com.nullsora.latticeui.api.ModuleTitleDisplay
 import com.nullsora.latticeui.client.LatticeUIClientConfig
 import com.nullsora.latticeui.client.interaction.CarriedTabControls
 import com.nullsora.latticeui.client.interaction.CarriedTabControls.Destination
@@ -7,6 +8,7 @@ import com.nullsora.latticeui.client.session.CarriedContainerTabs
 import com.nullsora.latticeui.client.session.CarriedPageId
 import com.nullsora.latticeui.client.session.LayoutPresentationPersistence
 import com.nullsora.latticeui.client.rendering.CarriedTabRow
+import com.nullsora.latticeui.client.rendering.ModuleTitle
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel.State
@@ -36,12 +38,17 @@ internal class CarriedTabHost(
     private val close: (CarriedPageId) -> Unit,
     private val selected: () -> Unit,
     private val organized: (Boolean) -> Unit,
-    untitledClick: (String) -> Unit = {},
     keyboardAvailable: () -> Boolean = { true },
+    private val title: (String) -> ModuleTitle? = { null },
+    canOrganize: () -> Boolean = editing,
+    organizingChanged: (Boolean) -> Unit = {},
 ) {
     val controls = CarriedTabControls(
-        ::snapshot, pointerOwner, ::select, ::closePage, ::preview, ::commit, focus, untitledClick, keyboardAvailable,
+        ::snapshot, pointerOwner, ::select, ::closePage, ::preview, ::commit, focus, keyboardAvailable,
+        canOrganize, organizingChanged,
     )
+    val organizing: Boolean get() = controls.organizing
+    val capturedGroupId: String? get() = controls.capturedGroupId
 
     fun collectionTokens(): List<Long> = if (!enabled()) emptyList() else
         groups.eligibleTokens(LatticeUIClientConfig.collectBackgroundPages)
@@ -64,6 +71,7 @@ internal class CarriedTabHost(
         val views = if (available) layout.visibleModuleViews else emptyList()
         val presented = views.mapNotNull { view ->
             val bounds = view.displayBounds ?: return@mapNotNull null
+            val content = view.contentBounds ?: return@mapNotNull null
             val group = groups.group(view.instanceId) ?: return@mapNotNull null
             val variant = view.variantId ?: return@mapNotNull null
             val pages = group.pages.map { id ->
@@ -73,9 +81,10 @@ internal class CarriedTabHost(
                     else stack?.hoverName ?: Component.translatable(view.type.titleTranslationKey)
                 CarriedTabControls.Page(id, name, sourceName(state.source), icon = stack)
             }
-            val projectedTitle = if (variant != "titled")
+            val projectedTitle = if (view.titleDisplay == ModuleTitleDisplay.ON_HOVER)
                 layout.carriedTitledBounds(group.instanceId)?.copy(height = CarriedTabRow.HEIGHT) else null
-            CarriedTabControls.Group(group.instanceId, bounds, variant, variant == "titled", pages, group.current, projectedTitle)
+            CarriedTabControls.Group(group.instanceId, bounds, variant, view.titleDisplay, pages, group.current,
+                title(group.instanceId), content, projectedTitle)
         }
         return CarriedTabControls.Snapshot(presented, viewport(), available && editing(), !available || busy(), inputRevision())
     }
@@ -96,19 +105,14 @@ internal class CarriedTabHost(
         groups.group(id)?.pages?.all { groups.page(it)?.let(valid) == true } == true
 
     private fun plan(request: CarriedTabControls.DropRequest): CarriedContainerTabs.MovePlan? {
-        if (!enabled() || !editing() || busy()) return null
-        val group = groups.groupForPage(request.pageId)?.takeIf { it.instanceId == request.sourceGroupId } ?: return null
-        val variant = layout.captureCarriedContainerPresentation(group.instanceId)?.variantId ?: return null
-        // An untitled single page owns its whole content gesture, but this is not the
-        // generic module drag path (that path never attempts a merge).
-        val source = if (variant == "untitled" && group.pages.size == 1)
-            CarriedContainerTabs.MoveSource.Module(group.instanceId) else CarriedContainerTabs.MoveSource.Page(request.pageId)
+        if (!enabled() || (!organizing && !editing()) || busy()) return null
+        if (groups.groupForPage(request.pageId)?.instanceId != request.sourceGroupId) return null
         val destination = when (val hit = request.destination) {
             is Destination.Insert -> CarriedContainerTabs.MoveDestination.Insert(hit.groupId, hit.index)
             is Destination.Place -> CarriedContainerTabs.MoveDestination.Place(hit.left, hit.top)
             Destination.DetachNearby -> CarriedContainerTabs.MoveDestination.DetachNearby
         }
-        return groups.previewMove(source, destination, ::visible)
+        return groups.previewMove(CarriedContainerTabs.MoveSource.Page(request.pageId), destination, ::visible)
     }
 
     private fun preview(request: CarriedTabControls.DropRequest): CarriedTabControls.Preview? =

@@ -111,6 +111,7 @@ class ConfigScreenWiringTest {
         val entry = readCompiledClass(fields)
         val options = entry.methods.single { it.name == "addOptions" }
         val kinds = options.instructions.filterIsInstance<TypeInsnNode>().map { it.desc }
+        assertTrue(client + "rendering/ModuleTitleSwitch" in kinds)
         for (kind in listOf("BooleanSetting", "IntSetting", "DecimalSetting", "StringSetting", "EnumSetting")) {
             assertTrue("com/nullsora/latticeui/api/$kind" in kinds, "Missing schema widget: $kind")
         }
@@ -126,7 +127,7 @@ class ConfigScreenWiringTest {
 
     @Test fun `both languages contain every defaults editor label and outcome without relying on provider translations`() {
         val suffixes = listOf("title", "edit", "restart", "saved", "read_failed", "invalid", "conflict", "save_failed",
-            "module_kind", "module_id", "kind.backpack", "kind.shared_overlay", "variant", "variant_hint", "width", "height",
+            "module_kind", "module_id", "kind.backpack", "kind.shared_overlay", "variant", "variant_hint", "title_display", "width", "height",
             "size_fixed", "size_range", "anchor", "offset_x", "offset_y", "order", "integer_range", "decimal_range", "string_limit",
             "present", "hidden", "flags_hint", "control_flags", "carried_flags", "true", "false", "save", "cancel", "back", "reload")
         for (language in listOf("en_us", "zh_cn")) {

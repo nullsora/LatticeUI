@@ -4,7 +4,6 @@ import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.mojang.blaze3d.systems.RenderSystem
 import com.nullsora.latticeui.layout.GRID_SIZE
 import com.nullsora.latticeui.layout.EditGridGuide
-import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.layout.ModuleView
 import com.nullsora.latticeui.layout.UiRect
 import com.mojang.blaze3d.vertex.DefaultVertexFormat
@@ -27,6 +26,7 @@ internal object LatticeModuleRenderer {
         withViewportScissor(guiGraphics, viewportWidth, viewportHeight) {
             UiLayers.render(guiGraphics, UiSurface.MODULE, NativeUiPath.NONE) {
                 drawQuads(guiGraphics, plan.committedRuns, shulkerColors)
+                drawQuads(guiGraphics, plan.previewRuns, shulkerColors)
             }
         }
     }
@@ -40,6 +40,11 @@ internal object LatticeModuleRenderer {
                 drawQuads(guiGraphics, listOf(frame.withSlotBackgrounds(slotBackgrounds)), emptyMap())
             }
         }
+    }
+
+    fun renderTitleTrim(gui: GuiGraphics, dragging: Boolean, trim: List<TextureQuad>, shulkerColors: Map<String, Int>) {
+        val surface = if (dragging) UiSurface.MODULE_PREVIEW else UiSurface.MODULE_HOVER
+        UiLayers.render(gui, surface, NativeUiPath.NONE) { drawQuads(gui, listOf(trim), shulkerColors) }
     }
 
     /** The caller supplies complete cells in its current pose and clip; do not translate or re-layer them here. */
@@ -75,30 +80,11 @@ internal object LatticeModuleRenderer {
         }
     }
 
-    fun renderEditing(guiGraphics: GuiGraphics, viewportWidth: Int, viewportHeight: Int,
-        modules: List<ModuleView>, plan: ModuleDrawingPlan,
-        shulkerColors: Map<String, Int> = emptyMap()) {
+    fun renderEditing(guiGraphics: GuiGraphics, viewportWidth: Int, viewportHeight: Int, target: ModuleView?) {
+        val bounds = target?.displayBounds ?: return
         withViewportScissor(guiGraphics, viewportWidth, viewportHeight) {
-            UiLayers.render(guiGraphics, UiSurface.MODULE_PREVIEW, NativeUiPath.NONE) {
-                drawQuads(guiGraphics, plan.previewRuns, shulkerColors)
-            }
             UiLayers.render(guiGraphics, UiSurface.EDIT_OUTLINE, NativeUiPath.NONE) {
-                modules.forEach { module ->
-                    if (module.isDragging) return@forEach
-                    val bounds = module.displayBounds ?: return@forEach
-                    if (module.type == ModuleType.INVENTORY_CONTROLS) {
-                        val highlight = ControlModuleGeometry(bounds,
-                            com.nullsora.latticeui.shared.catalog.ControlModuleLayout.forVariant(module.variantId)).editHighlight
-                        renderTranslatedOutline(guiGraphics, highlight.translated(bounds.left, bounds.top), CONTROL_ACTIVE)
-                    }
-                    renderTranslatedOutline(guiGraphics, bounds, moduleOutlineColor(module))
-                }
-                guiGraphics.flush()
-                modules.forEach { module ->
-                    if (module.isDragging) module.displayBounds?.let { bounds ->
-                        renderTranslatedOutline(guiGraphics, bounds, moduleOutlineColor(module))
-                    }
-                }
+                renderTranslatedOutline(guiGraphics, bounds, moduleOutlineColor(target))
             }
         }
     }
@@ -234,7 +220,6 @@ internal object LatticeModuleRenderer {
             .setTransparencyState(RenderStateShard.TRANSLUCENT_TRANSPARENCY)
             .setDepthTestState(RenderStateShard.LEQUAL_DEPTH_TEST)
             .createCompositeState(false))
-    private val CONTROL_ACTIVE = 0xFF539269.toInt()
     private val MODULE_OUTLINE = 0xFF8AA4C8.toInt()
     private val DRAG_VALID_OUTLINE = 0xFF75D88A.toInt()
     private val DRAG_INVALID_OUTLINE = 0xFFFF6B6B.toInt()

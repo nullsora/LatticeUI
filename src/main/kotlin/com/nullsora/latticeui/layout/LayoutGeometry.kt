@@ -1,5 +1,6 @@
 package com.nullsora.latticeui.layout
 
+import com.nullsora.latticeui.api.ModuleTitleDisplay
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -9,7 +10,10 @@ internal data class LayoutParticipant(
     val size: ModuleSize,
     val anchor: LayoutAnchor,
     val hidden: Boolean,
-)
+    val titleDisplay: ModuleTitleDisplay,
+) {
+    val occupiedSize: ModuleSize get() = size.withTitle(titleDisplay)
+}
 
 internal data class ResolvedPlacement(
     val instanceId: String,
@@ -29,6 +33,20 @@ internal data class GeometryResolution(
 
 /** Shared anchor, grid, viewport, and stable-collapse calculations for a layout session. */
 internal object LayoutGeometry {
+    fun bounds(viewportWidth: Int, viewportHeight: Int, participant: LayoutParticipant): UiRect =
+        bounds(viewportWidth, viewportHeight, participant.gridOffset, participant.occupiedSize, participant.anchor)
+
+    /** Top/center attach the near edge; bottom attaches the unchanged content bottom. */
+    fun withTitleDisplay(participant: LayoutParticipant, display: ModuleTitleDisplay): LayoutParticipant =
+        participant.copy(
+            titleDisplay = display,
+            gridOffset = participant.gridOffset.let {
+                if (participant.anchor.verticalFactor == 1.0) it else it.copy(
+                    y = it.y + (participant.titleDisplay.occupancyHeight() - display.occupancyHeight()) / GRID_SIZE.toInt(),
+                )
+            },
+        )
+
     fun bounds(
         viewportWidth: Int,
         viewportHeight: Int,
@@ -65,22 +83,24 @@ internal object LayoutGeometry {
     fun findModuleAddition(
         viewportWidth: Int,
         viewportHeight: Int,
-        initial: ModuleInitialState,
+        initial: ModulePresentation,
         minimum: ModuleSize,
-        step: ModuleSize,
+        step: ModuleSize = ModuleSize(GRID_SIZE.toInt(), GRID_SIZE.toInt()),
         blockers: List<UiRect>,
-    ): ModuleAddition.Ready? {
+    ): ModulePresentation? {
+        val (anchor, initialOffset) = initial.position
         fun fits(offset: GridOffset, size: ModuleSize): Boolean {
-            val rect = bounds(viewportWidth, viewportHeight, offset, size, initial.anchor)
+            val rect = bounds(viewportWidth, viewportHeight, offset, size.withTitle(initial.titleDisplay), anchor)
             return isFullyInViewport(rect, viewportWidth, viewportHeight) && blockers.none(rect::intersects)
         }
-        if (fits(initial.gridOffset, initial.size)) return ModuleAddition.Ready(initial.gridOffset, initial.size, initial.size)
+        if (fits(initialOffset, initial.size)) return initial
 
-        val phase = bounds(viewportWidth, viewportHeight, GridOffset(0, 0), minimum, initial.anchor)
+        val minOccupancy = minimum.withTitle(initial.titleDisplay)
+        val phase = bounds(viewportWidth, viewportHeight, GridOffset(0, 0), minOccupancy, anchor)
         val grid = GRID_SIZE.toInt()
         val horizontal = GridAxis(phase.left, viewportWidth)
         val vertical = GridAxis(phase.top, viewportHeight)
-        if (horizontal.cells < minimum.width / grid || vertical.cells < minimum.height / grid) return null
+        if (horizontal.cells < minOccupancy.width / grid || vertical.cells < minOccupancy.height / grid) return null
         val columns = horizontal.tracks
         val rows = vertical.tracks
 
@@ -96,7 +116,7 @@ internal object LayoutGeometry {
         }
         val stack = IntArray(columns)
         fun fitAxis(room: Int, requested: Int, min: Int, increment: Int): Int {
-            val limit = minOf(room * grid, requested)
+            val limit = minOf(room, requested)
             return if (limit < min) 0 else min + (limit - min) / increment * increment
         }
         var best: ModuleSize? = null
@@ -124,8 +144,9 @@ internal object LayoutGeometry {
                     val spanLeft = if (count == 0) 0 else stack[count - 1] + 1
                     val widthUnits = completeCells(spanLeft, x)
                     val heightUnits = completeCells(y + 1 - spanHeight, y + 1)
-                    val w = fitAxis(widthUnits, initial.size.width, minimum.width, step.width)
-                    val h = fitAxis(heightUnits, initial.size.height, minimum.height, step.height)
+                    val w = fitAxis(widthUnits * grid, initial.size.width, minimum.width, step.width)
+                    val h = fitAxis(heightUnits * grid - initial.titleDisplay.occupancyHeight(),
+                        initial.size.height, minimum.height, step.height)
                     if (w == 0 || h == 0) continue
                     val candidate = ModuleSize(w, h)
                     if (best == null || closerFootprint(initial.size, candidate, best)) best = candidate
@@ -136,9 +157,9 @@ internal object LayoutGeometry {
         }
         val size = best ?: return null
         // Size wins before location; then retain the configured position / stable grid order.
-        val offset = initial.gridOffset.takeIf { fits(it, size) }
+        val offset = initialOffset.takeIf { fits(it, size) }
             ?: candidateOffsets(viewportWidth, viewportHeight).firstOrNull { fits(it, size) } ?: return null
-        return ModuleAddition.Ready(offset, size, initial.size)
+        return initial.copy(position = CarriedContainerPosition(anchor, offset), size = size)
     }
 
     private data class GridBlock(val columns: IntRange, val rows: IntRange)
@@ -190,13 +211,7 @@ internal object LayoutGeometry {
         blockers: List<ResolvedPlacement>,
         protectedRegions: List<UiRect> = emptyList(),
     ): Boolean {
-        val candidateBounds = bounds(
-            viewportWidth,
-            viewportHeight,
-            candidate.gridOffset,
-            candidate.size,
-            candidate.anchor,
-        )
+        val candidateBounds = bounds(viewportWidth, viewportHeight, candidate)
         return isFullyInViewport(candidateBounds, viewportWidth, viewportHeight) &&
             protectedRegions.none { it.intersects(candidateBounds) } &&
             blockers.none { candidateBounds.intersects(it.bounds) }
@@ -212,13 +227,7 @@ internal object LayoutGeometry {
         val collapsed = mutableSetOf<String>()
         participants.forEach { participant ->
             if (!participant.hidden) {
-                val bounds = bounds(
-                    viewportWidth,
-                    viewportHeight,
-                    participant.gridOffset,
-                    participant.size,
-                    participant.anchor,
-                )
+                val bounds = bounds(viewportWidth, viewportHeight, participant)
                 if (isFullyInViewport(bounds, viewportWidth, viewportHeight) &&
                     protectedRegions.none { it.intersects(bounds) } && accepted.none { it.bounds.intersects(bounds) }) {
                     accepted += ResolvedPlacement(participant.instanceId, bounds)

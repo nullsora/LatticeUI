@@ -56,6 +56,8 @@ data class ModuleClientSnapshot(
     val clientTick: Long,
     /** The current live instance arrangement, not the definition's default. */
     val variantId: String?,
+    /** Presentation only. Temporary module editing can show content without granting USE input. */
+    val contentVisible: Boolean = mode == LayoutMode.USE,
 )
 
 enum class ModuleFocus { NONE, KEYBOARD, TEXT }

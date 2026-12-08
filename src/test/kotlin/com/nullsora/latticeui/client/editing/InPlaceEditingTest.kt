@@ -1,4 +1,5 @@
 package com.nullsora.latticeui.client.editing
+import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
 import com.nullsora.latticeui.client.session.importLayout
 import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
 import com.nullsora.latticeui.client.storage.layout.LayoutStore
@@ -7,11 +8,14 @@ import com.nullsora.latticeui.client.storage.protection.ScreenProtectionStore
 import com.nullsora.latticeui.protection.ScreenProtectionKey
 import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.client.interaction.*
+import com.nullsora.latticeui.client.rendering.ModuleTitleSwitch
 import com.nullsora.latticeui.api.LayoutKind
 
 import com.nullsora.latticeui.client.support.chooseInPlace
 import com.nullsora.latticeui.client.support.matchesInPlaceOption
 import com.nullsora.latticeui.client.support.nativeTestFont
+import com.nullsora.latticeui.client.support.openModuleProperties
+import com.nullsora.latticeui.client.support.projectModuleTitle
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.nullsora.latticeui.layout.*
 import org.junit.jupiter.api.Assertions.*
@@ -29,16 +33,44 @@ import java.nio.channels.FileChannel
 class InPlaceEditingTest {
     @TempDir lateinit var root: Path
 
+    private fun openProperties(panel: ManagementPanel, layout: LayoutSession, width: Int, height: Int) {
+        panel.syncGeometry(width, height)
+        panel.openModuleProperties(projectModuleTitle(layout.visibleModuleViews, layout.visibleModuleViews.single().instanceId, width, height))
+        panel.rebuild(width, height) { it }
+    }
+
+    @Test fun `focused module controls can repeat until the editor dismisses their held keys`() {
+        val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CONTROLS)).also { it.resize(801, 601) }
+        val panel = ManagementPanel(layout, {}, {})
+        val key = GLFW_KEY_DOWN
+        val scan = 80
+        try {
+            openProperties(panel, layout, 801, 601)
+            click(panel, panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Field>().first())
+            repeat(2) { assertTrue(panel.routeKey(key, scan, 0, closeKey = false)) }
+            assertTrue(panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Item>().any { it.candidate })
+            assertFalse(ClientModuleInputRetirement.isRetiredKey(key, scan))
+            assertTrue(panel.releaseKey(key, scan))
+            assertTrue(panel.routeKey(key, scan, 0, closeKey = false))
+            assertTrue(panel.mouseClicked(0.0, 0.0, 2))
+            assertTrue(panel.mouseReleased(0.0, 0.0, 2))
+            assertEquals(LayoutMode.USE, layout.mode)
+            assertTrue(panel.routeKey(key, scan, 0, closeKey = false))
+            assertTrue(ClientModuleInputRetirement.consumeKeyRelease(key, scan))
+            assertFalse(panel.routeKey(key, scan, 0, closeKey = false))
+        } finally {
+            panel.close()
+            layout.close()
+            ClientModuleInputRetirement.clear()
+        }
+    }
+
     @Test fun `keyboard candidate has native narration priority independent of the committed marker and Tab leaves without saving`() {
         val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CONTROLS)).also {
-            it.resize(801, 601); it.setMode(LayoutMode.EDIT)
+            it.resize(801, 601)
         }
         val panel = ManagementPanel(layout, {}, {})
-        panel.syncGeometry(801, 601)
-        val target = requireNotNull(layout.visibleModuleViews.single().displayBounds)
-        panel.mouseClicked(target.left + 2, target.top + 2, 0)
-        panel.mouseReleased(target.left + 2, target.top + 2, 0)
-        panel.rebuild(801, 601) { it }
+        openProperties(panel, layout, 801, 601)
         val before = layout.moduleViews.single().variantId
         assertTrue(panel.keyPressed(GLFW_KEY_TAB, 0, 0))
         assertTrue(withNativeWidgetAudio { panel.keyPressed(GLFW_KEY_ENTER, 0, 0) })
@@ -65,7 +97,7 @@ class InPlaceEditingTest {
         assertTrue(panel.keyPressed(GLFW_KEY_TAB, 0, 0))
         assertNull(panel.popupPointerBounds)
         assertEquals(before, layout.moduleViews.single().variantId)
-        assertTrue(panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Field>().last().isFocused)
+        assertTrue(panel.inPlaceWidgets.filterIsInstance<ModuleTitleSwitch>().single().isFocused)
         assertTrue(panel.keyPressed(GLFW_KEY_TAB, 0, GLFW_MOD_SHIFT))
         assertTrue(panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Field>().first().isFocused)
         panel.close()
@@ -78,14 +110,10 @@ class InPlaceEditingTest {
     @Test fun `dropdown measures the live native labels and exposes full clipped text through its owning panel tooltip`() {
         val font = nativeTestFont()
         val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CONTROLS)).also {
-            it.resize(801, 601); it.setMode(LayoutMode.EDIT)
+            it.resize(801, 601)
         }
         val panel = ManagementPanel(layout, {}, {}, inputFont = { font })
-        panel.syncGeometry(801, 601)
-        val target = requireNotNull(layout.visibleModuleViews.single().displayBounds)
-        panel.mouseClicked(target.left + 2, target.top + 2, 0)
-        panel.mouseReleased(target.left + 2, target.top + 2, 0)
-        panel.rebuild(801, 601) { it }
+        openProperties(panel, layout, 801, 601)
         val owner = panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Field>().last()
         assertEquals(owner.message, panel.inPlaceTooltip(owner.x + 2.0, owner.y + 2.0))
         assertTrue(owner.displayText.string.endsWith("…"))
@@ -131,15 +159,11 @@ class InPlaceEditingTest {
 
     @Test fun `compact popup keeps six contiguous sixteen pixel anchor rows and scrolls in the original order`() {
         val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CONTROLS)).also {
-            it.resize(801, 601); it.setMode(LayoutMode.EDIT)
+            it.resize(801, 601)
         }
         val panel = ManagementPanel(layout, {}, {}, inputFont = ::nativeTestFont)
-        panel.syncGeometry(801, 601)
-        val target = requireNotNull(layout.visibleModuleViews.single().displayBounds)
-        panel.mouseClicked(target.left + 2, target.top + 2, 0)
-        panel.mouseReleased(target.left + 2, target.top + 2, 0)
-        panel.rebuild(801, 601) { it }
-        click(panel, panel.inPlaceWidgets.last())
+        openProperties(panel, layout, 801, 601)
+        click(panel, panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Field>().last())
         val popup = requireNotNull(panel.popupPointerBounds)
         fun rows() = panel.inPlaceWidgets.filter { it.visible && it.height <= 20 &&
             it.x >= popup.left && it.x + it.width <= popup.right && it.y >= popup.top && it.y + it.height <= popup.bottom }
@@ -288,7 +312,12 @@ class InPlaceEditingTest {
         val editor = ProtectionEditor(managementVisible = false, synchronousRebuild = true, afterSave = { it.panel.close() })
         val field = editor.type("width", "187.25")
         val step = editor.panel.inPlaceWidgets.filterIsInstance<Button>().single { it.y == field.y && it.message == Component.literal("+") }
-        click(editor.panel, step)
+        val x = step.x + 2.0
+        val y = step.y + 2.0
+        assertTrue(withNativeWidgetAudio { editor.panel.mouseClicked(x, y, 0) })
+        assertTrue(ClientModuleInputRetirement.consumeMouseRelease(0), "host close transfers the matching release to the global fence")
+        assertFalse(ClientModuleInputRetirement.consumeMouseRelease(0), "the release is consumed only once")
+        assertFalse(editor.panel.mouseReleased(x, y, 0), "the old panel no longer owns the retired press")
         assertEquals(187.25, editor.settings.regions.single().relativeBounds!!.width)
         assertNull(editor.panel.inPlacePointerBounds)
         assertFalse(field.visible || field.isFocused)
@@ -296,22 +325,20 @@ class InPlaceEditingTest {
         assertFalse(editor.panel.charTyped('1', 0))
     }
 
-    @Test fun `a fixed anchor dropdown uses the resized viewport even when its owner stays at the same position`() {
+    @Test fun `resize retires module properties and a reopened anchor dropdown uses the new viewport`() {
         val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CONTROLS)).also {
             it.resize(801, 601); it.setMode(LayoutMode.EDIT)
         }
         val id = layout.visibleModuleViews.single().instanceId
         if (layout.moduleViews.single().anchor != LayoutAnchor.TOP_LEFT) assertTrue(layout.setAnchor(id, LayoutAnchor.TOP_LEFT))
-        assertTrue(layout.setVariant(id, "compact_horizontal"))
+        assertTrue(layout.setVariant(id, "compact"))
         val original = requireNotNull(layout.visibleModuleViews.single().displayBounds)
         assertTrue(layout.mouseClicked(original.left + 2, original.top + 2, 0))
         assertTrue(layout.mouseDragged(101.0, 101.0, 0))
         assertTrue(layout.mouseReleased(101.0, 101.0, 0))
-        val target = requireNotNull(layout.visibleModuleViews.single().displayBounds)
+        layout.setMode(LayoutMode.USE)
         val panel = ManagementPanel(layout, {}, {})
-        panel.syncGeometry(801, 601)
-        panel.mouseClicked(target.left + 2, target.top + 2, 0); panel.mouseReleased(target.left + 2, target.top + 2, 0)
-        panel.rebuild(801, 601) { it }
+        openProperties(panel, layout, 801, 601)
         fun owner() = panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Field>().last { it.visible }
         val oldOwner = owner()
         click(panel, oldOwner)
@@ -321,7 +348,11 @@ class InPlaceEditingTest {
         panel.syncGeometry(801, 240)
         panel.rebuild(801, 240) { it }
         assertNull(panel.popupPointerBounds)
+        assertFalse(panel.modulePanelOpen)
+        assertEquals(LayoutMode.USE, layout.mode)
+        assertFalse(oldOwner.visible || oldOwner.isFocused)
         assertTrue(oldItems.none { it.visible || it.isFocused })
+        openProperties(panel, layout, 801, 240)
         assertEquals(oldOwner.x to oldOwner.y, owner().let { it.x to it.y }, "the resize must exercise unchanged owner geometry")
         click(panel, owner())
         val popup = requireNotNull(panel.popupPointerBounds)
@@ -454,15 +485,12 @@ class InPlaceEditingTest {
 
     @Test fun `module panel touches committed footprint on an odd viewport without including its decorative outset`() {
         val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CRAFTING)).also {
-            it.resize(801, 601); it.setMode(LayoutMode.EDIT)
+            it.resize(801, 601)
         }
         val before = layout.moduleViews.single()
         val target = requireNotNull(before.committedBounds)
         val panel = ManagementPanel(layout, {}, {})
-        panel.syncGeometry(801, 601)
-        assertTrue(panel.mouseClicked(target.left + 3, target.top + 3, 0))
-        assertTrue(panel.mouseReleased(target.left + 3, target.top + 3, 0))
-        panel.rebuild(801, 601) { it }
+        openProperties(panel, layout, 801, 601)
         val placed = requireNotNull(panel.inPlacePointerBounds)
         assertTrue(placed.left == target.right || placed.right == target.left || placed.top == target.bottom || placed.bottom == target.top,
             "module properties touch the committed footprint, not a 3px decoration margin")
@@ -519,12 +547,14 @@ class InPlaceEditingTest {
         assertFalse(box.isFocused)
         assertEquals("22.5", box.value)
         assertEquals(12.75, editor.settings.regions.single().relativeBounds!!.left)
+        editor.layout.resize(803, 603)
         editor.panel.syncGeometry(803, 603)
         editor.panel.rebuild(803, 603) { it }
         assertEquals("22.5", box.value)
         assertTrue(editor.panel.mouseClicked(350.0, 250.0, 0))
         assertTrue(editor.panel.mouseDragged(359.0, 254.0, 0))
-        assertNull(editor.panel.inPlacePointerBounds)
+        assertEquals(editor.relative.copy(left = 21.75, top = 4.5), editor.panel.ui.regionPreview)
+        assertNull(editor.panel.inPlacePointerBounds, "an active protection drag temporarily hides properties without discarding drafts")
         assertFalse(editor.panel.charTyped('7', 0))
         assertTrue(editor.panel.handleEscape())
         assertTrue(editor.panel.mouseReleased(359.0, 254.0, 0))
@@ -542,33 +572,35 @@ class InPlaceEditingTest {
         assertFalse(editor.panel.isProtectionOpen)
     }
 
-    @Test fun `finite dropdown arrows only locate escape cancels enter persists and owner hiding destroys popup`() {
+    @Test fun `finite dropdown arrows only locate enter persists and Escape dismisses popup before module properties`() {
         val store = LayoutStore(root.resolve("layout"))
         val layout = store.open(LayoutEnvironment.multiplayer("dropdown.example"), LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CONTROLS))
-            .also { it.resize(801, 601); it.setMode(LayoutMode.EDIT) }
+            .also { it.resize(801, 601) }
         val panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = { store.saveEdit(layout) }, inputFont = ::nativeTestFont)
-        panel.syncGeometry(801, 601)
-        val rect = requireNotNull(layout.visibleModuleViews.single().displayBounds)
-        panel.mouseClicked(rect.left + 2, rect.top + 2, 0); panel.mouseReleased(rect.left + 2, rect.top + 2, 0)
-        panel.rebuild(801, 601) { it }
+        openProperties(panel, layout, 801, 601)
         fun open() = click(panel, panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Field>().first())
         open()
         assertNotNull(panel.popupPointerBounds)
         assertTrue(panel.keyPressed(GLFW_KEY_DOWN, 0, 0))
-        assertEquals("standard_vertical", layout.moduleViews.single().variantId)
+        assertEquals("roomy", layout.moduleViews.single().variantId)
         assertTrue(panel.keyPressed(GLFW_KEY_ESCAPE, 0, 0)); assertNull(panel.popupPointerBounds)
         open(); panel.keyPressed(GLFW_KEY_DOWN, 0, 0); panel.keyPressed(GLFW_KEY_ENTER, 0, 0)
-        assertEquals("standard_horizontal", layout.moduleViews.single().variantId)
-        assertEquals("standard_horizontal", store.open(LayoutEnvironment.multiplayer("dropdown.example"), LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CONTROLS)).moduleViews.single().variantId)
+        assertEquals("compact", layout.moduleViews.single().variantId)
+        assertEquals("compact", store.open(LayoutEnvironment.multiplayer("dropdown.example"), LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CONTROLS)).moduleViews.single().variantId)
         open()
         val hiddenOwnerWidgets = panel.inPlaceWidgets.filter { it.visible }
-        panel.toggleOpen()
+        assertTrue(panel.handleEscape())
         assertNull(panel.popupPointerBounds)
-        assertTrue(hiddenOwnerWidgets.none { it.visible || it.isFocused })
-        val oldItem = hiddenOwnerWidgets.last()
+        assertTrue(panel.modulePanelOpen)
+        assertEquals(LayoutMode.EDIT, layout.mode)
+        val retiredItems = hiddenOwnerWidgets.filterIsInstance<InPlaceDropdown.Item>()
+        assertTrue(retiredItems.none { it.visible || it.isFocused })
+        val oldItem = retiredItems.first()
         assertFalse(withNativeWidgetAudio { oldItem.mouseClicked(oldItem.x + 1.0, oldItem.y + 1.0, 0) })
         assertFalse(panel.charTyped('e', 0))
-        assertTrue(panel.toggleEditMode(true, false))
+        assertTrue(panel.handleEscape())
+        assertEquals(LayoutMode.USE, layout.mode)
+        assertFalse(panel.handleEscape())
         assertTrue(panel.inPlaceWidgets.isEmpty())
         assertNull(panel.gridReferenceInstanceId)
     }
@@ -578,39 +610,42 @@ class InPlaceEditingTest {
         val scope = LayoutEnvironment.multiplayer("small-dropdown.example")
         val layout = store.open(scope, LayoutKind.SHARED_OVERLAY, listOf(ModuleType.INVENTORY_CONTROLS)).also {
             it.resize(175, 58); it.setMode(LayoutMode.EDIT)
-            assertTrue(it.setVariant(it.moduleViews.single().instanceId, "compact_vertical"))
+            assertTrue(it.setVariant(it.moduleViews.single().instanceId, "compact"))
+            it.setMode(LayoutMode.USE)
         }
         val panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = { store.saveEdit(layout) })
-        panel.syncGeometry(175, 58)
-        val target = requireNotNull(layout.visibleModuleViews.single().displayBounds)
-        panel.mouseClicked(target.left + 2, target.top + 2, 0); panel.mouseReleased(target.left + 2, target.top + 2, 0)
-        panel.rebuild(175, 58) { it }
+        openProperties(panel, layout, 175, 58)
         fun owners() = panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Field>().filter { it.visible }
         fun items() = panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Item>().filter { it.visible }
+        fun scrollPanel(delta: Double) {
+            val bounds = requireNotNull(panel.inPlacePointerBounds)
+            assertTrue(panel.mouseScrolled(bounds.left + 2, bounds.top + 2, delta))
+        }
+        repeat(2) { scrollPanel(-1.0) } // Past the control size and title rows to the nine anchors.
         click(panel, owners().single())
         val initialItems = items()
         assertTrue(initialItems.size in 1..3, "finite list must actually be clipped in this viewport")
         val popup = requireNotNull(panel.popupPointerBounds)
-        repeat(4) { assertTrue(panel.mouseScrolled(popup.left + 2, popup.top + 2, -1.0)) }
+        repeat(LayoutAnchor.entries.lastIndex) { assertTrue(panel.mouseScrolled(popup.left + 2, popup.top + 2, -1.0)) }
         assertTrue(initialItems.none { it.visible || it.isFocused })
-        val compact = items().single { it.optionId == "compact_horizontal" }
-        click(panel, compact)
-        assertEquals("compact_horizontal", layout.moduleViews.single().variantId)
+        val bottomRight = items().single { it.optionId == LayoutAnchor.BOTTOM_RIGHT.name }
+        click(panel, bottomRight)
+        assertEquals(LayoutAnchor.BOTTOM_RIGHT, layout.moduleViews.single().anchor)
         assertNull(panel.popupPointerBounds)
         val bytes = Files.readAllBytes(store.path(scope, LayoutKind.SHARED_OVERLAY))
         click(panel, owners().single())
-        panel.keyPressed(GLFW_KEY_UP, 0, 0); panel.keyPressed(GLFW_KEY_UP, 0, 0)
-        assertEquals("compact_horizontal", layout.moduleViews.single().variantId)
+        repeat(2) { assertTrue(panel.keyPressed(GLFW_KEY_UP, 0, 0)) }
+        assertEquals(LayoutAnchor.BOTTOM_RIGHT, layout.moduleViews.single().anchor)
         assertArrayEquals(bytes, Files.readAllBytes(store.path(scope, LayoutKind.SHARED_OVERLAY)))
-        panel.keyPressed(GLFW_KEY_ENTER, 0, 0)
-        assertEquals("standard_horizontal", layout.moduleViews.single().variantId)
-        assertEquals("standard_horizontal", store.open(scope, LayoutKind.SHARED_OVERLAY, listOf(ModuleType.INVENTORY_CONTROLS)).moduleViews.single().variantId)
+        assertTrue(panel.keyPressed(GLFW_KEY_ENTER, 0, 0))
+        assertEquals(LayoutAnchor.BOTTOM_LEFT, layout.moduleViews.single().anchor)
+        assertEquals(LayoutAnchor.BOTTOM_LEFT,
+            store.open(scope, LayoutKind.SHARED_OVERLAY, listOf(ModuleType.INVENTORY_CONTROLS)).moduleViews.single().anchor)
 
         val oldOwner = owners().single()
         click(panel, oldOwner)
         val oldItems = items()
-        val rootBounds = requireNotNull(panel.inPlacePointerBounds)
-        assertTrue(panel.mouseScrolled(rootBounds.left + 2, rootBounds.top + 2, -1.0))
+        scrollPanel(1.0)
         assertNull(panel.popupPointerBounds, "scrolling the panel outside the list must retire the old owner list")
         assertFalse(oldOwner.visible || oldOwner.isFocused)
         assertTrue(oldItems.none { it.visible || it.isFocused })
@@ -619,13 +654,14 @@ class InPlaceEditingTest {
         assertFalse(panel.charTyped('e', 0))
         assertFalse(panel.keyPressed(GLFW_KEY_ENTER, 0, 0))
 
-        // The newly visible anchor field owns a different list. Reusing the saved module ID
+        // The newly visible size field owns a different list. Reusing the saved module ID
         // through import must not revive it or its pending pointer release.
-        val anchorOwner = owners().single()
-        click(panel, anchorOwner)
-        val anchorItems = items()
-        val anchorPopup = requireNotNull(panel.popupPointerBounds)
-        assertTrue(panel.capturePointerIfInside(anchorPopup.left + 1, anchorPopup.top + 1, 0))
+        scrollPanel(1.0) // Past title display.
+        val sizeOwner = owners().single()
+        click(panel, sizeOwner)
+        val sizeItems = items()
+        val sizePopup = requireNotNull(panel.popupPointerBounds)
+        assertTrue(panel.capturePointerIfInside(sizePopup.left + 1, sizePopup.top + 1, 0))
         val exported = store.exportLayout(layout)
         require(exported is LayoutTransferResult.Exported)
         val id = layout.moduleViews.single().instanceId
@@ -634,40 +670,41 @@ class InPlaceEditingTest {
         panel.validation()
         assertNull(panel.gridReferenceInstanceId)
         assertNull(panel.popupPointerBounds)
-        assertTrue(anchorItems.none { it.visible || it.isFocused })
-        assertFalse(anchorOwner.visible || anchorOwner.isFocused)
-        assertTrue(panel.mouseReleased(anchorPopup.left + 1, anchorPopup.top + 1, 0))
-        assertFalse(panel.mouseReleased(anchorPopup.left + 1, anchorPopup.top + 1, 0))
+        assertTrue(sizeItems.none { it.visible || it.isFocused })
+        assertFalse(sizeOwner.visible || sizeOwner.isFocused)
+        assertTrue(panel.mouseReleased(sizePopup.left + 1, sizePopup.top + 1, 0))
+        assertFalse(panel.mouseReleased(sizePopup.left + 1, sizePopup.top + 1, 0))
         assertFalse(panel.keyPressed(GLFW_KEY_ENTER, 0, 0))
-        assertFalse(withNativeWidgetAudio { anchorItems.first().mouseClicked(anchorItems.first().x + 1.0, anchorItems.first().y + 1.0, 0) })
+        assertFalse(withNativeWidgetAudio { sizeItems.first().mouseClicked(sizeItems.first().x + 1.0, sizeItems.first().y + 1.0, 0) })
     }
 
-    @Test fun `visible first level collapse footer retains the module target and properties without a mode switch or save`() {
+    @Test fun `first footer press dismisses module properties without saving and the second reaches management`() {
         val store = LayoutStore(root.resolve("collapse"))
         val scope = LayoutEnvironment.multiplayer("collapse.example")
         val layout = store.open(scope, LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CONTROLS)).also {
-            it.resize(801, 601); it.setMode(LayoutMode.EDIT)
+            it.resize(801, 601)
         }
         assertTrue(store.saveEdit(layout))
         val bytes = Files.readAllBytes(store.path(scope, LayoutKind.BACKPACK))
         val panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = { store.saveEdit(layout) })
-        panel.syncGeometry(801, 601)
-        val target = requireNotNull(layout.visibleModuleViews.single().displayBounds)
-        panel.mouseClicked(target.left + 2, target.top + 2, 0); panel.mouseReleased(target.left + 2, target.top + 2, 0)
         panel.toggleOpen()
+        openProperties(panel, layout, 801, 601)
         val buttons = mutableListOf<Button>()
         panel.rebuild(801, 601) { it.also(buttons::add) }
         assertTrue(panel.keyPressed(GLFW_KEY_TAB, 0, 0))
-        click(panel, buttons.single { it.message == Component.translatable("screen.latticeui.manage.close") })
-        assertFalse(panel.isOpen)
-        assertEquals(LayoutMode.EDIT, layout.mode)
-        assertEquals(layout.moduleViews.single().instanceId, panel.gridReferenceInstanceId)
-        assertNotNull(panel.inPlacePointerBounds)
-        assertTrue(panel.inPlaceWidgets.none { it.isFocused })
+        val previous = panel.inPlaceWidgets.toList()
+        val close = buttons.single { it.message == Component.translatable("screen.latticeui.manage.close") }
+        assertFalse(requireNotNull(panel.inPlacePointerBounds).contains(close.x + 2.0, close.y + 2.0))
+        click(panel, close)
+        assertTrue(panel.isOpen, "first press must not reach the management footer")
+        assertEquals(LayoutMode.USE, layout.mode)
+        assertNull(panel.gridReferenceInstanceId)
+        assertNull(panel.inPlacePointerBounds)
+        assertTrue(previous.none { it.visible || it.isFocused })
         assertArrayEquals(bytes, Files.readAllBytes(store.path(scope, LayoutKind.BACKPACK)))
-        panel.toggleOpen(); panel.rebuild(801, 601) { it }
+        click(panel, close)
+        assertFalse(panel.isOpen)
         assertEquals(ManagementPage.MAIN, panel.page)
-        assertEquals(layout.moduleViews.single().instanceId, panel.gridReferenceInstanceId)
     }
 
     @Test fun `geometry and layout revisions cancel old captures exactly once and a retained draft uses the latest rectangle`() {
@@ -688,7 +725,7 @@ class InPlaceEditingTest {
         assertTrue(editor.panel.mouseClicked(350.0, 250.0, 0))
         assertTrue(editor.panel.mouseDragged(365.0, 256.0, 0))
         val controlId = editor.layout.moduleViews.single().instanceId
-        assertTrue(editor.layout.setVariant(controlId, "standard_horizontal"))
+        assertTrue(editor.layout.setVariant(controlId, "compact"))
         val changedLayout = editor.layout.moduleViews
         editor.panel.validation()
         assertFalse(editor.panel.hasPointerCapture)
@@ -731,11 +768,11 @@ class InPlaceEditingTest {
             Component.translatable("screen.latticeui.inplace.unit")), covered.panel.inPlaceTooltip(revealed.x + 1.0, revealed.y + 1.0))
     }
 
-    @Test fun `a failed persisted module drag preserves its editable target and release isolation then retries durably`() {
+    @Test fun `a failed title drag restores committed placement and release isolation then a fresh drag saves durably`() {
         val store = LayoutStore(root.resolve("failed-drag"))
         val scope = LayoutEnvironment.multiplayer("failed-drag.example")
         val layout = store.open(scope, LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CRAFTING)).also {
-            it.resize(801, 601); it.setMode(LayoutMode.EDIT)
+            it.resize(801, 601)
         }
         assertTrue(store.saveEdit(layout))
         val file = store.path(scope, LayoutKind.BACKPACK)
@@ -745,51 +782,69 @@ class InPlaceEditingTest {
         panel.syncGeometry(801, 601)
         val before = layout.visibleModuleViews.single()
         val revision = layout.layoutRevision
-        val rect = requireNotNull(before.displayBounds)
-        panel.mouseClicked(rect.left + 4, rect.top + 4, 0)
-        panel.mouseDragged(rect.left + 22, rect.top + 13, 0)
-        assertTrue(panel.mouseReleased(rect.left + 22, rect.top + 13, 0))
+        fun drag() {
+            val title = projectModuleTitle(layout.visibleModuleViews, before.instanceId, 801, 601)
+            val x = title.bounds.left + 4; val y = title.bounds.top + 4
+            assertTrue(panel.pressTitle(title, x, y, 0))
+            assertTrue(panel.mouseDragged(x + 18, y + 9, 0))
+            assertTrue(panel.mouseReleased(x + 18, y + 9, 0))
+            assertFalse(panel.mouseReleased(x + 18, y + 9, 0))
+        }
+        drag()
         assertEquals(before, layout.visibleModuleViews.single())
         assertEquals(revision, layout.layoutRevision)
-        assertEquals(before.instanceId, panel.gridReferenceInstanceId)
+        assertEquals(LayoutMode.USE, layout.mode)
+        assertNull(panel.gridReferenceInstanceId)
+        assertFalse(panel.modulePanelOpen)
         assertArrayEquals(bytes, Files.readAllBytes(file))
-        assertFalse(panel.mouseReleased(rect.left + 22, rect.top + 13, 0))
-        // The retained target remains a usable editor, not just an equal serialized snapshot.
-        assertTrue(panel.mouseClicked(rect.left + 4, rect.top + 4, 0))
-        assertTrue(panel.mouseReleased(rect.left + 4, rect.top + 4, 0))
-        assertNotNull(panel.inPlacePointerBounds)
+        openProperties(panel, layout, 801, 601)
         saveAllowed = true
         val vertical = ModuleType.INVENTORY_CRAFTING.variants.single { it.stableId == "vertical" }
         chooseInPlace(panel, Component.translatable(vertical.titleTranslationKey))
         assertEquals(before.instanceId, panel.gridReferenceInstanceId)
-        val retryStart = requireNotNull(layout.visibleModuleViews.single().displayBounds)
-        panel.mouseClicked(retryStart.left + 4, retryStart.top + 4, 0)
-        panel.mouseDragged(retryStart.left + 22, retryStart.top + 13, 0)
-        assertTrue(panel.mouseReleased(retryStart.left + 22, retryStart.top + 13, 0))
-        assertFalse(panel.mouseReleased(retryStart.left + 22, retryStart.top + 13, 0))
+        assertTrue(panel.handleEscape())
+        drag()
+        assertEquals(LayoutMode.USE, layout.mode)
         val reopened = store.open(scope, LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CRAFTING)).also { it.resize(801, 601) }
         assertEquals(layout.moduleViews.single().gridOffset, reopened.moduleViews.single().gridOffset)
         assertEquals("vertical", reopened.moduleViews.single().variantId)
         assertEquals(before.instanceId, reopened.moduleViews.single().instanceId)
         assertNotEquals(before.gridOffset, reopened.moduleViews.single().gridOffset)
     }
-    @Test fun `short release toggles one panel while a three pixel exceeded drag preserves expansion`() {
+    @Test fun `content and left title short press do not edit while right short press and left drag do`() {
         val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CRAFTING)).also {
-            it.resize(801, 601); it.setMode(LayoutMode.EDIT)
+            it.resize(801, 601)
         }
-        val ui = LayoutUiSession(layout)
-        ui.syncGeometry(801, 601)
-        val rect = requireNotNull(layout.visibleModuleViews.single().displayBounds)
-        val x = rect.left + 4; val y = rect.top + 4
-        assertTrue(ui.mouseClicked(x, y, 0)); assertFalse(ui.inPlaceVisible)
-        assertTrue(ui.mouseReleased(x + 1, y + 1, 0)); assertTrue(ui.inPlaceVisible)
-        ui.mouseClicked(x, y, 0); ui.mouseDragged(x + 18, y + 9, 0)
-        assertFalse(ui.inPlaceVisible)
-        ui.mouseReleased(x + 18, y + 9, 0)
-        assertTrue(ui.inPlaceVisible)
-        val moved = requireNotNull(layout.visibleModuleViews.single().displayBounds)
-        ui.mouseClicked(moved.left + 4, moved.top + 4, 0); ui.mouseReleased(moved.left + 4, moved.top + 4, 0)
-        assertFalse(ui.inPlaceVisible)
+        val panel = ManagementPanel(layout, {}, {})
+        panel.syncGeometry(801, 601)
+        val before = layout.visibleModuleViews.single()
+        val content = requireNotNull(before.contentBounds)
+        assertFalse(panel.mouseClicked(content.left + 4, content.top + 4, 0))
+        assertFalse(panel.mouseReleased(content.left + 4, content.top + 4, 0))
+        val title = projectModuleTitle(layout.visibleModuleViews, before.instanceId, 801, 601)
+        val x = title.bounds.left + 4; val y = title.bounds.top + 4
+        assertTrue(panel.pressTitle(title, x, y, 0))
+        assertTrue(panel.mouseDragged(x + 3, y, 0))
+        assertEquals(LayoutMode.USE, layout.mode)
+        assertTrue(panel.mouseReleased(x + 3, y, 0, title))
+        assertFalse(panel.modulePanelOpen)
+        assertEquals(before, layout.visibleModuleViews.single())
+
+        assertTrue(panel.pressTitle(title, x, y, 1))
+        assertFalse(panel.modulePanelOpen)
+        assertTrue(panel.mouseReleased(x + 1, y, 1, title))
+        assertTrue(panel.modulePanelOpen)
+        assertTrue(panel.handleEscape())
+        assertTrue(panel.pressTitle(title, x, y, 0))
+        assertTrue(panel.mouseDragged(x + 18, y + 9, 0))
+        assertEquals(LayoutMode.EDIT, layout.mode)
+        assertTrue(panel.showGrid)
+        assertEquals(before.committedBounds, layout.visibleModuleViews.single().committedBounds)
+        assertTrue(panel.mouseReleased(x + 18, y + 9, 0))
+        assertEquals(LayoutMode.USE, layout.mode)
+        assertFalse(panel.modulePanelOpen)
+        assertFalse(panel.showGrid)
+        assertNotEquals(before.committedBounds, layout.visibleModuleViews.single().committedBounds)
     }
 
     @Test fun `secondary and middle protection presses keep their existing non toggling and non moving semantics`() {

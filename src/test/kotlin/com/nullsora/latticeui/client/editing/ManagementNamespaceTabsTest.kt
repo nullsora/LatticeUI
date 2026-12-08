@@ -157,9 +157,9 @@ class ManagementNamespaceTabsTest {
                     assertFalse(ui.buttons.any { hasKey(it.message, "screen.latticeui.module_tab") }, "no empty builtin tab")
                 }
                 ui.select("test_add")
-                checkDisabled(Component.translatable("screen.latticeui.manage.edit_required"))
+                assertTrue(row().active, "add is available without entering transient module editing")
+                assertEquals(LayoutMode.USE, session.mode)
 
-                session.setMode(LayoutMode.EDIT)
                 session.setProtectedRegions(listOf(UiRect(0.0, 0.0, 500.0, 350.0)))
                 panel.refreshAddPage()
                 checkDisabled(Component.translatable("screen.latticeui.manage.add_no_space", 4, 4))
@@ -180,8 +180,15 @@ class ManagementNamespaceTabsTest {
                 assertTrue(row().active)
                 assertNull(panel.managementStatus, "The old failed click must not keep reporting that the provider is waiting")
                 assertEquals(Component.translatable("screen.latticeui.manage.add_size", 4, 4).string, tooltipHint(row()))
+                val others = session.moduleViews.toList()
                 ui.click(row())
+                assertEquals(LayoutMode.USE, session.mode)
+                assertEquals(ManagementPage.ADD, panel.page)
+                assertEquals(others, session.moduleViews.filter { it.type != type })
+                assertTrue(session.visibleModuleViews.any { it.type == type })
+                session.setMode(LayoutMode.EDIT) // Seed an externally hidden instance, then observe recovery-only catalog state.
                 assertTrue(session.hideModule(session.moduleViews.single { it.type == type }.instanceId))
+                session.setMode(LayoutMode.USE)
                 panel.refreshAddPage()
                 checkDisabled(Component.translatable("screen.latticeui.manage.add_find_existing"))
                 assertEquals(1, session.moduleViews.count { it.type == type })

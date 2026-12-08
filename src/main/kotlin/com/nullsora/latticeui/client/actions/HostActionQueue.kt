@@ -47,6 +47,13 @@ internal class HostActionQueue<T>(
         waitingStock = true
         commandOnly = false
     }
+    /** A projected bank could not be committed locally. Never replay input from its old slots. */
+    fun awaitCorrectedStock() {
+        if (closed) return
+        waitingStock = true
+        intents.clear(); callbacks.clear(); settlements.clear()
+        cancelGesture()
+    }
     fun submit(intent: T) {
         if (closed) return
         intents.addLast(intent)

@@ -65,6 +65,8 @@ class ModuleType private constructor(
     allowedKinds: Set<LayoutKind> = setOf(LayoutKind.BACKPACK),
     private val externalDefinition: ModuleDefinition? = null,
     val defaultVariantId: String = variants.single().stableId,
+    val supportsHoverTitle: Boolean = true,
+    val defaultTitleDisplay: ModuleTitleDisplay = ModuleTitleDisplay.ON_HOVER,
 ) {
     val variants: List<ModuleVariant> = java.util.Collections.unmodifiableList(variants.map {
         it.copy(contexts = java.util.Collections.unmodifiableSet(LinkedHashSet(it.contexts)))
@@ -93,7 +95,7 @@ class ModuleType private constructor(
         addTranslationKey = "screen.latticeui.module.inventory_controls",
         singleton = true,
         variants = ControlModuleLayout.entries.map { it.variant },
-        defaultVariantId = ControlModuleLayout.STANDARD_VERTICAL.variant.stableId,
+        defaultVariantId = ControlModuleLayout.ROOMY.variant.stableId,
     )
     val INVENTORY_EQUIPMENT = ModuleType(
         stableId = "inventory_equipment",
@@ -149,12 +151,10 @@ class ModuleType private constructor(
         singleton = false,
         nativeSlotCount = 27,
         variants = listOf(
-            ModuleVariant("titled", "screen.latticeui.carried_container.titled", FootprintSpec.Fixed(ModuleGridSize(18, 7)), 27,
-                (0 until 27).map { ModuleSlotOffset(it % 9 * 18, it / 9 * 18 + 9) }),
-            ModuleVariant("untitled", "screen.latticeui.carried_container.untitled", FootprintSpec.Fixed(ModuleGridSize(18, 6)), 27,
+            ModuleVariant("default", "screen.latticeui.module.carried_shulker", FootprintSpec.Fixed(ModuleGridSize(18, 6)), 27,
                 (0 until 27).map { ModuleSlotOffset(it % 9 * 18, it / 9 * 18) }),
         ),
-        defaultVariantId = "titled",
+        defaultTitleDisplay = ModuleTitleDisplay.ALWAYS,
     )
 
     val CARRIED_ENDER = ModuleType(
@@ -164,8 +164,8 @@ class ModuleType private constructor(
         addTranslationKey = "screen.latticeui.module.carried_ender",
         singleton = true,
         nativeSlotCount = 27,
-        variants = CARRIED_SHULKER.variants,
-        defaultVariantId = CARRIED_SHULKER.defaultVariantId,
+        variants = CARRIED_SHULKER.variants.map { it.copy(titleTranslationKey = "screen.latticeui.module.carried_ender") },
+        defaultTitleDisplay = ModuleTitleDisplay.ALWAYS,
     )
 
     /** Built-ins only, retained for existing inventory implementations; not the registration catalog. */
@@ -196,18 +196,21 @@ class ModuleType private constructor(
         return ModuleType(definition.id, definition.titleTranslationKey, definition.titleTranslationKey,
             definition.instances == InstancePolicy.SINGLE,
             variants.map { ModuleVariant(it.id, it.titleTranslationKey, it.footprint, 0, emptyList(), it.contexts.toSet()) },
-            allowedKinds = definition.contexts, externalDefinition = definition, defaultVariantId = definition.defaultVariantId)
+            allowedKinds = definition.contexts, externalDefinition = definition, defaultVariantId = definition.defaultVariantId,
+            supportsHoverTitle = definition.supportsHoverTitle, defaultTitleDisplay = definition.defaultTitleDisplay)
     }
     }
 
     val definition: ModuleDefinition by lazy {
         externalDefinition ?: ModuleDefinition("latticeui:$stableId", titleTranslationKey, allowedKinds,
             if (singleton) InstancePolicy.SINGLE else InstancePolicy.MULTIPLE,
-            variants.map { DisplayVariant(it.stableId, it.titleTranslationKey, it.footprint, it.contexts) }, defaultVariantId)
+            variants.map { DisplayVariant(it.stableId, it.titleTranslationKey, it.footprint, it.contexts) }, defaultVariantId,
+            supportsHoverTitle = supportsHoverTitle, defaultTitleDisplay = defaultTitleDisplay)
     }
 
     init {
         require(variants.any { it.stableId == defaultVariantId }) { "Unknown default variant $defaultVariantId for $stableId" }
+        require(supports(defaultTitleDisplay)) { "Unsupported default title display for $stableId" }
         require(allowedKinds.all { kind -> variants.any { kind in it.contexts } })
         require(variants.all { it.expectedSlotCount == nativeSlotCount }) {
             "Variants for $stableId must declare $nativeSlotCount native slots"
@@ -234,6 +237,9 @@ class ModuleType private constructor(
     val defaultSize: ModuleSize = defaultGridSize.toPixels()
 
     val isCarried: Boolean get() = this == CARRIED_SHULKER || this == CARRIED_ENDER
+
+    internal fun supports(titleDisplay: ModuleTitleDisplay): Boolean =
+        titleDisplay == ModuleTitleDisplay.ALWAYS || supportsHoverTitle
 }
 
 internal fun ModuleType.supports(kind: LayoutKind, variantId: String?, size: ModuleSize): Boolean =

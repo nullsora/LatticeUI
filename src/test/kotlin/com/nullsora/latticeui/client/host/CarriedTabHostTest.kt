@@ -4,6 +4,7 @@ import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.client.editing.ManagementPanel
 import com.nullsora.latticeui.client.interaction.UiSurfaceOrder
 import com.nullsora.latticeui.client.rendering.InventorySlotDisplay
+import com.nullsora.latticeui.client.rendering.ModuleTitleBars
 import com.nullsora.latticeui.client.session.CarriedContainerTabs
 import com.nullsora.latticeui.client.session.CarriedPageId
 import com.nullsora.latticeui.client.session.CarriedPresentationTransaction
@@ -53,17 +54,16 @@ class CarriedTabHostTest {
             val from = screen.bounds(box)
             val into = screen.bounds(target)
             val controls = screen.host.controls
-            screen.layout.setMode(LayoutMode.EDIT)
-            assertTrue(controls.press(from.left + 7, from.top + 4, GLFW_MOUSE_BUTTON_LEFT))
-            assertTrue(controls.drag(into.left + 7, into.top + 4, GLFW_MOUSE_BUTTON_LEFT))
-            assertTrue(controls.release(into.left + 7, into.top + 4, GLFW_MOUSE_BUTTON_LEFT))
+            assertTrue(controls.press(from.left + 12, from.top + 4, GLFW_MOUSE_BUTTON_LEFT))
+            assertTrue(controls.drag(into.left + 12, into.top + 4, GLFW_MOUSE_BUTTON_LEFT))
+            assertTrue(controls.release(into.left + 12, into.top + 4, GLFW_MOUSE_BUTTON_LEFT))
             fun pages(fixture: Fixture) = fixture.host.controls.rowsAt(-1.0, -1.0).single().tabs.map { it.page }
             val expectedItems = listOf(Items.RED_SHULKER_BOX, Items.BLUE_SHULKER_BOX)
             assertEquals(expectedItems, pages(screen).map { it.icon?.item })
             assertEquals(Component.literal("红色物品"), pages(screen).first().name)
             assertEquals(redTint, screen.host.shulkerColors()[target])
             assertEquals(listOf(Component.literal("红色物品"), Component.translatable("screen.latticeui.carried_tabs.close_hint")),
-                controls.tooltipAt(into.left + 5, into.top + 4))
+                controls.tooltipAt(into.left + 12, into.top + 4))
 
             val reopened = Fixture(kind)
             reopened.sources[playerMain(9)] = red.copy()
@@ -78,33 +78,48 @@ class CarriedTabHostTest {
         }
     }
 
-    @Test fun `both layouts organize by drag and immediately rebind display and collection only to the selected page`() {
+    @Test fun `both layouts append through the single page gap and rebind display and collection only to the selected page`() {
         for (kind in LayoutKind.entries) {
             val screen = Fixture(kind)
             val (box, red, target) = screen.openPair()
             val first = screen.bounds(box)
             val into = screen.bounds(target)
+            val targetTitle = requireNotNull(screen.title(target))
+            val appendX = targetTitle.tabBounds.right - 1
+            val rowY = into.top + 4
             val controls = screen.host.controls
             assertEquals(listOf(101L, 102L), screen.host.collectionTokens())
 
-            screen.layout.setMode(LayoutMode.EDIT)
-            assertTrue(controls.press(first.left + 7, first.top + 4, GLFW_MOUSE_BUTTON_LEFT))
-            assertTrue(controls.drag(into.left + 7, into.top + 4, GLFW_MOUSE_BUTTON_LEFT))
+            assertFalse(controls.ownsRow(appendX, rowY), "blank title space is not an existing tab")
+            assertFalse(controls.press(appendX, rowY, GLFW_MOUSE_BUTTON_LEFT))
+            assertFalse(controls.release(appendX, rowY, GLFW_MOUSE_BUTTON_LEFT))
+            val groupCloseX = requireNotNull(targetTitle.close).left + 1
+            assertFalse(controls.press(groupCloseX, rowY, GLFW_MOUSE_BUTTON_LEFT), "the whole-group close is not a page close")
+            assertEquals(0, screen.savedCloses)
+            assertEquals(LayoutMode.USE, screen.layout.mode)
+            assertTrue(controls.press(first.left + 12, first.top + 4, GLFW_MOUSE_BUTTON_LEFT))
+            assertEquals(LayoutMode.USE, screen.layout.mode)
+            assertTrue(controls.drag(appendX, rowY, GLFW_MOUSE_BUTTON_LEFT))
+            assertEquals(LayoutMode.EDIT, screen.layout.mode)
+            assertEquals(box, screen.host.capturedGroupId)
             assertNotNull(controls.dropPreview)
-            assertTrue(controls.release(into.left + 7, into.top + 4, GLFW_MOUSE_BUTTON_LEFT))
-            assertEquals(listOf(CarriedPageId(3, 101), red), screen.tabs.groups.single().pages)
+            assertTrue(controls.release(appendX, rowY, GLFW_MOUSE_BUTTON_LEFT))
+            assertEquals(LayoutMode.USE, screen.layout.mode)
+            assertFalse(screen.host.organizing)
+            assertEquals(listOf(red, CarriedPageId(3, 101)), screen.tabs.groups.single().pages)
             assertEquals(listOf(101L), screen.host.collectionTokens())
             assertEquals(46, screen.host.firstSlots(46).getValue(target))
 
-            screen.layout.setMode(LayoutMode.USE)
-            val secondTabX = into.left + 62
+            val redCell = controls.rowsAt(-1.0, -1.0).single().tabs.single { it.page.id == red }.cell
+            val redTabX = redCell.bounds.left + 4
             fun switch() {
-                assertTrue(controls.press(secondTabX, into.top + 4, GLFW_MOUSE_BUTTON_LEFT))
-                assertTrue(controls.release(secondTabX, into.top + 4, GLFW_MOUSE_BUTTON_LEFT))
+                assertTrue(controls.press(redTabX, rowY, GLFW_MOUSE_BUTTON_LEFT))
+                assertTrue(controls.release(redTabX, rowY, GLFW_MOUSE_BUTTON_LEFT))
             }
             screen.busy = true
             switch()
             screen.busy = false
+            screen.holding = true // Admission forbids organization, not a matching short page press.
             assertEquals(listOf(101L), screen.host.collectionTokens(), "a busy selection was consumed, not deferred")
             val displayFile = screen.store.presentationPath(screen.scope, screen.player, kind)
             FileChannel.open(displayFile.resolveSibling("${displayFile.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->
@@ -115,6 +130,8 @@ class CarriedTabHostTest {
             assertEquals(playerMain(9), screen.store.carriedContainerPresentations(screen.layout).single().selectedSource)
 
             switch()
+            assertEquals(LayoutMode.USE, screen.layout.mode)
+            screen.holding = false
             val slots = InventorySlotDisplay(screen.layout.visibleModuleViews, screen.host.firstSlots(46))
             assertEquals(listOf(102L), screen.host.collectionTokens())
             assertNull(slots.rect(46))
@@ -122,8 +139,15 @@ class CarriedTabHostTest {
             assertEquals(2, screen.tabs.accesses.size, "selection itself never revokes either access")
             assertEquals(playerMain(10), screen.store.carriedContainerPresentations(screen.layout).single().selectedSource)
 
-            assertTrue(controls.press(secondTabX, into.top + 4, GLFW_MOUSE_BUTTON_MIDDLE))
-            assertTrue(controls.release(secondTabX, into.top + 4, GLFW_MOUSE_BUTTON_MIDDLE))
+            val closeX = redCell.close.left + 1
+            assertTrue(controls.press(closeX, rowY, GLFW_MOUSE_BUTTON_LEFT))
+            assertTrue(controls.release(redTabX, rowY, GLFW_MOUSE_BUTTON_LEFT))
+            assertNotNull(screen.tabs.page(red), "releasing outside the page X cannot close it")
+            assertEquals(0, screen.savedCloses)
+            assertTrue(controls.press(closeX, rowY, GLFW_MOUSE_BUTTON_LEFT))
+            assertTrue(controls.release(closeX, rowY, GLFW_MOUSE_BUTTON_LEFT))
+            assertFalse(controls.release(closeX, rowY, GLFW_MOUSE_BUTTON_LEFT))
+            assertEquals(1, screen.savedCloses, "the host retires the access and saves exactly once")
             assertNull(screen.tabs.page(red))
             assertEquals(listOf(101L), screen.host.collectionTokens())
             assertEquals(into, screen.bounds(target))
@@ -136,18 +160,25 @@ class CarriedTabHostTest {
         for (kind in LayoutKind.entries) {
             val screen = Fixture(kind)
             val (box) = screen.openPair()
+            screen.panel.syncGeometry(1200, 800)
             val bounds = screen.bounds(box)
-            screen.layout.setMode(LayoutMode.EDIT)
-            assertTrue(screen.panel.mouseClicked(bounds.left + 3, bounds.top + 2, GLFW_MOUSE_BUTTON_RIGHT))
-            assertTrue(screen.panel.mouseReleased(bounds.left + 3, bounds.top + 2, GLFW_MOUSE_BUTTON_RIGHT))
+            val title = requireNotNull(screen.title(box))
+            assertTrue(screen.panel.pressTitle(title, bounds.left + 3, bounds.top + 2, GLFW_MOUSE_BUTTON_RIGHT))
+            assertTrue(screen.panel.mouseReleased(bounds.left + 3, bounds.top + 2, GLFW_MOUSE_BUTTON_RIGHT, title))
             screen.panel.syncGeometry(1200, 800)
-            assertTrue(screen.panel.keyPressed(GLFW_KEY_TAB, 0, GLFW_MOD_SHIFT))
-            screen.panel.syncGeometry(1200, 800)
+            val organize = Component.translatable("screen.latticeui.carried_tabs.manage")
+            repeat(screen.panel.inPlaceWidgets.size) {
+                if (screen.panel.inPlaceWidgets.none { it.isFocused && it.message == organize }) {
+                    assertTrue(screen.panel.keyPressed(GLFW_KEY_TAB, 0, GLFW_MOD_SHIFT))
+                }
+            }
+            assertTrue(screen.panel.inPlaceWidgets.any { it.isFocused && it.message == organize })
             withNativeWidgetAudio { assertTrue(screen.panel.keyPressed(GLFW_KEY_ENTER, 0, 0)) }
             assertNotNull(screen.host.controls.popupBounds, "$kind Organize tabs button must have usable keyboard focus")
             assertTrue(screen.host.controls.narration.isFocused)
             assertTrue(screen.host.controls.keyPressed(GLFW_KEY_ESCAPE, 0, 0))
             assertNull(screen.host.controls.popupBounds)
+            assertEquals(LayoutMode.USE, screen.layout.mode)
         }
     }
 
@@ -193,7 +224,9 @@ class CarriedTabHostTest {
         val persistence = LayoutPresentationPersistence(layout, { store }, tabs)
         val transaction = CarriedPresentationTransaction(layout, persistence, tabs)
         var busy = false
+        var holding = false
         var failedEdits = 0
+        var savedCloses = 0
         val sources = mutableMapOf<SourceAddress, ItemStack>()
         val panel: ManagementPanel = ManagementPanel(layout, {}, {}, inputFont = { null },
             organizeCarriedTabs = { host.controls.openAuxiliary(it) })
@@ -203,15 +236,25 @@ class CarriedTabHostTest {
             busy = { busy || panel.hasPointerCapture || layout.hasInputConsumption },
             inputRevision = { panel.ui.inputRevision }, valid = { true },
             pointerOwner = ::owner, focus = { it.setFocused(true) },
-            close = { page ->
-                assertTrue(transaction.retire(listOf(page), true) { _, _ -> false })
-                assertTrue(persistence.saveAfterCarriedAction())
-            }, selected = {}, organized = { if (!it) failedEdits++ })
+            close = ::closePage, selected = {}, organized = { if (!it) failedEdits++ }, title = ::title,
+            canOrganize = { !busy && !holding }, organizingChanged = panel.ui::tabOrganization)
+
+        private fun closePage(page: CarriedPageId) {
+            assertTrue(transaction.retire(listOf(page), true) { _, _ -> false })
+            host.controls.retire() // Mirrors the real hosts' synchronous display retirement.
+            assertTrue(persistence.saveAfterCarriedAction())
+            savedCloses++
+        }
 
         fun bounds(id: String) = layout.visibleModuleViews.single { it.instanceId == id }.displayBounds!!
 
+        private fun titles() = ModuleTitleBars.project(layout.visibleModuleViews, UiRect(0.0, 0.0, 1200.0, 800.0),
+            emptyList(), -1.0, -1.0, canHover = false).titles
+        fun title(id: String) = titles().firstOrNull { it.instanceId == id }
+
         private fun owner(x: Double, y: Double): UiSurface? = UiSurfaceOrder.pointerOwner(x, y,
             layout.visibleModuleViews.mapNotNull { it.displayBounds?.let { bounds -> UiSurfaceHit(UiSurface.MODULE, bounds) } } +
+                titles().flatMap { it.hits() } +
                 panel.surfaceHits + listOfNotNull(host.controls.popupBounds?.let { UiSurfaceHit(UiSurface.POPUP, it) }))
 
         fun openPair(): Triple<String, CarriedPageId, String> = withNativeWidgetAudio {

@@ -90,7 +90,7 @@ internal class LayoutResolutionCache(private val measurement: LayoutMeasurementP
         viewportWidth,
         viewportHeight,
         gridOffset,
-        instance.size,
+        instance.size.withTitle(instance.titleDisplay),
         instance.anchor,
     )
 
@@ -116,6 +116,7 @@ internal class LayoutResolutionCache(private val measurement: LayoutMeasurementP
             committedBounds = if (resolved != null) savedBounds else null,
             settings = instance.settings,
             settingsRevision = instance.settingsRevision,
+            titleDisplay = instance.titleDisplay,
         )
     }
 }
@@ -126,4 +127,5 @@ internal fun ModuleInstance.toLayoutParticipant(): LayoutParticipant = LayoutPar
     size = size,
     anchor = anchor,
     hidden = hidden,
+    titleDisplay = titleDisplay,
 )

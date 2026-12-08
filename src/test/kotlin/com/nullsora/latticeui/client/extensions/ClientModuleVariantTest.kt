@@ -54,13 +54,13 @@ class ClientModuleVariantTest {
             try {
                 ClientModuleDispatcher.tick(listOf(content.runtime))
                 val generation = context.generation
-                val bounds = requireNotNull(session.visibleModuleViews.single().displayBounds)
+                val bounds = requireNotNull(session.visibleModuleViews.single().contentBounds)
                 assertEquals("a", requireNotNull(context.snapshot()).variantId)
                 assertTrue(content.press(bounds.left + 2, bounds.top + 2, 0) { false })
                 assertTrue(content.key(65, 30, 0, bounds.left + 2, bounds.top + 2, false, {}, false) { false })
                 content.render(target, bounds.left + 2, bounds.top + 2, 0f)
                 session.setMode(LayoutMode.EDIT); assertTrue(session.setVariant(id, "b")); session.setMode(LayoutMode.USE)
-                assertEquals(bounds, session.visibleModuleViews.single().displayBounds)
+                assertEquals(bounds, session.visibleModuleViews.single().contentBounds)
                 when (boundary) {
                     "input" -> assertFalse(content.drag(bounds.left + 2, bounds.top + 2, 0, 1.0, 1.0) { false }, "The old arrangement's capture is invalid even at identical bounds")
                     "tick" -> ClientModuleDispatcher.tick(listOf(content.runtime))

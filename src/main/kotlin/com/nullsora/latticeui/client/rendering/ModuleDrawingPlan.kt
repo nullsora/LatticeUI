@@ -21,13 +21,23 @@ internal data class TextureQuad(
         (it.right / textureWidth).toFloat(), (it.bottom / textureHeight).toFloat()) }
     companion object { val ATLAS: ResourceLocation = ResourceLocation.parse("latticeui:textures/gui/module_atlas.png") }
 }
-internal enum class EdgeSide { TOP, BOTTOM, LEFT, RIGHT }
+internal enum class EdgeSide(val horizontal: Boolean) { TOP(true), BOTTOM(true), LEFT(false), RIGHT(false) }
 internal data class DecorativeEdge(val moduleId: String, val side: EdgeSide, val rect: UiRect)
 
 /** A raised pane at the supplied body bounds, plus the remaining painted surface after clipping. */
-internal class ModuleHoverFrame(val bounds: UiRect, val quads: List<TextureQuad>, private val protectedRegions: List<UiRect>) {
-
-    fun containsSurface(x: Double, y: Double): Boolean = quads.any { it.rect.contains(x, y) }
+internal class ModuleHoverFrame(
+    val bounds: UiRect,
+    val quads: List<TextureQuad>,
+    private val titleBounds: UiRect?,
+    private val viewport: UiRect,
+    private val protectedRegions: List<UiRect>,
+) {
+    fun containsSurface(x: Double, y: Double): Boolean {
+        // The title is painted in its own pass but still contributes to the inside-GUI surface.
+        if (titleBounds?.contains(x, y) == true && viewport.contains(x, y) &&
+            protectedRegions.none { it.contains(x, y) }) return true
+        return quads.any { it.rect.contains(x, y) }
+    }
 
     fun withSlotBackgrounds(cells: List<UiRect>): List<TextureQuad> {
         if (cells.isEmpty()) return quads
@@ -46,21 +56,29 @@ internal class ModuleDrawingPlanCache(
     private var protected: List<UiRect> = emptyList()
     private var plan: ModuleDrawingPlan? = null
     private var raised: Pair<String, ModuleDrawingPlan>? = null
+    private data class TrimKey(val raisedInstance: String?, val titleInstance: String)
+    private var trimmed: Pair<TrimKey, ModuleDrawingPlan>? = null
 
     fun forLayout(calculationCount: Long, modules: List<ModuleView>, protectedRegions: List<UiRect> = emptyList(),
-        raisedInstance: String? = null): ModuleDrawingPlan {
+        raisedInstance: String? = null, titleInstance: String? = null): ModuleDrawingPlan {
         val appearance = appearances()
         if (revision != calculationCount || appearanceRevision != appearance.revision || protected != protectedRegions || plan == null) {
             plan = create(modules, appearance, protectedRegions)
             raised = null
+            trimmed = null
             revision = calculationCount
             appearanceRevision = appearance.revision
             protected = protectedRegions.toList()
         }
         val ordinary = requireNotNull(plan)
-        if (raisedInstance == null) return ordinary
-        return raised?.takeIf { it.first == raisedInstance }?.second
-            ?: ordinary.without(raisedInstance).also { raised = raisedInstance to it }
+        val base = if (raisedInstance == null) ordinary else
+            raised?.takeIf { it.first == raisedInstance }?.second
+                ?: ordinary.without(raisedInstance).also { raised = raisedInstance to it }
+        if (titleInstance == null || titleInstance == raisedInstance) return base
+        val key = TrimKey(raisedInstance, titleInstance)
+        trimmed?.takeIf { it.first == key }?.let { return it.second }
+        val bounds = modules.firstOrNull { it.instanceId == titleInstance }?.displayBounds ?: return base
+        return base.withoutTrim(titleInstance, bounds).also { trimmed = key to it }
     }
 }
 
@@ -99,6 +117,7 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
     val edges: List<DecorativeEdge> = modules.flatMap { it.edges }
     /** Full ordinary-generator control geometry, committed or dragging, submitted once at L10/2600. */
     val controls: List<TextureQuad> = modules.flatMap { it.controls }
+    val committedControls: List<TextureQuad> = modules.filter { it.footprint != null }.flatMap { it.controls }
     private val footprints = modules.mapNotNull { it.footprint }
 
     /** Background, slot covers, then arrows in vertex order; only adjacent materials are batched. */
@@ -122,6 +141,17 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
     internal fun without(instanceId: String): ModuleDrawingPlan =
         if (modules.none { it.id == instanceId }) this else ModuleDrawingPlan(modules.filterNot { it.id == instanceId })
 
+    /** In a title-only hover, keep normal contents and slots; replace only the old outer rim. */
+    private fun ModulePaint.withoutTrim(bounds: UiRect): ModulePaint = copy(
+        background = background.flatMap { clipInside(it, bounds) },
+        controls = controls.flatMap { clipInside(it, bounds) },
+        preview = preview.flatMap { clipInside(it, bounds) },
+        edges = emptyList(),
+    )
+
+    internal fun withoutTrim(instanceId: String, bounds: UiRect): ModuleDrawingPlan =
+        ModuleDrawingPlan(modules.map { if (it.id == instanceId) it.withoutTrim(bounds) else it })
+
     companion object {
         fun create(modules: List<ModuleView>, appearances: ModuleAppearanceSnapshot = ModuleAppearances.snapshot,
             protectedRegions: List<UiRect> = emptyList()): ModuleDrawingPlan {
@@ -142,7 +172,8 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
             return ModuleDrawingPlan(visible.map { module ->
                 val skin = skins.getValue(module.instanceId)
                 val bounds = module.displayBounds!!
-                val cells = if (skin.slots) cells(module).map { it.translated(bounds.left, bounds.top) } else emptyList()
+                val content = requireNotNull(module.contentBounds)
+                val cells = if (skin.slots) cells(module).map { it.translated(content.left, content.top) } else emptyList()
                 val neighbours = if (module.isDragging) emptyList() else committed.filter { it.first !== module }
                 val edges = when {
                     skin is ModuleSkin.Image -> emptyList()
@@ -150,16 +181,16 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
                     else -> retainedEdges.getValue(module.instanceId)
                 }
                 val backdrop = if (skin is ModuleSkin.Image) {
-                    val sx = if (skin.fit == ModuleSkin.Fit.STRETCH) bounds.width / skin.logicalWidth else 1.0
-                    val sy = if (skin.fit == ModuleSkin.Fit.STRETCH) bounds.height / skin.logicalHeight else 1.0
-                    val image = TextureQuad(UiRect(bounds.left - skin.originX * sx, bounds.top - skin.originY * sy,
+                    val sx = if (skin.fit == ModuleSkin.Fit.STRETCH) content.width / skin.logicalWidth else 1.0
+                    val sy = if (skin.fit == ModuleSkin.Fit.STRETCH) content.height / skin.logicalHeight else 1.0
+                    val image = TextureQuad(UiRect(content.left - skin.originX * sx, content.top - skin.originY * sy,
                         skin.logicalWidth * sx, skin.logicalHeight * sy), skin.source.left.toInt(), skin.source.top.toInt(),
                         uOffset = (skin.source.left % 1).toFloat(), vOffset = (skin.source.top % 1).toFloat(),
                         texture = skin.texture, textureWidth = skin.textureWidth, textureHeight = skin.textureHeight,
                         sourceWidth = skin.source.width, sourceHeight = skin.source.height)
-                    val allowed = UiRect(bounds.left - skin.decoration.left, bounds.top - skin.decoration.top,
-                        bounds.width + skin.decoration.left + skin.decoration.right,
-                        bounds.height + skin.decoration.top + skin.decoration.bottom)
+                    val allowed = UiRect(content.left - skin.decoration.left, content.top - skin.decoration.top,
+                        content.width + skin.decoration.left + skin.decoration.right,
+                        content.height + skin.decoration.top + skin.decoration.bottom)
                     clipOutside(clipInside(image, allowed), neighbours.map { it.second })
                 } else {
                     val occupiedAndBorders = neighbours.map { it.second } + neighbours.flatMap { (other, footprint) ->
@@ -171,7 +202,7 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
                 val slots = inventorySlotBackgroundQuads(cells)
                 val arrows = if (skin.arrows && module.type == ModuleType.INVENTORY_CRAFTING) {
                     val arrow = InventorySlotGeometry.craftingArrow(requireNotNull(module.variantId))
-                    listOf(TextureQuad(arrow.bounds.translated(bounds.left, bounds.top), 45, 0, arrow.pointsDown))
+                    listOf(TextureQuad(arrow.bounds.translated(content.left, content.top), 45, 0, arrow.pointsDown))
                 } else emptyList()
                 val controls = module.type == ModuleType.INVENTORY_CONTROLS
                 val tintInstance = module.instanceId.takeIf { module.type == ModuleType.CARRIED_SHULKER }
@@ -193,15 +224,73 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
 
         /** The caller supplies the combined body. An image skin is never stretched to the
          * temporary size; the expanded frame uses the tiled atlas with the resolved tint. */
-        fun hoverFrame(module: ModuleView, body: UiRect, viewport: UiRect, protectedRegions: List<UiRect>): ModuleHoverFrame {
-            // The frame is above the layout. Shared-edge suppression applies only between
-            // ordinary modules at the same layer, so the raised pane paints its own perimeter.
-            val edges = edgeSegments(module.instanceId, body, emptyList())
-            val trim = tiledTrim(body, edges, emptyList())
-            val clipped = clipOutside((centerTiles(body) + trim).flatMap { clipInside(it, viewport) }, protectedRegions)
+        fun hoverFrame(module: ModuleView, body: UiRect, viewport: UiRect, protectedRegions: List<UiRect>,
+            title: UiRect? = null): ModuleHoverFrame {
+            val paint = centerTiles(body) + frameTrim(module.instanceId, framePieces(body, title))
+            val clipped = clipFrame(paint, viewport, protectedRegions)
             val tint = ModuleAppearances.snapshot.resolve(module).tint
-            return ModuleHoverFrame(body, if (tint == -1) clipped else clipped.map { it.copy(tint = tint) }, protectedRegions)
+            val quads = if (tint == -1) clipped else clipped.map { it.copy(tint = tint) }
+            return ModuleHoverFrame(body, quads, title, viewport, protectedRegions)
         }
+
+        fun titleTrim(module: ModuleView, title: ModuleTitle, viewport: UiRect, obstacles: List<UiRect>,
+            appearances: ModuleAppearanceSnapshot): List<TextureQuad> {
+            val trim = frameTrim(module.instanceId, framePieces(title.content, title.bounds))
+            val tint = appearances.resolve(module).tint
+            val tintId = module.instanceId.takeIf { module.type == ModuleType.CARRIED_SHULKER }
+            val clipped = clipFrame(trim, viewport, obstacles)
+            return if (tint == -1 && tintId == null) clipped
+                else clipped.map { it.copy(tint = tint, tintInstanceId = tintId) }
+        }
+
+        // Only the exposed title pieces join the shape. Never fill the bounding box of an overhang.
+        private fun framePieces(body: UiRect, title: UiRect?): List<UiRect> =
+            listOf(body) + title?.let { clipOutside(TextureQuad(it, 9, 9), body).map(TextureQuad::rect) }.orEmpty()
+
+        private fun frameTrim(instanceId: String, pieces: List<UiRect>): List<TextureQuad> {
+            val edges = pieces.associateWith { piece ->
+                edgeSegments(instanceId, piece, pieces.filterNot { it == piece })
+            }
+            return pieces.flatMap { piece ->
+                val others = pieces.filterNot { it == piece }
+                val neighbours = others.filter { attached(piece, it) }.flatMap { edges.getValue(it) }
+                val perimeter = edges.getValue(piece)
+                val caps = others + neighbours.map(DecorativeEdge::rect)
+                val joins = perimeter.flatMap { edge -> neighbours.flatMap { concaveJoinCuts(edge, it) } }
+                clipOutside(tiledTrim(piece, perimeter, caps), others + joins)
+            }
+        }
+
+        /** At a concave join, keep the closer edge's texels, giving ties to the horizontal strip.
+         * A pixel-stepped diagonal preserves both arms even when the atlas is transparent. */
+        private fun concaveJoinCuts(edge: DecorativeEdge, neighbour: DecorativeEdge): List<UiRect> {
+            val horizontal = edge.side.horizontal
+            if (horizontal == neighbour.side.horizontal || !edge.rect.intersects(neighbour.rect)) return emptyList()
+            val across = if (horizontal) edge else neighbour
+            val upright = if (horizontal) neighbour else edge
+            val left = maxOf(edge.rect.left, neighbour.rect.left)
+            val right = minOf(edge.rect.right, neighbour.rect.right)
+            val top = maxOf(edge.rect.top, neighbour.rect.top)
+            val bottom = minOf(edge.rect.bottom, neighbour.rect.bottom)
+            val facesRight = upright.side == EdgeSide.RIGHT
+            val facesDown = across.side == EdgeSide.BOTTOM
+            val cutBelow = horizontal == facesDown
+
+            return buildList {
+                for (column in 0 until 9) {
+                    val start = if (facesRight) upright.rect.left + column else upright.rect.right - column - 1
+                    val x = maxOf(left, start)
+                    val endX = minOf(right, start + 1)
+                    val split = if (facesDown) across.rect.top + column + 1 else across.rect.bottom - column - 1
+                    val y = if (cutBelow) maxOf(top, split) else top
+                    val endY = if (cutBelow) bottom else minOf(bottom, split)
+                    if (x < endX && y < endY) add(UiRect(x, y, endX - x, endY - y))
+                }
+            }
+        }
+
+        private fun clipFrame(quads: List<TextureQuad>, viewport: UiRect, obstacles: List<UiRect>) =
+            clipOutside(quads.flatMap { clipInside(it, viewport) }, obstacles)
 
         private fun attached(bounds: UiRect, other: UiRect): Boolean =
             ((bounds.left == other.right || bounds.right == other.left) &&
@@ -212,7 +301,7 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
         private fun tiledTrim(bounds: UiRect, edges: List<DecorativeEdge>, cornerBlockers: List<UiRect>): List<TextureQuad> = buildList {
             for (edge in edges) {
                 val side = edge.side
-                val horizontal = side == EdgeSide.TOP || side == EdgeSide.BOTTOM
+                val horizontal = side.horizontal
                 val start = if (horizontal) bounds.left else bounds.top
                 val rect = edge.rect
                 // Keep the tile phase at the original module edge when a segment is clipped.
@@ -268,7 +357,7 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
 
         private fun edgeSegments(moduleId: String, bounds: UiRect, neighbours: List<UiRect>): List<DecorativeEdge> = buildList {
             for (side in EdgeSide.entries) {
-                val horizontal = side == EdgeSide.TOP || side == EdgeSide.BOTTOM
+                val horizontal = side.horizontal
                 val start = if (horizontal) bounds.left else bounds.top
                 val end = if (horizontal) bounds.right else bounds.bottom
                 val blocked = neighbours.mapNotNull { other ->

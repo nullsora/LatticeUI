@@ -2,6 +2,7 @@ package com.nullsora.latticeui.layout
 import com.nullsora.latticeui.shared.catalog.ModuleType
 
 import com.nullsora.latticeui.api.ModuleSettings
+import com.nullsora.latticeui.api.ModuleTitleDisplay
 
 internal class ModuleInstance(
     val instanceId: String,
@@ -14,6 +15,7 @@ internal class ModuleInstance(
     var hidden: Boolean = false,
     var settings: ModuleSettings = type.definition.settings.defaults,
     var settingsRevision: Long = 0,
+    var titleDisplay: ModuleTitleDisplay = type.defaultTitleDisplay,
 ) {
     /** Runtime-only lifetime identity; never restored by an edit/transfer checkpoint. */
     var visibilityToken: Any = Any()

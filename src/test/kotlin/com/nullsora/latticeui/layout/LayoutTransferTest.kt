@@ -11,6 +11,7 @@ import com.nullsora.latticeui.client.storage.layout.LayoutWarning
 import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.client.interaction.*
 import com.nullsora.latticeui.api.LayoutKind
+import com.nullsora.latticeui.api.ModuleTitleDisplay
 
 import com.google.gson.JsonParser
 import java.nio.file.Files
@@ -43,7 +44,7 @@ class LayoutTransferTest {
         val exported = store.exportLayout(layout) as LayoutTransferResult.Exported
         layout.setMode(LayoutMode.EDIT)
         val controls = layout.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }
-        assertTrue(layout.setVariant(controls.instanceId, "standard_horizontal"))
+        assertTrue(layout.setVariant(controls.instanceId, "compact"))
         assertTrue(store.saveEdit(layout))
         val before = layout.moduleViews
         val base = store.path(world, LayoutKind.SHARED_OVERLAY)
@@ -83,14 +84,14 @@ class LayoutTransferTest {
         val backpack = store.open(world, LayoutKind.BACKPACK, playerId = alice)
         val shared = store.open(world, LayoutKind.SHARED_OVERLAY, playerId = alice)
         val backpackRecords = listOf(CarriedGroupPresentation(listOf(playerMain(9), playerMain(17)), playerMain(17), CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
-            CarriedContainerPosition(LayoutAnchor.TOP_RIGHT, GridOffset(-1, 10)), "titled")))
+            CarriedContainerPosition(LayoutAnchor.TOP_RIGHT, GridOffset(-1, 10)), "default", ModuleTitleDisplay.ALWAYS)))
         val sharedRecords = listOf(
             CarriedGroupPresentation(playerMain(23), CarriedContainerPresentation(ModuleType.CARRIED_ENDER,
-                CarriedContainerPosition(LayoutAnchor.BOTTOM_LEFT, GridOffset(3, -12)), "untitled")),
+                CarriedContainerPosition(LayoutAnchor.BOTTOM_LEFT, GridOffset(3, -12)), "default", ModuleTitleDisplay.ON_HOVER)),
             CarriedGroupPresentation(listOf(playerMain(4), playerMain(17)), playerMain(4), CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
-                CarriedContainerPosition(LayoutAnchor.TOP_RIGHT, GridOffset(-2, 9)), "titled")),
+                CarriedContainerPosition(LayoutAnchor.TOP_RIGHT, GridOffset(-2, 9)), "default", ModuleTitleDisplay.ALWAYS)),
             CarriedGroupPresentation(playerMain(18), CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
-                CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(4, 2)), "untitled")),
+                CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(4, 2)), "default", ModuleTitleDisplay.ON_HOVER)),
         )
         assertTrue(store.saveCarriedContainerPresentationsEdit(backpack, backpackRecords))
         assertTrue(store.saveCarriedContainerPresentationsEdit(shared, sharedRecords))
@@ -118,7 +119,7 @@ class LayoutTransferTest {
         val store = LayoutStore(directory)
         val first = store.open(world, LayoutKind.BACKPACK, playerId = alice).also { it.resize(800, 600) }
         val records = listOf(CarriedGroupPresentation(listOf(playerMain(9), playerMain(18)), playerMain(9), CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
-            CarriedContainerPosition(LayoutAnchor.TOP_RIGHT, GridOffset(-1, 10)), "titled")))
+            CarriedContainerPosition(LayoutAnchor.TOP_RIGHT, GridOffset(-1, 10)), "default", ModuleTitleDisplay.ALWAYS)))
         assertTrue(store.saveCarriedContainerPresentations(first, records))
         first.setMode(LayoutMode.EDIT)
         assertTrue(first.hideModule(first.moduleViews.single { it.type == ModuleType.INVENTORY_HOTBAR }.instanceId))
@@ -250,7 +251,7 @@ class LayoutTransferTest {
             .all { it.get("variant").asString == "default" })
         val control = root.getAsJsonArray("modules").map { it.asJsonObject }
             .single { it.get("type").asString == ModuleType.INVENTORY_CONTROLS.stableId }
-        assertEquals("standard_vertical", control.get("variant").asString)
+        assertEquals("roomy", control.get("variant").asString)
         val target = open(store, "variant-target", ModuleType.entries)
         target.setMode(LayoutMode.EDIT)
         assertEquals(LayoutTransferResult.Imported(7, 0, emptyList<String>()),

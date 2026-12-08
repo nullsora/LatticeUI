@@ -1,5 +1,6 @@
 package com.nullsora.latticeui.client.storage.layout
 
+import com.nullsora.latticeui.api.ModuleTitleDisplay
 import com.nullsora.latticeui.layout.CarriedContainerPresentation
 import com.nullsora.latticeui.shared.carried.CarriedLocations
 import com.nullsora.latticeui.shared.carried.SourceAddress
@@ -19,7 +20,8 @@ internal data class CarriedGroupPresentation(
 
     fun validShape(): Boolean = sources.size in 1..MAX_CARRIED_TAB_PAGES &&
         sources.distinct().size == sources.size && selectedSource in sources &&
-        (sources.size == 1 || presentation.type == ModuleType.CARRIED_SHULKER && presentation.variantId == "titled")
+        (sources.size == 1 || presentation.type == ModuleType.CARRIED_SHULKER &&
+            presentation.titleDisplay == ModuleTitleDisplay.ALWAYS)
 
     fun retaining(keep: (SourceAddress) -> Boolean): CarriedGroupPresentation? {
         val kept = sources.filter(keep)

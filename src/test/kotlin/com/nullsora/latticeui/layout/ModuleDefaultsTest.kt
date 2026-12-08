@@ -59,12 +59,12 @@ class ModuleDefaultsTest {
                 val type = requireNotNull(registry.find(definition.id))
                 val invalid = entry.replace("\"$field\":$original", "\"$field\":$literal")
                 val valid = entry.replace("\"count\":7", "\"count\":7e0").replace("\"scale\":2.5", "\"scale\":25e-1")
-                val raw = """{"schema":1,"modules":{"example:panel":{"backpack":$invalid,"shared_overlay":$valid},"${control.definition.id}":{"backpack":{"variant":"compact_horizontal"}}}}"""
+                val raw = """{"schema":1,"modules":{"example:panel":{"backpack":$invalid,"shared_overlay":$valid},"${control.definition.id}":{"backpack":{"variant":"compact"}}}}"""
                 val file = path.resolve("module-defaults.json"); val bytes = raw.toByteArray(Charsets.UTF_8); Files.write(file, bytes)
                 val warnings = mutableListOf<String>()
                 val defaults = ModuleDefaultsStore(path, warnings::add).load(registry)
                 assertAll(
-                    { assertEquals("compact_horizontal", defaults.forModule(control, LayoutKind.BACKPACK).variantId, "invalid numeric entry cannot erase a valid sibling") },
+                    { assertEquals("compact", defaults.forModule(control, LayoutKind.BACKPACK).variantId, "invalid numeric entry cannot erase a valid sibling") },
                     { assertEquals(7, defaults.forModule(type, LayoutKind.SHARED_OVERLAY).settings[count], "finite integer exponent remains a JSON number") },
                     { assertEquals(2.5, defaults.forModule(type, LayoutKind.SHARED_OVERLAY).settings[scale], "finite decimal exponent remains numeric") },
                     { assertEquals(ModuleDefaults.author(type, LayoutKind.BACKPACK), defaults.forModule(type, LayoutKind.BACKPACK), "invalid or inexact integer must not round into valid preferences") },
@@ -245,19 +245,47 @@ class ModuleDefaultsTest {
         assertEquals("not a directory", Files.readString(blocked)); assertTrue(warnings.isNotEmpty())
     }
 
-    @Test fun `ordinary carried open uses profile variant but explicit choice and restore presentation win without granting access`() {
+    @Test fun `ordinary carried open uses profile title but explicit choice and restore presentation win without granting access`() {
         val type = ModuleType.CARRIED_SHULKER
         val registry = registry()
-        config("""{"schema":1,"modules":{"${type.definition.id}":{"backpack":{"variant":"untitled"}}}}""")
+        config("""{"schema":1,"modules":{"${type.definition.id}":{"backpack":{"titleDisplay":"on_hover"}}}}""")
         val defaults = ModuleDefaultsStore(directory).load(registry)
         val session = LayoutSession(LayoutKind.BACKPACK, registry.types, defaults = defaults).also { it.resize(1600,1000) }
-        assertEquals("untitled", session.planCarriedContainerOpen(type = type)?.variantId)
-        assertEquals("titled", session.planCarriedContainerOpen(true, type)?.variantId)
-        assertEquals("untitled", session.planCarriedContainerOpen(false, type)?.variantId)
-        val explicit = CarriedContainerPresentation(type, CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(110,20)), "titled")
-        assertEquals(explicit.variantId, session.planCarriedContainerRestore(explicit)?.variantId)
+        assertEquals(ModuleTitleDisplay.ON_HOVER, session.planCarriedContainerOpen(type = type)?.titleDisplay)
+        assertEquals(ModuleTitleDisplay.ALWAYS, session.planCarriedContainerOpen(true, type)?.titleDisplay)
+        assertEquals(ModuleTitleDisplay.ON_HOVER, session.planCarriedContainerOpen(false, type)?.titleDisplay)
+        val explicit = CarriedContainerPresentation(type, CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(110,20)),
+            "default", ModuleTitleDisplay.ALWAYS)
+        assertEquals(explicit.titleDisplay, session.planCarriedContainerRestore(explicit)?.titleDisplay)
         assertTrue(session.moduleViews.none { it.type.isCarried }, "planning is display preference, not authority or activation")
         session.close()
+    }
+
+    @Test fun `title defaults apply by context and unsupported modes reject the affected entry`() {
+        val registry = registry()
+        val offhand = ModuleType.INVENTORY_OFFHAND
+        val controls = ModuleType.INVENTORY_CONTROLS
+        val alwaysOnly = requireNotNull(registry.find(definition.id))
+        config("""{"schema":1,"modules":{
+            "${offhand.definition.id}":{"backpack":{"titleDisplay":"always"}},
+            "${controls.definition.id}":{"shared_overlay":{"titleDisplay":"always"}},
+            "${alwaysOnly.definition.id}":{"backpack":{"titleDisplay":"on_hover","order":1}}
+        }}""")
+        val warnings = mutableListOf<String>()
+        val defaults = ModuleDefaultsStore(directory, warnings::add).load(registry)
+        assertEquals(ModuleTitleDisplay.ALWAYS, defaults.forModule(offhand, LayoutKind.BACKPACK).titleDisplay)
+        assertEquals(ModuleTitleDisplay.ON_HOVER, defaults.forModule(controls, LayoutKind.BACKPACK).titleDisplay)
+        assertEquals(ModuleTitleDisplay.ALWAYS, defaults.forModule(controls, LayoutKind.SHARED_OVERLAY).titleDisplay)
+        assertEquals(ModuleDefaults.author(alwaysOnly, LayoutKind.BACKPACK), defaults.forModule(alwaysOnly, LayoutKind.BACKPACK))
+        assertTrue(warnings.any { "unsupported title display" in it })
+        val layout = LayoutSession(availableTypes = listOf(offhand), defaults = defaults).also { it.resize(801, 601) }
+        val initial = layout.visibleModuleViews.single()
+        assertEquals(ModuleTitleDisplay.ALWAYS, initial.titleDisplay)
+        assertEquals(initial.size.height + 9.0, initial.displayBounds?.height)
+        layout.setMode(LayoutMode.EDIT)
+        assertTrue(layout.setTitleDisplay(initial.instanceId, ModuleTitleDisplay.ON_HOVER))
+        assertTrue(layout.resetToDefaultLayout())
+        assertEquals(ModuleTitleDisplay.ALWAYS, layout.visibleModuleViews.single().titleDisplay)
     }
 
     @Test fun `failed explicit reset rolls back live defaults and cannot publish its candidate`() {

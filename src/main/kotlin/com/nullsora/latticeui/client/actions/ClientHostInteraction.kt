@@ -12,6 +12,7 @@ import com.nullsora.latticeui.shared.menu.NativeMenuAccess as CarriedContainerAc
 import com.nullsora.latticeui.shared.actions.DynamicSlotGroupRef
 import com.nullsora.latticeui.shared.actions.HostCommandModel as HostCommands
 import com.nullsora.latticeui.shared.actions.HostStockReceipt
+import com.nullsora.latticeui.shared.carried.CarriedAccessModel
 import com.nullsora.latticeui.api.commands.*
 import net.minecraft.client.Minecraft
 import com.nullsora.latticeui.api.LayoutKind
@@ -46,6 +47,7 @@ internal class ClientHostInteraction(
     private var changingModule: String? = null
     private var promotingInventory = false
     private var boundInventoryRequest: ((Long) -> Unit)? = null
+    private var retiringPreferredBank: CarriedAccessModel.State? = null
     private val actions = HostActionSession({ menu.stateId }, { command ->
         when (val intent = command.intent) {
             is HostAction.Click -> {
@@ -121,6 +123,10 @@ internal class ClientHostInteraction(
     fun bind(epoch: Long) {
         if (this.epoch == 0L && host > 0) fifo.promote(epoch) else fifo.bind(epoch)
         this.epoch = epoch
+    }
+    fun awaitRetiredBankStock(grant: CarriedAccessModel.State) {
+        retiringPreferredBank = grant
+        fifo.awaitCorrectedStock()
     }
     fun submit(slot: Slot?, index: Int, button: Int, type: ClickType) {
         val dynamic = (slot as? ClientDynamicSlot)?.target
@@ -226,6 +232,7 @@ internal class ClientHostInteraction(
         changingModule = null
         promotingInventory = false
         boundInventoryRequest = null
+        retiringPreferredBank = null
     }
 
     fun accept(snapshot: HostStockReceipt) {
@@ -235,12 +242,17 @@ internal class ClientHostInteraction(
         val stock = snapshot.stock
         if (!live() || snapshot.containerId != menu.containerId || stock.owner != player.uuid ||
             !promote && stock.epoch != epoch) return
-        val bindings = CarriedContainerClientState.accesses.filter { it.containerId == menu.containerId && it.epoch == stock.epoch }
+        val bindings = CarriedContainerClientState.stockBindings(this, menu.containerId, stock.epoch)
+        val retired = retiringPreferredBank
+        if (retired != null && (snapshot.status != 0 || stock.banks.any { it.token == retired.token })) return
         // A pre-Ready tick is not the associated stock receipt for the new bank.
-        if (waitingStock && bindings.any { binding -> snapshot.stock.banks.none { it.token == binding.token } }) return
+        if (waitingStock && bindings.any { binding ->
+                stock.banks.none { it.token == binding.token && it.bankId == binding.bankId && it.items.size == CarriedContainerAccess.SLOT_COUNT }
+            }) return
         val receipt = HostActionQueue.Receipt(snapshot.stock.epoch, snapshot.stock.revision,
             snapshot.sequence, snapshot.nativeStateId, snapshot.status)
         val apply: (Boolean) -> Unit = { applyNative ->
+            if (retiringPreferredBank === retired) retiringPreferredBank = null
             if (promote) {
                 epoch = stock.epoch
                 ClientBankMirror.confirmClientHost(menu, epoch)
@@ -265,6 +277,7 @@ internal class ClientHostInteraction(
                 inventoryChanged()
             }
             if (snapshot.status != 0) denied(snapshot.status)
+            if (result == null) CarriedContainerClientState.appliedStock(this, snapshot)
         }
         if (result == null) actions.receiveStock(receipt, apply) else actions.receiveSemantic(receipt, result, promote, apply)
     }
