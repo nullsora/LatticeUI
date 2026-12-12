@@ -91,9 +91,10 @@ internal object HostCommands {
         val expansion = request.id == DynamicSlotExpansion.ID
         val moduleType = ServerCommands.moduleType(request.id)
         val dynamicModule = moduleType?.takeIf { ServerModuleSlots.find(it) != null }
+        val carriedModule = moduleType?.let { ModuleRegistries.find(it)?.definition?.carried } == true
         val standard = CarriedContainerAccess.hasStandardClickPolicy(menu)
         val readOnlyPreview = ServerCommands.isReadOnlyPreview(request.id, request.schema)
-        if (!supportsCommands(menu) && !expansion && (dynamicModule == null || !standard))
+        if (!supportsCommands(menu) && !expansion && !(standard && (dynamicModule != null || carriedModule)))
             return reject(CommandRejection.UNAUTHORIZED)
         val expands = if (expansion && request.schema == DynamicSlotExpansion.SCHEMA)
             try { DynamicSlotExpansion.decode(request.parameters) } catch (_: IllegalArgumentException) { null }
@@ -121,9 +122,35 @@ internal object HostCommands {
                             }
                         }
                         if (dynamicModule != null && inventory == null) CommandFinal.Rejected(CommandRejection.UNAVAILABLE)
-                        else try {
-                            ServerCommands.execute(request.id, request.schema, ServerCommandContext(player, menu, host, inventory), request.parameters)
-                        } finally { inventory?.end() }
+                        else {
+                            var commandCurrent = true
+                            var carriedOperation = false
+                            val loans = linkedMapOf<CarriedContainerAccess.BankSession, List<CarriedContainerAccess.RestoreTicket>>()
+                            try {
+                                val context = ServerCommandContext(player, menu, host, inventory) { family, token, generation ->
+                                    CarriedContainerAccess.commandCarriedInventory(player, menu, family, token, generation, {
+                                        commandCurrent && access.commandHost === binding && binding.connection === player.connection && live(player, menu)
+                                    }) { session ->
+                                        // Revocation is immediate; keep the physical identity reserved until
+                                        // the borrowed command's last upstream callback has finished.
+                                        if (!carriedOperation) {
+                                            CarriedContainerAccess.beginOperation(menu)
+                                            carriedOperation = true
+                                        }
+                                        loans.getOrPut(session) { CarriedContainerAccess.extensionTickets(session) }
+                                    }
+                                }
+                                ServerCommands.execute(request.id, request.schema, context, request.parameters)
+                            } finally {
+                                commandCurrent = false
+                                try {
+                                    inventory?.end()
+                                    loans.forEach { (session, tickets) -> CarriedContainerAccess.refreshExtensionTickets(session, tickets) }
+                                } finally {
+                                    if (carriedOperation) CarriedContainerAccess.endOperation(menu)
+                                }
+                            }
+                        }
                     }
                 }
             } catch (failure: Throwable) { failed(request, failure) }

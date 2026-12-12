@@ -27,6 +27,7 @@ import com.nullsora.latticeui.shared.actions.HostStockReceipt
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel
 import com.nullsora.latticeui.shared.carried.CarriedKind
 import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain
+import com.nullsora.latticeui.shared.carried.MAX_CARRIED_BANKS
 import com.nullsora.latticeui.shared.carried.RestoreScope
 import com.nullsora.latticeui.shared.carried.RestoreScope.SHARED_OVERLAY
 import com.nullsora.latticeui.api.LayoutKind
@@ -708,6 +709,13 @@ class CarriedContainerClientStateTest {
                 source = playerMain(12), bankId = 3, containerId = 8)))
             assertTrue(CarriedContainerClientState.beginClosing(ender.token))
             assertEquals(listOf(a.token, b.token), CarriedContainerClientState.readyTokens(7))
+
+            val independent = b.copy(requestId = 1008, token = 1009, source = playerMain(13), bankId = 36)
+            assertThrows(IllegalStateException::class.java) {
+                CarriedContainerClientState.opened(independent.copy(bankId = MAX_CARRIED_BANKS))
+            }
+            CarriedContainerClientState.opened(independent)
+            assertEquals(listOf(a.token, b.token, independent.token), CarriedContainerClientState.readyTokens(7))
         } finally { CarriedContainerClientState.reset() }
     }
 

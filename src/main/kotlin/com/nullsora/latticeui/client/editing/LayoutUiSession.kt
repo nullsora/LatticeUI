@@ -1,6 +1,7 @@
 package com.nullsora.latticeui.client.editing
 
 import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
+import com.nullsora.latticeui.client.rendering.CarriedTabRow
 import com.nullsora.latticeui.client.rendering.ModuleTitle
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.LayoutMode
@@ -171,7 +172,7 @@ internal class LayoutUiSession(
         return when {
             !module.isVisible -> listOf(ModuleAction.RESTORE)
             module.isOffscreen || module.isTemporarilyCollapsed -> listOf(ModuleAction.RECOVER)
-            module.type == ModuleType.CARRIED_SHULKER && organizeCarriedTabs != null ->
+            module.type.isCarried && !module.type.singleton && organizeCarriedTabs != null ->
                 listOf(ModuleAction.ORGANIZE_TABS, ModuleAction.REMOVE)
             module.type.isCarried -> listOf(ModuleAction.REMOVE)
             module.type == ModuleType.INVENTORY_CONTROLS -> emptyList()
@@ -406,7 +407,7 @@ internal class LayoutUiSession(
         capturedLayoutRevision = layout.layoutRevision
     }
 
-    fun pressTitle(title: ModuleTitle, x: Double, y: Double, button: Int): Boolean {
+    fun pressTitle(title: ModuleTitle, x: Double, y: Double, button: Int, pageCount: Int = 0): Boolean {
         validate()
         if (!title.contains(x, y) || tool == UiEditTool.PROTECTION) return false
         val module = layout.visibleModuleViews.firstOrNull { it.instanceId == title.instanceId } ?: return false
@@ -414,7 +415,8 @@ internal class LayoutUiSession(
             button == 1 -> TitleAction.PROPERTIES
             button != 0 -> return false
             title.close?.contains(x, y) == true -> TitleAction.CLOSE
-            module.type.isCarried && title.grab?.contains(x, y) != true -> return false
+            module.type.isCarried && title.grab?.contains(x, y) != true &&
+                CarriedTabRow.at(title, pageCount)?.inEmptyTail(x, y) != true -> return false
             else -> TitleAction.MOVE
         }
         if (capturedButton != null || awaitingRelease(button)) return true

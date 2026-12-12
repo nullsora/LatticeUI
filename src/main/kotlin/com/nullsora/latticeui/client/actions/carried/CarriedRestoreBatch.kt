@@ -15,7 +15,7 @@ internal class CarriedRestoreBatch(private val reply: SavedState) {
 
     val grants = reply.results.map { result ->
         State(reply.requestId, result.token, result.source, result.status,
-            result.kind, result.bankId, reply.containerId, reply.epoch)
+            result.kind, result.bankId, reply.containerId, reply.epoch, result.descriptor)
     }
 
     fun commit(

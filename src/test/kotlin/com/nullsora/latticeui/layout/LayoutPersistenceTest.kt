@@ -662,12 +662,12 @@ class LayoutPersistenceTest {
         }
         assertTrue(store.saveCarriedContainerPresentations(session, records))
         val json = JsonParser.parseString(Files.readString(store.presentationPath(world, player))).asJsonObject
-        assertEquals(4, json.get("version").asInt)
+        assertEquals(5, json.get("version").asInt)
         val group = json.getAsJsonArray("groups")[1].asJsonObject
         assertEquals("always", group.get("titleDisplay").asString)
-        assertEquals(JsonParser.parseString("""{"domain":"latticeui:player_main","position":34}"""),
+        assertEquals(JsonParser.parseString("""{"domain":"latticeui:player_main","position":34,"qualifier":""}"""),
             group.getAsJsonArray("sources")[0])
-        assertEquals(JsonParser.parseString("""{"domain":"latticeui:player_main","position":32}"""), group.get("selectedSource"))
+        assertEquals(JsonParser.parseString("""{"domain":"latticeui:player_main","position":32,"qualifier":""}"""), group.get("selectedSource"))
         val newStore = LayoutStore(directory)
         val reopened = newStore.open(world, LayoutKind.BACKPACK, playerId = player)
         assertEquals(records, newStore.carriedContainerPresentations(reopened))
@@ -832,7 +832,7 @@ class LayoutPersistenceTest {
         assertTrue(store.saveCarriedContainerPresentations(session, records))
         val file = store.presentationPath(world, player)
         val valid = Files.readString(file)
-        fun address(position: Int) = """{"domain":"latticeui:player_main","position":$position}"""
+        fun address(position: Int) = """{"domain":"latticeui:player_main","position":$position,"qualifier":""}"""
         fun members(vararg positions: Int) = positions.joinToString(prefix = "[", postfix = "]", transform = ::address)
         fun withField(field: String, json: String) = JsonParser.parseString(valid).asJsonObject.also {
             it.getAsJsonArray("groups").first().asJsonObject.add(field, JsonParser.parseString(json))

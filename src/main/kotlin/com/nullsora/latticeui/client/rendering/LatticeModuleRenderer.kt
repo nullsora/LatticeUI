@@ -51,6 +51,12 @@ internal object LatticeModuleRenderer {
     fun renderInventorySlotBackgrounds(guiGraphics: GuiGraphics, cells: List<UiRect>) {
         val quads = inventorySlotBackgroundQuads(cells)
         if (quads.isEmpty()) return
+        renderSlotSheet(guiGraphics, quads)
+    }
+
+    /** A single sheet of equal-material slots, including third-party carried inventory skins. */
+    fun renderSlotSheet(guiGraphics: GuiGraphics, quads: List<TextureQuad>) {
+        if (quads.isEmpty()) return
         try {
             drawQuads(guiGraphics, listOf(quads), emptyMap())
         } finally {

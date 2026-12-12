@@ -171,7 +171,7 @@ internal class LayoutPresentationPersistence(
      * Replace the separate restore group and consume the preference in the same sidecar write. */
     fun settlePreferredOpen(grant: CarriedAccessModel.State, preference: ModulePresentation): Boolean {
         val destination = store() ?: return false
-        val type = grant.kind.moduleType()
+        val type = tabs.typeFor(grant) ?: return false
         if (destination.recentlyClosed(session, type) != preference) return false
         val page = CarriedPageId(grant.epoch, grant.token)
         if (tabs.page(page) !== grant) return false
@@ -213,6 +213,12 @@ internal class LayoutPresentationPersistence(
      * leave file IO to the host's safe tick, explicit save or exit boundary. */
     fun forgetPresentation(source: SourceAddress) {
         records = presentations.mapNotNull { it.retaining { member -> member != source } }
+    }
+
+    /** Authoritative shape changes cannot be rolled back on disk failure. Stage the two affected groups. */
+    fun rememberReshaped(vararg ids: String) {
+        val updated = ids.distinct().mapNotNull(tabs::group).mapNotNull(::capture)
+        if (updated.isNotEmpty()) records = merge(updated)
     }
 
     private fun persistPresentations(): Boolean {

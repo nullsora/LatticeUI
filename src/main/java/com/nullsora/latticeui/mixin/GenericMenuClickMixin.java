@@ -4,6 +4,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Local;
 import com.nullsora.latticeui.server.carried.NativeClickSettlement;
+import com.nullsora.latticeui.shared.menu.CarriedStorageDrag;
 import net.minecraft.core.NonNullList;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ClickAction;
@@ -59,10 +60,38 @@ public abstract class GenericMenuClickMixin {
 
     @WrapOperation(method = "doClick", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/world/inventory/AbstractContainerMenu;canItemQuickReplace(Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/item/ItemStack;Z)Z",
+            ordinal = 0), require = 1, allow = 1)
+    private boolean latticeui$qualifyCarriedStorageDrag(Slot slot, ItemStack cursor, boolean inSlot, Operation<Boolean> original) {
+        var click = NativeClickSettlement.active((AbstractContainerMenu)(Object)this);
+        return click != null && click.isCarriedStorage(slot)
+            ? click.isSlotUsable(slot) && CarriedStorageDrag.canDistribute(slot, cursor)
+            : original.call(slot, cursor, inSlot);
+    }
+
+    @WrapOperation(method = "doClick", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/world/inventory/AbstractContainerMenu;canItemQuickReplace(Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/item/ItemStack;Z)Z",
             ordinal = 1), require = 1, allow = 1)
     private boolean latticeui$liveDragCell(Slot slot, ItemStack cursor, boolean inSlot, Operation<Boolean> original) {
         var click = NativeClickSettlement.active((AbstractContainerMenu)(Object)this);
-        return (click == null || click.canContinueDrag(slot, cursor)) && original.call(slot, cursor, inSlot);
+        return (click == null || click.canContinueDrag(slot, cursor))
+            && (click != null && click.isCarriedStorage(slot) ? CarriedStorageDrag.canDistribute(slot, cursor) : original.call(slot, cursor, inSlot));
+    }
+
+    @WrapOperation(method = "doClick", at = @At(value = "INVOKE", target = "Ljava/lang/Math;min(II)I", ordinal = 0),
+        require = 1, allow = 1)
+    private int latticeui$carriedStorageLimit(int itemLimit, int slotLimit, Operation<Integer> original, @Local Slot slot) {
+        var click = NativeClickSettlement.active((AbstractContainerMenu)(Object)this);
+        return click != null && click.isCarriedStorage(slot) ? slotLimit : original.call(itemLimit, slotLimit);
+    }
+
+    @WrapOperation(method = "doClick", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/world/inventory/AbstractContainerMenu;getQuickCraftPlaceCount(Ljava/util/Set;ILnet/minecraft/world/item/ItemStack;)I"),
+        require = 1, allow = 1)
+    private int latticeui$boundedCarriedDragCount(Set<Slot> cells, int type, ItemStack stack, Operation<Integer> original,
+                                                @Local Slot slot) {
+        var click = NativeClickSettlement.active((AbstractContainerMenu)(Object)this);
+        int proposed = original.call(cells, type, stack);
+        return click != null && click.isCarriedStorage(slot) ? CarriedStorageDrag.additional(slot, stack, proposed) : proposed;
     }
 
     // This count only checks the original enrollment size; per-write spending uses the live cursor.

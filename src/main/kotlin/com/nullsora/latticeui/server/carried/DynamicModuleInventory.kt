@@ -2,6 +2,8 @@ package com.nullsora.latticeui.server.carried
 
 import com.nullsora.latticeui.LatticeUI
 import com.nullsora.latticeui.api.LayoutKind
+import com.nullsora.latticeui.api.server.carried.ServerCarriedContainerView
+import com.nullsora.latticeui.api.server.carried.ServerCarriedSlot
 import com.nullsora.latticeui.api.server.inventory.ModuleSlotIdentity
 import com.nullsora.latticeui.api.server.inventory.ServerCommandModuleInventory
 import com.nullsora.latticeui.api.server.inventory.ServerModuleSlot
@@ -15,6 +17,16 @@ import com.nullsora.latticeui.shared.actions.DynamicSlotStock
 import com.nullsora.latticeui.shared.actions.DynamicSlotTarget
 import com.nullsora.latticeui.shared.actions.MAX_DYNAMIC_COLLECTION_CELLS
 import com.nullsora.latticeui.shared.actions.validDynamicSlotKey
+import com.nullsora.latticeui.shared.carried.CarriedDescriptor
+import com.nullsora.latticeui.shared.carried.CarriedExtensionStock
+import com.nullsora.latticeui.shared.carried.CarriedLocations
+import com.nullsora.latticeui.shared.carried.CarriedSlotRole
+import com.nullsora.latticeui.shared.carried.CarriedSlotStock
+import com.nullsora.latticeui.shared.carried.MAX_CARRIED_EXTENSION_SLOTS
+import com.nullsora.latticeui.shared.carried.SourceAddress
+import com.nullsora.latticeui.shared.carried.carriedDynamicGroup
+import com.nullsora.latticeui.shared.carried.CARRIED_DYNAMIC_PREFIX
+import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.inventory.Slot
 import net.minecraft.world.item.ItemStack
@@ -29,16 +41,24 @@ internal class DynamicModuleInventory {
         var live: Group? = null
         var observationFailed = false
     }
-    private class Group(val structure: Any, val generation: Long, val slots: List<ServerModuleSlot>, val active: List<Boolean>) {
+    private class Group(val structure: Any, val generation: Long, val slots: List<ServerModuleSlot>,
+        val active: List<Boolean>, val sources: List<SourceAddress?>) {
+        val carried get() = structure as? CarriedStructure
         val byKey = slots.associateBy { it.key }
         val enabled = slots.indices.filter { active[it] }.mapTo(hashSetOf()) { slots[it].key }
         fun matches(view: ServerModuleSlotGroup) = structure == view.structure && slots.size == view.slots.size &&
             slots.indices.all { index ->
                 val a = slots[index]; val b = view.slots[index]
-                a.key == b.key && a.identity == b.identity && a.slot.javaClass == b.slot.javaClass
+                a.key == b.key && a.identity == b.identity && a.source == b.source && a.slot.javaClass == b.slot.javaClass
             }
     }
-    internal class Cell(val module: String, val generation: Long, val entry: ServerModuleSlot)
+    private class CarriedStructure(val descriptor: CarriedDescriptor, val upstream: Any, val slots: List<ServerCarriedSlot>) {
+        private val policies = slots.map { Triple(it.role, it.suppliesMaterials, it.beforeClick != null) }
+        override fun equals(other: Any?) =
+            other is CarriedStructure && descriptor == other.descriptor && upstream == other.upstream && policies == other.policies
+        override fun hashCode() = 31 * (31 * descriptor.hashCode() + upstream.hashCode()) + policies.hashCode()
+    }
+    internal class Cell(val module: String, val generation: Long, val entry: ServerModuleSlot, val carried: ServerCarriedSlot? = null)
     internal class Operation(val cells: List<Cell>) {
         val indexBySlot = IdentityHashMap<Slot, Int>().apply {
             cells.forEachIndexed { index, cell -> putIfAbsent(cell.entry.slot, index) }
@@ -54,9 +74,22 @@ internal class DynamicModuleInventory {
      * has no live group and may recover later within this same expansion. */
     fun expand(module: String, player: ServerPlayer, host: LayoutKind, provider: ServerModuleSlotProvider): Boolean {
         if (module in expanded) return true
-        if (expanded.size >= ServerModuleSlots.MAX_GROUPS) return false
+        if (module.startsWith(CARRIED_DYNAMIC_PREFIX) || expanded.keys.count { !it.startsWith(CARRIED_DYNAMIC_PREFIX) } >= ServerModuleSlots.MAX_GROUPS)
+            return false
         expanded[module] = Expansion(ServerModuleSlotContext(player, host, identities.incrementAndGet()), provider)
         return true
+    }
+
+    fun expandCarried(token: Long, player: ServerPlayer, host: LayoutKind, family: ResourceLocation,
+        view: () -> ServerCarriedContainerView?) {
+        val module = carriedDynamicGroup(token)
+        check(module !in expanded)
+        expanded[module] = Expansion(ServerModuleSlotContext(player, host, identities.incrementAndGet()), ServerModuleSlotProvider {
+            view()?.let { fresh ->
+                ServerModuleSlotGroup(CarriedStructure(CarriedDescriptor(family, fresh.descriptor), fresh.structure, fresh.slots.toList()),
+                    fresh.slots.map { it.entry }, fresh.metadata)
+            }
+        })
     }
 
     fun collapse(module: String): Boolean {
@@ -84,7 +117,9 @@ internal class DynamicModuleInventory {
             val old = expansion.live
             val group = observe(module, expansion) { view ->
                 val active = view.slots.map { it.slot.isActive }
-                val current = if (old == null || !old.matches(view) || active != old.active) newGroup(view, active) else old
+                val sources = view.slots.mapIndexed { index, entry -> if (active[index]) observedSource(player, entry) else null }
+                val current = if (old == null || !old.matches(view) || active != old.active || sources != old.sources)
+                    newGroup(view, active, sources) else old
                 require(current.slots.none { it.slot in wrappers }) { "Slot wrapper reused by another group or the native host" }
                 val observed = stock(module, current, player, cursor, view.metadata)
                 current to observed
@@ -104,30 +139,34 @@ internal class DynamicModuleInventory {
     }
 
     private fun stock(module: String, group: Group, player: ServerPlayer, cursor: ItemStack, metadata: ByteArray): DynamicSlotGroupStock {
-        val inventories = IdentityHashMap<Any, Int>()
+        val inventories = mutableMapOf<Any, Int>()
         val cells = mutableMapOf<ModuleSlotIdentity, Int>()
-        return DynamicSlotGroupStock(module, group.generation, group.slots.map { entry ->
+        return DynamicSlotGroupStock(module, group.generation, group.slots.mapIndexed { index, entry ->
             val slot = entry.slot
-            val active = slot.isActive
+            val active = group.active[index]
             val item = slot.item.copy()
             DynamicSlotStock(entry.key, item, (if (item.isEmpty) slot.maxStackSize else slot.getMaxStackSize(item)).coerceAtLeast(0), active,
                 active && slot.mayPickup(player),
                 active && !cursor.isEmpty && slot.mayPlace(cursor.copy()),
                 if (cursor.isEmpty || !active) 0 else slot.getMaxStackSize(cursor.copy()).coerceAtLeast(0),
-                inventories.getOrPut(entry.identity.storage) { inventories.size },
-                cells.getOrPut(entry.identity) { cells.size })
+                inventories.getOrPut(entry.identity.storageGroup()) { inventories.size },
+                cells.getOrPut(entry.identity) { cells.size },
+                group.sources[index])
         }, metadata.copyOf())
     }
 
     fun operation() = Operation(expanded.flatMap { (module, expansion) ->
-        expansion.live?.let { group -> group.slots.map { Cell(module, group.generation, it) } }.orEmpty()
+        expansion.live?.let { group -> group.slots.mapIndexed { index, entry ->
+            Cell(module, group.generation, entry, group.carried?.slots?.get(index))
+        } }.orEmpty()
     })
 
     fun target(target: DynamicSlotTarget): ServerModuleSlot? = expanded[target.moduleType]?.live
         ?.takeIf { it.generation == target.generation && target.key in it.enabled }?.byKey?.get(target.key)
 
     fun collection(scope: List<DynamicSlotGroupRef>): List<Slot>? {
-        if (scope.size > ServerModuleSlots.MAX_GROUPS || scope.map { it.moduleType }.toSet().size != scope.size ||
+        if (scope.size > ServerModuleSlots.MAX_GROUPS || scope.any { it.moduleType.startsWith(CARRIED_DYNAMIC_PREFIX) } ||
+            scope.map { it.moduleType }.toSet().size != scope.size ||
             scope.sumOf { it.keys.size.toLong() } > MAX_DYNAMIC_COLLECTION_CELLS) return null
         val byModule = scope.associateBy { it.moduleType }
         if (byModule.keys.any { it !in expanded }) return null
@@ -141,6 +180,32 @@ internal class DynamicModuleInventory {
                 group.slots.filter { it.key in selected }.forEach { add(it.slot) }
             }
         }
+    }
+
+    fun carriedCollection(token: Long): List<Slot> {
+        val group = expanded[carriedDynamicGroup(token)]?.live ?: return emptyList()
+        val carried = group.carried ?: return emptyList()
+        return group.slots.mapIndexedNotNull { index, entry ->
+            entry.slot.takeIf { group.active[index] && carried.slots[index].role == CarriedSlotRole.STORAGE }
+        }
+    }
+
+    fun carriedStock(stock: DynamicSlotGroupStock): CarriedExtensionStock? {
+        val carried = expanded[stock.moduleType]?.live?.takeIf { it.generation == stock.generation }?.carried ?: return null
+        return CarriedExtensionStock(carried.descriptor, stock.generation, stock.slots.mapIndexed { index, slot ->
+            CarriedSlotStock(slot, carried.slots[index].role)
+        }, stock.metadata)
+    }
+
+    fun carriedGenerationIsCurrent(token: Long, generation: Long): Boolean {
+        val module = carriedDynamicGroup(token)
+        val expansion = expanded[module] ?: return false
+        val group = expansion.live?.takeIf { it.generation == generation } ?: return false
+        val matches = observe(module, expansion) { view ->
+            expanded[module] === expansion && group.matches(view) && group.active == view.slots.map { it.slot.isActive }
+        } == true
+        if (!matches && expansion.live === group) expansion.live = null
+        return matches
     }
 
     fun commandInventory(module: String, ownsHost: () -> Boolean): ServerCommandModuleInventory? = expanded[module]?.let { expansion ->
@@ -160,7 +225,10 @@ internal class DynamicModuleInventory {
         val group = expansion.live?.takeIf { it.generation == cell.generation } ?: return false
         return observe(cell.module, expansion) { view ->
             expanded[cell.module] === expansion && group.matches(view) &&
-                view.slots.any { it.key == cell.entry.key && it.slot.isActive }
+                view.slots.withIndex().any { (index, entry) ->
+                    entry.key == cell.entry.key && entry.slot.isActive &&
+                        observedSource(expansion.context.player, entry) == group.sources[index]
+                }
         }.also { valid -> if (valid != true && expansion.live === group) expansion.live = null } == true
     }
 
@@ -185,12 +253,16 @@ internal class DynamicModuleInventory {
         }
     }
 
-    private fun newGroup(view: ServerModuleSlotGroup, active: List<Boolean>) =
-        Group(view.structure, identities.incrementAndGet(), view.slots, active)
+    private fun newGroup(view: ServerModuleSlotGroup, active: List<Boolean>, sources: List<SourceAddress?>) =
+        Group(view.structure, identities.incrementAndGet(), view.slots, active, sources)
+
+    private fun observedSource(player: ServerPlayer, entry: ServerModuleSlot): SourceAddress? =
+        entry.source?.takeIf { CarriedLocations.resolve(player, it)?.stack === entry.slot.item }
 
     private fun <T> observe(module: String, expansion: Expansion, inspect: (ServerModuleSlotGroup) -> T): T? = try {
         expansion.context.takeIf { it.isCurrent() }?.let(expansion.provider::slots)?.takeIf { expansion.context.isCurrent() }?.let { result ->
-            require(result.slots.size <= ServerModuleSlots.MAX_SLOTS_PER_GROUP && result.metadata.size <= ServerModuleSlots.MAX_METADATA_BYTES)
+            val max = if (module.startsWith(CARRIED_DYNAMIC_PREFIX)) MAX_CARRIED_EXTENSION_SLOTS else ServerModuleSlots.MAX_SLOTS_PER_GROUP
+            require(result.slots.size <= max && result.metadata.size <= ServerModuleSlots.MAX_METADATA_BYTES)
             val keys = hashSetOf<String>()
             val wrappers = IdentityHashMap<Slot, Unit>()
             require(result.slots.all { keys.add(it.key) && validDynamicSlotKey(it.key) && wrappers.put(it.slot, Unit) == null })

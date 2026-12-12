@@ -19,6 +19,20 @@ object UiLayers {
         pose.translate(0.0f, 0.0f, surface.z - native.implicitZ - pose.last().pose().m32())
     }
 
+    /** The rotated model needs depth on both sides of its centre, above the title backing. */
+    internal fun placeTitleItem(pose: PoseStack, title: UiSurface, scale: Float) {
+        val item = when (title) {
+            UiSurface.MODULE_TITLE -> UiSurface.MODULE_TITLE_ITEM
+            UiSurface.HOVER_TITLE -> UiSurface.HOVER_TITLE_ITEM
+            UiSurface.MODULE_PREVIEW -> UiSurface.MODULE_PREVIEW_ITEM
+            else -> error("Not a title surface: $title")
+        }
+        place(pose, item, NativeUiPath.NONE)
+        pose.scale(scale, scale, scale)
+        // Cancel renderItem's translation in the same scaled space in which it is applied.
+        pose.translate(0f, 0f, -NativeUiPath.ITEM.implicitZ.toFloat())
+    }
+
     /** Absolute GUI Z, not an addition to whichever native/overlay pose called us. A stage
      * submits all its batches before its pose or the caller's scissor can be retired. */
     @JvmStatic fun render(gui: GuiGraphics, surface: UiSurface, native: NativeUiPath, draw: Runnable) {

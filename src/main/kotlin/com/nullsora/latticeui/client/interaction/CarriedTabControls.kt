@@ -6,6 +6,7 @@ import com.nullsora.latticeui.client.rendering.CarriedTabRow
 import com.nullsora.latticeui.client.rendering.ModuleTitle
 import com.nullsora.latticeui.client.session.CarriedPageId
 import com.nullsora.latticeui.layout.UiRect
+import com.nullsora.latticeui.shared.carried.SourceAddress
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import net.minecraft.client.gui.ComponentPath
 import net.minecraft.client.gui.GuiGraphics
@@ -33,6 +34,7 @@ internal class CarriedTabControls(
     private val keyboardAvailable: () -> Boolean = { true },
     private val canOrganize: () -> Boolean = { true },
     private val organizingChanged: (Boolean) -> Unit = {},
+    private val retirePagePress: () -> Int? = { null },
 ) {
     data class Page(val id: CarriedPageId, val name: Component, val source: Component, val icon: ItemStack? = null)
     data class Group(
@@ -47,7 +49,6 @@ internal class CarriedTabControls(
         val projectedTitle: UiRect? = null,
     ) {
         val row = title?.let { CarriedTabRow.at(it, pages.size) }
-        val hoverSingle get() = titleDisplay == ModuleTitleDisplay.ON_HOVER && pages.size == 1
     }
 
     data class Snapshot(
@@ -56,6 +57,7 @@ internal class CarriedTabControls(
         val editing: Boolean,
         val busy: Boolean,
         val inputRevision: Long = 0L,
+        val retainPressDuringPaint: Boolean = false,
     )
 
     sealed interface Destination {
@@ -114,11 +116,16 @@ internal class CarriedTabControls(
     private var focus: Focus? = null
     private var pointer: Pair<Double, Double>? = null
 
-    private data class Auxiliary(val groupId: String, var pageId: CarriedPageId, var stamp: Stamp, val ownsOrganization: Boolean,
-        var targets: Boolean = false, var scroll: Int = 0, var cursor: AuxAction? = null, var invalid: Boolean = false)
+    private sealed class Popup(var stamp: Stamp, var scroll: Int = 0, var cursor: AuxAction? = null)
+    private class Auxiliary(val groupId: String, var pageId: CarriedPageId, stamp: Stamp, val ownsOrganization: Boolean,
+        var targets: Boolean = false, cursor: AuxAction? = null, var invalid: Boolean = false) : Popup(stamp, cursor = cursor)
+    private class SourcePicker(val x: Double, val y: Double, stamp: Stamp, val choices: List<SourceChoice>,
+        val available: () -> Boolean, val choose: (SourceAddress) -> Unit) :
+        Popup(stamp, cursor = AuxAction.Source(choices.first().address))
     private sealed interface AuxAction {
         data class Page(val id: CarriedPageId) : AuxAction
         data class MergeTarget(val id: String) : AuxAction
+        data class Source(val address: SourceAddress) : AuxAction
         enum class Direction : AuxAction { LEFT, RIGHT }
         enum class Command : AuxAction { MERGE, DETACH, CLOSE, BACK }
     }
@@ -127,7 +134,11 @@ internal class CarriedTabControls(
     private data class AuxHit(val command: AuxCommand, val bounds: UiRect)
     private data class AuxPress(val button: Int, val action: AuxAction, val bounds: UiRect)
     private var auxiliary: Auxiliary? = null
+    private var sourcePicker: SourcePicker? = null
+    private val popup: Popup? get() = auxiliary ?: sourcePicker
     private var auxiliaryPress: AuxPress? = null
+
+    data class SourceChoice(val address: SourceAddress, val label: Component, val open: Boolean)
 
     data class PopupRow(val bounds: UiRect, val label: Component, val enabled: Boolean, val selected: Boolean, val focused: Boolean)
     data class PopupView(val bounds: UiRect, val label: Component, val rows: List<PopupRow>,
@@ -146,7 +157,7 @@ internal class CarriedTabControls(
         override fun nextFocusPath(event: FocusNavigationEvent): ComponentPath? {
             if (!keyboardAvailable()) return null
             val state = live()
-            if (auxiliary != null) return if (isFocused) null else ComponentPath.leaf(this)
+            if (popup != null) return if (isFocused) null else ComponentPath.leaf(this)
             if (isFocused && event !is FocusNavigationEvent.TabNavigation) return null
             val reverse = event is FocusNavigationEvent.TabNavigation && !event.forward()
             val next = nextTabFocus(state, reverse, isFocused) ?: return null
@@ -155,7 +166,7 @@ internal class CarriedTabControls(
         }
         override fun getRectangle(): ScreenRectangle {
             val state = live()
-            val bounds = auxiliaryLayout(state)?.bounds ?: (focusedTarget(state) ?: nextTabFocus(state, false, false))?.let {
+            val bounds = popupLayout(state)?.bounds ?: (focusedTarget(state) ?: nextTabFocus(state, false, false))?.let {
                 if (it.stop.close) it.tab.cell.close else it.tab.cell.bounds
             } ?: return super.getRectangle()
             val left = floor(bounds.left).toInt()
@@ -167,7 +178,7 @@ internal class CarriedTabControls(
         override fun narrationPriority(): NarratableEntry.NarrationPriority {
             val state = live()
             return when {
-                isFocused && (auxiliary != null || focusedTarget(state) != null) -> NarratableEntry.NarrationPriority.FOCUSED
+                isFocused && (popup != null || focusedTarget(state) != null) -> NarratableEntry.NarrationPriority.FOCUSED
                 currentHover(state) != null -> NarratableEntry.NarrationPriority.HOVERED
                 else -> NarratableEntry.NarrationPriority.NONE
             }
@@ -175,12 +186,16 @@ internal class CarriedTabControls(
         override fun updateWidgetNarration(output: NarrationElementOutput) = narrate(output)
     }
 
-    val popupBounds: UiRect? get() = if (auxiliary == null) null else auxiliaryLayout(live())?.bounds
+    val popupBounds: UiRect? get() = if (popup == null) null else popupLayout(live())?.bounds
+    val choosingSource: Boolean get() {
+        if (sourcePicker != null) live()
+        return sourcePicker != null
+    }
     val popupView: PopupView? get() {
-        if (auxiliary == null) return null
+        if (popup == null) return null
         val state = live()
-        val menu = auxiliary ?: return null
-        val layout = auxiliaryLayout(state) ?: return null
+        val menu = popup ?: return null
+        val layout = popupLayout(state, menu) ?: return null
         val rows = visibleAuxRows(menu, layout).map { (cmd, bounds) ->
             PopupRow(bounds, cmd.label, cmd.enabled && !state.busy, cmd.selected, narration.isFocused && menu.cursor == cmd.action)
         }
@@ -212,14 +227,20 @@ internal class CarriedTabControls(
     }
     fun ownsRow(x: Double, y: Double): Boolean = !hostClosed && tabAt(snapshot(), x, y) != null
 
-    fun tooltipAt(x: Double, y: Double): List<Component>? = tabAt(live(), x, y)?.page?.let {
-        listOf(it.name, text("close_hint"))
+    fun tooltipAt(x: Double, y: Double): List<Component>? {
+        val state = live()
+        val menu = sourcePicker
+        if (menu != null && pointerOwner(x, y) == UiSurface.POPUP) {
+            val layout = popupLayout(state, menu) ?: return null
+            return visibleAuxRows(menu, layout).firstOrNull { it.bounds.contains(x, y) }?.let { listOf(it.command.label) }
+        }
+        return tabAt(state, x, y)?.page?.let { listOf(it.name, text("close_hint")) }
     }
 
     fun rowsAt(x: Double, y: Double): List<RowView> {
         val state = live()
         hovered = tabAt(state, x, y)
-        val focused = if (focus?.fromKeyboard == true && auxiliary == null && narration.isFocused && keyboardAvailable())
+        val focused = if (focus?.fromKeyboard == true && popup == null && narration.isFocused && keyboardAvailable())
             focusedTarget(state)?.stop else null
         return state.groups.mapNotNull { group ->
             val row = group.row ?: return@mapNotNull null
@@ -309,12 +330,12 @@ internal class CarriedTabControls(
             return true
         }
         observePress(button)
-        val menu = auxiliary
+        val menu = popup
         if (menu != null) {
-            val layout = auxiliaryLayout(state)
+            val layout = popupLayout(state, menu)
             if (layout?.bounds?.contains(x, y) != true || pointerOwner(x, y) != UiSurface.POPUP) {
                 retiredButtons += button
-                closeAuxiliary()
+                closePopup()
             } else {
                 val hit = visibleAuxRows(menu, layout).firstOrNull { it.bounds.contains(x, y) }
                 if (button == GLFW_MOUSE_BUTTON_LEFT && !state.busy && hit?.command?.enabled == true) {
@@ -345,7 +366,7 @@ internal class CarriedTabControls(
     }
 
     fun drag(x: Double, y: Double, button: Int): Boolean {
-        live()
+        live(pointerEvent = true)
         if (button in retiredButtons) return true
         auxiliaryPress?.let { return it.button == button }
         val original = capture ?: return false
@@ -371,18 +392,18 @@ internal class CarriedTabControls(
     }
 
     private fun releaseMatching(x: Double, y: Double, button: Int): Boolean {
-        val state = live()
+        val state = live(pointerEvent = true)
         if (retiredButtons.remove(button)) return true
         auxiliaryPress?.let { original ->
             if (original.button != button) return false
             auxiliaryPress = null
-            val menu = auxiliary ?: return true
-            val layout = auxiliaryLayout(state) ?: return true
+            val menu = popup ?: return true
+            val layout = popupLayout(state, menu) ?: return true
             if (pointerOwner(x, y) == UiSurface.POPUP) {
                 val match = visibleAuxRows(menu, layout).firstOrNull {
                     it.command.action == original.action && it.command.enabled && it.bounds == original.bounds && it.bounds.contains(x, y)
                 }
-                if (match != null) activateAuxiliary(state, menu, match.command.action)
+                if (match != null) activatePopup(state, menu, match.command.action)
             }
             return true
         }
@@ -432,20 +453,17 @@ internal class CarriedTabControls(
         val owner = pointerOwner(x, y)
         val titleTarget = titleGroupAt(state, x, y, owner)
         val contentTarget = if (owner == UiSurface.MODULE) state.groups.lastOrNull { it.content.contains(x, y) } else null
-        // A cross-group insert can vacate the only page's old module. Its former
-        // content is not an obstruction to a projected title that now sits there.
-        val projected = if (owner == null || contentTarget?.id == source.group.id && source.group.pages.size == 1)
-            projectedInsertion(state, source, x, y) else null
         val destination = when {
             titleTarget != null -> {
                 val index = titleTarget.row?.insertionAt(x, y) ?: return null
                 Destination.Insert(titleTarget.id, index)
             }
-            projected != null -> projected
-            owner == null || (source.group.hoverSingle && contentTarget?.id == source.group.id) ->
-                Destination.Place(source.group.bounds.left + x - source.startX, source.group.bounds.top + y - source.startY)
-            contentTarget != null && (source.group.hoverSingle ||
-                contentTarget.hoverSingle && y < contentTarget.content.top + CarriedTabRow.HEIGHT) ->
+            // The placement preview knows whether the source footprint will be vacated.
+            owner == null || contentTarget?.id == source.group.id ->
+                projectedInsertion(state, source, x, y) ?: Destination.Place(
+                    source.group.bounds.left + x - source.startX, source.group.bounds.top + y - source.startY)
+            contentTarget?.titleDisplay == ModuleTitleDisplay.ON_HOVER &&
+                y < contentTarget.content.top + CarriedTabRow.HEIGHT ->
                 Destination.Insert(contentTarget.id, contentTarget.pages.size)
             else -> return null // Includes higher bands, other modules, and native protected regions.
         }
@@ -467,29 +485,30 @@ internal class CarriedTabControls(
         val keyId = key to scan
         if (keyId in heldKeys || ClientModuleInputRetirement.isRetiredKey(key, scan)) return true
         val state = live()
-        if (key == GLFW_KEY_ESCAPE && (capture != null || auxiliary != null)) {
+        if ((key == GLFW_KEY_ESCAPE && (capture != null || popup != null)) ||
+            (sourcePicker != null && CarriedContainerKeyMappings.matches(key, scan))) {
             heldKeys += keyId
             cancelCapture()
-            closeAuxiliary()
+            closePopup()
             return true
         }
         if (!keyboardAvailable()) return false
         val activate = key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER || key == GLFW_KEY_SPACE
         val backwards = key == GLFW_KEY_UP || key == GLFW_KEY_LEFT
         val forwards = key == GLFW_KEY_DOWN || key == GLFW_KEY_RIGHT
-        if (auxiliary != null) {
-            val menu = auxiliary ?: return false
-            val layout = auxiliaryLayout(state) ?: return false
+        val menu = popup
+        if (menu != null) {
+            val layout = popupLayout(state, menu) ?: return false
             if (key == GLFW_KEY_TAB || backwards || forwards) {
                 heldKeys += keyId
-                stepAuxiliary(menu, layout, backwards || key == GLFW_KEY_TAB && mods and GLFW_MOD_SHIFT != 0)
+                if (auxiliaryPress == null) stepAuxiliary(menu, layout, backwards || key == GLFW_KEY_TAB && mods and GLFW_MOD_SHIFT != 0)
                 return true
             }
             if (activate) {
                 heldKeys += keyId
                 val action = menu.cursor ?: return true
                 if (!state.busy && auxiliaryPress == null && layout.commands.any { it.action == action && it.enabled })
-                    activateAuxiliary(state, menu, action)
+                    activatePopup(state, menu, action)
                 return true
             }
             return false
@@ -523,11 +542,11 @@ internal class CarriedTabControls(
     fun openAuxiliary(groupId: String): Boolean {
         if (hostClosed || startingOrganization) return false
         val state = live()
-        if (capture != null || auxiliary != null || organizing) return false
+        if (capture != null || popup != null || organizing) return false
         val group = state.groups.firstOrNull { it.id == groupId && it.pages.isNotEmpty() } ?: return false
         val menu = Auxiliary(groupId, group.selected, state.stamp(), ownsOrganization = !state.editing,
             cursor = AuxAction.Page(group.selected))
-        val layout = auxiliaryLayout(state, menu) ?: return false
+        val layout = popupLayout(state, menu) ?: return false
         // The invoking property button can still own its native press. The host's
         // organization admission excludes that press, while state.busy still blocks commands.
         if (menu.ownsOrganization && !canOrganize()) return false
@@ -544,20 +563,45 @@ internal class CarriedTabControls(
         return true
     }
 
+    fun openSources(x: Double, y: Double, choices: List<SourceChoice>, available: () -> Boolean,
+        choose: (SourceAddress) -> Unit): Boolean {
+        val state = live()
+        if (hostClosed || state.busy || state.editing || !state.viewport.contains(x, y) ||
+            capture != null || popup != null || organizing || choices.isEmpty() || !available()) return false
+        val menu = SourcePicker(x, y, state.stamp(), choices.toList(), available, choose)
+        if (popupLayout(state, menu) == null) return false
+        sourcePicker = menu
+        focus = null
+        focusNative(narration)
+        return true
+    }
+
     fun mouseScrolled(x: Double, y: Double, amount: Double): Boolean {
         val state = live()
-        val menu = auxiliary ?: return ownsRow(x, y)
-        val layout = auxiliaryLayout(state) ?: return true
+        val menu = popup ?: return ownsRow(x, y)
+        val layout = popupLayout(state, menu) ?: return true
         if (auxiliaryPress == null && layout.bounds.contains(x, y) && pointerOwner(x, y) == UiSurface.POPUP && amount.isFinite())
             menu.scroll = (menu.scroll - amount.compareTo(0.0)).coerceIn(0, (layout.commands.size - layout.rows).coerceAtLeast(0))
         return true
     }
 
-    private fun auxiliaryLayout(state: Snapshot, menu: Auxiliary? = auxiliary): AuxLayout? {
+    private fun popupLayout(state: Snapshot, menu: Popup? = popup): AuxLayout? {
         menu ?: return null
+        if (state.viewport.width < 60.0) return null
+        if (menu is SourcePicker) {
+            val commands = menu.choices.map { AuxCommand(AuxAction.Source(it.address), it.label, selected = it.open) }
+            val rows = minOf(commands.size, 9, ((state.viewport.height - AUX_HEADER - 2.0) / AUX_ROW).toInt())
+            if (rows <= 0) return null
+            val width = minOf(244.0, state.viewport.width)
+            val height = AUX_HEADER + AUX_ROW * rows + 2.0
+            val left = menu.x.coerceIn(state.viewport.left, state.viewport.right - width)
+            val top = menu.y.coerceIn(state.viewport.top, state.viewport.bottom - height)
+            return AuxLayout(UiRect(left, top, width, height), rows, commands, text("source_picker"))
+        }
+        require(menu is Auxiliary)
         val group = state.groups.firstOrNull { it.id == menu.groupId } ?: return null
         val index = group.pages.indexOfFirst { it.id == menu.pageId }
-        if (index < 0 || state.viewport.width < 60.0) return null
+        if (index < 0) return null
         val commands = if (menu.targets) listOf(AuxCommand(AuxAction.Command.BACK, text("back"))) +
             state.groups.filter { it.id != group.id }.mapNotNull { target ->
                 target.pages.firstOrNull { it.id == target.selected }?.let {
@@ -586,13 +630,13 @@ internal class CarriedTabControls(
         return AuxLayout(UiRect(left, top, width, height), rows, commands, title)
     }
 
-    private fun visibleAuxRows(menu: Auxiliary, layout: AuxLayout): List<AuxHit> = layout.commands.drop(menu.scroll)
+    private fun visibleAuxRows(menu: Popup, layout: AuxLayout): List<AuxHit> = layout.commands.drop(menu.scroll)
         .take(layout.rows).mapIndexed { index, command ->
             AuxHit(command, UiRect(layout.bounds.left + 2.0, layout.bounds.top + AUX_HEADER + index * AUX_ROW,
                 layout.bounds.width - 4.0, AUX_ROW))
         }
 
-    private fun stepAuxiliary(menu: Auxiliary, layout: AuxLayout, reverse: Boolean) {
+    private fun stepAuxiliary(menu: Popup, layout: AuxLayout, reverse: Boolean) {
         val actionable = layout.commands.filter(AuxCommand::enabled)
         if (actionable.isEmpty()) return
         val previous = actionable.indexOfFirst { it.action == menu.cursor }
@@ -605,7 +649,15 @@ internal class CarriedTabControls(
         if (absolute >= menu.scroll + layout.rows) menu.scroll = absolute - layout.rows + 1
     }
 
-    private fun activateAuxiliary(state: Snapshot, menu: Auxiliary, action: AuxAction) {
+    private fun activatePopup(state: Snapshot, menu: Popup, action: AuxAction) {
+        if (state.busy) return
+        if (menu is SourcePicker) {
+            val source = (action as? AuxAction.Source)?.address ?: return
+            closePopup()
+            if (menu.available()) menu.choose(source)
+            return
+        }
+        require(menu is Auxiliary)
         val group = state.groups.firstOrNull { it.id == menu.groupId } ?: return
         menu.invalid = false
         val destination: Destination = when (action) {
@@ -624,6 +676,7 @@ internal class CarriedTabControls(
             }
             AuxAction.Command.DETACH -> Destination.DetachNearby
             AuxAction.Command.CLOSE -> { completeAuxiliary(menu) { close(menu.pageId) }; return }
+            is AuxAction.Source -> return
         }
         val request = DropRequest(group.id, menu.pageId, destination)
         if (preview(request) == null) menu.invalid = true
@@ -637,13 +690,13 @@ internal class CarriedTabControls(
 
     private fun narrate(output: NarrationElementOutput) {
         val state = live()
-        val menu = auxiliary
+        val menu = popup
         if (menu != null) {
-            val layout = auxiliaryLayout(state) ?: return
+            val layout = popupLayout(state, menu) ?: return
             val index = layout.commands.indexOfFirst { it.action == menu.cursor }
             output.add(NarratedElementType.TITLE, layout.commands.getOrNull(index)?.label ?: layout.label)
             if (index >= 0) output.add(NarratedElementType.POSITION, Component.translatable("narrator.position.list", index + 1, layout.commands.size))
-            if (menu.invalid) output.add(NarratedElementType.HINT, text("invalid"))
+            if (menu is Auxiliary && menu.invalid) output.add(NarratedElementType.HINT, text("invalid"))
             return
         }
         val target = if (narration.isFocused) focusedTarget(state) else null
@@ -656,23 +709,27 @@ internal class CarriedTabControls(
         output.add(NarratedElementType.USAGE, text(if (target?.stop?.close == true) "close_hint" else "select_hint"))
     }
 
-    private fun live(acceptOrganizationTransition: Boolean = false): Snapshot {
+    private fun live(acceptOrganizationTransition: Boolean = false, pointerEvent: Boolean = false): Snapshot {
         if (hostClosed) return Snapshot(emptyList(), viewport = UiRect(0.0, 0.0, 0.0, 0.0), editing = false, busy = true)
         val state = snapshot()
         // The mode callback can inspect capture/popup while native focus is being retired.
         // Validate once it returns, rather than cancelling against its intermediate state.
         if (startingOrganization) return state
+        // Pre-paint geometry queries must not retire a press from the preceding frame.
+        // An actual drag/release still requires the current frame's painted surface.
+        fun Snapshot.rejectPress() = busy && (pointerEvent || !retainPressDuringPaint)
         val wasOrganizing = organizing
         if (capture?.let { original ->
                 val pressedTitle = requireNotNull(original.group.title)
-                state.busy || !original.stamp.matches(state.stamp(), acceptOrganizationTransition) ||
+                state.rejectPress() || !original.stamp.matches(state.stamp(), acceptOrganizationTransition) ||
                     (!original.dragging && state.groups.firstOrNull { it.id == original.group.id }?.title?.let {
                         it.bounds == pressedTitle.bounds && it.surface == pressedTitle.surface && it.tabBounds == pressedTitle.tabBounds
                     } != true)
             } == true) cancelCapture()
         if (auxiliary?.let { !it.stamp.matches(state.stamp(), acceptOrganizationTransition) } == true) closeAuxiliary()
+        if (sourcePicker?.let { it.stamp != state.stamp() || !it.available() } == true) closePopup()
         val current = if (wasOrganizing && !organizing) snapshot() else state
-        if (current.busy) cancelAuxiliaryPress()
+        if (current.rejectPress()) cancelAuxiliaryPress()
         return current
     }
 
@@ -719,9 +776,18 @@ internal class CarriedTabControls(
         if (old.ownsOrganization && !keepOrganization) finishOrganization()
     }
 
+    private fun closePopup() {
+        if (sourcePicker == null) { closeAuxiliary(); return }
+        cancelAuxiliaryPress()
+        sourcePicker = null
+        narration.setFocused(false)
+    }
+
     fun retire() {
+        // Page controls share the group's release fence, including transfer on host close.
+        retirePagePress()?.let { retiredButtons += it }
         cancelCapture()
-        closeAuxiliary()
+        closePopup()
         focus = null
         hovered = null
         narration.setFocused(false)

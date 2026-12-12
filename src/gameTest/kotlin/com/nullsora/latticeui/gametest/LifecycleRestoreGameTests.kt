@@ -6,6 +6,7 @@ import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.protocol.carried.CarriedContainerPackets
 import com.nullsora.latticeui.server.actions.CarriedRequests
 import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain as mainSource
+import com.nullsora.latticeui.shared.carried.MAX_CARRIED_BANKS
 import com.nullsora.latticeui.shared.carried.RestoreScope
 import com.nullsora.latticeui.shared.carried.SourceAddress
 import com.nullsora.latticeui.server.CarriedContainerConfig
@@ -564,14 +565,14 @@ object LifecycleRestoreGameTests {
             buf.clear(); CarriedContainerPackets.SavedState.CODEC.encode(buf, mixed)
             check(CarriedContainerPackets.SavedState.CODEC.decode(buf) == mixed && buf.readableBytes() == 0,
                 "denial retains the complete source address for client presentation matching, never auth")
-            for (count in listOf(-1, 37, Int.MAX_VALUE)) {
+            for (count in listOf(-1, MAX_CARRIED_BANKS + 1, Int.MAX_VALUE)) {
                 buf.clear(); buf.writeLong(4); buf.writeVarInt(count)
                 check(rejects { CarriedContainerPackets.SavedState.CODEC.decode(buf) }, "read count is bounded BEFORE allocating entries")
                 buf.clear(); buf.writeLong(4); buf.writeVarInt(count)
                 check(rejects { CarriedContainerPackets.BatchReady.CODEC.decode(buf) }, "Ready bounds its list BEFORE allocating tokens")
             }
             val outsideMain = SourceAddress(reply.results.first().source.domain, 36)
-            for (results in listOf(List(37) { reply.results.first() }, listOf(reply.results[0], reply.results[0]),
+            for (results in listOf(List(MAX_CARRIED_BANKS + 1) { reply.results.first() }, listOf(reply.results[0], reply.results[0]),
                 listOf(reply.results[0].copy(token = 0)), listOf(reply.results[0].copy(source = outsideMain)),
                 listOf(reply.results[0].copy(status = 4)), listOf(reply.results[0], reply.results[1].copy(bankId = reply.results[0].bankId)))) {
                 buf.clear()
@@ -579,17 +580,18 @@ object LifecycleRestoreGameTests {
             }
             val capture = Capture(); player.inventoryMenu.setSynchronizer(capture)
             capture.clear()
-            for (tokens in listOf(listOf(0L), listOf(-1L), listOf(1L, 1L), (1L..37L).toList())) {
+            for (tokens in listOf(listOf(0L), listOf(-1L), listOf(1L, 1L),
+                (1L..MAX_CARRIED_BANKS + 1L).toList())) {
                 buf.clear()
                 check(rejects { CarriedContainerPackets.BatchReady.CODEC.encode(buf, CarriedContainerPackets.BatchReady(4, tokens)) }, "Ready encoder rejects nonpositive/duplicate/oversized tokens")
                 buf.clear(); buf.writeLong(4); buf.writeVarInt(tokens.size); tokens.forEach(buf::writeLong)
                 check(rejects { CarriedContainerPackets.BatchReady.CODEC.decode(buf) }, "Ready decoder rejects the same malformed shapes")
             }
-            for (tokens in listOf(emptyList(), (1L..36L).toList())) {
+            for (tokens in listOf(emptyList(), (1L..MAX_CARRIED_BANKS.toLong()).toList())) {
                 buf.clear()
                 val ready = CarriedContainerPackets.BatchReady(4, tokens)
                 CarriedContainerPackets.BatchReady.CODEC.encode(buf, ready)
-                check(CarriedContainerPackets.BatchReady.CODEC.decode(buf) == ready && buf.readableBytes() == 0, "Ready permits explicit cancellation and natural 36-source capacity")
+                check(CarriedContainerPackets.BatchReady.CODEC.decode(buf) == ready && buf.readableBytes() == 0, "Ready permits explicit cancellation and its full wire capacity")
             }
             buf.clear(); buf.writeLong(0); buf.writeVarInt(0)
             check(rejects { CarriedContainerPackets.BatchReady.CODEC.decode(buf) }, "Ready rejects nonpositive request identity")
@@ -646,7 +648,7 @@ object LifecycleRestoreGameTests {
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
     fun nativeArchiveMissingForeignDuplicateCorruptAndOversizedRecordsFailClosedIndependently(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
-        for (path in 0..15) {
+        for (path in 0..16) {
             val player = fixture.create()
             player.inventory.setItem(9, box(5).apply {
                 if (path == 10) set(DataComponents.CUSTOM_DATA, CustomData.of(CompoundTag().apply { putByteArray("large", ByteArray(1024 * 1024)) }))
@@ -659,20 +661,23 @@ object LifecycleRestoreGameTests {
             val data = archive.getCompound("NeoForgeData").getCompound(CarriedContainerAccess.RESTORE_DATA_KEY)
             val entries = data.getList("sources", Tag.TAG_COMPOUND.toInt())
             val expectedPositions = if (path == 10) listOf(10, 11) else listOf(9, 10, 11)
-            check(data.getInt("version") == 3 && entries.size == expectedPositions.size &&
+            check(data.getInt("version") == 4 && entries.size == expectedPositions.size &&
                 expectedPositions.withIndex().all { (i, position) ->
                     val entry = entries.getCompound(i)
                     val source = entry.getCompound("source")
                     !entry.contains("slot") && source.getString("domain") == "latticeui:player_main" &&
-                        source.contains("position", Tag.TAG_INT.toInt()) && source.getInt("position") == position
-                }, "native writer records ordered v3 domain/position addresses and drops only oversized comparison data")
+                         source.contains("position", Tag.TAG_INT.toInt()) && source.getInt("position") == position &&
+                         source.contains("qualifier", Tag.TAG_STRING.toInt()) && source.getString("qualifier").isEmpty()
+                 }, "native writer records ordered v4 source addresses and drops only oversized comparison data")
             when (path) {
                 0 -> archive.remove("NeoForgeData")
                 1 -> archive.getCompound("NeoForgeData").remove(CarriedContainerAccess.RESTORE_DATA_KEY)
                 2 -> data.putUUID("owner", UUID.randomUUID())
                 3 -> entries.add(entries.getCompound(0).copy())
                 4 -> entries.add(entries.getCompound(2).copy().apply { getCompound("source").putInt("position", 12) })
-                5 -> data.put("sources", ListTag().apply { repeat(37) { add(entries.getCompound(0).copy()) } })
+                5 -> data.put("sources", ListTag().apply {
+                    repeat(MAX_CARRIED_BANKS * 2 + 1) { add(entries.getCompound(0).copy()) }
+                })
                 6 -> entries.getCompound(0).put("expected", StringTag.valueOf("corrupt"))
                 7 -> entries.getCompound(0).getCompound("expected").putByteArray("large", ByteArray(1024 * 1024))
                 8 -> data.putByteArray("oversized-root", ByteArray(8 * 1024 * 1024))
@@ -689,6 +694,7 @@ object LifecycleRestoreGameTests {
                 15 -> entries.add(entries.getCompound(0).copy().apply {
                     getCompound("source").putString("domain", "latticeui_test:player_main")
                 })
+                16 -> entries.getCompound(0).getCompound("source").putString("qualifier", "not_native")
             }
             player.load(archive) // SAME entity: absent data must not reuse its previous persistent key.
             val reply = GameTestCarriedAccess.savedRestoreOnServer(player, 12)

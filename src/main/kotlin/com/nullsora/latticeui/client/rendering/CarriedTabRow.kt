@@ -4,11 +4,11 @@ import com.nullsora.latticeui.layout.UiRect
 
 /** One set of half-open screen-space edges for drawing, text budgets, clicks and drop markers. */
 internal class CarriedTabRow private constructor(val bounds: UiRect, count: Int) {
-    private val divisor = maxOf(3, count)
+    private val divisor = maxOf(MIN_DIVISOR, count)
     private val edges = (0..count).map { bounds.left + bounds.width * it / divisor }
     private val iconSize = if (count == 5) 7.0 else 8.0
     val cells = edges.zipWithNext().mapIndexed { index, (left, right) ->
-        val closeLeft = maxOf(left, right - 8.0)
+        val closeLeft = maxOf(left, right - ACTION_WIDTH)
         Cell(index, UiRect(left, bounds.top, right - left, bounds.height),
             UiRect(closeLeft, bounds.top, right - closeLeft, bounds.height), iconSize)
     }
@@ -30,6 +30,9 @@ internal class CarriedTabRow private constructor(val bounds: UiRect, count: Int)
 
     fun hit(x: Double, y: Double): Cell? = cells.firstOrNull { it.bounds.contains(x, y) }
 
+    /** Starting a drag here moves the group; dropping a tab here still appends it. */
+    fun inEmptyTail(x: Double, y: Double): Boolean = bounds.contains(x, y) && x >= edges.last()
+
     /** Original array boundary, before removing the dragged source page from that array. */
     fun insertionAt(x: Double, y: Double): Int? {
         if (!bounds.contains(x, y)) return null
@@ -43,6 +46,10 @@ internal class CarriedTabRow private constructor(val bounds: UiRect, count: Int)
 
     companion object {
         const val HEIGHT = 9.0
+        const val ACTION_WIDTH = 8.0
+        private const val MIN_DIVISOR = 3
+        // Group grip + group close, plus a full drag target beside the page close.
+        const val MIN_SINGLE_TITLE_WIDTH = 2 * ACTION_WIDTH + MIN_DIVISOR * (8.0 + ACTION_WIDTH)
         private const val NAME_HEIGHT = 8.0
 
         fun at(title: ModuleTitle, count: Int): CarriedTabRow? =
@@ -51,8 +58,8 @@ internal class CarriedTabRow private constructor(val bounds: UiRect, count: Int)
         // A projected multi-page carried group has the same grip and whole-group close as a
         // committed one, but has no effective title for hit testing until the move commits.
         fun projected(title: UiRect, count: Int): CarriedTabRow {
-            val left = title.left + 8.0
-            val right = title.right - 8.0
+            val left = title.left + ACTION_WIDTH
+            val right = title.right - ACTION_WIDTH
             return CarriedTabRow(UiRect(left, title.top, (right - left).coerceAtLeast(0.0), title.height), count)
         }
     }

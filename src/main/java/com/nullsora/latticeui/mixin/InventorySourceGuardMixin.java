@@ -29,12 +29,15 @@ public abstract class InventorySourceGuardMixin {
         if (player instanceof ServerPlayer server && items instanceof GuardedCellList<?> mainGuard
                 && armor instanceof GuardedCellList<?> armorGuard && offhand instanceof GuardedCellList<?> offhandGuard) {
             Inventory inventory = (Inventory)(Object)this;
-            // These are destinations only. A vanilla F swap writes the offhand before clearing the origin.
-            GuardedCellList.Guard<ItemStack> outsideMain = (index, replacement) -> {
-                if (server.getInventory() == inventory) CarriedContainerAccess.beforeNonSourceWrite(server, replacement);
-            };
-            ((GuardedCellList<ItemStack>)armorGuard).latticeui$guard(outsideMain);
-            ((GuardedCellList<ItemStack>)offhandGuard).latticeui$guard(outsideMain);
+            ((GuardedCellList<ItemStack>)armorGuard).latticeui$guard((index, replacement) -> {
+                if (server.getInventory() != inventory) return;
+                if (index == 2) CarriedContainerAccess.beforeSourceWrite(server, CarriedLocations.playerChest(), replacement);
+                else CarriedContainerAccess.beforeNonSourceWrite(server, replacement);
+            });
+            ((GuardedCellList<ItemStack>)offhandGuard).latticeui$guard((index, replacement) -> {
+                if (server.getInventory() == inventory)
+                    CarriedContainerAccess.beforeSourceWrite(server, CarriedLocations.playerOffhand(), replacement);
+            });
             ((GuardedCellList<ItemStack>)mainGuard).latticeui$guard((index, replacement) -> {
                 if (server.getInventory() == inventory) {
                     CarriedContainerAccess.beforeSourceWrite(server, CarriedLocations.playerMain(index), replacement);
@@ -52,6 +55,8 @@ public abstract class InventorySourceGuardMixin {
                     CarriedContainerAccess.beforeSourceWrite(server, CarriedLocations.playerMain(index), ItemStack.EMPTY);
                 }
             }
+            CarriedContainerAccess.beforeSourceChange(server, CarriedLocations.playerOffhand());
+            CarriedContainerAccess.beforeSourceChange(server, CarriedLocations.playerChest());
         }
     }
 }

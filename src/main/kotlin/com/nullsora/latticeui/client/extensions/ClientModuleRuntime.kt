@@ -760,10 +760,10 @@ internal class ClientModuleRuntime(
         else -> null
     }
 
-    fun inventoryCollectionScope(): List<DynamicSlotGroupRef> {
+    fun inventoryCollectionScope(carriedCover: UiRect? = null): List<DynamicSlotGroupRef> {
         if (session.mode != LayoutMode.USE) return emptyList()
         val hover = activeHover()
-        val covered = hover?.second?.raised?.placement?.body
+        val covered = hover?.second?.raised?.placement?.body ?: carriedCover
         return entries.values.mapNotNull { entry ->
             if (hover != null && entry === hover.first) hover.second.collection(null) else entry.stock?.current()?.collection(covered)
         }

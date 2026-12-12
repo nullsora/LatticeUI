@@ -1,6 +1,7 @@
 package com.nullsora.latticeui.client.session
 
 import com.nullsora.latticeui.api.ModuleTitleDisplay
+import com.nullsora.latticeui.api.client.carried.ClientCarriedContainers
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.LayoutSession.CarriedLayoutEdit
 import com.nullsora.latticeui.layout.ModuleSize
@@ -9,8 +10,11 @@ import com.nullsora.latticeui.client.storage.layout.CarriedGroupPresentation
 import com.nullsora.latticeui.client.storage.layout.MAX_CARRIED_TAB_PAGES
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel.State
 import com.nullsora.latticeui.shared.carried.CarriedKind
+import com.nullsora.latticeui.shared.carried.CarriedDescriptor
+import com.nullsora.latticeui.shared.carried.MAX_CARRIED_EXTENSION_SLOTS
 import com.nullsora.latticeui.shared.carried.SourceAddress
 import com.nullsora.latticeui.shared.catalog.ModuleType
+import com.nullsora.latticeui.shared.catalog.sizeForSwitch
 import com.nullsora.latticeui.shared.catalog.supports
 import net.minecraft.world.item.ItemStack
 
@@ -23,6 +27,13 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
     /** Client-only appearance of the source matched when this access was placed. */
     data class Page(val access: State, val sourceAppearance: ItemStack?) {
         val id = CarriedPageId(access.epoch, access.token)
+    }
+
+    data class Viewport(val descriptor: CarriedDescriptor, val generation: Long,
+        val total: Int, val upgradeSlots: Int, val row: Int = 0) {
+        fun grid(size: ModuleSize) = CarriedGrid(size)
+        fun maxRow(size: ModuleSize) = grid(size).maxRow(total)
+        fun fits(size: ModuleSize) = grid(size).fits
     }
 
     sealed interface MoveSource {
@@ -54,7 +65,11 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
     private val pages = linkedMapOf<CarriedPageId, Page>() // access opening order, never tab order
     private val groupByPage = mutableMapOf<CarriedPageId, String>()
     private val groupByInstance = linkedMapOf<String, Group>()
+    private val viewports = mutableMapOf<CarriedPageId, Viewport>()
+    private val unavailableViewports = mutableSetOf<CarriedPageId>()
     var revision: Long = 0
+        private set
+    var displayRevision: Long = 0
         private set
 
     init {
@@ -78,6 +93,14 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
         pages.entries.firstOrNull { it.value.access.source == source }?.key
     fun group(instanceId: String): Group? = groupByInstance[instanceId]
     fun groupForPage(id: CarriedPageId): Group? = groupByPage[id]?.let(::group)
+    fun viewport(id: CarriedPageId): Viewport? {
+        val group = groupForPage(id) ?: return null
+        if (group.current != id || id in unavailableViewports || !session.isCarriedExpanded(group.instanceId)) return null
+        val size = session.captureModulePresentation(group.instanceId)?.size ?: return null
+        val view = viewports[id]?.takeIf { it.fits(size) } ?: return null
+        val row = view.row.coerceAtMost(view.maxRow(size))
+        return if (row == view.row) view else view.copy(row = row).also { viewports[id] = it }
+    }
 
     fun eligibleTokens(includeBackground: Boolean): List<Long> = pages.keys.mapNotNull { id ->
         val group = groupForPage(id) ?: return@mapNotNull null
@@ -93,7 +116,8 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
                 groupByInstance[group.instanceId] = group
                 return false
             }
-            revision++
+            resetViewport(id)
+            organizationChanged()
         }
         return true
     }
@@ -102,11 +126,12 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
         !session.isClosed && CarriedPageId(grant.epoch, grant.token) !in pages &&
             (pages.isEmpty() || pages.keys.first().epoch == grant.epoch) &&
             pageForSource(grant.source) == null &&
-            (grant.kind != CarriedKind.ENDER || pages.values.none { it.access.kind == CarriedKind.ENDER })
+            typeFor(grant)?.let { !it.singleton || pages.values.none { page -> typeFor(page.access) == it } } == true
 
     fun activate(instanceId: String, grant: State, sourceAppearance: ItemStack? = null): CarriedPageId? {
-        if (!canActivate(grant) || instanceId in groupByInstance ||
-            session.captureCarriedContainerPresentation(instanceId)?.type != grant.kind.moduleType()) return null
+        val display = session.captureCarriedContainerPresentation(instanceId) ?: return null
+        if (!canActivate(grant) || instanceId in groupByInstance || display.type != typeFor(grant) ||
+            !supportsDisplay(grant, display.variantId, display.size)) return null
         return bindGroup(instanceId, listOf(Page(grant, sourceAppearance)), grant.source).current
     }
 
@@ -118,13 +143,11 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
         val restored = mutableSetOf<CarriedPageId>()
         for (record in candidates.mapNotNull { recordsBySource[it.access.source] }.distinct()) {
             val display = record.presentation
-            val variant = display.type.variants.firstOrNull { it.stableId == display.variantId } ?: continue
-            val group = record.retaining { source ->
-                pagesBySource[source]?.access?.let { grant ->
-                    grant.kind.moduleType() == display.type && canActivate(grant) &&
-                        supportsDisplay(grant, display.variantId, variant.size)
-                } == true
-            } ?: continue
+            fun eligible(source: SourceAddress): State? = pagesBySource[source]?.access?.takeIf { grant ->
+                typeFor(grant) == display.type && canActivate(grant) && supportsDisplay(grant, display.variantId, display.size)
+            }
+            val seed = eligible(record.selectedSource) ?: record.sources.firstNotNullOfOrNull(::eligible) ?: continue
+            val group = record.retaining { source -> eligible(source)?.sameFamily(seed) == true } ?: continue
             val placement = session.planCarriedContainerRestore(display)
             val view = placement?.let(session::activateCarriedContainer)
             if (view == null) {
@@ -149,7 +172,7 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
         }
         val group = Group(instanceId, ids, ids[members.indexOfFirst { it.access.source == selectedSource }])
         groupByInstance[instanceId] = group
-        revision++
+        organizationChanged()
         return group
     }
 
@@ -157,14 +180,17 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
         val group = groupForPage(pageId) ?: return null
         val grant = pages.remove(pageId)?.access ?: return null
         groupByPage.remove(pageId)
+        viewports.remove(pageId)
+        unavailableViewports.remove(pageId)
         val remaining = withoutPage(group, pageId)
         if (remaining == null) {
             groupByInstance.remove(group.instanceId)
             session.endCarriedContainer(group.instanceId, rememberPosition)
         } else {
             groupByInstance[group.instanceId] = remaining
+            if (group.current != remaining.current) resetViewport(remaining.current)
         }
-        revision++
+        organizationChanged()
         return grant
     }
 
@@ -195,9 +221,11 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
                         ?: return null
                     MovePlan(this, revision, from, null, from.copy(pages = order), null, null, layout, addsTitle = false)
                 } else {
-                    if (into.pages.size >= MAX_CARRIED_TAB_PAGES || (into.pages + pageId).any { page(it)?.kind != CarriedKind.SHULKER })
-                        return null
+                    val moving = page(pageId) ?: return null
+                    if (into.pages.size >= MAX_CARRIED_TAB_PAGES ||
+                        into.pages.any { candidate -> page(candidate)?.sameFamily(moving) != true }) return null
                     val target = session.captureModulePresentation(into.instanceId) ?: return null
+                    if (target.type != typeFor(moving)) return null
                     val order = into.pages.toMutableList().apply { add(destination.index, pageId) }.toList()
                     if (!supportsDisplay(order, target.variantId, target.size)) return null
                     val remaining = withoutPage(from, pageId)
@@ -238,7 +266,12 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
             indexGroups()
             true
         }
-        if (committed) revision++ else {
+        if (committed) {
+            groupByInstance.values.forEach { new ->
+                if (previousGroups[new.instanceId]?.current != new.current) resetViewport(new.current)
+            }
+            organizationChanged()
+        } else {
             groupByInstance.clear()
             groupByInstance.putAll(previousGroups)
             indexGroups()
@@ -252,10 +285,101 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
     }
 
     private fun supportsDisplay(members: List<CarriedPageId>, variant: String?, size: ModuleSize): Boolean =
-        members.all { id -> page(id)?.let { supportsDisplay(it, variant, size) } == true }
+        members.all { id -> page(id)?.let {
+            (it.kind != CarriedKind.EXTENSION || id in viewports && id !in unavailableViewports) &&
+                supportsDisplay(it, variant, size)
+        } == true }
 
-    private fun supportsDisplay(grant: State, variant: String?, size: ModuleSize): Boolean =
-        grant.kind.moduleType().variants.any { it.stableId == variant && it.supports(size) }
+    internal fun typeFor(grant: State): ModuleType? = when (grant.kind) {
+        CarriedKind.SHULKER -> ModuleType.CARRIED_SHULKER
+        CarriedKind.ENDER -> ModuleType.CARRIED_ENDER
+        CarriedKind.EXTENSION -> grant.descriptor?.let { ClientCarriedContainers.binding(it.family) }
+            ?.let { session.carriedType(it.moduleType) }
+    }
+
+    internal fun supportsDisplay(grant: State, variant: String?, size: ModuleSize): Boolean {
+        val type = typeFor(grant) ?: return false
+        if (!type.supports(session.kind, variant, size)) return false
+        if (grant.kind != CarriedKind.EXTENSION) return true
+        val live = viewports[CarriedPageId(grant.epoch, grant.token)]
+        val descriptor = live?.descriptor ?: grant.descriptor ?: return false
+        val presentation = ClientCarriedContainers.binding(descriptor.family)?.presentations?.get(descriptor.presentation)
+        return presentation != null && variant in presentation.variants && live?.fits(size) != false
+    }
+
+    /** Applies one qualified bank generation; a detached page keeps its access and opening order. */
+    fun updateViewport(
+        id: CarriedPageId, descriptor: CarriedDescriptor, generation: Long, total: Int, upgradeSlots: Int,
+        unplaceable: () -> Unit = {},
+    ): Boolean {
+        val grant = page(id) ?: return false
+        val group = groupForPage(id) ?: return false
+        if (grant.kind != CarriedKind.EXTENSION || descriptor.family != grant.descriptor?.family || generation <= 0) return false
+        if (total !in 0..MAX_CARRIED_EXTENSION_SLOTS ||
+            upgradeSlots !in 0..MAX_CARRIED_EXTENSION_SLOTS || total + upgradeSlots > MAX_CARRIED_EXTENSION_SLOTS) return false
+        val previous = viewports[id]
+        val next = Viewport(descriptor, generation, total, upgradeSlots, previous?.row ?: 0)
+        if (previous != null && (generation < previous.generation ||
+                generation == previous.generation && (next != previous || id in unavailableViewports))) return false
+        val wasUnavailable = unavailableViewports.remove(id)
+        viewports[id] = next
+        val display = session.captureModulePresentation(group.instanceId) ?: return false
+        if (supportsDisplay(grant, display.variantId, display.size)) {
+            viewports[id] = next.copy(row = next.row.coerceAtMost(next.maxRow(display.size)))
+            if (next != previous || wasUnavailable) revision++
+            return true
+        }
+        val candidates = display.type.variantsFor(session.kind).flatMap { variant ->
+            val preferred = variant.sizeForSwitch(display.size)
+            listOf(preferred, variant.size, variant.minSize).distinct().filter { supportsDisplay(grant, variant.stableId, it) }
+                .map { variant.stableId to it }
+        }
+        val remaining = withoutPage(group, id)
+        val placed = session.relocateCarriedPage(group.instanceId, remaining != null, candidates)
+        if (placed == null) {
+            revision++
+            unplaceable()
+            return false
+        }
+        if (remaining != null) {
+            groupByInstance[group.instanceId] = remaining
+            if (remaining.current != group.current) resetViewport(remaining.current)
+        }
+        groupByInstance[placed] = Group(placed, listOf(id), id)
+        groupByPage[id] = placed
+        resetViewport(id)
+        organizationChanged()
+        return true
+    }
+
+    fun scroll(instanceId: String, amount: Double, busy: Boolean): Boolean {
+        if (busy || session.mode != com.nullsora.latticeui.layout.LayoutMode.USE ||
+            !session.isCarriedExpanded(instanceId) || !amount.isFinite() || amount == 0.0) return false
+        val page = group(instanceId)?.current ?: return false
+        val view = viewport(page) ?: return false
+        val size = session.captureModulePresentation(instanceId)?.size ?: return false
+        val steps = kotlin.math.ceil(kotlin.math.abs(amount)).coerceAtMost(MAX_CARRIED_EXTENSION_SLOTS.toDouble()).toInt()
+        val row = (view.row + if (amount < 0) steps else -steps).coerceIn(0, view.maxRow(size))
+        if (row == view.row) return false
+        viewports[page] = view.copy(row = row)
+        return true
+    }
+
+    fun markViewportUnavailable(id: CarriedPageId) {
+        if (id in viewports && unavailableViewports.add(id)) revision++
+    }
+
+    private fun resetViewport(id: CarriedPageId) {
+        viewports[id]?.let { viewports[id] = it.copy(row = 0) }
+    }
+
+    private fun organizationChanged() {
+        revision++
+        displayRevision++
+    }
+
+    private fun State.sameFamily(other: State): Boolean = kind == other.kind &&
+        (kind != CarriedKind.EXTENSION || descriptor?.family == other.descriptor?.family)
 
     private fun withoutPage(group: Group, pageId: CarriedPageId): Group? {
         val index = group.pages.indexOf(pageId)
@@ -266,9 +390,4 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
             current = if (group.current == pageId) remaining[minOf(index, remaining.lastIndex)] else group.current,
         )
     }
-}
-
-internal fun CarriedKind.moduleType(): ModuleType = when (this) {
-    CarriedKind.SHULKER -> ModuleType.CARRIED_SHULKER
-    CarriedKind.ENDER -> ModuleType.CARRIED_ENDER
 }

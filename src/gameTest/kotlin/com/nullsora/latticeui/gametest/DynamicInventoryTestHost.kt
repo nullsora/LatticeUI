@@ -2,10 +2,12 @@ package com.nullsora.latticeui.gametest
 
 import com.nullsora.latticeui.api.commands.CommandDefinition
 import com.nullsora.latticeui.api.commands.CommandFinal
+import com.nullsora.latticeui.protocol.carried.CarriedContainerPackets
 import com.nullsora.latticeui.protocol.commands.HostCommandPackets
 import com.nullsora.latticeui.protocol.interaction.CarriedInteractionPackets
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.HostCommands
+import com.nullsora.latticeui.server.actions.CarriedRequests
 import com.nullsora.latticeui.server.actions.HostInventoryActions
 import com.nullsora.latticeui.server.carriedStockSnapshot
 import com.nullsora.latticeui.shared.actions.CarriedStockSnapshot
@@ -15,15 +17,19 @@ import com.nullsora.latticeui.shared.actions.DynamicSlotTarget
 import com.nullsora.latticeui.shared.actions.HostCommandModel
 import com.nullsora.latticeui.shared.actions.HostInventoryIntent
 import com.nullsora.latticeui.shared.actions.HostStockReceipt
+import com.nullsora.latticeui.shared.carried.CarriedAccessModel
+import com.nullsora.latticeui.shared.carried.SourceAddress
 import io.netty.buffer.Unpooled
 import net.minecraft.network.RegistryFriendlyByteBuf
 import net.minecraft.network.codec.StreamCodec
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.inventory.ClickType
+import java.util.concurrent.atomic.AtomicLong
 
 /** Development-only cross-mod GameTest seam. It serializes production messages and
  * runs their real server handlers for an actual player/native Menu; no client or fake Slot. */
 class DynamicInventoryTestHost(private val player: ServerPlayer) {
+    private companion object { val openRequests = AtomicLong() }
     private val menu = player.containerMenu
     private val attach = CarriedContainerAccess.controller(player.inventoryMenu).lastHostAttach + 1
     private val host = HostCommands.bind(player, menu.containerId, attach).host.also { check(it > 0) }
@@ -32,6 +38,35 @@ class DynamicInventoryTestHost(private val player: ServerPlayer) {
     data class Result<R>(val result: CommandFinal<R>, val stock: HostStockReceipt?, val sequence: Long)
 
     fun stock(): CarriedStockSnapshot { check(player.containerMenu === menu); return carriedStockSnapshot(player) }
+
+    fun open(source: SourceAddress): CarriedAccessModel.State {
+        val packet = CarriedContainerPackets.Open(source, openRequests.incrementAndGet(), menu.containerId, stock().epoch, host)
+        val request = roundTrip(CarriedContainerPackets.Open.CODEC, packet).model()
+        val grant = CarriedRequests.openOnServer(player, request)
+        return roundTrip(CarriedContainerPackets.State.CODEC, CarriedContainerPackets.State(grant)).model()
+    }
+
+    fun ready(grant: CarriedAccessModel.State): Boolean {
+        val packet = CarriedContainerPackets.Ready(grant.token, grant.containerId, grant.epoch)
+        return CarriedRequests.readyOnServer(player, roundTrip(CarriedContainerPackets.Ready.CODEC, packet).model())
+    }
+
+    fun close(grant: CarriedAccessModel.State, restore: Boolean = false) {
+        val packet = CarriedContainerPackets.Close(grant.token, restore, grant.containerId, grant.epoch)
+        CarriedRequests.closeOnServer(player, roundTrip(CarriedContainerPackets.Close.CODEC, packet).model())
+    }
+
+    fun restore(): CarriedAccessModel.SavedState {
+        val packet = CarriedContainerPackets.SavedRestore(openRequests.incrementAndGet(), menu.containerId, stock().epoch, host)
+        val request = roundTrip(CarriedContainerPackets.SavedRestore.CODEC, packet).model()
+        val state = CarriedRequests.savedRestoreOnServer(player, request)
+        return roundTrip(CarriedContainerPackets.SavedState.CODEC, CarriedContainerPackets.SavedState(state)).model()
+    }
+
+    fun ready(restored: CarriedAccessModel.SavedState, tokens: List<Long>): Boolean {
+        val packet = CarriedContainerPackets.BatchReady(restored.requestId, tokens, restored.containerId, restored.epoch)
+        return CarriedRequests.batchReadyOnServer(player, roundTrip(CarriedContainerPackets.BatchReady.CODEC, packet).model())
+    }
 
     fun expand(moduleType: String, expanded: Boolean = true, beforeDispatch: () -> Unit = {}): Result<Unit> =
         command(DynamicSlotExpansion.ID, DynamicSlotExpansion.SCHEMA, DynamicSlotExpansion.encode(moduleType, expanded), beforeDispatch) { }

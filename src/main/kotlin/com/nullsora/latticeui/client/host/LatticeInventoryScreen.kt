@@ -1,5 +1,9 @@
 package com.nullsora.latticeui.client.host
 
+import com.nullsora.latticeui.api.client.ClientSlotDecorationHost
+
+import com.nullsora.latticeui.client.actions.carried.ClientBankMirror
+
 import com.nullsora.latticeui.client.actions.carried.ClientDynamicSlot
 
 import net.minecraft.client.Minecraft
@@ -101,7 +105,7 @@ import java.util.function.BooleanSupplier
 /** Survival inventory host with the original InventoryMenu and native menu close path. */
 class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<InventoryMenu>(
     player.inventoryMenu, player.inventory, Component.translatable("container.crafting"),
-) {
+), ClientSlotDecorationHost {
     private lateinit var session: LayoutSession
     private val moduleDefinitions = ModuleRegistries.snapshot()
     private val moduleFactories = ClientModules.snapshot()
@@ -139,14 +143,15 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private val pageGroups by lazy { CarriedContainerTabs(session) }
     private val interactions: ClientHostInteraction = ClientHostInteraction(menu, openedPlayer, { mayAcceptCarriedContainerState() }, ::cancelNativeGesture,
         collectionScope = { tabHost.collectionTokens() },
-        dynamicScope = { moduleContent?.runtime?.inventoryCollectionScope().orEmpty() },
-        maySynchronizeInventory = { !carriedInputBlocked && inventoryDragButton == null && !nativeBridge.`latticeui$sharedGestureActive`() },
-        inventoryChanged = { moduleContent?.runtime?.inventoryChanged() }) {
+        dynamicScope = { moduleContent?.runtime?.inventoryCollectionScope(tabHost.pageSurface.hoverSurface?.bounds).orEmpty() },
+        maySynchronizeInventory = { !carriedTabBusy() },
+        inventoryChanged = { moduleContent?.runtime?.inventoryChanged() },
+        carriedStockChanged = ::reconcileCarriedStock) {
         showCarriedContainerNotice(if (it == 8) "screen.latticeui.shared.special_click_policy" else "screen.latticeui.carried_container.unavailable")
     }
     internal val carriedView: CarriedHostView = object : CarriedHostView {
         override fun maySubmitCommand() = session.mode == LayoutMode.USE && !carriedInputBlocked &&
-            inventoryDragButton == null && !nativeBridge.`latticeui$sharedGestureActive`() &&
+            !nativeGestureActive() && !tabHost.pageSurface.hasCapture &&
             !carriedTabs.hasPointerCapture && carriedTabs.popupBounds == null
         override fun recipeMaterialTokens() = tabHost.recipeMaterialTokens()
         override fun recipeTargetVisible(moduleType: String) =
@@ -229,6 +234,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         knownModuleTypes = { moduleDefinitions.types.filter { LayoutKind.BACKPACK in it.allowedKinds } },
         saveModuleAction = editPersistence::saveModuleAction,
         organizeCarriedTabs = { carriedTabs.openAuxiliary(it) },
+        carriedPageCount = { pageGroups.group(it)?.pages?.size ?: 0 },
         closeModule = { id ->
             editPersistence.closeModule(id) { endCarriedContainer(it, false) }.also { saved ->
                 if (!saved) showCarriedContainerNotice(warningKey() ?: "screen.latticeui.layout.save_failed")
@@ -248,6 +254,16 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             valid = ::validCarriedPage,
             pointerOwner = ::pointerSurface,
             focus = { setFocused(it) },
+            onHoverWithdrawn = {
+                if (nativeGestureActive()) {
+                    interactions.cancelNativeCallbacks()
+                    cancelNativeGesture()
+                }
+            },
+            onPagePress = {
+                moduleContent?.runtime?.blurOrdinary()
+                clearNativeWidgetInput()
+            },
             close = { endCarriedPage(it, true); editPersistence.saveAfterCarriedAction() },
             selected = {
                 cancelNativeGesture() // Retire vanilla double-click history, not the real carried stack.
@@ -268,13 +284,33 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         state.token in CarriedContainerClientState.readyTokens(menu.containerId) &&
         CarriedPresentationTransaction.validSource(state, ::sourceStack)
 
-    private fun carriedTabBusy(): Boolean = carriedInputBlocked || interactions.busy || inventoryDragButton != null ||
-        nativeBridge.`latticeui$sharedGestureActive`() || overlayCapturedButton != null || panel.hasPointerCapture ||
-        panel.popupPointerBounds != null || session.hasInputConsumption || moduleContent?.runtime?.hasPointerGesture == true
+    private fun carriedTabBusy(): Boolean = carriedInputBlocked || interactions.busy || nativeGestureActive() ||
+        overlayCapturedButton != null || panel.hasPointerCapture ||
+        panel.popupPointerBounds != null || session.hasInputConsumption || moduleContent?.runtime?.hasPointerGesture == true ||
+        tabHost.pageSurface.hasCapture
+
+    private fun reconcileCarriedStock() {
+        var reshaped = false
+        val projectionChanged = tabHost.pageSurface.reconcile(ClientBankMirror.dynamicSlots(menu), fail = { page, reason ->
+            endCarriedPage(page, rememberPosition = false)
+            showCarriedContainerNotice(reason.noticeKey)
+        }, reshaped = { old, moved -> reshaped = true; editPersistence.rememberReshaped(old, moved) })
+        if (projectionChanged) {
+            interactions.cancelNativeCallbacks()
+            cancelNativeGesture()
+        }
+        refreshDisplay()
+        if (reshaped) rebuildInventoryWidgets()
+    }
+
+    private fun releaseCarriedControl(x: Double, y: Double, button: Int): Boolean =
+        tabHost.pageSurface.release(x, y, button) { type, usable ->
+            interactions.commandPort(type, session.kind, carried = true, maySubmit = usable)
+        }
 
     private fun canEditLayout(): Boolean = mayAcceptCarriedContainerState() && stockSurfaceVisible &&
         !carriedInputBlocked && !interactions.busy && menu.carried.isEmpty && !nativeGestureActive() &&
-        overlayCapturedButton == null && moduleContent?.runtime?.hasPointerGesture != true
+        overlayCapturedButton == null && !tabHost.pageSurface.hasCapture && moduleContent?.runtime?.hasPointerGesture != true
 
     private fun tabOrganizationChanged(active: Boolean) {
         panel.ui.tabOrganization(active)
@@ -392,7 +428,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private fun refreshDisplay() {
         nativeShapeValid = CarriedContainerAccess.hasNativeShape(menu)
         val revision = session.layoutMetrics.calculationCount
-        if (displayRevision == revision && displayMode == session.mode && displayBindingRevision == pageGroups.revision) return
+        if (displayRevision == revision && displayMode == session.mode && displayBindingRevision == pageGroups.displayRevision) return
         if (displayRevision != -1L) {
             // Access loss can arrive before the matching stock receipt. If the old
             // release was already waiting in the FIFO it will never run its finally.
@@ -400,7 +436,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             interactions.cancelNativeCallbacks()
         }
         display = InventorySlotDisplay(session.visibleModuleViews, tabHost.firstSlots(CarriedContainerAccess.nativeSlotCount(menu)))
-        displayBindingRevision = pageGroups.revision
+        displayBindingRevision = pageGroups.displayRevision
         displayRevision = revision
         displayMode = session.mode
         hoveredSlot = null // A moved/hidden slot must not remain the keyboard target.
@@ -440,7 +476,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         renderPartialTick = partialTick
         updateModulePointer()
         refreshDisplay()
-        refreshTitles(pointerX, pointerY)
+        refreshTitles(pointerX, pointerY, paint = true)
         renderingSlots = true
         try {
             super.render(gui, mouseX, mouseY, partialTick)
@@ -473,10 +509,11 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             raisedInstance = moduleContent?.runtime?.raisedModule(), titleInstance = titles.redrawnTitleOwner),
             tabHost.shulkerColors())
         moduleContent?.render(GuiModuleRenderTarget(gui), pointerX, pointerY, partialTick)
+        tabHost.pageSurface.render(gui, font, pointerX, pointerY)
         UiLayers.render(gui, UiSurface.MODULE, NativeUiPath.NONE) {
             val sources = pageGroups.accesses.values.map { it.source }.toSet()
-            menu.carriedSourceViews(openedPlayer, sources).filter { it.isActive }.forEach { slot ->
-                display.rect(slot.index)?.let { rect ->
+            menu.carriedSourceViews(openedPlayer, sources, moduleContent?.runtime?.inventorySlots().orEmpty()).filter { it.isActive }.forEach { slot ->
+                slotRect(slot)?.let { rect ->
                     val pose = gui.pose()
                     pose.pushPose()
                     try {
@@ -539,8 +576,9 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             val hover = runtime?.hoverSurface()
             titles.render(gui, font, pointerX, pointerY, runtime?.raisedModule(),
                 pointerSurface(pointerX, pointerY), carriedTabs.rowsAt(pointerX, pointerY), tabHost::shulkerColors) {
-                if (runtime != null && hover != null) {
-                    runtime.renderInventoryHover(target, ModuleInventoryHoverPart.BACKGROUND, pointerX, pointerY, renderPartialTick)
+                if (hover != null || tabHost.pageSurface.hoverSurface != null) {
+                    if (hover != null) runtime.renderInventoryHover(target, ModuleInventoryHoverPart.BACKGROUND, pointerX, pointerY, renderPartialTick)
+                    else tabHost.pageSurface.renderHover(gui, pointerX, pointerY)
                     pose.pushPose()
                     try {
                         pose.translate(leftPos.toFloat(), topPos.toFloat(), 0f)
@@ -548,7 +586,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                     } finally {
                         pose.popPose()
                     }
-                    runtime.renderInventoryHover(target, ModuleInventoryHoverPart.CONTROLS, pointerX, pointerY, renderPartialTick)
+                    if (hover != null) runtime.renderInventoryHover(target, ModuleInventoryHoverPart.CONTROLS, pointerX, pointerY, renderPartialTick)
                 }
             }
             if (panel.modulesEditable) {
@@ -600,6 +638,16 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         }
     }
 
+    override fun renderSlotDecoration(gui: GuiGraphics, slot: Slot, draw: Runnable) {
+        if (!renderingSlots || !nativeShapeValid || retiredNativeHost || !slot.isActive ||
+            menu.slots.getOrNull(slot.index) !== slot) return
+        val rect = slotRect(slot) ?: return
+        UiLayers.render(gui, UiSurface.MODULE_LABEL, NativeUiPath.NONE) {
+            gui.pose().translate((rect.left - leftPos - slot.x).toFloat(), (rect.top - topPos - slot.y).toFloat(), 0f)
+            draw.run()
+        }
+    }
+
     override fun renderSlot(gui: GuiGraphics, slot: Slot) {
         if (!nativeShapeValid) return
         val rect = slotRect(slot) ?: return
@@ -639,10 +687,11 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         else display.hits(slot.index, actualX, actualY)
     }
 
-    private fun slotRect(slot: Slot): UiRect? = if (slot is ClientDynamicSlot) moduleContent?.runtime?.inventoryRect(slot)
+    private fun slotRect(slot: Slot): UiRect? = if (slot is ClientDynamicSlot) tabHost.pageSurface.rect(slot) ?: moduleContent?.runtime?.inventoryRect(slot)
         else display.rect(slot.index)
 
-    fun externalSlots(): List<Slot> = CarriedContainerAccess.externalSlots(menu) + moduleContent?.runtime?.inventorySlots().orEmpty()
+    fun externalSlots(): List<Slot> = CarriedContainerAccess.externalSlots(menu) + tabHost.pageSurface.slots() +
+        moduleContent?.runtime?.inventorySlots().orEmpty()
     fun beginScreenFrame() {
         if (performance.isRecording) performance.beginFrame(measurementDimensions(), session.visibleModuleViews.size, session.mode, measurementPhase())
         performance.measure(UiMeasurementStage.SCREEN_PRE) {
@@ -661,6 +710,10 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                 carriedTabs.tooltipAt(pointerX, pointerY)?.let { lines ->
                     tooltips.enqueue(lines, { carriedTabs.tooltipAt(pointerX, pointerY) == lines },
                         Runnable { CarriedTabRenderer.renderTooltip(gui, font, lines, mouseX, mouseY) })
+                }
+                tabHost.pageSurface.tooltip(pointerX, pointerY)?.let { hint ->
+                    tooltips.enqueue(listOf(hint), { tabHost.pageSurface.tooltip(pointerX, pointerY) == hint },
+                        Runnable { gui.renderTooltip(font, hint, mouseX, mouseY) })
                 }
                 if (carriedTabs.popupBounds == null && pointerSurface(pointerX, pointerY) in setOf(UiSurface.IN_PLACE, UiSurface.POPUP)) panel.inPlaceTooltip(pointerX, pointerY)?.let { hint ->
                     tooltips.enqueue(listOf(hint), { carriedTabs.popupBounds == null && pointerSurface(pointerX, pointerY) in setOf(UiSurface.IN_PLACE, UiSurface.POPUP) &&
@@ -695,7 +748,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
 
     fun eventSlotAt(x: Double, y: Double, rendered: Slot?): Slot? {
         if (hoverOwnsPointer(x, y)) return hoverSlotAt(x, y)?.takeUnless { carriedInputBlocked }
-        return moduleContent?.runtime?.inventorySlotAt(x, y)?.takeIf { latticeuiSlotHit(it, x, y) }
+        return tabHost.pageSurface.slots().firstOrNull { it.isActive && latticeuiSlotHit(it, x, y) }
+            ?: moduleContent?.runtime?.inventorySlotAt(x, y)?.takeIf { latticeuiSlotHit(it, x, y) }
             ?: rendered?.takeUnless { it is ClientDynamicSlot || isOverlayAt(x, y) }
     }
     fun eventSlotAtPointer(rendered: Slot?): Slot? {
@@ -746,7 +800,9 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
 
     override fun hasClickedOutside(mouseX: Double, mouseY: Double, guiLeft: Int, guiTop: Int, mouseButton: Int): Boolean {
         val runtime = moduleContent?.runtime
-        return runtime?.hoverFrameContains(mouseX, mouseY) != true && !isOverlayAt(mouseX, mouseY) &&
+        return !tabHost.pageSurface.hoverOwnsPointer(mouseX, mouseY) &&
+            !titles.extensionTrimContains(tabHost.pageSurface.frameExtension, mouseX, mouseY) &&
+            runtime?.hoverFrameContains(mouseX, mouseY) != true && !isOverlayAt(mouseX, mouseY) &&
             !drawingPlanCache.forLayout(session.layoutMetrics.calculationCount, session.visibleModuleViews,
                 raisedInstance = runtime?.raisedModule()).containsSurface(mouseX, mouseY, includeDecoration = true)
     }
@@ -776,17 +832,19 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         session.visibleModuleViews.forEach { it.displayBounds?.let { bounds -> add(UiSurfaceHit(UiSurface.MODULE, bounds)) } }
         controlGeometry?.bounds?.let { add(UiSurfaceHit(UiSurface.CONTROLS, it)) }
         moduleContent?.runtime?.hoverSurface()?.let(::add)
+        tabHost.pageSurface.hoverSurface?.let(::add)
         addAll(titles.hits)
         addAll(panel.surfaceHits)
         carriedTabs.popupBounds?.let { add(UiSurfaceHit(UiSurface.POPUP, it)) }
         bannerBounds().forEach { add(UiSurfaceHit(UiSurface.BANNER, it)) }
     })
 
-    fun hoverOwnsPointer(x: Double, y: Double): Boolean = moduleContent?.runtime?.hoverOwnsPointer(x, y) == true
+    fun hoverOwnsPointer(x: Double, y: Double): Boolean = tabHost.pageSurface.hoverOwnsPointer(x, y) ||
+        moduleContent?.runtime?.hoverOwnsPointer(x, y) == true
 
-    private fun isHoverSlot(slot: Slot): Boolean = moduleContent?.runtime?.isHoverSlot(slot) == true
+    private fun isHoverSlot(slot: Slot): Boolean = tabHost.pageSurface.isHoverSlot(slot) || moduleContent?.runtime?.isHoverSlot(slot) == true
 
-    private fun hoverSlotAt(x: Double, y: Double): Slot? = moduleContent?.runtime?.hoverSlotAt(x, y)
+    private fun hoverSlotAt(x: Double, y: Double): Slot? = tabHost.pageSurface.hoverSlotAt(x, y) ?: moduleContent?.runtime?.hoverSlotAt(x, y)
 
     private fun nativeGestureActive(): Boolean = nativePointer.button != null ||
         inventoryDragButton != null || nativeBridge.`latticeui$sharedGestureActive`()
@@ -809,13 +867,19 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         pointerY = client.mouseHandler.ypos() * window.guiScaledHeight.toDouble() / window.screenHeight.coerceAtLeast(1)
     }
 
-    private fun refreshTitles(x: Double, y: Double) {
+    private fun refreshTitles(x: Double, y: Double, paint: Boolean = false) {
         val runtime = moduleContent?.runtime
         val raised = runtime?.hoverSurface()?.bounds
         val obstacles = panel.surfaceHits.map { it.bounds } + listOfNotNull(carriedTabs.popupBounds) + bannerBounds()
-        titles.update(session.visibleModuleViews, UiRect(0.0, 0.0, width.toDouble(), height.toDouble()),
-            obstacles, x, y, canEditLayout() && session.mode == LayoutMode.USE && !panel.hasPointerCapture,
-            runtime?.raisedModule(), raised, panel.ui.pinnedTitle ?: carriedTabs.pinnedTitle)
+        val viewport = UiRect(0.0, 0.0, width.toDouble(), height.toDouble())
+        val page = tabHost.pageSurface
+        if (paint) page.updateHover(x, y, viewport, obstacles,
+            raised == null && !panel.hasPointerCapture && carriedTabs.popupBounds == null && !carriedTabs.hasPointerCapture &&
+                !NativeScreenLifecycle.blocksInput(this) && overlayCapturedButton == null,
+            nativeGestureActive() || runtime?.hasPointerGesture == true) { titles.title(it)?.bounds }
+        titles.update(session.visibleModuleViews, viewport, obstacles, x, y,
+            canEditLayout() && session.mode == LayoutMode.USE && !panel.hasPointerCapture,
+            runtime?.raisedModule(), raised, panel.ui.pinnedTitle ?: carriedTabs.pinnedTitle, page.frameExtension)
     }
 
     private fun titleAt(x: Double, y: Double) = titles.at(x, y, pointerSurface(x, y))
@@ -839,8 +903,10 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         updateMeasurementPhase()
         return performance.measure(UiMeasurementStage.INPUT_PRESS) {
             panel.syncGeometry(width, height)
+            if (tabHost.pageSurface.keepCapture(button)) return@measure true
             if (pressTitle(x, y, button)) return@measure true
             if (pressCarriedTab(x, y, button)) return@measure true
+            if (tabHost.pageSurface.press(x, y, button)) return@measure true
             val consumed = moduleContent?.press(x, y, button) {
                 val surface = pointerSurface(x, y)
                 when {
@@ -859,6 +925,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         return performance.measure(UiMeasurementStage.INPUT_RELEASE) {
             panel.syncGeometry(width, height)
             if (ClientModuleInputRetirement.consumeMouseRelease(button)) return@measure true
+            if (releaseCarriedControl(x, y, button)) return@measure true
             if (panel.hasPointerCapture || panel.awaitingRelease(button)) return@measure mouseReleased(x, y, button)
             if (carriedTabs.release(x, y, button)) return@measure true
             moduleContent?.release(x, y, button,
@@ -873,6 +940,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     fun preModuleDrag(x: Double, y: Double, button: Int, dx: Double, dy: Double): Boolean {
         updateMeasurementPhase()
         return performance.measure(UiMeasurementStage.INPUT_DRAG) {
+            if (tabHost.pageSurface.dragging(button)) return@measure true
             if (panel.hasPointerCapture || panel.awaitingRelease(button)) return@measure mouseDragged(x, y, button, dx, dy)
             if (carriedTabs.drag(x, y, button)) return@measure true
             moduleContent?.drag(x, y, button, dx, dy) {
@@ -881,18 +949,24 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             } == true
         }
     }
-    fun preModuleScroll(x: Double, y: Double, sx: Double, sy: Double): Boolean = moduleContent?.scroll(x, y, sx, sy) {
-        val surface = pointerSurface(x, y)
-        if (carriedTabs.popupBounds != null || carriedTabs.ownsRow(x, y) ||
-            panel.popupPointerBounds != null || surface != null && surface != UiSurface.MODULE &&
-                surface != UiSurface.MODULE_HOVER || session.mode == LayoutMode.EDIT)
-            mouseScrolled(x, y, sx, sy) else false
-    } == true
+    fun preModuleScroll(x: Double, y: Double, sx: Double, sy: Double): Boolean {
+        panel.syncGeometry(width, height)
+        refreshTitles(x, y)
+        if (!panel.modulePanelOpen && tabHost.pageSurface.wheel(x, y, sy)) return true
+        return moduleContent?.scroll(x, y, sx, sy) {
+            val surface = pointerSurface(x, y)
+            if (carriedTabs.popupBounds != null || carriedTabs.ownsRow(x, y) ||
+                panel.popupPointerBounds != null || surface != null && surface != UiSurface.MODULE &&
+                    surface != UiSurface.MODULE_HOVER || session.mode == LayoutMode.EDIT)
+                mouseScrolled(x, y, sx, sy) else false
+        } == true
+    }
     fun preModuleKey(key: Int, scan: Int, mods: Int): Boolean {
         updateModulePointer()
         if (ClientModuleInputRetirement.isRetiredKey(key, scan)) return true
         if (carriedTabKey(key, scan, mods)) return true
         val closeKey = key == GLFW.GLFW_KEY_ESCAPE || minecraft!!.options.keyInventory.isActiveAndMatches(InputConstants.getKey(key, scan))
+        if (carriedTabs.choosingSource && !closeKey) return true
         if (!closeKey && carriedTabBusy() && routeCarriedSourceKey(key, scan)) return true
         val externalTextFocus = ClientNativeTextFocus.ownsKeyboard(this)
         return moduleContent?.key(key, scan, mods, pointerX, pointerY, closeKey, ::onClose, focused != null,
@@ -917,8 +991,10 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
 
     private fun mouseClickedContent(mouseX: Double, mouseY: Double, button: Int): Boolean {
         panel.syncGeometry(width, height)
+        if (tabHost.pageSurface.keepCapture(button)) return true
         if (pressTitle(mouseX, mouseY, button)) return true
         if (pressCarriedTab(mouseX, mouseY, button)) return true
+        if (tabHost.pageSurface.press(mouseX, mouseY, button)) return true
         if (carriedInputBlocked) { panel.cancelInput(); return true }
         if (panel.hasPointerCapture || panel.awaitingRelease(button) || overlayCapturedButton != null) return true
         val owner = pointerSurface(mouseX, mouseY)
@@ -963,6 +1039,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
 
     private fun mouseDraggedContent(mouseX: Double, mouseY: Double, button: Int, dragX: Double, dragY: Double): Boolean {
         panel.syncGeometry(width, height)
+        if (tabHost.pageSurface.dragging(button)) return true
         if (!panel.hasPointerCapture && !panel.awaitingRelease(button) && carriedTabs.drag(mouseX, mouseY, button)) return true
         if (carriedInputBlocked) panel.cancelInput()
         if (panel.mouseDragged(mouseX, mouseY, button)) {
@@ -1005,6 +1082,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private fun mouseReleasedContent(mouseX: Double, mouseY: Double, button: Int): Boolean {
         panel.syncGeometry(width, height)
         if (ClientModuleInputRetirement.consumeMouseRelease(button)) return true
+        if (releaseCarriedControl(mouseX, mouseY, button)) return true
         if (!panel.hasPointerCapture && !panel.awaitingRelease(button) && carriedTabs.release(mouseX, mouseY, button)) return true
         if (carriedInputBlocked) panel.cancelInput()
         // Always dispatch: cancellation clears hasPointerCapture but still owns this release.
@@ -1053,8 +1131,10 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         panel.syncGeometry(width, height)
         refreshTitles(mouseX, mouseY)
         if (panel.modulePanelOpen) return panel.mouseScrolled(mouseX, mouseY, scrollY)
+        if (tabHost.pageSurface.hoverOwnsPointer(mouseX, mouseY)) return tabHost.pageSurface.wheel(mouseX, mouseY, scrollY)
         if (hoverOwnsPointer(mouseX, mouseY)) return true
         if (carriedTabs.mouseScrolled(mouseX, mouseY, scrollY)) return true
+        if (tabHost.pageSurface.wheel(mouseX, mouseY, scrollY)) return true
         if (carriedInputBlocked) return true
         if (panel.popupPointerBounds != null && panel.mouseScrolled(mouseX, mouseY, scrollY)) return true
         if (isWarningAt(mouseX, mouseY)) return true
@@ -1067,6 +1147,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         if (ClientModuleInputRetirement.isRetiredKey(keyCode, scanCode)) return true
         if (carriedTabKey(keyCode, scanCode, modifiers)) return true
         val closeKey = keyCode == GLFW.GLFW_KEY_ESCAPE || minecraft!!.options.keyInventory.isActiveAndMatches(InputConstants.getKey(keyCode, scanCode))
+        if (carriedTabs.choosingSource && !closeKey) return true
         if (closeKey && (carriedInputBlocked || interactions.busy)) {
             onClose()
             return true
@@ -1096,9 +1177,9 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private fun toggleCarriedContainerAtPointer() {
         if (carriedInputBlocked || !mayAcceptCarriedContainerState()) return
         if (interactions.busy) { showCarriedContainerNotice("screen.latticeui.carried_container.pending"); return }
-        if (isQuickCrafting || inventoryDragButton != null || overlayCapturedButton != null || panel.hasPointerCapture ||
+        if (nativeGestureActive() || overlayCapturedButton != null || panel.hasPointerCapture || tabHost.pageSurface.hasCapture ||
             carriedTabs.hasPointerCapture || carriedTabs.popupBounds != null ||
-            moduleContent?.runtime?.hasPointerGesture == true || nativeBridge.`latticeui$sharedGestureActive`()) {
+            moduleContent?.runtime?.hasPointerGesture == true) {
             showCarriedContainerNotice("screen.latticeui.carried_container.finish_drag")
             return
         }
@@ -1108,14 +1189,17 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         if (carriedInputBlocked || isOverlayAt(pointerX, pointerY)) return
         val slot = externalSlotAt(pointerX, pointerY) ?: if (hoverOwnsPointer(pointerX, pointerY)) null
             else display.activeSlotAt(menu.slots, pointerX, pointerY)
-        if (slot == null) return
-        val address = CarriedLocations.addressOf(openedPlayer, slot)
-        if (address == null) {
-            if (CarriedKind.of(slot.item) != null) showCarriedContainerNotice("screen.latticeui.carried_container.illegal_source")
-            return
-        }
+        tabHost.sourceKey(openedPlayer, slot, pointerX, pointerY, ::carriedSourcePickerAvailable,
+            ::toggleCarriedSource, ::showCarriedContainerNotice)
+    }
+
+    private fun carriedSourcePickerAvailable(): Boolean = mayAcceptCarriedContainerState() &&
+        session.mode == LayoutMode.USE && carriedTabKeyboardAvailable() && panel.popupPointerBounds == null
+
+    private fun toggleCarriedSource(address: SourceAddress) {
+        if (!carriedSourcePickerAvailable() || carriedTabBusy()) return
         val source = sourceStack(address) ?: return
-        val kind = CarriedKind.of(source) ?: return
+        val (kind, type, family) = session.carriedSourceCandidate(address, source) ?: return
         pageGroups.pageForSource(address)?.let {
             endCarriedPage(it, true)
             editPersistence.saveAfterCarriedAction()
@@ -1124,18 +1208,17 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         if (pendingCarriedContainerOpen != null || CarriedContainerClientState.awaitingOpen) {
             showCarriedContainerNotice("screen.latticeui.carried_container.pending"); return
         }
-        if (!kind.allowsSource(address)) {
+        if (kind != CarriedKind.EXTENSION && !kind.allowsSource(address)) {
             showCarriedContainerNotice("screen.latticeui.carried_container.illegal_source"); return
         }
         if (kind == CarriedKind.ENDER && pageGroups.accesses.values.any { it.kind == kind }) {
             showCarriedContainerNotice("screen.latticeui.carried_container.already_open"); return
         }
-        val type = if (kind == CarriedKind.ENDER) ModuleType.CARRIED_ENDER else ModuleType.CARRIED_SHULKER
         val placement = session.planCarriedContainerOpen(type = type, preferred = editPersistence.recentlyClosed(type))
         if (placement == null) { showCarriedContainerNotice("screen.latticeui.carried_container.no_room"); return }
         val request = CarriedContainerClientState.nextRequestId()
         if (!CarriedContainerClientState.openRequested(request)) return
-        pendingCarriedContainerOpen = OpenRequest(request, address, source.copy(), kind, placement)
+        pendingCarriedContainerOpen = OpenRequest(request, address, source.copy(), kind, placement, family)
         CarriedContainerClientState.ownOpen(request, carriedView)
         interactions.inventoryRequest({ host ->
             if (CarriedContainerClientState.hostRequestSent(carriedView, request))

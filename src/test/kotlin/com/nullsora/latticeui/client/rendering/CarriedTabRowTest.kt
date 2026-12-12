@@ -49,7 +49,7 @@ class CarriedTabRowTest {
     }
 
     @Test
-    fun `one two and three pages share the same first cell and blank space is only an insertion lane`() {
+    fun `one two and three pages share the same first cell and the tail supports both group drag and insertion`() {
         val single = row(1)
         assertEquals(row(2).cells.first(), single.cells.single())
         assertEquals(row(3).cells.first(), single.cells.single())
@@ -57,6 +57,14 @@ class CarriedTabRowTest {
         assertNull(single.hit(page.right, 5.0))
         assertNull(single.hit(150.0, 5.0))
         assertEquals(1, single.insertionAt(150.0, 5.0))
+        for (count in 1..5) {
+            val row = row(count)
+            val end = row.cells.last().bounds.right
+            assertFalse(row.inEmptyTail(end - 0.01, 5.0))
+            assertEquals(count < 3, row.inEmptyTail(end, 5.0))
+            assertFalse(row.inEmptyTail(row.bounds.right, 5.0))
+            assertFalse(row.inEmptyTail(end, row.bounds.bottom))
+        }
         assertEquals(17.5 + 154.0 / 3.0, row(1, title.copy(close = null)).cells.single().bounds.right)
     }
 }

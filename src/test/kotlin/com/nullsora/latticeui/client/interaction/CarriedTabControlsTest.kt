@@ -1,11 +1,13 @@
 package com.nullsora.latticeui.client.interaction
 
 import com.nullsora.latticeui.api.ModuleTitleDisplay
+import com.nullsora.latticeui.api.carried.CarriedLocationProviders
 import com.nullsora.latticeui.client.interaction.CarriedTabControls.*
 import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
 import com.nullsora.latticeui.client.rendering.ModuleTitle
 import com.nullsora.latticeui.client.session.CarriedPageId
 import com.nullsora.latticeui.layout.UiRect
+import com.nullsora.latticeui.shared.carried.SourceAddress
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import net.minecraft.client.gui.navigation.FocusNavigationEvent
 import net.minecraft.network.chat.Component
@@ -311,7 +313,7 @@ class CarriedTabControlsTest {
     }
 
     @Test
-    fun `a hidden title page can append in target content but source content does not capture`() {
+    fun `a hover title page must use the target tab lane rather than its inventory to merge`() {
         val f = Fixture()
         f.groups = listOf(f.group, f.target.copy(title = f.title(f.target.id, f.target.projectedTitle!!, UiSurface.HOVER_TITLE)))
         val request = DropRequest("target", f.c.id, Destination.Insert("source", 2))
@@ -321,9 +323,34 @@ class CarriedTabControlsTest {
         assertFalse(f.controls.press(200.0, 54.0, 0))
         assertTrue(f.controls.press(205.0, 18.0, 0))
         assertTrue(f.controls.drag(70.0, 45.0, 0))
-        assertEquals(f.group.row?.insertionMarker(2), f.controls.dropPreview?.marker)
+        assertNull(f.controls.dropPreview)
         assertTrue(f.controls.release(70.0, 45.0, 0))
+        assertTrue(f.committed.isEmpty())
+        assertTrue(f.controls.press(205.0, 18.0, 0))
+        assertTrue(f.controls.drag(150.0, 6.0, 0))
+        assertEquals(f.group.row?.insertionMarker(2), f.controls.dropPreview?.marker)
+        assertTrue(f.controls.release(150.0, 6.0, 0))
         assertEquals(listOf(request), f.committed)
+    }
+
+    @Test
+    fun `any source can reveal a hover target at its top but not deeper in its inventory`() {
+        for (display in ModuleTitleDisplay.entries) {
+            val f = Fixture()
+            val source = f.group.copy(titleDisplay = display, pages = listOf(f.a),
+                title = f.title("source", f.sourceBounds, if (display == ModuleTitleDisplay.ON_HOVER)
+                    UiSurface.HOVER_TITLE else UiSurface.MODULE_TITLE))
+            f.groups = listOf(source, f.target)
+            val insert = DropRequest("source", f.a.id, Destination.Insert("target", 1))
+            f.validate = { if (it == insert) Preview(f.target.bounds, addsTitle = true) else null }
+            assertTrue(f.controls.press(23.0, 6.0, 0))
+            assertTrue(f.controls.drag(205.0, f.target.content.top + 9, 0))
+            assertNull(f.controls.dropPreview)
+            assertTrue(f.controls.drag(205.0, f.target.content.top + 8, 0))
+            assertTrue(f.controls.dropPreview?.addsTitle == true)
+            assertTrue(f.controls.release(205.0, f.target.content.top + 8, 0))
+            assertEquals(listOf(insert), f.committed)
+        }
     }
 
     @Test
@@ -428,6 +455,55 @@ class CarriedTabControlsTest {
         } finally {
             ClientModuleInputRetirement.consumeKeyRelease(key, scan)
         }
+    }
+
+    @Test
+    fun `source choice is independent of visible slots and owns matched mouse and keyboard input`() {
+        val f = Fixture().also { it.groups = emptyList() }
+        val offhand = SourceAddress(CarriedLocationProviders.PLAYER_OFFHAND, 0)
+        val chest = SourceAddress(CarriedLocationProviders.PLAYER_CHEST, 0)
+        val choices = listOf(
+            SourceChoice(offhand, Component.literal("Open offhand backpack"), open = false),
+            SourceChoice(chest, Component.literal("Close chest backpack"), open = true),
+        )
+        val selected = mutableListOf<SourceAddress>()
+        var available = true
+        fun open() = f.controls.openSources(440.0, 240.0, choices, { available }) { selected += it }
+        f.busy = true
+        assertFalse(open())
+        f.busy = false
+        assertTrue(open())
+        assertTrue(f.controls.narration.isFocused)
+        val popup = requireNotNull(f.controls.popupView)
+        assertTrue(popup.bounds.right <= 450.0 && popup.bounds.bottom <= 250.0)
+        assertEquals(listOf(false, true), popup.rows.map { it.selected })
+        val first = popup.rows.first().bounds
+        val x = first.left + 1
+        val y = first.top + 1
+        assertFalse(f.controls.release(x, y, GLFW_MOUSE_BUTTON_LEFT), "an opening key supplies no mouse press")
+        assertTrue(f.controls.press(x, y, GLFW_MOUSE_BUTTON_LEFT))
+        f.busy = true
+        assertTrue(f.controls.release(x, y, GLFW_MOUSE_BUTTON_LEFT))
+        assertTrue(selected.isEmpty(), "busy release does not queue a source request")
+        f.busy = false
+        assertTrue(f.controls.keyPressed(GLFW_KEY_DOWN, 1, 0))
+        assertTrue(f.controls.keyReleased(GLFW_KEY_DOWN, 1, 0))
+        assertTrue(f.controls.keyPressed(GLFW_KEY_ENTER, 2, 0))
+        assertTrue(f.controls.keyReleased(GLFW_KEY_ENTER, 2, 0))
+        assertEquals(listOf(chest), selected)
+        assertNull(f.controls.popupBounds)
+        assertFalse(f.controls.narration.isFocused)
+
+        assertTrue(open())
+        clickAux(f.controls, choices.first().label)
+        assertEquals(listOf(chest, offhand), selected)
+        assertTrue(open())
+        assertTrue(f.controls.press(x, y, GLFW_MOUSE_BUTTON_LEFT))
+        available = false
+        assertNull(f.controls.popupBounds)
+        assertTrue(f.controls.release(x, y, GLFW_MOUSE_BUTTON_LEFT), "retirement consumes the old release")
+        assertEquals(listOf(chest, offhand), selected)
+        assertTrue(f.organizationChanges.isEmpty(), "choosing a real source does not start layout editing")
     }
 
     @Test

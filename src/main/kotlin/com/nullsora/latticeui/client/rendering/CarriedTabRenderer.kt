@@ -37,7 +37,7 @@ internal object CarriedTabRenderer {
                     for (visible in title.visibleBounds) {
                         val draw = {
                             row.tabs.filter { it.cell.bounds.intersects(visible) }.forEach {
-                                drawTab(gui, font, it, multiPage = row.tabs.size > 1, surface = surface)
+                                drawTab(gui, font, it, surface)
                             }
                         }
                         if (visible == title.bounds) draw() else clippedTo(gui, visible, draw)
@@ -118,26 +118,24 @@ internal object CarriedTabRenderer {
         }
     }
 
-    private fun drawTab(gui: GuiGraphics, font: Font, tab: CarriedTabControls.TabView, multiPage: Boolean, surface: UiSurface) {
+    private fun drawTab(gui: GuiGraphics, font: Font, tab: CarriedTabControls.TabView, surface: UiSurface) {
         val cell = tab.cell
-        if (multiPage) {
-            fill(gui, cell.bounds, when {
-                tab.selected -> SELECTED
-                tab.hovered -> HOVER_TAB
-                else -> INACTIVE_TAB
-            })
-            fill(gui, cell.bounds.copy(top = cell.bounds.bottom - 1.0, height = 1.0),
-                if (tab.selected) ACTIVE_LINE else INACTIVE_LINE)
-            if (cell.index != 0) fill(gui, cell.bounds.copy(width = 1.0), INACTIVE_LINE)
-        }
+        fill(gui, cell.bounds, when {
+            tab.selected -> SELECTED
+            tab.hovered -> HOVER_TAB
+            else -> INACTIVE_TAB
+        })
+        fill(gui, cell.bounds.copy(top = cell.bounds.bottom - 1.0, height = 1.0),
+            if (tab.selected) ACTIVE_LINE else INACTIVE_LINE)
+        if (cell.index != 0) fill(gui, cell.bounds.copy(width = 1.0), INACTIVE_LINE)
         if (tab.focused) outline(gui, if (tab.closeFocused) cell.close else cell.bounds,
             FOCUS_LINE)
-        val stack = tab.page.icon?.takeIf { multiPage && !it.isEmpty }
+        val stack = tab.page.icon?.takeUnless { it.isEmpty }
         val layout = cell.label(tab.showClose, hasIcon = stack != null)
         val icon = layout.icon
         if (stack != null && icon != null) drawItem(gui, stack, icon, surface)
         drawName(gui, font, tab.page.name, layout.text,
-            if (tab.selected || tab.hovered || !multiPage) ACTIVE_TEXT else INACTIVE_TEXT,
+            if (tab.selected || tab.hovered) ACTIVE_TEXT else INACTIVE_TEXT,
             (layout.text.height / font.lineHeight).toFloat(), allowIconOnly = icon != null)
         if (tab.showClose && cell.close.width >= font.width(CLOSE_TEXT)) {
             val x = cell.close.left + (cell.close.width - font.width(CLOSE_TEXT)) / 2.0
@@ -149,10 +147,8 @@ internal object CarriedTabRenderer {
         val pose = gui.pose()
         pose.pushPose()
         try {
-            UiLayers.place(pose, surface, NativeUiPath.ITEM)
             pose.translate(bounds.left.toFloat(), bounds.top.toFloat(), 0f)
-            val scale = (bounds.width / 16.0).toFloat()
-            pose.scale(scale, scale, 1f) // Do not scale vanilla's native Z offset.
+            UiLayers.placeTitleItem(pose, surface, (bounds.width / 16.0).toFloat())
             gui.renderItem(stack, 0, 0) // No count, durability bar or other slot decorations.
         } finally {
             pose.popPose()

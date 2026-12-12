@@ -1,4 +1,5 @@
 package com.nullsora.latticeui.client.session
+import com.nullsora.latticeui.api.client.carried.ClientCarriedContainers
 import com.nullsora.latticeui.client.actions.carried.PreparedCarriedRestore
 import com.nullsora.latticeui.client.actions.carried.PreparedCarriedView
 import com.nullsora.latticeui.client.actions.carried.RestoredCarriedViews
@@ -10,6 +11,7 @@ import com.nullsora.latticeui.shared.carried.CarriedKind
 import com.nullsora.latticeui.shared.carried.CarriedLocations
 import com.nullsora.latticeui.shared.carried.SourceAddress
 import net.minecraft.core.component.DataComponents
+import net.minecraft.resources.ResourceLocation
 import net.minecraft.world.item.ItemStack
 
 /** Local presentation only. The action owner alone decides Ready/BatchReady/Close.
@@ -20,7 +22,7 @@ internal class CarriedPresentationTransaction(
     private val tabs: CarriedContainerTabs,
 ) {
     data class OpenRequest(val requestId: Long, val source: SourceAddress, val stack: ItemStack,
-        val kind: CarriedKind, val placement: CarriedContainerPlacement)
+        val kind: CarriedKind, val placement: CarriedContainerPlacement, val family: ResourceLocation? = null)
 
     /** Facts are read lazily: neither prepare nor a cached source check grants future validity. */
     fun prepareOpen(grant: CarriedAccessModel.State, source: (SourceAddress) -> ItemStack?,
@@ -30,13 +32,23 @@ internal class CarriedPresentationTransaction(
         val sourceAtPrepare = source(grant.source)?.copy() ?: return null
         fun requestMatches(): Boolean = request() === opening &&
             opening.requestId == grant.requestId && opening.source == grant.source &&
-            opening.kind == grant.kind && opening.placement.type == grant.kind.moduleType() &&
-            ItemStack.matches(opening.stack, source(grant.source) ?: ItemStack.EMPTY)
-        if (!requestMatches()) return null
+            opening.kind == grant.kind && opening.family == grant.descriptor?.family && opening.placement.type == tabs.typeFor(grant)
+        if (!requestMatches() || !ItemStack.matches(opening.stack, sourceAtPrepare)) return null
         fun current(): Boolean = available() && validSource(grant, source) && requestMatches() &&
             ItemStack.matches(sourceAtPrepare, source(grant.source) ?: ItemStack.EMPTY)
-        return preparePlacement(opening.placement, grant, tabAppearance(sourceAtPrepare), ::current, noRoom,
-            persistence.recentlyClosed(opening.placement.type))
+        fun currentAfterReady(): Boolean = if (grant.kind != CarriedKind.EXTENSION) current() else {
+            // Ready may initialize upstream per-stack data. Only the exact owner's matching
+            // Ready stock can reach this stage; pre-Ready still verifies the full original stack.
+            available() && requestMatches() && validSource(grant, source) &&
+                source(grant.source)?.let { it.item == sourceAtPrepare.item && it.count == sourceAtPrepare.count } == true
+        }
+        val preference = persistence.recentlyClosed(opening.placement.type)
+        val original = opening.placement
+        val placement = original.takeIf { tabs.supportsDisplay(grant, it.variantId, it.size) }
+            ?: session.planCarriedContainerOpen(type = original.type, preferred = preference,
+                supportsDisplay = { variant, size -> tabs.supportsDisplay(grant, variant, size) })
+        if (placement == null) { noRoom(); return null }
+        return preparePlacement(placement, grant, tabAppearance(sourceAtPrepare), ::current, ::currentAfterReady, noRoom, preference)
     }
 
     /** Match only fresh grants at their original direct source, then place the valid subset as one group. */
@@ -83,7 +95,7 @@ internal class CarriedPresentationTransaction(
         var retired = false
         for (id in ids) {
             val grant = tabs.page(id) ?: continue
-            val hasDisplay = persistence.presentation(grant.source)?.type == grant.kind.moduleType()
+            val hasDisplay = persistence.presentation(grant.source)?.type == tabs.typeFor(grant)
             val retained = revoke(grant, hasDisplay)
             if (tabs.page(id) !== grant) {
                 // The request owner already rolled back this tentative page. Its prior
@@ -99,14 +111,18 @@ internal class CarriedPresentationTransaction(
 
     companion object {
         fun validSource(grant: CarriedAccessModel.State, source: (SourceAddress) -> ItemStack?): Boolean {
-            if (!CarriedLocations.isKnown(grant.source) || !grant.kind.allowsSource(grant.source)) return false
+            if (!CarriedLocations.isKnown(grant.source)) return false
             val stack = source(grant.source) ?: return false
+            if (grant.kind == CarriedKind.EXTENSION) return grant.descriptor?.let { descriptor ->
+                ClientCarriedContainers.binding(descriptor.family)?.recognizes(grant.source, stack)
+            } == true
             return grant.kind.acceptsSource(grant.source, stack)
         }
     }
 
     private fun preparePlacement(placement: CarriedContainerPlacement, grant: CarriedAccessModel.State,
-        sourceAppearance: ItemStack, current: () -> Boolean, noRoom: () -> Unit, preference: ModulePresentation?,
+        sourceAppearance: ItemStack, current: () -> Boolean, currentAfterReady: () -> Boolean,
+        noRoom: () -> Unit, preference: ModulePresentation?,
     ): PreparedCarriedView {
         var id: CarriedPageId? = null
         var attempted = false
@@ -116,8 +132,8 @@ internal class CarriedPresentationTransaction(
         var consumePositions: (() -> Unit)? = null
         var checkpoint: LayoutSession.TransferCheckpoint? = null
         var candidateRevision: Pair<Long, Long>? = null
-        fun visible(): Boolean =
-            !rolledBack && current() && id?.let {
+        fun bound(): Boolean =
+            !rolledBack && id?.let {
                 tabs.page(it) === grant && tabs.groupForPage(it)?.let { group ->
                     group.current == it && session.captureCarriedContainerPresentation(group.instanceId) != null
                 } == true
@@ -143,7 +159,7 @@ internal class CarriedPresentationTransaction(
                     }
                 }
             }
-        }, visible = ::visible, rollback = {
+        }, visible = { current() && bound() }, rollback = {
             if (!rolledBack && !settled) {
                 rolledBack = true
                 attempted = true
@@ -156,7 +172,7 @@ internal class CarriedPresentationTransaction(
             }
         }, settle = preference?.let { captured ->
             {
-                if (settlementAttempted || !visible()) false else {
+                if (settlementAttempted || !currentAfterReady() || !bound()) false else {
                     settlementAttempted = true
                     persistence.settlePreferredOpen(grant, captured).also {
                         settled = it

@@ -1,10 +1,19 @@
 package com.nullsora.latticeui.client.host
 
 import com.nullsora.latticeui.api.LayoutKind
+import com.nullsora.latticeui.api.DisplayVariant
+import com.nullsora.latticeui.api.FootprintSpec
+import com.nullsora.latticeui.api.InstancePolicy
+import com.nullsora.latticeui.api.ModuleDefinition
+import com.nullsora.latticeui.api.ModuleGridSize
+import com.nullsora.latticeui.api.ModuleRegistry
+import com.nullsora.latticeui.api.client.carried.ClientCarriedContainers
+import com.nullsora.latticeui.api.client.carried.ClientCarriedPresentation
 import com.nullsora.latticeui.client.editing.ManagementPanel
 import com.nullsora.latticeui.client.interaction.UiSurfaceOrder
 import com.nullsora.latticeui.client.rendering.InventorySlotDisplay
 import com.nullsora.latticeui.client.rendering.ModuleTitleBars
+import com.nullsora.latticeui.client.rendering.SharedOverlayRenderFrame
 import com.nullsora.latticeui.client.session.CarriedContainerTabs
 import com.nullsora.latticeui.client.session.CarriedPageId
 import com.nullsora.latticeui.client.session.CarriedPresentationTransaction
@@ -15,14 +24,22 @@ import com.nullsora.latticeui.client.storage.layout.LayoutStore
 import com.nullsora.latticeui.client.support.readCompiledClass
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.nullsora.latticeui.layout.LayoutMode
+import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel.State
 import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain
+import com.nullsora.latticeui.shared.carried.CarriedLocations.playerChest
+import com.nullsora.latticeui.shared.carried.CarriedLocations.playerOffhand
 import com.nullsora.latticeui.shared.carried.SourceAddress
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.shared.geometry.UiSurfaceHit
 import net.minecraft.core.component.DataComponents
+import net.minecraft.client.player.LocalPlayer
 import net.minecraft.network.chat.Component
+import net.minecraft.resources.ResourceLocation
+import net.minecraft.world.entity.player.Inventory
+import net.minecraft.world.entity.player.Player
+import net.minecraft.world.inventory.Slot
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.DyeColor
@@ -35,10 +52,79 @@ import java.nio.channels.FileChannel
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.util.UUID
+import sun.misc.Unsafe
 
 /** Shared production host adapter and management/slot display seams, without a window or simulated stock. */
 class CarriedTabHostTest {
     @TempDir lateinit var root: Path
+
+    @Test fun `both hosts can choose real chest and offhand sources with no menu slot and reject a changed source`() = withNativeWidgetAudio {
+        val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").let { it.isAccessible = true; it.get(null) as Unsafe }
+        val player = LocalPlayer::class.java.cast(unsafe.allocateInstance(LocalPlayer::class.java))
+        val inventory = Inventory(player)
+        Player::class.java.getDeclaredField("inventory").also { it.isAccessible = true }.set(player, inventory)
+        val module = "test:equipment_carried"
+        val presentation = ResourceLocation.parse(module)
+        val kinds = LayoutKind.entries.toSet()
+        val builder = ModuleRegistry.Builder().apply {
+            register(ModuleDefinition(module, module, kinds, InstancePolicy.MULTIPLE,
+                listOf(DisplayVariant("default", module, FootprintSpec.Fixed(ModuleGridSize(19, 8)))), carried = true))
+        }
+        ClientCarriedContainers.register(presentation, module, { address, stack ->
+            (address == playerOffhand() && stack.`is`(Items.SHIELD)) ||
+                (address == playerChest() && stack.`is`(Items.LEATHER_CHESTPLATE))
+        }, mapOf(presentation to ClientCarriedPresentation(setOf("default")) { null }))
+        for (kind in kinds) {
+            inventory.setItem(40, ItemStack(Items.SHIELD))
+            inventory.setItem(38, ItemStack(Items.LEATHER_CHESTPLATE))
+            val layout = LayoutSession(kind, builder.freeze()).also { it.resize(900, 600) }
+            val tabs = CarriedContainerTabs(layout)
+            val store = LayoutPresentationPersistence(layout, { null }, tabs)
+            val frame = SharedOverlayRenderFrame().takeIf { kind == LayoutKind.SHARED_OVERLAY }
+            frame?.apply { begin(false); nativeSurface(); paintOverlay() }
+            lateinit var host: CarriedTabHost
+            host = CarriedTabHost(layout, tabs, { store }, { UiRect(0.0, 0.0, 900.0, 600.0) },
+                enabled = { true }, editing = { false }, busy = { frame?.stockInputAllowed == false },
+                retainPressDuringPaint = { frame?.awaitingPaint == true }, inputRevision = { 0L }, valid = { true },
+                pointerOwner = { x, y -> UiSurface.POPUP.takeIf { host.controls.popupBounds?.contains(x, y) == true } },
+                focus = { it.setFocused(true) }, close = {}, selected = {}, organized = {})
+            val selected = mutableListOf<SourceAddress>()
+            val notices = mutableListOf<String>()
+            fun sourceKey(slot: Slot? = null) = host.sourceKey(player, slot, 200.0, 40.0, { true }, { selected += it }, { notices += it })
+            fun choose(index: Int, paint: Boolean = true) {
+                val bounds = host.controls.popupView!!.rows[index].bounds
+                assertTrue(host.controls.press(bounds.left + 1, bounds.top + 1, GLFW_MOUSE_BUTTON_LEFT))
+                frame?.apply {
+                    begin(false)
+                    nativeSurface()
+                    assertNotNull(host.controls.popupBounds, "title geometry reads the popup before paintOverlay")
+                    assertTrue(host.controls.hasPointerCapture)
+                    if (paint) paintOverlay()
+                }
+                assertTrue(host.controls.release(bounds.left + 1, bounds.top + 1, GLFW_MOUSE_BUTTON_LEFT))
+            }
+            assertTrue(sourceKey())
+            assertEquals(2, host.controls.popupView!!.rows.size)
+            if (frame != null) {
+                choose(0, paint = false)
+                assertTrue(selected.isEmpty(), "release before the overlay is painted cannot open a source")
+                frame.paintOverlay()
+            }
+            choose(0)
+            assertEquals(listOf(playerOffhand()), selected)
+            assertTrue(sourceKey())
+            inventory.setItem(38, ItemStack(Items.LEATHER_CHESTPLATE)) // equal stack, different live source
+            choose(1)
+            assertEquals(listOf(playerOffhand()), selected)
+            assertEquals(listOf("screen.latticeui.carried_tabs.source_changed"), notices)
+            assertTrue(sourceKey())
+            choose(1)
+            assertEquals(listOf(playerOffhand(), playerChest()), selected)
+            assertTrue(sourceKey(Slot(inventory, 40, 0, 0)), "a directly hovered source still bypasses the picker")
+            assertNull(host.controls.popupBounds)
+            assertEquals(playerOffhand(), selected.last())
+        }
+    }
 
     @Test fun `both layouts keep each opened or restored tab's own source appearance until retirement`() = withNativeWidgetAudio {
         for (kind in LayoutKind.entries) {
@@ -156,6 +242,44 @@ class CarriedTabHostTest {
         }
     }
 
+    @Test fun `both layouts move the whole group from the empty tail without capturing tabs or page closes`() {
+        for (kind in LayoutKind.entries) {
+            val screen = Fixture(kind)
+            val (box, _, target) = screen.openPair()
+            val panel = screen.panel
+            panel.syncGeometry(1200, 800)
+            val from = screen.bounds(box)
+            val into = screen.bounds(target)
+            val title = requireNotNull(screen.title(target))
+            val x = title.tabBounds.right - 1
+            val y = title.bounds.top + 4
+            val controls = screen.host.controls
+            assertTrue(panel.pressTitle(title, x, y, 0))
+            assertTrue(panel.mouseReleased(x, y, 0, title))
+            assertEquals(LayoutMode.USE, screen.layout.mode)
+            assertTrue(controls.press(from.left + 12, from.top + 4, 0))
+            assertTrue(controls.drag(x, y, 0))
+            assertTrue(controls.release(x, y, 0))
+            val group = screen.tabs.groups.single()
+            val cells = controls.rowsAt(-1.0, -1.0).single().tabs.map { it.cell }
+            assertEquals(2, cells.size)
+            for (cell in cells) {
+                assertFalse(panel.pressTitle(title, cell.bounds.left + 1, y, 0))
+                assertFalse(panel.pressTitle(title, cell.close.left + 1, y, 0))
+            }
+            assertTrue(panel.pressTitle(title, x, y, 0))
+            val dx = from.left - into.left
+            val dy = from.top - into.top
+            assertTrue(panel.mouseDragged(x + dx, y + dy, 0))
+            assertTrue(panel.ui.draggingModule)
+            assertFalse(screen.host.organizing)
+            assertTrue(panel.mouseReleased(x + dx, y + dy, 0))
+            assertEquals(from, screen.bounds(target))
+            assertEquals(group, screen.tabs.groups.single())
+            assertEquals(LayoutMode.USE, screen.layout.mode)
+        }
+    }
+
     @Test fun `keyboard can open the shulker auxiliary panel from the real property editor after layout sync`() {
         for (kind in LayoutKind.entries) {
             val screen = Fixture(kind)
@@ -229,6 +353,7 @@ class CarriedTabHostTest {
         var savedCloses = 0
         val sources = mutableMapOf<SourceAddress, ItemStack>()
         val panel: ManagementPanel = ManagementPanel(layout, {}, {}, inputFont = { null },
+            carriedPageCount = { tabs.group(it)?.pages?.size ?: 0 },
             organizeCarriedTabs = { host.controls.openAuxiliary(it) })
         val host: CarriedTabHost = CarriedTabHost(layout, tabs, { persistence },
             viewport = { UiRect(0.0, 0.0, 1200.0, 800.0) },

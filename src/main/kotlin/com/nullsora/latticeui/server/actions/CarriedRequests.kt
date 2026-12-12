@@ -38,19 +38,19 @@ internal object CarriedRequests {
         // intent; it never supersedes an already active grant or alters another scope's intent.
         CarriedContainerAccess.cancelRestoreBatch(menu)
         CarriedContainerAccess.supersedeRestoreSource(player, menu, located)
-        val kind = CarriedKind.of(located.stack) ?: return denied(2)
+        val kind = CarriedKind.of(located.stack) ?: CarriedKind.EXTENSION
         when {
-            !kind.allowsSource(located.address) -> return denied(2, kind)
+            kind != CarriedKind.EXTENSION && !kind.allowsSource(located.address) -> return denied(2, kind)
             !kind.enabled() -> return denied(1, kind)
             kind == CarriedKind.SHULKER && CarriedKind.hasUnmaterializedLoot(located.stack) -> return denied(6, kind)
             CarriedContainerAccess.sourceInUse(menu, located, kind) -> return denied(3, kind)
-            !kind.acceptsSource(located.address, located.stack) -> return denied(kind = kind)
+            kind != CarriedKind.EXTENSION && !kind.acceptsSource(located.address, located.stack) -> return denied(kind = kind)
         }
         val token = CarriedContainerAccess.reserveOpen(player, menu, located)
         val opened = CarriedContainerAccess.controller(menu).banks.values.firstNotNullOfOrNull {
             it.session?.takeIf { session -> session.token == token }
-        } ?: return denied(kind = kind)
-        return State(request.requestId, token, opened.source, 0, opened.kind, opened.bankId, request.containerId, opened.epoch)
+        } ?: return denied(status = if (kind == CarriedKind.EXTENSION) 2 else 4, kind = kind)
+        return State(request.requestId, token, opened.source, 0, opened.kind, opened.bankId, request.containerId, opened.epoch, opened.descriptor)
     }
 
     fun readyOnServer(player: ServerPlayer, ready: Ready): Boolean {

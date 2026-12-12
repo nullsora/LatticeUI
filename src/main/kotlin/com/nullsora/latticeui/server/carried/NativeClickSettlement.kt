@@ -9,6 +9,9 @@ import com.nullsora.latticeui.server.CarriedContainerAccess.SLOT_COUNT
 import com.nullsora.latticeui.server.CarriedContainerAccess.SOURCE_SLOT_COUNT
 import com.nullsora.latticeui.server.CarriedContainerAccess.nativeInventory
 import com.nullsora.latticeui.shared.menu.CarriedContainerSlots
+import com.nullsora.latticeui.shared.carried.CarriedSlotRole
+import com.nullsora.latticeui.shared.carried.MAX_CARRIED_BANKS
+import com.nullsora.latticeui.shared.carried.carriedDynamicGroup
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.inventory.AbstractContainerMenu
@@ -34,7 +37,7 @@ internal class NativeClickSettlement(
             ((menu as? CarriedContainerSlots)?.`latticeui$carriedAccess`()?.authority as? CarriedMenuSession)?.activeClick
 
         fun firstDynamicSlot(menu: AbstractContainerMenu) =
-            CarriedContainerAccess.nativeSlotCount(menu) + SOURCE_SLOT_COUNT * SLOT_COUNT
+            CarriedContainerAccess.nativeSlotCount(menu) + MAX_CARRIED_BANKS * SLOT_COUNT
     }
 
     private val epoch = access.epoch
@@ -49,13 +52,35 @@ internal class NativeClickSettlement(
     val collectionCandidates get() = collection?.candidates
 
     internal fun run(slot: Int, button: Int, type: ClickType, bankCollection: Set<Long>, dynamicCollection: List<Slot>): Boolean {
-        val dynamicTarget = dynamicCell(slot)?.entry?.slot
+        val targetCell = dynamicCell(slot)
+        val dynamicTarget = targetCell?.entry?.slot
+        val carriedTarget = targetCell?.carried
+        val management = carriedTarget?.role == CarriedSlotRole.UPGRADE
+        if (management && (carriedTarget?.beforeClick == null || type != ClickType.PICKUP && type != ClickType.QUICK_MOVE)) return false
         access.activeClick = this
         access.authorized = true
         CarriedContainerAccess.beginOperation(menu)
+        var restores = emptyMap<BankSession, List<CarriedContainerAccess.RestoreTicket>>()
         try {
             if (!CarriedContainerAccess.beforeClick(owner, menu, slot, button, type)) return false
             if (dynamicTarget != null && !isSlotUsable(dynamicTarget)) return false
+            restores = access.banks.values.mapNotNull { bank ->
+                bank.session?.takeIf { session ->
+                    session.extension != null && session.ready && when (type) {
+                        ClickType.PICKUP_ALL -> session.token in bankCollection
+                        ClickType.QUICK_CRAFT -> AbstractContainerMenu.getQuickcraftHeader(button) == 2
+                        else -> targetCell?.module == carriedDynamicGroup(session.token)
+                    }
+                }
+            }.associateWith(CarriedContainerAccess::extensionTickets)
+            if (dynamicTarget != null && carriedTarget != null) {
+                val explicit = type != ClickType.QUICK_CRAFT && type != ClickType.PICKUP_ALL
+                if (explicit && carriedTarget.beforeClick?.beforeClick(menu, type, button) { isSlotUsable(dynamicTarget) } == true) {
+                    nativeInventory.resetQuickCraft(menu)
+                    return true
+                }
+                if (management || !isSlotUsable(dynamicTarget)) return false
+            }
             if (type == ClickType.PICKUP_ALL) collection = collectView(bankCollection, dynamicCollection)
             nativeInventory.click(menu, slot >= firstExternal, slot, button, type, owner)
             return !pickupRejected
@@ -67,13 +92,17 @@ internal class NativeClickSettlement(
         } finally {
             access.activeClick = null
             try {
-                CarriedContainerAccess.endOperation(menu)
+                restores.forEach { (session, tickets) -> CarriedContainerAccess.refreshExtensionTickets(session, tickets) }
             } finally {
                 try {
-                    if (cursorDeferred) nativeInventory.finishRemovedCursor(menu, owner)
+                    CarriedContainerAccess.endOperation(menu)
                 } finally {
-                    access.authorized = false
-                    access.revision++
+                    try {
+                        if (cursorDeferred) nativeInventory.finishRemovedCursor(menu, owner)
+                    } finally {
+                        access.authorized = false
+                        access.revision++
+                    }
                 }
             }
         }
@@ -138,8 +167,11 @@ internal class NativeClickSettlement(
 
     fun dragEnrollmentCount(count: Int): Int = drag?.startCount ?: count
 
+    fun isCarriedStorage(slot: Slot): Boolean = dynamicCells?.cell(slot)?.carried?.role == CarriedSlotRole.STORAGE
+
     fun canContinueDrag(slot: Slot, cursor: ItemStack): Boolean =
-        isSlotUsable(slot) && drag?.let { it.matches(cursor) && cursor === menu.carried } != false
+        dynamicCells?.cell(slot)?.carried?.role != CarriedSlotRole.UPGRADE &&
+            isSlotUsable(slot) && drag?.let { it.matches(cursor) && cursor === menu.carried } != false
 
     fun dragRemainder(proposed: ItemStack): ItemStack = if (drag == null) proposed else menu.carried
 
@@ -196,6 +228,7 @@ internal class NativeClickSettlement(
     }
 
     fun canEnroll(slots: Set<Slot>, candidate: Slot): Boolean {
+        if (dynamicCells?.cell(candidate)?.carried?.role == CarriedSlotRole.UPGRADE || !isSlotUsable(candidate)) return false
         if (slots.isEmpty()) return true
         val cell = stockCell(candidate)
         return slots.none { stockCell(it) == cell }
@@ -254,7 +287,9 @@ internal class NativeClickSettlement(
         val banks = access.banks.values.mapNotNull { bank ->
             (bank.session ?: bank.finishing)?.takeIf { bank.usable && it.token in scope }?.let { bank to it }
         }.sortedBy { it.second.token }
-        val candidates = (menu.slots.toList() + banks.flatMap { it.first.slots } + dynamic).filter { seen.add(stockCell(it)) }
+        val candidates = (menu.slots.toList() + banks.flatMap { (bank, session) ->
+            if (session.extension != null) access.dynamic.carriedCollection(session.token) else bank.slots
+        } + dynamic).filter { seen.add(stockCell(it)) }
         return Collection(candidates, banks.toMap())
     }
 
@@ -283,6 +318,7 @@ internal class NativeClickSettlement(
         if (menu !== player.inventoryMenu && !CarriedContainerAccess.hasNativeShape(player.inventoryMenu)) return ItemStack.EMPTY
         val dynamic = dynamicCell(index)
         if (dynamic != null) {
+            if (dynamic.carried?.role == CarriedSlotRole.UPGRADE || !isSlotUsable(slot)) return ItemStack.EMPTY
             val identity = dynamic.entry.identity
             if (identity.storage === player.inventory && identity.cell in 0 until SOURCE_SLOT_COUNT) return ItemStack.EMPTY
             // Loop against current authority, not vanilla's unqualified getItem after onTake.

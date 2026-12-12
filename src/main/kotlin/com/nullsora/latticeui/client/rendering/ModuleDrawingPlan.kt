@@ -233,9 +233,10 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
             return ModuleHoverFrame(body, quads, title, viewport, protectedRegions)
         }
 
-        fun titleTrim(module: ModuleView, title: ModuleTitle, viewport: UiRect, obstacles: List<UiRect>,
+        fun floatingTrim(module: ModuleView, title: UiRect?, extension: UiRect?, viewport: UiRect, obstacles: List<UiRect>,
             appearances: ModuleAppearanceSnapshot): List<TextureQuad> {
-            val trim = frameTrim(module.instanceId, framePieces(title.content, title.bounds))
+            val pieces = framePieces(requireNotNull(module.contentBounds), title)
+            val trim = frameTrim(module.instanceId, if (extension == null) pieces else pieces + extension)
             val tint = appearances.resolve(module).tint
             val tintId = module.instanceId.takeIf { module.type == ModuleType.CARRIED_SHULKER }
             val clipped = clipFrame(trim, viewport, obstacles)
@@ -251,27 +252,49 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
             val edges = pieces.associateWith { piece ->
                 edgeSegments(instanceId, piece, pieces.filterNot { it == piece })
             }
-            return pieces.flatMap { piece ->
-                val others = pieces.filterNot { it == piece }
-                val neighbours = others.filter { attached(piece, it) }.flatMap { edges.getValue(it) }
-                val perimeter = edges.getValue(piece)
-                val caps = others + neighbours.map(DecorativeEdge::rect)
-                val joins = perimeter.flatMap { edge -> neighbours.flatMap { concaveJoinCuts(edge, it) } }
-                clipOutside(tiledTrim(piece, perimeter, caps), others + joins)
+            return buildList {
+                for (piece in pieces) {
+                    val others = pieces.filterNot { it == piece }
+                    // A side pane and the title can meet at just one point. Their outer
+                    // strips still form a concave joint even without a shared side.
+                    val neighbours = others.flatMap { edges.getValue(it) }
+                    val perimeter = edges.getValue(piece)
+                    val caps = others + neighbours.map(DecorativeEdge::rect)
+                    val joins = perimeter.flatMap { edge -> neighbours.flatMap { joinCuts(edge, it) } }
+                    val border = clipOutside(tiledTrim(piece, perimeter, caps), others + joins)
+                    // Only residual corner caps can still overlap beyond the edge strips.
+                    if (pieces.size > 2 && others.any { !attached(piece, it) }) {
+                        val vicinity = UiRect(piece.left - 9, piece.top - 9, piece.width + 18, piece.height + 18)
+                        addAll(clipOutside(border, mapNotNull { it.rect.takeIf(vicinity::intersects) }))
+                    } else addAll(border)
+                }
             }
         }
 
         /** At a concave join, keep the closer edge's texels, giving ties to the horizontal strip.
          * A pixel-stepped diagonal preserves both arms even when the atlas is transparent. */
-        private fun concaveJoinCuts(edge: DecorativeEdge, neighbour: DecorativeEdge): List<UiRect> {
+        private fun joinCuts(edge: DecorativeEdge, neighbour: DecorativeEdge): List<UiRect> {
             val horizontal = edge.side.horizontal
-            if (horizontal == neighbour.side.horizontal || !edge.rect.intersects(neighbour.rect)) return emptyList()
-            val across = if (horizontal) edge else neighbour
-            val upright = if (horizontal) neighbour else edge
+            if (!edge.rect.intersects(neighbour.rect)) return emptyList()
             val left = maxOf(edge.rect.left, neighbour.rect.left)
             val right = minOf(edge.rect.right, neighbour.rect.right)
             val top = maxOf(edge.rect.top, neighbour.rect.top)
             val bottom = minOf(edge.rect.bottom, neighbour.rect.bottom)
+            if (horizontal == neighbour.side.horizontal) {
+                if (edge.side == neighbour.side) return emptyList()
+                // A protection cut can leave a narrow gap between the title and the pane.
+                // Both strips are equally deep: split halfway, retaining each opaque inner edge.
+                val halfWidth = (right - left) / 2
+                val halfHeight = (bottom - top) / 2
+                return listOf(when (edge.side) {
+                    EdgeSide.LEFT -> UiRect(left, top, halfWidth, bottom - top)
+                    EdgeSide.RIGHT -> UiRect(left + halfWidth, top, halfWidth, bottom - top)
+                    EdgeSide.TOP -> UiRect(left, top, right - left, halfHeight)
+                    EdgeSide.BOTTOM -> UiRect(left, top + halfHeight, right - left, halfHeight)
+                })
+            }
+            val across = if (horizontal) edge else neighbour
+            val upright = if (horizontal) neighbour else edge
             val facesRight = upright.side == EdgeSide.RIGHT
             val facesDown = across.side == EdgeSide.BOTTOM
             val cutBelow = horizontal == facesDown

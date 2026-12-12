@@ -1,5 +1,8 @@
 package com.nullsora.latticeui.client.actions.carried
 
+import com.nullsora.latticeui.shared.carried.MAX_CARRIED_BANKS
+import com.nullsora.latticeui.shared.actions.CarriedBankSnapshot
+
 
 import com.nullsora.latticeui.client.actions.ClientHostCommands
 import com.nullsora.latticeui.client.actions.ClientHostInteraction
@@ -272,9 +275,9 @@ object CarriedContainerClientState {
         return true
     }
     fun opened(state: CarriedAccessModel.State) {
-        check(state.status == 0 && state.token > 0 && state.bankId in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT &&
-            CarriedLocations.isKnown(state.source) && state.kind.allowsSource(state.source))
-        check(state.token !in closing && state.token !in active && active.values.none { it.containerId == state.containerId && it.bankId == state.bankId })
+        // A free bank number is not a distinct source. Recheck at commit rather than relying on
+        // the earlier batch/open preflight, which may have seen a different set of active grants.
+        check(mayActivateBatchGrant(state))
         active[state.token] = state
     }
     fun invalidated(token: Long) {
@@ -309,8 +312,7 @@ object CarriedContainerClientState {
 
     internal fun mayActivateBatchGrant(state: CarriedAccessModel.State): Boolean =
         state.status == 0 && state.token > 0 && state.token !in closing && state.token !in active &&
-            state.bankId in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT &&
-            CarriedLocations.isKnown(state.source) && state.kind.allowsSource(state.source) &&
+            state.bankId in 0 until MAX_CARRIED_BANKS && state.validGrantSource() &&
             active.values.none { it.containerId == state.containerId && (it.bankId == state.bankId || it.source == state.source || it.kind == CarriedKind.ENDER && it.kind == state.kind) }
 
     /** One activation coordinator, with exact-owner final validation before the sole Ready. */
@@ -400,10 +402,10 @@ object CarriedContainerClientState {
         if (owner !== original || host !== original.view.interactions || stock.owner != original.playerId ||
             stock.epoch != grant.epoch || snapshot.containerId != grant.containerId || !ownsPage(grant) ||
             grantOwners[grant.token] !== original ||
-            stock.banks.none { it.token == grant.token && it.bankId == grant.bankId && it.items.size == CarriedContainerAccess.SLOT_COUNT }) return
+            stock.banks.none { it.matchesGrant(grant) }) return
         val stored = try {
             snapshot.status == 0 && original.live() && original.view.mayAccept(grant.requestId, false) &&
-                CarriedContainerAccess.hasNativeShape(original.menu) && prepared.visible() && prepared.settle?.invoke() == true
+                CarriedContainerAccess.hasNativeShape(original.menu) && prepared.settle?.invoke() == true
         } catch (failure: Exception) {
             LogUtils.getLogger().warn("Could not settle carried presentation {}", grant.token, failure)
             false
@@ -494,12 +496,15 @@ object CarriedContainerClientState {
     private fun validSavedReply(state: CarriedAccessModel.SavedState): Boolean {
         val results = state.results
         val successes = results.filter { it.status == 0 }
-        return state.requestId > 0 && state.epoch >= 0 && (successes.isEmpty() || state.epoch > 0) && results.size <= CarriedContainerAccess.SOURCE_SLOT_COUNT &&
+        return state.requestId > 0 && state.epoch >= 0 && (successes.isEmpty() || state.epoch > 0) && results.size <= MAX_CARRIED_BANKS &&
             results.map { it.source }.distinct().size == results.size && results.count { it.kind == CarriedKind.ENDER } <= 1 &&
             results.all { result ->
-                CarriedLocations.isKnown(result.source) && when (result.status) {
-                    0 -> result.token > 0 && result.bankId in 0 until CarriedContainerAccess.SOURCE_SLOT_COUNT &&
-                        result.kind.allowsSource(result.source)
+                when (result.status) {
+                    // An uninstalled external provider can be absent on this client. Drop only its
+                    // placement rather than declining the other freshly qualified catalog pages.
+                    0 -> result.token > 0 && result.bankId in 0 until MAX_CARRIED_BANKS &&
+                        (if (result.kind == CarriedKind.EXTENSION) result.descriptor != null
+                        else result.descriptor == null && result.kind.allowsSource(result.source))
                     4 -> result.token == 0L && result.bankId == -1
                     else -> false
                 }
@@ -525,3 +530,13 @@ object CarriedContainerClientState {
         restoreDiscardNotice = discarded
     }
 }
+
+private fun CarriedAccessModel.State.validGrantSource(): Boolean =
+    CarriedLocations.isKnown(source) && if (kind == CarriedKind.EXTENSION) descriptor != null
+    else descriptor == null && kind.allowsSource(source)
+
+internal fun CarriedBankSnapshot.matchesGrant(grant: CarriedAccessModel.State): Boolean =
+    token == grant.token && bankId == grant.bankId && if (grant.kind == CarriedKind.EXTENSION) {
+        val observed = extension
+        items.isEmpty() && observed != null && observed.generation >= 0 && observed.descriptor.family == grant.descriptor?.family
+    } else extension == null && items.size == CarriedContainerAccess.SLOT_COUNT

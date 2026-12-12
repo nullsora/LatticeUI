@@ -15,6 +15,18 @@ import net.neoforged.neoforge.event.tick.PlayerTickEvent
 
 @EventBusSubscriber(modid = LatticeUI.MODID)
 object CarriedContainerLifecycle {
+    @SubscribeEvent(priority = EventPriority.LOWEST) fun join(event: PlayerEvent.PlayerLoggedInEvent) {
+        (event.entity as? ServerPlayer)?.let(CarriedContainerAccess::completeNativeRestore)
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST) fun respawn(event: PlayerEvent.PlayerRespawnEvent) {
+        (event.entity as? ServerPlayer)?.let(CarriedContainerAccess::completeNativeRestore)
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST) fun beforeFirstTick(event: PlayerTickEvent.Pre) {
+        (event.entity as? ServerPlayer)?.let(CarriedContainerAccess::completeNativeRestore)
+    }
+
     @SubscribeEvent fun tick(event: PlayerTickEvent.Post) {
         (event.entity as? ServerPlayer)?.let {
             CarriedContainerAccess.check(it)

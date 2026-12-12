@@ -5,6 +5,7 @@ import com.nullsora.latticeui.gametest.GameTestPlayers.Companion.withPlayer
 import com.nullsora.latticeui.protocol.interaction.CarriedInteractionPackets
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.server.carriedStockSnapshot
+import com.nullsora.latticeui.shared.carried.MAX_CARRIED_BANKS
 import io.netty.buffer.Unpooled
 import net.minecraft.core.NonNullList
 import net.minecraft.core.component.DataComponents
@@ -188,7 +189,7 @@ object CollectionScopeGameTests {
             }
             denied(roundTrip(request(listOf(sibling.token), tokens = listOf(sibling.token))))
             denied(roundTrip(request(listOf(sibling.token), type = ClickType.PICKUP)))
-            val oversize = request(List(Inventory.INVENTORY_SIZE + 1) { sibling.token })
+            val oversize = request(List(MAX_CARRIED_BANKS + 1) { sibling.token })
             buf.clear()
             check(runCatching { codec.encode(buf, oversize) }.exceptionOrNull() is IllegalArgumentException,
                 "wire encoder refuses oversize scopes")
@@ -197,7 +198,7 @@ object CollectionScopeGameTests {
             val empty = oversize.copy(collectionScope = emptyList())
             codec.encode(buf, empty)
             val scopeCountOffset = 1 + 3 * Long.SIZE_BYTES + 1 + ready.size * Long.SIZE_BYTES
-            buf.setByte(scopeCountOffset, Inventory.INVENTORY_SIZE + 1)
+            buf.setByte(scopeCountOffset, MAX_CARRIED_BANKS + 1)
             check(runCatching { codec.decode(buf) }.exceptionOrNull() is IllegalArgumentException,
                 "wire decoder rejects an oversize scope before reading its entries")
             denied(oversize)

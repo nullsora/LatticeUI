@@ -36,6 +36,8 @@ class ModuleDefinition(
     val settings: SettingsSchema = SettingsSchema.EMPTY,
     val supportsHoverTitle: Boolean = false,
     val defaultTitleDisplay: ModuleTitleDisplay = ModuleTitleDisplay.ALWAYS,
+    /** A source-only layout module, never manually added or included in layout sharing. */
+    val carried: Boolean = false,
 ) {
     val contexts: Set<LayoutKind> = Collections.unmodifiableSet(LinkedHashSet(contexts))
     val variants: List<DisplayVariant> = Collections.unmodifiableList(variants.map {

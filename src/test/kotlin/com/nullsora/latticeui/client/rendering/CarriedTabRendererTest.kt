@@ -50,7 +50,7 @@ class CarriedTabRendererTest {
         assertEquals(5f, normalLabel.origin.y, 0.0001f)
     }
 
-    @Test fun `draws each real item on the title stage without moving it on hover or adding icons to a single title`() = withNativeWidgetAudio {
+    @Test fun `single and grouped tabs draw their own item on the title stage without moving it on hover`() = withNativeWidgetAudio {
         val red = ItemStack(Items.RED_SHULKER_BOX)
         val blue = ItemStack(Items.BLUE_SHULKER_BOX)
         val font = nativeTestFont()
@@ -60,14 +60,23 @@ class CarriedTabRendererTest {
         assertEquals(listOf(red, blue), wide.items.map { it.stack })
         assertEquals(listOf(red, blue), narrow.items.map { it.stack })
         assertEquals(narrow.items, hover.items)
-        assertTrue(draw(font, 1, pointerX = 400.0, icons = listOf(red)).items.isEmpty())
+        for (surface in listOf(UiSurface.MODULE_TITLE, UiSurface.HOVER_TITLE)) {
+            val single = draw(font, 1, pointerX = 25.0, icons = listOf(red), surface = surface)
+            val pair = draw(font, 2, pointerX = 25.0, icons = listOf(red, blue), surface = surface)
+            val fills = single.buffer.vertices.chunked(4)
+            assertEquals(listOf(9f, 1f), fills.map { quad -> quad.maxOf { it.y } - quad.minOf { it.y } })
+            assertEquals(2, fills.map { it.first().color }.distinct().size)
+            assertEquals(pair.buffer.vertices.take(8), single.buffer.vertices, "same selected background and underline")
+            assertEquals(pair.items.first(), single.items.single())
+            assertEquals(pair.names.first(), single.names.single())
+            assertEquals(listOf("×"), single.closeLabels)
+        }
 
         val first = wide.items.first()
         assertEquals(8f, first.size, 0.0001f)
         assertEquals(7f, narrow.items.first().size, 0.0001f)
         assertEquals(23.5f, first.center.x, 0.0001f)
         assertEquals(9f, first.center.y, 0.0001f)
-        assertEquals(UiSurface.MODULE_TITLE.z.toFloat(), first.center.z)
         assertTrue(first.clip.contains(first.center.x.toDouble(), first.center.y.toDouble()))
         assertEquals(28.5f, wide.names.first().origin.x, 0.0001f)
         // With X displayed the first cell can legitimately be icon-only. Subsequent
@@ -76,8 +85,26 @@ class CarriedTabRendererTest {
         assertEquals(narrow.names.drop(1), hover.names.filter { it.origin.x > firstName.origin.x })
 
         val floating = draw(font, 4, pointerX = 25.0, icons = listOf(red), surface = UiSurface.HOVER_TITLE)
-        assertEquals(UiSurface.HOVER_TITLE.z.toFloat(), floating.items.single().center.z)
         assertEquals(UiSurface.HOVER_TITLE.z.toFloat(), floating.names.first().origin.z)
+    }
+
+    @Test fun `rotated tab items clear the backing without crossing the next layer`() = withNativeWidgetAudio {
+        val font = nativeTestFont()
+        val stack = ItemStack(Items.SHULKER_BOX)
+        for ((surface, next) in listOf(
+            UiSurface.MODULE_TITLE to UiSurface.MODULE_HOVER,
+            UiSurface.HOVER_TITLE to UiSurface.HOVER_CONTROLS,
+            UiSurface.MODULE_PREVIEW to UiSurface.EDIT_OUTLINE,
+        )) for (count in listOf(1, 5)) {
+            val gui = draw(font, count, pointerX = 400.0, icons = listOf(stack), surface = surface)
+            val backing = gui.buffer.vertices.first().z
+            val icon = gui.items.single()
+            // A 16px cube turned corner-on extends half its space diagonal in either direction.
+            val radius = 8f * kotlin.math.sqrt(3f) * icon.depthScale
+            assertTrue(icon.center.z - radius > backing, "$surface: rear corner clipped by tab fill ($count tabs)")
+            assertTrue(icon.center.z + radius < next.z, "$surface: front corner crosses $next ($count tabs)")
+            assertEquals(icon.size, 16f * icon.depthScale, 0.0001f)
+        }
     }
 
     @Test fun `when no name can fit beside the visible close it still draws the icon and close`() = withNativeWidgetAudio {
@@ -141,7 +168,7 @@ class CarriedTabRendererTest {
     }
 
     private data class Name(val text: String, val origin: Vector3f, val scale: Float, val clip: UiRect)
-    private data class Icon(val stack: ItemStack, val center: Vector3f, val size: Float, val clip: UiRect)
+    private data class Icon(val stack: ItemStack, val center: Vector3f, val size: Float, val depthScale: Float, val clip: UiRect)
     private data class Tooltip(val elements: List<Either<FormattedText, TooltipComponent>>, val x: Int, val y: Int)
     private data class TooltipDraw(val text: String, val origin: Vector3f, val lineHeight: Float, val color: Int)
 
@@ -159,7 +186,7 @@ class CarriedTabRendererTest {
         }
     }
 
-    private class RecordingGui : GuiGraphics(Minecraft.getInstance(), NoUpload()) {
+    private class RecordingGui(val buffer: NoUpload = NoUpload()) : GuiGraphics(Minecraft.getInstance(), buffer) {
         private var clip: UiRect? = null
         val names = mutableListOf<Name>()
         val closeLabels = mutableListOf<String>()
@@ -188,7 +215,7 @@ class CarriedTabRendererTest {
             // The pinned native GUI renderer centers the 16px model at x/y + 8 and raises it by 150z.
             val center = transform.transformPosition(Vector3f(x + 8f, y + 8f, 150f))
             assertEquals(transform.m00(), transform.m11(), 0.0001f)
-            items += Icon(stack, center, transform.m00() * 16f, requireNotNull(clip))
+            items += Icon(stack, center, transform.m00() * 16f, transform.m22(), requireNotNull(clip))
         }
 
         override fun drawString(font: Font, text: FormattedCharSequence, x: Float, y: Float, color: Int, dropShadow: Boolean): Int {
@@ -205,10 +232,17 @@ class CarriedTabRendererTest {
         }
     }
 
+    private data class Vertex(val x: Float, val y: Float, val z: Float, val color: Int)
+
     private class NoUpload : MultiBufferSource.BufferSource(null, linkedMapOf()) {
+        val vertices = mutableListOf<Vertex>()
         override fun getBuffer(type: RenderType): VertexConsumer = object : VertexConsumer {
-            override fun addVertex(x: Float, y: Float, z: Float): VertexConsumer = this
-            override fun setColor(red: Int, green: Int, blue: Int, alpha: Int): VertexConsumer = this
+            private val position = Vector3f()
+            override fun addVertex(x: Float, y: Float, z: Float): VertexConsumer = apply { position.set(x, y, z) }
+            override fun setColor(red: Int, green: Int, blue: Int, alpha: Int): VertexConsumer = apply {
+                val color = (alpha shl 24) or (red shl 16) or (green shl 8) or blue
+                vertices += Vertex(position.x, position.y, position.z, color)
+            }
             override fun setUv(u: Float, v: Float): VertexConsumer = this
             override fun setUv1(u: Int, v: Int): VertexConsumer = this
             override fun setUv2(u: Int, v: Int): VertexConsumer = this

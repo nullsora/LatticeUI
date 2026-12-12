@@ -1,6 +1,7 @@
 package com.nullsora.latticeui.client.rendering
 
 import com.nullsora.latticeui.api.ModuleTitleDisplay
+import com.nullsora.latticeui.client.session.CarriedGrid
 import com.nullsora.latticeui.layout.GRID_SIZE
 import com.nullsora.latticeui.layout.MODULE_TITLE_HEIGHT
 import com.nullsora.latticeui.layout.ModuleView
@@ -88,8 +89,20 @@ internal object ModuleTitleBars {
             val anchor = body?.takeIf { owner == raised } ?: content
             val above = anchor.copy(top = anchor.top - HEIGHT, height = HEIGHT)
             val below = anchor.copy(top = anchor.bottom, height = HEIGHT)
-            return above.takeIf(::fits) ?: below.takeIf(::fits)
-                ?: content.copy(height = HEIGHT).takeIf { content.height >= HEIGHT && fits(it) }
+            above.takeIf(::fits)?.let { return it }
+            below.takeIf(::fits)?.let { return it }
+            if (owner.view.type.isCarriedExtension) {
+                // Share the outer row with the upgrade pane when both side edges are tight.
+                for (row in listOf(above, below)) {
+                    visibleParts(row, viewport, occlusion).firstOrNull {
+                        it.height == HEIGHT && it.width >= CarriedTabRow.MIN_SINGLE_TITLE_WIDTH
+                    }?.let { return it }
+                }
+                // An inset close control must never replace the sort button.
+                return content.copy(width = content.width - CarriedGrid.TRACK, height = HEIGHT)
+                    .takeIf { it.width >= CarriedTabRow.MIN_SINGLE_TITLE_WIDTH && content.height >= HEIGHT && fits(it) }
+            }
+            return content.copy(height = HEIGHT).takeIf { content.height >= HEIGHT && fits(it) }
         }
 
         val permanent = owners.mapNotNull { owner ->
@@ -294,7 +307,7 @@ internal object ModuleTitleBars {
     }
 
     private val HEIGHT = MODULE_TITLE_HEIGHT.toDouble()
-    private const val ACTION_SIZE = 8.0
+    private const val ACTION_SIZE = CarriedTabRow.ACTION_WIDTH
     private const val TEXT = -1
     private val ELLIPSIS by lazy { Component.literal("…") }
     private val BACKING = 0xFF303942.toInt()

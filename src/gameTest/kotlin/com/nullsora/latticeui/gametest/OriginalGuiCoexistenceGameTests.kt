@@ -22,6 +22,16 @@ import net.minecraft.gametest.framework.GameTestAssertException
 import net.minecraft.gametest.framework.GameTestHelper
 import net.minecraft.network.RegistryFriendlyByteBuf
 import com.nullsora.latticeui.api.server.inventory.ServerModuleSlots
+import com.nullsora.latticeui.api.server.inventory.ModuleSlotIdentity
+import com.nullsora.latticeui.api.server.inventory.ServerModuleSlot
+import com.nullsora.latticeui.api.server.carried.ServerCarriedContainerView
+import com.nullsora.latticeui.api.server.carried.ServerCarriedContainerProvider
+import com.nullsora.latticeui.api.server.carried.ServerCarriedContainers
+import com.nullsora.latticeui.api.server.carried.ServerCarriedSlot
+import com.nullsora.latticeui.api.server.carried.ServerCarriedSource
+import com.nullsora.latticeui.api.carried.CarriedLocationProvider
+import com.nullsora.latticeui.api.carried.CarriedLocationProviders
+import com.nullsora.latticeui.shared.carried.CarriedDescriptor
 import com.nullsora.latticeui.shared.actions.DynamicSlotGroupRef
 import com.nullsora.latticeui.shared.actions.DynamicSlotTarget
 import net.minecraft.network.codec.StreamCodec
@@ -47,10 +57,45 @@ import net.neoforged.neoforge.gametest.GameTestHolder
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate
 import net.neoforged.neoforge.network.connection.ConnectionType
 import net.neoforged.neoforge.network.registration.NetworkRegistry
+import java.util.WeakHashMap
 
 @GameTestHolder("latticeui")
 @PrefixGameTestTemplate(false)
 object OriginalGuiCoexistenceGameTests {
+    /** Test-only attachment readiness projected over one real inventory cell. The
+     * controlled load owns all replacements during the pending window in this fixture. */
+    private object DelayedEquipment : CarriedLocationProvider {
+        override val domain = ResourceLocation.parse("latticeui:gametest_delayed_equipment")
+        val cell = SourceAddress(domain, 0, "test-cell")
+        val loading = WeakHashMap<ServerPlayer, Boolean>()
+
+        override fun contains(address: SourceAddress) = address == cell
+        override fun isReadyForRestore(player: ServerPlayer, address: SourceAddress) = loading[player] != true
+        override fun resolve(player: Player, address: SourceAddress): ItemStack? =
+            if (player is ServerPlayer && address == cell && isReadyForRestore(player, address)) player.inventory.getItem(9) else null
+
+        override fun watch(player: ServerPlayer, address: SourceAddress, stack: ItemStack, beforeChange: Runnable): AutoCloseable? =
+            if (resolve(player, address) === stack) AutoCloseable { } else null
+    }
+
+    private val equipmentSourceFixture by lazy {
+        val family = ResourceLocation.parse("latticeui:gametest_equipment_source")
+        CarriedLocationProviders.register(DelayedEquipment)
+        ServerCarriedContainers.register(family, object : ServerCarriedContainerProvider {
+            override fun inventoryIdentity(source: ServerCarriedSource): Any =
+                source.player.enderChestInventory to source.stack.getOrDefault(DataComponents.REPAIR_COST, 0)
+
+            override fun view(source: ServerCarriedSource): ServerCarriedContainerView? {
+                if (!source.stack.`is`(Items.CHEST_MINECART) || source.address !in setOf(
+                    CarriedLocations.playerOffhand(), CarriedLocations.playerChest(), DelayedEquipment.cell)) return null
+                val stock = source.player.enderChestInventory
+                return ServerCarriedContainerView(family, stock,
+                    listOf(ServerCarriedSlot(ServerModuleSlot("stock/0", Slot(stock, 0, 0, 0), ModuleSlotIdentity(stock, 0)))))
+            }
+        })
+        CarriedDescriptor(family, family)
+    }
+
     private fun check(condition: Boolean, message: String) {
         if (!condition) throw GameTestAssertException(message)
     }
@@ -669,6 +714,8 @@ object OriginalGuiCoexistenceGameTests {
             val domain = ResourceLocation.parse("latticeui:player_main")
             val expectedMain = SourceAddress(domain, 9)
             val expectedHotbar = SourceAddress(domain, 0)
+            val expectedOffhand = SourceAddress(ResourceLocation.parse("latticeui:player_offhand"), 0)
+            val expectedChest = SourceAddress(ResourceLocation.parse("latticeui:player_chest"), 0)
             val mainStack = box(0 to ItemStack(Items.APPLE, 6))
             val hotbarStack = box(0 to ItemStack(Items.CARROT, 8))
             val foreignHotbarStack = box(0 to ItemStack(Items.DIAMOND, 4))
@@ -682,13 +729,16 @@ object OriginalGuiCoexistenceGameTests {
             check(mainOnDesktop == expectedMain && hotbarOnDesktop == expectedHotbar &&
                 CarriedLocations.addressOf(player, desktop.getSlot(1)) == null &&
                 CarriedLocations.addressOf(player, desktop.getSlot(5)) == null &&
-                CarriedLocations.addressOf(player, desktop.getSlot(45)) == null,
-                "native InventoryMenu resolves main and hotbar, not crafting, armor or even a matching offhand stack")
+                CarriedLocations.addressOf(player, desktop.getSlot(6)) == expectedChest &&
+                CarriedLocations.addressOf(player, desktop.getSlot(45)) == expectedOffhand,
+                "native InventoryMenu maps only the intended real carrying positions, not crafting or arbitrary armor")
             val discovered = CarriedLocations.discover(player)
-            check(discovered.map { it.address }.toSet() == (0..35).map { SourceAddress(domain, it) }.toSet() &&
-                discovered.size == 36 && discovered.single { it.address == expectedMain }.stack === mainStack &&
+            check(discovered.map { it.address }.toSet() == ((0..35).map { SourceAddress(domain, it) } + expectedOffhand + expectedChest).toSet() &&
+                discovered.size == 38 && discovered.single { it.address == expectedMain }.stack === mainStack &&
                 discovered.single { it.address == expectedHotbar }.stack === hotbarStack,
-                "discovery reports exactly the current 36 real cells independently of GUI indexes and aliases")
+                "discovery reports the real carrying positions independently of GUI indexes and aliases")
+            check(CarriedContainerAccess.open(player, expectedOffhand) == 0L,
+                "discovery does not grant the original shulker capability at an offhand position")
             val beforeChest = GameTestCarriedAccess.openOnServer(player,
                 CarriedContainerPackets.Open(requireNotNull(mainOnDesktop), 1, host = GameTestCarriedAccess.host(player)))
             check(beforeChest.status == 0 && beforeChest.source == expectedMain &&
@@ -732,6 +782,92 @@ object OriginalGuiCoexistenceGameTests {
             check(CarriedLocations.discover(player).single { it.address == expectedHotbar }.stack.isEmpty &&
                 CarriedLocations.discover(other).single { it.address == expectedHotbar }.stack === foreignHotbarStack,
                 "discovery reads the current owner-local stock for the same address after a real movement")
+        }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun equipmentSourceReplacementAndImmediateReturnCannotReviveItsGrant(helper: GameTestHelper) =
+        GameTestPlayers.run(helper) { fixture ->
+            val descriptor = equipmentSourceFixture
+            val player = fixture.create()
+            val menu = player.inventoryMenu
+            player.enderChestInventory.setItem(0, ItemStack(Items.APPLE, 9))
+            for ((source, cells, index) in listOf(Triple(CarriedLocations.playerOffhand(), player.inventory.offhand, 0),
+                Triple(CarriedLocations.playerChest(), player.inventory.armor, 2))) {
+                val stack = ItemStack(Items.CHEST_MINECART)
+                cells[index] = stack
+                val token = CarriedContainerAccess.open(player, source)
+                check(token > 0, "a registered capability can borrow a native equipment source")
+                val stock = carriedStockSnapshot(player).banks.single()
+                check(stock.token == token && stock.items.isEmpty() && stock.extension?.let {
+                    it.descriptor == descriptor && it.generation > 0 && it.slots.single().slot.item.count == 9
+                } == true, "the ready bank observes its actual native Slot as an extension")
+                cells[index] = stack.copy()
+                cells[index] = stack
+                check(CarriedContainerAccess.accesses(player).isEmpty(), "replacement revoked before the equivalent stack returned")
+                check(player.inventoryMenu.carried.isEmpty && player.enderChestInventory.getItem(0).count == 9,
+                    "equipment revocation did not touch the host cursor or the borrowed inventory")
+                check(!CarriedContainerAccess.ready(player, token), "the withdrawn token cannot be reactivated")
+                player.doCloseContainer()
+                check(GameTestCarriedAccess.savedRestoreOnServer(player, index.toLong() + 1, menu.containerId).results.isEmpty(),
+                    "an online source replacement cancelled saved intent as well as its real access")
+            }
+        }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun pendingNativeLoadBindsOnlySettledSourceBeforeTheLifecycleDeadline(helper: GameTestHelper) =
+        GameTestPlayers.run(helper) { fixture ->
+            val descriptor = equipmentSourceFixture
+            for (case in 0..2) {
+                val player = fixture.create()
+                val marked = ItemStack(Items.CHEST_MINECART)
+                player.inventory.setItem(9, marked)
+                val oldToken = CarriedContainerAccess.open(player, DelayedEquipment.cell)
+                check(oldToken > 0, "the physical fixture source was ready before its native archive was written")
+                val archive = player.saveWithoutId(CompoundTag())
+                DelayedEquipment.loading[player] = true
+                player.load(archive)
+                check(GameTestCarriedAccess.savedRestoreOnServer(player, 1).results.isEmpty() &&
+                    CarriedContainerAccess.accesses(player).isEmpty(), "the pending address gives no grant before it settles")
+                val duringLoad = player.saveWithoutId(CompoundTag()).getCompound("NeoForgeData")
+                    .getCompound(CarriedContainerAccess.RESTORE_DATA_KEY)
+                check(duringLoad.getList("sources", net.minecraft.nbt.Tag.TAG_COMPOUND.toInt()).size == 1,
+                    "an intervening save must preserve the as-yet unbound native archive entry")
+                if (case == 1) CarriedContainerAccess.completeNativeRestore(player)
+                if (case == 2) player.inventory.getItem(9).set(DataComponents.CUSTOM_NAME, Component.literal("not equivalent"))
+                DelayedEquipment.loading.remove(player)
+                val result = GameTestCarriedAccess.savedRestoreOnServer(player, 2).results.singleOrNull()
+                check(result != null && result.source == DelayedEquipment.cell && if (case == 0)
+                    result.token > 0 && result.token != oldToken && result.descriptor == descriptor
+                else result.token == 0L,
+                    "readiness may bind once only before the deadline and only on full native equivalence, case=$case")
+            }
+        }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun liveExtensionComponentChangesRefreshEquivalenceButStockIdentityChangesEndIt(helper: GameTestHelper) =
+        GameTestPlayers.run(helper) { fixture ->
+            val descriptor = equipmentSourceFixture
+            val player = fixture.create()
+            val address = CarriedLocations.playerOffhand()
+            val stack = ItemStack(Items.CHEST_MINECART)
+            player.inventory.setItem(40, stack)
+            val token = CarriedContainerAccess.open(player, address)
+            check(token > 0, "the real native carrying cell was qualified")
+            stack.set(DataComponents.CUSTOM_NAME, Component.literal("upstream in-place update"))
+            CarriedContainerAccess.check(player)
+            check(CarriedContainerAccess.accesses(player).single().token == token, "an in-place display update does not replace the stock")
+            player.load(player.saveWithoutId(CompoundTag()))
+            val restored = GameTestCarriedAccess.savedRestoreOnServer(player, 1).results.single()
+            check(restored.token > 0 && restored.token != token && restored.descriptor == descriptor &&
+                GameTestCarriedAccess.batchReadyOnServer(player, 1, listOf(restored.token)),
+                "a controlled load matches the last full durable snapshot, not the pre-update components")
+            val current = player.inventory.getItem(40)
+            current.set(DataComponents.REPAIR_COST, 1)
+            CarriedContainerAccess.check(player)
+            current.remove(DataComponents.REPAIR_COST)
+            player.doCloseContainer()
+            check(GameTestCarriedAccess.savedRestoreOnServer(player, 2).results.isEmpty(),
+                "a different upstream stock identity cancels the intent even when the same stack later returns to its former data")
         }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")

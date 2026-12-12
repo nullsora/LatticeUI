@@ -199,6 +199,53 @@ class ModuleTitleBarsTest {
     }
 
     @Test
+    fun `carried pane and title replace the ordinary rim with one continuous clipped silhouette`() {
+        val screen = UiRect(0.0, 0.0, 240.0, 190.0)
+        val body = UiRect(56.5, 52.5, 117.0, 72.0)
+        val projection = ModuleTitlePresentation()
+        for (always in listOf(true, false)) for (showTitle in listOf(true, false)) {
+            val module = view("pack", body, always = always)
+            val modules = listOf(module)
+            val cache = ModuleDrawingPlanCache()
+            val ordinary = cache.forLayout(1, modules)
+            val bounds = requireNotNull(module.displayBounds)
+            val panes = listOf(
+                UiRect(body.left - 26, body.top, 26.0, 36.0),
+                UiRect(body.right, body.top, 26.0, 72.0),
+                UiRect(body.left, body.bottom, 78.0, 18.0),
+                UiRect(body.left, bounds.top - 18, 78.0, 18.0),
+            )
+            for (pane in panes) {
+                val extension = ModuleFrameExtension(module.instanceId, pane)
+                val cut = UiRect(pane.left - 6, pane.top - 6, 2.0, 2.0)
+                projection.update(modules, screen, listOf(cut), body.left + 10, body.top + 10, showTitle,
+                    null, null, null, extension)
+                val pieces = listOfNotNull(body, pane, projection.title(module.instanceId)?.bounds)
+                assertEquals(module.instanceId, projection.redrawnTitleOwner)
+                val base = cache.forLayout(1, modules, titleInstance = projection.redrawnTitleOwner)
+                assertTrue(base.background.all { bounds.encloses(it.rect) })
+                val rim = projection.replacementTrim(null)
+                assertSame(rim, projection.replacementTrim(null))
+                assertTrue(rim.none { quad -> pieces.any(quad.rect::intersects) || quad.rect.intersects(cut) })
+                assertTrue(rim.withIndex().all { (i, quad) -> rim.drop(i + 1).none { it.rect.intersects(quad.rect) } },
+                    "overlapping translucent trim for $pieces")
+                val outline = pieces.map { UiRect(it.left - 9, it.top - 9, it.width + 18, it.height + 18) }
+                // Half-pixel rectangle edges put every logical texel centre at an integer.
+                for (y in 18..155) for (x in 18..213) {
+                    val px = x.toDouble()
+                    val py = y.toDouble()
+                    if (!outline.any { it.contains(px, py) } || pieces.any { it.contains(px, py) } || cut.contains(px, py)) continue
+                    assertTrue(projection.extensionTrimContains(extension, px, py)) { "open rim at $x,$y for $pieces" }
+                    assertFalse(projection.hits.any { it.bounds.contains(px, py) })
+                }
+            }
+            projection.update(modules, screen, emptyList(), 0.0, 0.0, false, null, null, null)
+            assertSame(ordinary, cache.forLayout(1, modules, titleInstance = projection.redrawnTitleOwner))
+            assertTrue(projection.replacementTrim(null).isEmpty())
+        }
+    }
+
+    @Test
     fun `offhand title overhang joins both sides of a concave corner without painting any texel twice`() {
         for (below in listOf(false, true)) {
             val content = UiRect(if (below) 140.5 else 30.5, 45.5, 18.0, 18.0)

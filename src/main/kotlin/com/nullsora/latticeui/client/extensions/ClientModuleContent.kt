@@ -5,6 +5,7 @@ import com.nullsora.latticeui.shared.catalog.ModuleType
 
 import com.nullsora.latticeui.api.*
 import com.nullsora.latticeui.api.client.*
+import com.nullsora.latticeui.api.client.carried.ClientCarriedContainers
 import com.nullsora.latticeui.api.client.commands.HostCommandPort
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.layout.*
@@ -30,7 +31,8 @@ internal class ClientModuleContent(
 ) : AutoCloseable {
     val runtime = ClientModuleRuntime(session, kind, clients, { store?.settingsPort(session, it) }, commandPort,
         live, pointerOwner, { ids ->
-            val types = definitions.types.filter { kind in it.allowedKinds && (it in ModuleType.entries || it.definition.id in ids) }
+            val types = definitions.types.filter { kind in it.allowedKinds &&
+                (it in ModuleType.entries || managesCarried(it) || it.definition.id in ids) }
             if (store != null) store.refreshAvailableTypes(session, types)
             else session.refreshAvailableTypes(types) { record ->
                 val type = types.firstOrNull { it.definition.id == record.typeId }
@@ -45,7 +47,7 @@ internal class ClientModuleContent(
         val states = linkedMapOf<ModuleType, ModuleAvailability>()
         definitions.types.filter { kind in it.allowedKinds }.forEach { type ->
             states[type] = cached[type] ?: when {
-                type in ModuleType.entries -> ModuleAvailability.Available
+                 type in ModuleType.entries || managesCarried(type) -> ModuleAvailability.Available
                 clients.find(type.definition.id) == null -> ModuleAvailability.Unavailable(
                     Component.translatableWithFallback("screen.latticeui.module.client_missing",
                         "No client display provider is registered. A client integration must register one before this module can be displayed."))
@@ -59,10 +61,13 @@ internal class ClientModuleContent(
 
     companion object {
         private val failedInitialAvailability = mutableSetOf<String>()
+        private fun managesCarried(type: ModuleType): Boolean =
+            type.isCarried && ClientCarriedContainers.registeredModule(type.definition.id)
+
         fun availableTypes(definitions: ModuleRegistry, clients: ClientModuleRegistry, kind: LayoutKind): List<ModuleType> =
             definitions.types.filter { type ->
                 if (kind !in type.allowedKinds) return@filter false
-                if (type in ModuleType.entries) return@filter true
+                if (type in ModuleType.entries || managesCarried(type)) return@filter true
                 val source = clients.find(type.definition.id)?.availability ?: return@filter false
                 try { source.read(kind) == ModuleAvailability.Available }
                 catch (failure: Throwable) {

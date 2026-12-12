@@ -67,6 +67,7 @@ class ModuleType private constructor(
     val defaultVariantId: String = variants.single().stableId,
     val supportsHoverTitle: Boolean = true,
     val defaultTitleDisplay: ModuleTitleDisplay = ModuleTitleDisplay.ON_HOVER,
+    val isCarried: Boolean = false,
 ) {
     val variants: List<ModuleVariant> = java.util.Collections.unmodifiableList(variants.map {
         it.copy(contexts = java.util.Collections.unmodifiableSet(LinkedHashSet(it.contexts)))
@@ -155,6 +156,7 @@ class ModuleType private constructor(
                 (0 until 27).map { ModuleSlotOffset(it % 9 * 18, it / 9 * 18) }),
         ),
         defaultTitleDisplay = ModuleTitleDisplay.ALWAYS,
+        isCarried = true,
     )
 
     val CARRIED_ENDER = ModuleType(
@@ -166,6 +168,7 @@ class ModuleType private constructor(
         nativeSlotCount = 27,
         variants = CARRIED_SHULKER.variants.map { it.copy(titleTranslationKey = "screen.latticeui.module.carried_ender") },
         defaultTitleDisplay = ModuleTitleDisplay.ALWAYS,
+        isCarried = true,
     )
 
     /** Built-ins only, retained for existing inventory implementations; not the registration catalog. */
@@ -197,7 +200,8 @@ class ModuleType private constructor(
             definition.instances == InstancePolicy.SINGLE,
             variants.map { ModuleVariant(it.id, it.titleTranslationKey, it.footprint, 0, emptyList(), it.contexts.toSet()) },
             allowedKinds = definition.contexts, externalDefinition = definition, defaultVariantId = definition.defaultVariantId,
-            supportsHoverTitle = definition.supportsHoverTitle, defaultTitleDisplay = definition.defaultTitleDisplay)
+             supportsHoverTitle = definition.supportsHoverTitle, defaultTitleDisplay = definition.defaultTitleDisplay,
+             isCarried = definition.carried)
     }
     }
 
@@ -205,7 +209,7 @@ class ModuleType private constructor(
         externalDefinition ?: ModuleDefinition("latticeui:$stableId", titleTranslationKey, allowedKinds,
             if (singleton) InstancePolicy.SINGLE else InstancePolicy.MULTIPLE,
             variants.map { DisplayVariant(it.stableId, it.titleTranslationKey, it.footprint, it.contexts) }, defaultVariantId,
-            supportsHoverTitle = supportsHoverTitle, defaultTitleDisplay = defaultTitleDisplay)
+             supportsHoverTitle = supportsHoverTitle, defaultTitleDisplay = defaultTitleDisplay, carried = isCarried)
     }
 
     init {
@@ -218,6 +222,7 @@ class ModuleType private constructor(
     }
 
     val namespace: String get() = definition.namespace
+    internal val isCarriedExtension get() = isCarried && externalDefinition != null
     val moduleTabTranslationKey: String get() = definition.moduleTabTranslationKey
     val defaultVariant: ModuleVariant get() = variants.single { it.stableId == defaultVariantId }
     /** Both variant pickers use declaration order after filtering the current layout. */
@@ -235,8 +240,6 @@ class ModuleType private constructor(
     val maxSize: ModuleSize = maxGridSize.toPixels()
     val sizeStep: ModuleSize = stepGridSize.toPixels()
     val defaultSize: ModuleSize = defaultGridSize.toPixels()
-
-    val isCarried: Boolean get() = this == CARRIED_SHULKER || this == CARRIED_ENDER
 
     internal fun supports(titleDisplay: ModuleTitleDisplay): Boolean =
         titleDisplay == ModuleTitleDisplay.ALWAYS || supportsHoverTitle

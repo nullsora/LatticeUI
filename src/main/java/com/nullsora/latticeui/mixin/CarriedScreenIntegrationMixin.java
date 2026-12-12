@@ -10,9 +10,11 @@ import com.nullsora.latticeui.client.host.CarriedScreenAccess;
 import com.nullsora.latticeui.client.session.NativeScreenLifecycle;
 import com.nullsora.latticeui.client.session.VanillaInventoryNavigation;
 import com.nullsora.latticeui.shared.menu.NativeMenuAccess;
+import com.nullsora.latticeui.shared.menu.CarriedStorageDrag;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.sugar.Local;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.network.chat.Component;
@@ -117,10 +119,37 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
         var menu = ((AbstractContainerScreen<?>)(Object)this).getMenu();
         var carried = menu.getCarried();
         return isQuickCrafting && !carried.isEmpty() && carried.getCount() > quickCraftSlots.size()
-            && AbstractContainerMenu.canItemQuickReplace(slot, carried, true)
+            && (latticeui$isCarriedStorage(slot) ? CarriedStorageDrag.canDistribute(slot, carried)
+                : AbstractContainerMenu.canItemQuickReplace(slot, carried, true))
             && slot.mayPlace(carried) && menu.canDragTo(slot);
     }
     @Override public boolean latticeui$sharedEnrolled(Slot slot) { return isQuickCrafting && quickCraftSlots.contains(slot); }
+
+    @Unique
+    private static boolean latticeui$isCarriedStorage(Slot slot) {
+        return slot instanceof ClientDynamicSlot dynamic && dynamic.getCarriedStorage();
+    }
+
+    @WrapOperation(method = {"mouseDragged", "renderSlot"}, at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/world/inventory/AbstractContainerMenu;canItemQuickReplace(Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/item/ItemStack;Z)Z"),
+        require = 3, allow = 3)
+    private boolean latticeui$previewCarriedDragEligibility(Slot slot, ItemStack cursor, boolean inSlot, Operation<Boolean> original) {
+        return inSlot && latticeui$isCarriedStorage(slot) ? CarriedStorageDrag.canDistribute(slot, cursor) : original.call(slot, cursor, inSlot);
+    }
+
+    @WrapOperation(method = {"renderSlot", "recalculateQuickCraftRemaining"},
+        at = @At(value = "INVOKE", target = "Ljava/lang/Math;min(II)I", ordinal = 0), require = 2, allow = 2)
+    private int latticeui$previewCarriedDragLimit(int itemLimit, int slotLimit, Operation<Integer> original, @Local Slot slot) {
+        return latticeui$isCarriedStorage(slot) ? slotLimit : original.call(itemLimit, slotLimit);
+    }
+
+    @WrapOperation(method = {"renderSlot", "recalculateQuickCraftRemaining"}, at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/world/inventory/AbstractContainerMenu;getQuickCraftPlaceCount(Ljava/util/Set;ILnet/minecraft/world/item/ItemStack;)I"),
+        require = 2, allow = 2)
+    private int latticeui$boundedCarriedDragPreview(Set<Slot> cells, int type, ItemStack stack, Operation<Integer> original, @Local Slot slot) {
+        int proposed = original.call(cells, type, stack);
+        return latticeui$isCarriedStorage(slot) ? CarriedStorageDrag.additional(slot, stack, proposed) : proposed;
+    }
 
     /** Sole final cursor channel for both hosts. Native routines, native cursor/gesture fields;
      * never a second inventory/cursor or a copy of the native Screen's body/widgets. */

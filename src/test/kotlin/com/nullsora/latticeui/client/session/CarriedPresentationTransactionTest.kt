@@ -2,8 +2,10 @@ package com.nullsora.latticeui.client.session
 
 
 import com.google.gson.JsonParser
-import com.nullsora.latticeui.api.LayoutKind
-import com.nullsora.latticeui.api.ModuleTitleDisplay
+import com.nullsora.latticeui.api.*
+import com.nullsora.latticeui.api.client.carried.ClientCarriedContainers
+import com.nullsora.latticeui.api.client.carried.ClientCarriedPresentation
+import com.nullsora.latticeui.shared.carried.CarriedDescriptor
 import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
 import com.nullsora.latticeui.client.storage.layout.CarriedGroupPresentation
 import com.nullsora.latticeui.client.storage.layout.LayoutStore
@@ -42,6 +44,107 @@ class CarriedPresentationTransactionTest {
     }
     @TempDir lateinit var root: Path
     private val player = UUID.fromString("00000000-0000-0000-0000-000000000027")
+
+    @Test fun `scrolling page groups match family and display rather than total capacity`() {
+        val family = ResourceLocation.parse("test:scrolling_tabs")
+        val compact = ResourceLocation.parse("test:compact")
+        val standard = ResourceLocation.parse("test:standard")
+        val fallback = ResourceLocation.parse("test:fallback")
+        val typeId = "test:scrolling_tabs"
+        val contexts = LayoutKind.entries.toSet()
+        val standardSize = ModuleGridSize(19, 10)
+        val builder = ModuleRegistry.Builder()
+        builder.register(ModuleDefinition(typeId, typeId, contexts, InstancePolicy.MULTIPLE, listOf(
+            DisplayVariant("standard", typeId, FootprintSpec.Resizable(ModuleGridSize(13, 6), ModuleGridSize(33, 20),
+                ModuleGridSize(2, 2), standardSize)),
+            DisplayVariant("fallback", typeId, FootprintSpec.Fixed(ModuleGridSize(25, 12))),
+        ), carried = true))
+        ClientCarriedContainers.register(family, typeId, { _, _ -> false }, mapOf(
+            compact to ClientCarriedPresentation(setOf("standard")) { null },
+            standard to ClientCarriedPresentation(setOf("standard", "fallback")) { null },
+            fallback to ClientCarriedPresentation(setOf("fallback")) { null },
+        ))
+        val registry = builder.freeze()
+        val type = requireNotNull(registry.find(typeId))
+        val layout = LayoutSession(LayoutKind.SHARED_OVERLAY, registry).also { it.resize(1400, 1000) }
+        val tabs = CarriedContainerTabs(layout)
+        fun page(token: Long, kind: CarriedKind, display: ModuleType): CarriedPageId {
+            val view = layout.activateCarriedContainer(layout.planCarriedContainerOpen(type = display)!!)!!
+            return requireNotNull(tabs.activate(view.instanceId, State(token, token, playerMain(token.toInt()), 0, kind,
+                descriptor = CarriedDescriptor(family, standard).takeIf { kind == CarriedKind.EXTENSION })))
+        }
+        val short = page(1, CarriedKind.EXTENSION, type)
+        val tall = page(2, CarriedKind.EXTENSION, type)
+        val shulker = page(3, CarriedKind.SHULKER, ModuleType.CARRIED_SHULKER)
+        tabs.updateViewport(short, CarriedDescriptor(family, compact), 1, 28, 1)
+        tabs.updateViewport(tall, CarriedDescriptor(family, standard), 1, 81, 2)
+        val original = tabs.groupForPage(short)!!.instanceId
+        layout.setMode(LayoutMode.EDIT)
+        assertNull(tabs.previewMove(MoveSource.Page(shulker), MoveDestination.Insert(original, 1)))
+        val merge = requireNotNull(tabs.previewMove(MoveSource.Page(tall), MoveDestination.Insert(original, 1)))
+        assertTrue(tabs.commitMove(merge, { true }))
+        assertFalse(layout.setVariant(original, "fallback"), "the background page must also support the candidate")
+        assertTrue(layout.resizeModule(original, 117, 90))
+        layout.setMode(LayoutMode.USE)
+        assertTrue(tabs.scroll(original, -100.0, busy = false))
+        assertEquals(9, tabs.viewport(tall)?.row, "six columns and a partial last row")
+        layout.setMode(LayoutMode.EDIT)
+        assertTrue(layout.resizeModule(original, 171, 90))
+        assertEquals(4, tabs.viewport(tall)?.row)
+        assertEquals(listOf(short, tall), tabs.group(original)?.pages)
+        layout.setMode(LayoutMode.USE)
+        assertTrue(tabs.scroll(original, 100.0, busy = false))
+        assertFalse(tabs.scroll(original, -1.0, busy = true))
+        assertTrue(tabs.scroll(original, -5.0, busy = false))
+        assertEquals(4, tabs.viewport(tall)?.row)
+        assertTrue(tabs.updateViewport(tall, CarriedDescriptor(family, standard), 2, 47, 2))
+        assertEquals(1, tabs.viewport(tall)?.row, "capacity shrinks without changing the display")
+        tabs.markViewportUnavailable(tall)
+        assertNull(tabs.viewport(tall))
+        assertFalse(tabs.scroll(original, -1.0, busy = false))
+        assertFalse(tabs.updateViewport(tall, CarriedDescriptor(family, standard), 2, 47, 2),
+            "the structure retired by an unavailable receipt cannot resume")
+        assertTrue(tabs.updateViewport(tall, CarriedDescriptor(family, standard), 3, 47, 2))
+        assertFalse(tabs.updateViewport(tall, CarriedDescriptor(family, fallback), 1, 100, 2))
+        assertEquals(original, tabs.groupForPage(tall)?.instanceId, "old structure has no effect")
+        assertTrue(tabs.select(short) { true })
+        assertTrue(tabs.select(tall) { true })
+        assertEquals(0, tabs.viewport(tall)?.row)
+        val saved = CarriedGroupPresentation(listOf(tabs.page(short)!!.source, tabs.page(tall)!!.source),
+            tabs.page(tall)!!.source, layout.captureCarriedContainerPresentation(original)!!)
+        val originalBounds = layout.visibleModuleViews.single { it.instanceId == original }.displayBounds
+        assertTrue(tabs.updateViewport(tall, CarriedDescriptor(family, fallback), 4, 100, 2))
+        assertNotEquals(original, tabs.groupForPage(tall)?.instanceId)
+        assertEquals(originalBounds, layout.visibleModuleViews.single { it.instanceId == original }.displayBounds)
+
+        val fresh = LayoutSession(LayoutKind.SHARED_OVERLAY, registry).also { it.resize(1400, 1000) }
+        val restored = CarriedContainerTabs(fresh)
+        val surviving = tabs.page(short)!!.copy(token = 21L, epoch = 3L)
+        assertEquals(listOf(surviving), restored.restore(listOf(saved), listOf(CarriedContainerTabs.Page(surviving, null))) {})
+        val freshGroup = restored.groups.single()
+        assertEquals(listOf(CarriedPageId(3L, 21L)), freshGroup.pages)
+        assertEquals(freshGroup.pages.single(), freshGroup.current)
+        assertEquals(saved.presentation, fresh.captureCarriedContainerPresentation(freshGroup.instanceId))
+
+        val narrow = LayoutSession(LayoutKind.SHARED_OVERLAY, registry).also { it.resize(1400, 1000) }
+        val constrained = CarriedContainerTabs(narrow)
+        val returning = tabs.page(tall)!!.copy(token = 22L, epoch = 3L)
+        val grants = listOf(surviving, returning)
+        assertEquals(grants, constrained.restore(listOf(saved), grants.map { CarriedContainerTabs.Page(it, null) }) {})
+        val group = constrained.groups.single()
+        val bounds = narrow.visibleModuleViews.single { it.instanceId == group.instanceId }.displayBounds!!
+        narrow.setProtectedRegions(listOf(
+            UiRect(0.0, 0.0, 1400.0, bounds.top),
+            UiRect(0.0, bounds.bottom, 1400.0, 1000.0 - bounds.bottom),
+            UiRect(0.0, bounds.top, bounds.left, bounds.height),
+            UiRect(bounds.right, bounds.top, 1400.0 - bounds.right, bounds.height),
+        ))
+        assertFalse(constrained.updateViewport(group.current, CarriedDescriptor(family, fallback), 4, 100, 2) {
+            constrained.remove(group.current, rememberPosition = false)
+        })
+        assertEquals(listOf(surviving), constrained.accesses.values.toList())
+        assertEquals(bounds, narrow.visibleModuleViews.single { it.instanceId == group.instanceId }.displayBounds)
+    }
 
     /** All rollback probes cross the same matching seam used by the production adapters. */
     private fun prepare(transaction: CarriedPresentationTransaction, placement: CarriedContainerPlacement, grant: State,
@@ -480,10 +583,10 @@ class CarriedPresentationTransactionTest {
         val tabs = CarriedContainerTabs(layout)
         val transaction = CarriedPresentationTransaction(layout, LayoutPresentationPersistence(layout, { null }, tabs), tabs)
         fun open(token: Long, offset: GridOffset, title: Boolean = true, kind: CarriedKind = CarriedKind.SHULKER): CarriedPageId {
-            val display = CarriedContainerPresentation(kind.moduleType(), CarriedContainerPosition(LayoutAnchor.TOP_LEFT, offset),
+            val grant = State(token, token, playerMain(token.toInt()), 0, kind, epoch = 7)
+            val display = CarriedContainerPresentation(requireNotNull(tabs.typeFor(grant)), CarriedContainerPosition(LayoutAnchor.TOP_LEFT, offset),
                 "default", if (title) ModuleTitleDisplay.ALWAYS else ModuleTitleDisplay.ON_HOVER)
             val placement = layout.planCarriedContainerRestore(display)!!
-            val grant = State(token, token, playerMain(token.toInt()), 0, kind, epoch = 7)
             assertTrue(prepare(transaction, placement, grant).commit())
             return CarriedPageId(7, token)
         }

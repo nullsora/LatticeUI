@@ -9,6 +9,7 @@ internal class SharedOverlayRenderFrame {
     private var painted = false
     private var cursorClaimed = false
     val stockInputAllowed get() = painted && drawsCursor
+    val awaitingPaint get() = !painted
     val nativeStockVisible get() = nativeSurface
     val drawsCursor get() = nativeSurface || recipeScreen
     fun presentation(overlayEnabled: Boolean) = SharedOverlayPresentationPlan(overlayEnabled, drawsCursor)

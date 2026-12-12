@@ -6,6 +6,7 @@ import com.nullsora.latticeui.api.client.inventory.ModuleInventoryStatus
 import com.nullsora.latticeui.client.actions.carried.ClientBankMirror
 import com.nullsora.latticeui.client.actions.carried.ClientDynamicSlot
 import com.nullsora.latticeui.client.actions.carried.CarriedContainerClientState
+import com.nullsora.latticeui.client.actions.carried.matchesGrant
 import com.nullsora.latticeui.client.extensions.ClientModuleInventoryHost
 
 import com.nullsora.latticeui.shared.menu.NativeMenuAccess as CarriedContainerAccess
@@ -35,6 +36,7 @@ internal class ClientHostInteraction(
     private val dynamicScope: () -> List<DynamicSlotGroupRef> = { emptyList() },
     private val maySynchronizeInventory: () -> Boolean = { false },
     private val inventoryChanged: () -> Unit = {},
+    private val carriedStockChanged: () -> Unit = {},
     private val denied: (Int) -> Unit,
 ) {
     private val connection = Minecraft.getInstance().connection?.connection
@@ -163,9 +165,9 @@ internal class ClientHostInteraction(
             { scoped(returnSource) }, { returning -> scoped { snapback(returning) } })
         return true
     }
-    fun commandPort(moduleType: String, kind: LayoutKind, maySubmit: () -> Boolean): HostCommandPort =
+    fun commandPort(moduleType: String, kind: LayoutKind, carried: Boolean = false, maySubmit: () -> Boolean): HostCommandPort =
         actions.port(moduleType, { live() && maySubmit() }, {
-            val dynamic = moduleType in requestedModules && CarriedContainerAccess.hasStandardClickPolicy(menu)
+            val dynamic = (carried || moduleType in requestedModules) && CarriedContainerAccess.hasStandardClickPolicy(menu)
             if (CarriedContainerAccess.supportsCommands(menu) || dynamic) ClientHostCommands.availability(it, kind)
             else CommandAvailability.Unavailable(CommandRejection.UNAVAILABLE)
         }, { ensureBinding() })
@@ -247,7 +249,7 @@ internal class ClientHostInteraction(
         if (retired != null && (snapshot.status != 0 || stock.banks.any { it.token == retired.token })) return
         // A pre-Ready tick is not the associated stock receipt for the new bank.
         if (waitingStock && bindings.any { binding ->
-                stock.banks.none { it.token == binding.token && it.bankId == binding.bankId && it.items.size == CarriedContainerAccess.SLOT_COUNT }
+                stock.banks.none { it.matchesGrant(binding) }
             }) return
         val receipt = HostActionQueue.Receipt(snapshot.stock.epoch, snapshot.stock.revision,
             snapshot.sequence, snapshot.nativeStateId, snapshot.status)
@@ -257,9 +259,10 @@ internal class ClientHostInteraction(
                 epoch = stock.epoch
                 ClientBankMirror.confirmClientHost(menu, epoch)
             }
-            val incoming = snapshot.stock.banks.associateBy { it.token }
-            snapshot.stock.banks.forEach { bank ->
-                val binding = bindings.firstOrNull { it.token == bank.token && it.bankId == bank.bankId } ?: return@forEach
+            val incoming = stock.banks.filter { bank -> bindings.any(bank::matchesGrant) }.associateBy { it.token }
+            incoming.values.forEach { bank ->
+                if (bank.extension != null) return@forEach
+                val binding = bindings.first { bank.matchesGrant(it) }
                 bank.items.forEachIndexed { local, item ->
                     CarriedContainerAccess.interactionSlot(menu, CarriedContainerAccess.nativeSlotCount(menu) + binding.bankId * 27 + local)?.set(item.copy())
                 }
@@ -272,9 +275,16 @@ internal class ClientHostInteraction(
                 menu.carried = snapshot.stock.cursor.copy()
             }
             val appliedCursor = if (applyNative) stock.cursor else ItemStack.EMPTY
-            if (ClientBankMirror.dynamicSlots(menu)?.apply(stock.dynamicGroups, appliedCursor) == true) {
-                moduleInventory.geometryChanged()
-                inventoryChanged()
+            ClientBankMirror.dynamicSlots(menu)?.let { mirror ->
+                val changedDynamic = mirror.apply(stock.dynamicGroups, appliedCursor)
+                val changedCarried = mirror.applyCarried(incoming.mapNotNull { (token, bank) ->
+                    bank.extension?.let { token to it }
+                }.toMap(), appliedCursor)
+                if (changedDynamic) {
+                    moduleInventory.geometryChanged()
+                    inventoryChanged()
+                }
+                if (changedCarried) carriedStockChanged()
             }
             if (snapshot.status != 0) denied(snapshot.status)
             if (result == null) CarriedContainerClientState.appliedStock(this, snapshot)

@@ -8,10 +8,11 @@ import net.minecraft.world.level.block.ShulkerBoxBlock
 
 /** Shared source recognition only. Server configuration and authority remain server-owned. */
 enum class CarriedKind {
-    SHULKER, ENDER;
+    SHULKER, ENDER, EXTENSION;
 
     internal fun allowsSource(address: SourceAddress): Boolean = when (this) {
         SHULKER, ENDER -> address.domain == CarriedLocations.PLAYER_MAIN
+        EXTENSION -> false
     }
 
     internal fun acceptsSource(address: SourceAddress, stack: ItemStack): Boolean =

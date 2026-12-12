@@ -56,6 +56,7 @@ internal class ManagementPanel(
     private val knownModuleTypes: () -> List<ModuleType> = { session.moduleTypes },
     private val saveModuleAction: (ModuleView) -> Boolean = { true },
     organizeCarriedTabs: ((String) -> Boolean)? = null,
+    private val carriedPageCount: (String) -> Int = { 0 },
     closeModule: (String) -> Boolean = { false },
     addModule: (ModuleType) -> ModuleView? = { session.addModule(it) },
     planModuleAddition: (ModuleType) -> ModuleAddition = { session.planModuleAddition(it) },
@@ -114,7 +115,8 @@ internal class ManagementPanel(
 
     fun blurModuleProperties() = inPlace.blur(false)
 
-    fun pressTitle(title: ModuleTitle, x: Double, y: Double, button: Int) = ui.pressTitle(title, x, y, button)
+    fun pressTitle(title: ModuleTitle, x: Double, y: Double, button: Int) =
+        ui.pressTitle(title, x, y, button, carriedPageCount(title.instanceId))
 
     /** Runtime fallback only; the collapsed control's saved anchor/offset are not relocated. */
     fun sharedControlsBounds(): UiRect {

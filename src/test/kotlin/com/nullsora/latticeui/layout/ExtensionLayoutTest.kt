@@ -8,11 +8,21 @@ import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
 import com.nullsora.latticeui.client.storage.layout.LayoutWarning
 
 import com.nullsora.latticeui.api.*
+import com.nullsora.latticeui.api.carried.CarriedLocationProvider
+import com.nullsora.latticeui.api.carried.CarriedLocationProviders
 import com.google.gson.JsonParser
+import com.nullsora.latticeui.client.storage.layout.CarriedGroupPresentation
+import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain
+import com.nullsora.latticeui.shared.carried.SourceAddress
+import com.nullsora.latticeui.shared.catalog.ModuleType
+import net.minecraft.resources.ResourceLocation
+import net.minecraft.world.entity.player.Player
+import net.minecraft.world.item.ItemStack
 import java.nio.file.Files
 import java.nio.channels.FileChannel
 import java.nio.file.StandardOpenOption
 import java.nio.file.Path
+import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -22,6 +32,70 @@ import org.junit.jupiter.api.io.TempDir
 
 class ExtensionLayoutTest {
     @TempDir lateinit var directory: Path
+
+    @Test
+    fun `external carried modules require access placement and restore the edited viewport size`() {
+        val builder = ModuleRegistry.Builder()
+        val columns = ModuleGridSize(20, 6)
+        val definition = ModuleDefinition("provider:carried", "provider.carried", LayoutKind.entries.toSet(),
+            InstancePolicy.MULTIPLE, listOf(DisplayVariant("standard", "provider.standard",
+                FootprintSpec.Resizable(columns, ModuleGridSize(20, 10), ModuleGridSize(1, 2), columns))),
+            carried = true)
+        assertTrue(builder.register(definition) is ModuleRegistrationResult.Registered)
+        val registry = builder.freeze()
+        val type = requireNotNull(registry.find(definition.id))
+        for (kind in LayoutKind.entries) {
+            val layout = LayoutSession(kind, registry).also { it.resize(1000, 800) }
+            assertFalse(type in layout.moduleTypes)
+            val view = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(type = type))))
+            layout.setMode(LayoutMode.EDIT)
+            assertTrue(layout.resizeModule(view.instanceId, 180, 72))
+            val saved = requireNotNull(layout.captureCarriedContainerPresentation(view.instanceId))
+            assertTrue(layout.endCarriedContainer(view.instanceId))
+            layout.setMode(LayoutMode.USE)
+            val restored = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerRestore(saved))))
+            assertEquals(ModuleSize(180, 72), restored.size)
+        }
+    }
+
+    @Test
+    fun `a dormant carried group survives another module preference save with distinct qualified positions`() {
+        val sourceDomain = ResourceLocation.parse("test:carried_layout_source")
+        CarriedLocationProviders.register(object : CarriedLocationProvider {
+            override val domain = sourceDomain
+            override fun contains(address: SourceAddress) = address.domain == domain && address.position == 0
+            override fun resolve(player: Player, address: SourceAddress): ItemStack? = null
+        })
+        val builder = ModuleRegistry.Builder()
+        val grid = ModuleGridSize(21, 8)
+        val definition = ModuleDefinition("test:dormant_carried", "test.dormant_carried", setOf(LayoutKind.BACKPACK),
+            InstancePolicy.MULTIPLE, listOf(DisplayVariant("standard", "test.standard", FootprintSpec.Fixed(grid))),
+            carried = true)
+        assertTrue(builder.register(definition) is ModuleRegistrationResult.Registered)
+        val registry = builder.freeze()
+        val type = requireNotNull(registry.find(definition.id))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("dormant-scope"))
+        val player = UUID(0, 14)
+        val first = SourceAddress(sourceDomain, 0, "functional:back")
+        val second = SourceAddress(sourceDomain, 0, "functional:charm")
+        val position = CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(4, 4))
+        val original = CarriedGroupPresentation(listOf(first, second), second,
+            CarriedContainerPresentation(type, position, "standard"))
+        val present = LayoutStore(directory, registry = registry)
+        val originalLayout = present.open(scope, LayoutKind.BACKPACK, playerId = player)
+        assertTrue(present.saveCarriedContainerPresentationsEdit(originalLayout, listOf(original)))
+
+        val absent = LayoutStore(directory, registry = ModuleRegistry.Builder().freeze())
+        val absentLayout = absent.open(scope, LayoutKind.BACKPACK, playerId = player)
+        assertTrue(absent.carriedContainerPresentations(absentLayout).isEmpty())
+        assertFalse(absentLayout.moduleViews.any { it.type.isCarried })
+        val other = CarriedGroupPresentation(playerMain(0), CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+            position, "default"))
+        assertTrue(absent.saveCarriedContainerPresentationsEdit(absentLayout, listOf(other)))
+        val returned = LayoutStore(directory, registry = registry)
+        val reopened = returned.open(scope, LayoutKind.BACKPACK, playerId = player)
+        assertEquals(setOf(original, other), returned.carriedContainerPresentations(reopened).toSet())
+    }
 
     @Test
     fun `settings port rejects background reads and writes while its owner can still commit`() {

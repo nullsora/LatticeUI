@@ -4,6 +4,7 @@ import com.nullsora.latticeui.shared.menu.MenuBank
 import com.nullsora.latticeui.shared.menu.MenuProjection
 import com.nullsora.latticeui.shared.menu.NativeMenuAccess
 import com.nullsora.latticeui.shared.carried.CarriedKind
+import com.nullsora.latticeui.shared.carried.MAX_CARRIED_BANKS
 import net.minecraft.world.SimpleContainer
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.inventory.AbstractContainerMenu
@@ -38,14 +39,17 @@ object ClientBankMirror {
         (menu as com.nullsora.latticeui.mixin.MenuSlotAccess).`latticeui$resetQuickCraft`()
     }
     @JvmStatic @JvmOverloads fun setClientBank(menu: AbstractContainerMenu, bankId: Int, kind: CarriedKind?, token: Long = 0) {
-        if (!NativeMenuAccess.supportsMenu(menu) || bankId !in 0 until NativeMenuAccess.SOURCE_SLOT_COUNT) return
+        if (!NativeMenuAccess.supportsMenu(menu) || bankId !in 0 until MAX_CARRIED_BANKS) return
         require(kind == null || token > 0)
         val mirror = NativeMenuAccess.state(menu).clientMirror as? MirrorState ?: return
         if (mirror.epoch <= 0) return
-        if (kind == null) { mirror.banks.remove(bankId)?.retire(); return }
+        if (kind == null) {
+            mirror.banks.remove(bankId)?.let { mirror.dynamic.removeCarried(it.token); it.retire() }
+            return
+        }
         val existing = mirror.banks[bankId]
         if (existing?.token != token) {
-            existing?.retire()
+            existing?.let { mirror.dynamic.removeCarried(it.token); it.retire() }
             mirror.banks[bankId] = MirrorBank(menu, bankId, kind, token)
         }
     }
@@ -54,7 +58,10 @@ object ClientBankMirror {
 
     internal fun removeClientBank(menu: AbstractContainerMenu, bankId: Int, token: Long, epoch: Long) {
         val mirror = NativeMenuAccess.state(menu).clientMirror as? MirrorState ?: return
-        if (mirror.epoch == epoch && mirror.banks[bankId]?.token == token) mirror.banks.remove(bankId)?.retire()
+        if (mirror.epoch == epoch && mirror.banks[bankId]?.token == token) {
+            mirror.banks.remove(bankId)?.retire()
+            mirror.dynamic.removeCarried(token)
+        }
     }
 
     internal fun dynamicSlots(menu: AbstractContainerMenu): ClientDynamicSlots? =
@@ -64,14 +71,14 @@ object ClientBankMirror {
         override var epoch = 0L
         override val banks = sortedMapOf<Int, MirrorBank>()
         val dynamic = ClientDynamicSlots(NativeMenuAccess.nativeSlotCount(menu) +
-            NativeMenuAccess.SOURCE_SLOT_COUNT * NativeMenuAccess.SLOT_COUNT)
+            MAX_CARRIED_BANKS * NativeMenuAccess.SLOT_COUNT)
         override fun dynamicSlot(index: Int): Slot? = dynamic.slot(index)
     }
 
     private class MirrorBank(menu: AbstractContainerMenu, bankId: Int, val kind: CarriedKind, val token: Long) : MenuBank {
-        private var backing: SimpleContainer? = SimpleContainer(27)
+        private var backing: SimpleContainer? = if (kind == CarriedKind.EXTENSION) null else SimpleContainer(27)
         fun retire() { backing = null }
-        override fun getContainerSize() = 27
+        override fun getContainerSize() = slots.size
         override fun getItem(index: Int) = backing?.getItem(index) ?: ItemStack.EMPTY
         override fun removeItem(index: Int, amount: Int) = backing?.removeItem(index, amount) ?: ItemStack.EMPTY
         override fun removeItemNoUpdate(index: Int) = backing?.removeItemNoUpdate(index) ?: ItemStack.EMPTY
@@ -82,7 +89,7 @@ object ClientBankMirror {
         override fun clearContent() { backing?.clearContent() }
         override val stockIdentity: Any get() = this
         override val visible: Boolean get() = backing != null
-        override val slots: List<Slot> = List(27) { local ->
+        override val slots: List<Slot> = List(if (kind == CarriedKind.EXTENSION) 0 else 27) { local ->
             object : ShulkerBoxSlot(this, local, 8 + local % 9 * 18, 18 + local / 9 * 18) {
                 override fun mayPlace(stack: ItemStack) = visible && (kind == CarriedKind.ENDER || super.mayPlace(stack))
                 override fun mayPickup(player: Player) = visible && super.mayPickup(player)
