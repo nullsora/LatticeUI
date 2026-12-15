@@ -16,11 +16,20 @@ import net.neoforged.neoforge.event.tick.PlayerTickEvent
 @EventBusSubscriber(modid = LatticeUI.MODID)
 object CarriedContainerLifecycle {
     @SubscribeEvent(priority = EventPriority.LOWEST) fun join(event: PlayerEvent.PlayerLoggedInEvent) {
-        (event.entity as? ServerPlayer)?.let(CarriedContainerAccess::completeNativeRestore)
+        (event.entity as? ServerPlayer)?.let(::restorePlayer)
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST) fun respawn(event: PlayerEvent.PlayerRespawnEvent) {
-        (event.entity as? ServerPlayer)?.let(CarriedContainerAccess::completeNativeRestore)
+        (event.entity as? ServerPlayer)?.let(::restorePlayer)
+    }
+
+    private fun restorePlayer(player: ServerPlayer) {
+        CarriedContainerAccess.completeNativeRestore(player)
+        CarriedContainerAccess.creativeInventoryReplaced(player)
+    }
+
+    @SubscribeEvent fun dimension(event: PlayerEvent.PlayerChangedDimensionEvent) {
+        (event.entity as? ServerPlayer)?.let(CarriedContainerAccess::creativeInventoryReplaced)
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST) fun beforeFirstTick(event: PlayerTickEvent.Pre) {

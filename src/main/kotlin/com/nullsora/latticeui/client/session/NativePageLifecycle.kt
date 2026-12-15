@@ -3,6 +3,7 @@ package com.nullsora.latticeui.client.session
 import com.nullsora.latticeui.api.client.PageOpenResult
 import com.nullsora.latticeui.api.client.PageOpenRejection
 import com.mojang.logging.LogUtils
+import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
 /** Screen identity/lifetime seam only; owns no layout, Menu, query handles or authority. */
@@ -16,9 +17,14 @@ internal class NativePageLifecycle<S : Any>(private val current: () -> S?) {
         data class Replace<S>(val screen: S) : ReturnDecision<S>
     }
     private class Group(var closed: Boolean = false)
-    private class Host<S : Any>(val target: ReturnTarget<S>, val group: Group, val retire: (Departure) -> Unit)
-    private class Ticket<S : Any>(val target: ReturnTarget<S>, val group: Group)
-    private class Qualification(val group: Group, var installed: Boolean = false, var requested: Boolean = false)
+    private class Host<S : Any>(val target: ReturnTarget<S>, val group: Group, val retire: (Departure) -> Unit,
+                                val origin: Qualification?)
+    private class Ticket<S : Any>(val target: ReturnTarget<S>, val group: Group, page: S? = null) {
+        val destination = page?.let { WeakReference(it) }
+    }
+    private class Qualification(val ticket: Ticket<*>, var installed: Boolean = false, var requested: Boolean = false) {
+        val group get() = ticket.group
+    }
     private class Bracket<S : Any>(val screen: S, val group: Group, var openedPage: Boolean = false)
     private val hosts = WeakHashMap<S, Host<S>>()
     // Ticket values never retain their Screen key or an old host/runtime. Replacement receives
@@ -27,7 +33,8 @@ internal class NativePageLifecycle<S : Any>(private val current: () -> S?) {
     private val pendingReturns = WeakHashMap<S, Ticket<S>>()
     private val qualifying = WeakHashMap<S, Qualification>()
     private var bracket: Bracket<S>? = null
-    private var nativePageRemoval: S? = null
+    private class Removal<S : Any>(val screen: S, val next: S?, var nativePage: Boolean = false)
+    private var removal: Removal<S>? = null
     fun register(screen: S, target: ReturnTarget<S>, retire: (Departure) -> Unit) {
         if (current() !== screen || hosts.containsKey(screen)) return
         val group = pendingReturns[screen]?.group ?: qualifying[screen]?.group ?: bracket?.takeIf { it.openedPage }?.group ?: Group().also {
@@ -38,7 +45,7 @@ internal class NativePageLifecycle<S : Any>(private val current: () -> S?) {
             hosts.values.forEach { previous -> previous.group.closed = true }
         }
         if (group.closed) return
-        hosts[screen] = Host(target, group, retire)
+        hosts[screen] = Host(target, group, retire, qualifying[screen])
     }
     fun open(screen: S, open: Runnable): PageOpenResult {
         val host = hosts[screen] ?: return PageOpenResult.Rejected(PageOpenRejection.STALE_CONTEXT)
@@ -57,14 +64,17 @@ internal class NativePageLifecycle<S : Any>(private val current: () -> S?) {
     }
     /** Runs at actual native removal, after Opening cancellation and replacement are settled. */
     fun removing(screen: S, next: S?, terminal: Boolean = false, remove: Runnable) {
-        val previous = nativePageRemoval
-        nativePageRemoval = null // A nested ordinary removal cannot borrow an outer native page's scope.
+        val previous = removal
+        // The host may itself invoke super.removed() during retirement, before remove.run().
+        val scope = Removal(screen, next)
+        removal = scope
         try {
-            if (closing(screen, next, terminal) == Departure.NATIVE_PAGE) nativePageRemoval = screen
+            scope.nativePage = closing(screen, next, terminal) == Departure.NATIVE_PAGE
             remove.run()
-        } finally { nativePageRemoval = previous }
+        } finally { removal = previous }
     }
-    fun preservesMenuOnRemoval(screen: S): Boolean = nativePageRemoval === screen && current() === screen &&
+    fun removalDestination(screen: S): S? = removal?.takeIf { it.screen === screen && current() === screen }?.next
+    fun preservesMenuOnRemoval(screen: S): Boolean = removal?.nativePage == true && removalDestination(screen) != null &&
         bracket?.let { it.screen === screen && it.openedPage && !it.group.closed } == true
 
     private fun closing(screen: S, next: S?, terminal: Boolean): Departure {
@@ -72,7 +82,7 @@ internal class NativePageLifecycle<S : Any>(private val current: () -> S?) {
         val host = hosts.remove(screen) ?: return Departure.ORDINARY
         val awaitingReturn = qualifying.remove(screen) != null
         if (terminal || !host.target.valid()) host.group.closed = true
-        records[screen] = Ticket(host.target, host.group)
+        records[screen] = Ticket(host.target, host.group, next)
         val transition = bracket?.takeIf {
             !it.openedPage && it.screen === screen && it.group === host.group &&
                 next != null && !host.group.closed && !awaitingReturn && current() === screen
@@ -93,6 +103,16 @@ internal class NativePageLifecycle<S : Any>(private val current: () -> S?) {
         qualifying.remove(screen)
         host.retire(Departure.ORDINARY)
     }
+    /** The native screen stays installed. A later overlay is a fresh host, not
+     * a return through this group's parent ticket or outstanding qualification. */
+    fun suspendOverlay(screen: S) {
+        val host = hosts.remove(screen) ?: return
+        host.group.closed = true
+        records.remove(screen)
+        pendingReturns.remove(screen)
+        qualifying.remove(screen)
+        host.retire(Departure.ORDINARY)
+    }
     fun explicitlyClosed(screen: S) {
         val host = hosts.remove(screen)
         val ticket = host?.let { Ticket(it.target, it.group) } ?: records[screen] ?: pendingReturns[screen]
@@ -110,7 +130,7 @@ internal class NativePageLifecycle<S : Any>(private val current: () -> S?) {
         return try {
             val replacement = ticket.target.replacement(screen)
             pendingReturns[replacement] = ticket
-            qualifying[replacement] = Qualification(ticket.group)
+            qualifying[replacement] = Qualification(ticket)
             ReturnDecision.Replace(replacement)
         } catch (failure: Throwable) {
             if (failure is VirtualMachineError || failure is ThreadDeath) throw failure
@@ -130,6 +150,24 @@ internal class NativePageLifecycle<S : Any>(private val current: () -> S?) {
         return true
     }
     fun isReturning(screen: S): Boolean = pendingReturns.containsKey(screen) || qualifying.containsKey(screen)
+    fun canReturnFrom(page: S, parent: S): Boolean {
+        val ticket = records[parent] ?: return false
+        return ticket.destination?.get() === page && current() === page && !ticket.group.closed && ticket.target.valid()
+    }
+
+    /** Follow only the synchronous native close. A replacement screen, a later re-open of
+     * the same Menu, and even a second installation of this same Screen are not this return. */
+    fun closePage(page: S, parent: S, close: () -> Unit): (() -> Boolean)? {
+        if (!canReturnFrom(page, parent)) return null
+        val ticket = records[parent] ?: return null
+        close()
+        val returned = current() ?: return null
+        // A shared host can attach on the following tick, after pending geometry saves.
+        val origin = qualifying[returned] ?: hosts[returned]?.origin ?: return null
+        if (!origin.installed || origin.ticket !== ticket || ticket.group.closed) return null
+        return { current() === returned && !origin.group.closed &&
+            (qualifying[returned] === origin || hosts[returned]?.origin === origin) && ticket.target.valid() }
+    }
     fun blocksInput(screen: S): Boolean = isReturning(screen)
     fun tracks(screen: S): Boolean = hosts.containsKey(screen) || records.containsKey(screen) || isReturning(screen)
     /** Owns scheduling and completion, not just two adapter-owned flags. A callback belongs

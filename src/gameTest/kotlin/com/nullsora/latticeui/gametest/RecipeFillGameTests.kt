@@ -19,6 +19,7 @@ import com.nullsora.latticeui.api.server.recipe.RecipeInputChange
 import com.nullsora.latticeui.api.server.recipe.RecipeMaterialCell
 import com.nullsora.latticeui.api.server.recipe.RecipeMaterialSource
 import com.nullsora.latticeui.api.server.recipe.ServerRecipeFills
+import com.nullsora.latticeui.api.server.recipe.ServerRecipeMaterials
 import com.nullsora.latticeui.gametest.GameTestCarriedAccess.box
 import com.nullsora.latticeui.gametest.GameTestCarriedAccess.host
 import com.nullsora.latticeui.gametest.GameTestCarriedAccess.openReadyOnServer
@@ -171,6 +172,63 @@ object RecipeFillGameTests {
             val saturated = preview(player, inventory, max)
             ensure(saturated.ticket == null && saturated.report.status == RecipeFillStatus.UNCHANGED &&
                 saturated.report.copies == 4, "a saturated component-limited grid needs no write or ticket")
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun extraPagesCannotJumpAheadOfAnotherPlayerVariantOrSupplyOutsideAClick(helper: GameTestHelper) {
+        withPlayer(helper) { player ->
+            val menu = player.inventoryMenu
+            val id = ResourceLocation.fromNamespaceAndPath("latticeui", "fixture_recipe_source_order")
+            val planks = Ingredient.of(Items.OAK_PLANKS, Items.BIRCH_PLANKS)
+            val recipe = ShapelessRecipe("", CraftingBookCategory.MISC, ItemStack(Items.EMERALD),
+                NonNullList.of(Ingredient.EMPTY, planks, planks, Ingredient.of(Items.APPLE)))
+            withRecipe(player, RecipeHolder(id, recipe)) {
+                player.inventory.setItem(0, ItemStack(Items.OAK_PLANKS))
+                player.inventory.setItem(1, ItemStack(Items.BIRCH_PLANKS))
+                player.inventory.setItem(9, ItemStack(Items.ENDER_CHEST))
+                player.enderChestInventory.setItem(0, ItemStack(Items.OAK_PLANKS, 9))
+                player.enderChestInventory.setItem(1, ItemStack(Items.APPLE))
+                val ender = openReadyOnServer(player, 9, 1)
+                ensure(ServerRecipeMaterials.takeOne(player, ItemStack(Items.APPLE)).isEmpty,
+                    "an open page is not a refill lease outside an authorized result callback")
+                val tokens = listOf(ender.token)
+                val query = RecipeFillQuery(id, RecipeFillAmount.SINGLE, RecipeFillScope(tokens, tokens))
+                val observed = preview(player, inventory, query)
+                val report = perform(player, inventory.fill, applyPayload(query, observed)).decode(inventory.fill)
+                ensure(report.status == RecipeFillStatus.COMPLETE && menu.getSlot(0).item.`is`(Items.EMERALD) &&
+                    player.inventory.getItem(0).isEmpty && player.inventory.getItem(1).isEmpty &&
+                    player.enderChestInventory.getItem(0).count == 9 && player.enderChestInventory.getItem(1).isEmpty,
+                    "when another ingredient needs Ender, use both earlier player variants before later matching planks")
+            }
+        }
+        helper.succeed()
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun consumingAnOpenerRetiresItsAuthorityWithoutLockingTheStack(helper: GameTestHelper) {
+        withPlayer(helper) { player ->
+            val id = ResourceLocation.fromNamespaceAndPath("latticeui", "fixture_recipe_opener")
+            val recipe = ShapelessRecipe("", CraftingBookCategory.MISC, ItemStack(Items.EMERALD),
+                NonNullList.of(Ingredient.EMPTY, Ingredient.of(Items.ENDER_CHEST)))
+            withRecipe(player, RecipeHolder(id, recipe)) {
+                player.inventory.setItem(0, ItemStack(Items.ENDER_CHEST, 2))
+                player.enderChestInventory.setItem(0, ItemStack(Items.DIAMOND, 7))
+                val ender = openReadyOnServer(player, 0, 1)
+                val tokens = listOf(ender.token)
+                val query = RecipeFillQuery(id, RecipeFillAmount.SINGLE, RecipeFillScope(tokens, tokens))
+                val observed = preview(player, inventory, query)
+                ensure(CarriedContainerAccess.accesses(player).single().token == ender.token, "preview cannot retire a source")
+                val receipt = perform(player, inventory.fill, applyPayload(query, observed))
+                ensure(receipt.decode(inventory.fill).status == RecipeFillStatus.COMPLETE &&
+                    receipt.stock?.stock?.banks?.isEmpty() == true && player.inventory.getItem(0).count == 1 &&
+                    player.inventoryMenu.getSlot(1).item.`is`(Items.ENDER_CHEST) &&
+                    player.enderChestInventory.getItem(0).count == 7 && CarriedContainerAccess.accesses(player).isEmpty(),
+                    "normal player-stack withdrawal revokes the opener and publishes no stale bank")
+                ensure(perform(player, inventory.preview, query).result == CommandFinal.Rejected(CommandRejection.REFRESH_REQUIRED),
+                    "the old source cannot be borrowed again after a count change")
+            }
         }
         helper.succeed()
     }

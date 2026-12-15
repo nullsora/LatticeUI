@@ -1,5 +1,6 @@
 package com.nullsora.latticeui.client.rendering
 
+import com.nullsora.latticeui.api.client.ModuleFrameTint
 import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.layout.ModuleView
 import com.nullsora.latticeui.layout.UiRect
@@ -15,6 +16,7 @@ internal data class TextureQuad(
     val textureWidth: Int = 63, val textureHeight: Int = 27,
     val sourceWidth: Double? = null, val sourceHeight: Double? = null,
     val tint: Int = -1,
+    val frameTint: ModuleFrameTint? = null,
 ) {
     val source = UiRect(u + uOffset.toDouble(), v + vOffset.toDouble(), sourceWidth ?: rect.width, sourceHeight ?: rect.height)
     val normalizedUv = source.let { listOf((it.left / textureWidth).toFloat(), (it.top / textureHeight).toFloat(),
@@ -86,6 +88,8 @@ internal fun inventorySlotBackgroundQuads(cells: List<UiRect>): List<TextureQuad
     val size = InventorySlotGeometry.CELL_SIZE.toDouble()
     return cells.filter { it.width == size && it.height == size }.map { TextureQuad(it, 27, 0) }
 }
+
+internal fun craftingArrowQuad(bounds: UiRect, pointsDown: Boolean) = TextureQuad(bounds, 45, 0, pointsDown)
 
 /** Ordered material runs, never a global texture sort. */
 internal fun textureRuns(quads: List<TextureQuad>): List<List<TextureQuad>> {
@@ -202,23 +206,24 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
                 val slots = inventorySlotBackgroundQuads(cells)
                 val arrows = if (skin.arrows && module.type == ModuleType.INVENTORY_CRAFTING) {
                     val arrow = InventorySlotGeometry.craftingArrow(requireNotNull(module.variantId))
-                    listOf(TextureQuad(arrow.bounds.translated(content.left, content.top), 45, 0, arrow.pointsDown))
+                    listOf(craftingArrowQuad(arrow.bounds.translated(content.left, content.top), arrow.pointsDown))
                 } else emptyList()
                 val controls = module.type == ModuleType.INVENTORY_CONTROLS
                 val tintInstance = module.instanceId.takeIf { module.type == ModuleType.CARRIED_SHULKER }
-                fun paint(quads: List<TextureQuad>, instanceTint: String? = null): List<TextureQuad> {
-                    val tinted = if (skin.tint == -1 && instanceTint == null) quads
-                        else quads.map { it.copy(tint = skin.tint, tintInstanceId = instanceTint) }
+                fun paint(quads: List<TextureQuad>, instanceTint: String? = null, frame: ModuleFrameTint? = null): List<TextureQuad> {
+                    val tinted = if (skin.tint == -1 && instanceTint == null && frame == null) quads
+                        else quads.map { it.copy(tint = skin.tint, tintInstanceId = instanceTint, frameTint = frame) }
                     return clipOutside(tinted, protectedRegions)
                 }
+                val base = paint(backdrop, tintInstance, appearances.frameTint(module))
                 ModulePaint(module.instanceId, bounds.takeUnless { module.isDragging },
-                    background = if (!controls && !module.isDragging) paint(backdrop, tintInstance) else emptyList(),
+                    background = if (!controls && !module.isDragging) base else emptyList(),
                     slots = if (!module.isDragging) paint(slots, tintInstance) else emptyList(),
                     arrows = if (!module.isDragging) paint(arrows) else emptyList(),
-                    preview = if (module.isDragging) paint((if (controls) emptyList() else backdrop) + slots + arrows, tintInstance)
+                    preview = if (module.isDragging) (if (controls) emptyList() else base) + paint(slots + arrows, tintInstance)
                         else emptyList(),
                     edges = if (module.isDragging) emptyList() else edges,
-                    controls = if (controls) paint(backdrop) else emptyList())
+                    controls = if (controls) base else emptyList())
             })
         }
 
@@ -228,8 +233,10 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
             title: UiRect? = null): ModuleHoverFrame {
             val paint = centerTiles(body) + frameTrim(module.instanceId, framePieces(body, title))
             val clipped = clipFrame(paint, viewport, protectedRegions)
-            val tint = ModuleAppearances.snapshot.resolve(module).tint
-            val quads = if (tint == -1) clipped else clipped.map { it.copy(tint = tint) }
+            val appearance = ModuleAppearances.snapshot
+            val tint = appearance.resolve(module).tint
+            val frame = appearance.frameTint(module)
+            val quads = if (tint == -1 && frame == null) clipped else clipped.map { it.copy(tint = tint, frameTint = frame) }
             return ModuleHoverFrame(body, quads, title, viewport, protectedRegions)
         }
 
@@ -240,8 +247,9 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
             val tint = appearances.resolve(module).tint
             val tintId = module.instanceId.takeIf { module.type == ModuleType.CARRIED_SHULKER }
             val clipped = clipFrame(trim, viewport, obstacles)
-            return if (tint == -1 && tintId == null) clipped
-                else clipped.map { it.copy(tint = tint, tintInstanceId = tintId) }
+            val frame = appearances.frameTint(module)
+            return if (tint == -1 && tintId == null && frame == null) clipped
+                else clipped.map { it.copy(tint = tint, tintInstanceId = tintId, frameTint = frame) }
         }
 
         // Only the exposed title pieces join the shape. Never fill the bounding box of an overhang.

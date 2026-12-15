@@ -98,11 +98,13 @@ class EnderLayoutTest {
         assertEquals(preference, reopened.enderPosition)
         assertTrue(reopened.moduleViews.none { it.type.isCarried })
         val local = JsonParser.parseString(Files.readString(store.path(scope, LayoutKind.BACKPACK))).asJsonObject
-        assertEquals(setOf("anchor", "gridX", "gridY"), local.getAsJsonObject("enderPosition").keySet())
+        val entry = local.getAsJsonObject("carriedPositions").getAsJsonArray("carried_ender").single().asJsonObject
+        assertEquals(setOf("anchor", "gridX", "gridY", "width", "height", "variant", "titleDisplay"), entry.keySet())
+        assertEquals(active.titleDisplay, reopened.planCarriedContainerOpen(type = ModuleType.CARRIED_ENDER)!!.titleDisplay)
         assertNull(store.open(LayoutEnvironment.singleplayer(directory.resolve("other")), LayoutKind.BACKPACK).enderPosition)
         val export = store.exportLayout(reopened) as LayoutTransferResult.Exported
         val text = Files.readString(export.path)
-        assertFalse(text.contains("enderPosition"))
+        assertFalse(text.contains("carriedPositions"))
         assertFalse(text.contains("carried_ender"))
         assertNotNull(active.displayBounds)
     }

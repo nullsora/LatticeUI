@@ -9,5 +9,6 @@ import com.nullsora.latticeui.server.carried.HostActionState
 internal class HostActionBinding(override val epoch: Long, override val attach: Long, override val player: ServerPlayer,
     override val menu: AbstractContainerMenu, private val actions: HostActionState) : HostStage {
     override val connection = player.connection
+    override val lifetime = com.nullsora.latticeui.api.server.commands.ServerHostLifetime()
     override val executing get() = actions.executing
 }

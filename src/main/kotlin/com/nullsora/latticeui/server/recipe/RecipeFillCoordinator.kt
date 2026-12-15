@@ -8,9 +8,8 @@ import com.nullsora.latticeui.api.commands.recipe.RecipeFillQuery
 import com.nullsora.latticeui.api.server.commands.ServerCommandContext
 import com.nullsora.latticeui.api.server.commands.ServerCommands
 import com.nullsora.latticeui.api.server.recipe.RecipeFillTargetAdapter
-import com.nullsora.latticeui.api.server.recipe.RecipeMaterialCell
+import com.nullsora.latticeui.api.server.recipe.StorageSource
 import com.nullsora.latticeui.server.CarriedContainerAccess
-import com.nullsora.latticeui.shared.carried.CarriedKind
 import net.minecraft.nbt.NbtIo
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.item.ItemStack
@@ -24,6 +23,7 @@ import java.security.DigestOutputStream
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
+import java.util.IdentityHashMap
 
 internal object RecipeFillCoordinator {
     private val ticketKey = ByteArray(32).also(SecureRandom()::nextBytes)
@@ -80,44 +80,56 @@ internal object RecipeFillCoordinator {
         val needs = RecipeFillPlanner.shape(recipe, width, height) ?: return Refusal(CommandRejection.UNAVAILABLE)
         val inputs = target.inputs
         if (inputs.size != width * height) return Refusal(CommandRejection.STALE_TARGET)
-        // A live opener is neither locked nor a recipe donor in the same operation as its bank.
-        // Skipping active proofs also prevents return-merging into (and implicitly revoking) one.
+        // Ordinary player cells remain usable even when they are openers. Real removal
+        // revokes before mutation; a subsequent loan cannot borrow a finishing bank.
         val proofs = authority.banks.values.mapNotNull { it.session?.sourceStack }
-        fun proof(stack: ItemStack): Boolean = proofs.any { it === stack }
-        fun stock(cell: RecipeMaterialCell): RecipeStock {
-            val slot = cell.slot
-            val current = slot.item
-            val canDivide = !current.isEmpty && !proof(current) && slot.isActive && slot.allowModification(player)
-            return RecipeStock(cell, current.copy(), canDivide)
-        }
-        val old = inputs.map(::stock)
+        val old = inputs.map { RecipeMaterials.stock(player, it) }
         val seen = old.map { it.key }.toMutableSet()
         if (seen.size != old.size) return Refusal(CommandRejection.STALE_TARGET)
         val original = mutableListOf<RecipeStock>()
         var count = 0
-        for (source in target.originalMaterials) for (cell in source.resolve(context)) {
-            if (++count > MAX_ORIGINAL_CELLS) return Refusal(CommandRejection.UNAVAILABLE)
-            if (seen.add(PhysicalCell(cell.inventoryIdentity, cell.cellIndex))) original += stock(cell)
+        val stores = IdentityHashMap<Any, Unit>()
+        for (source in target.materials(holder)) {
+            if (source is StorageSource) {
+                val store = source.storage
+                val identity = store.inventoryIdentity
+                if (stores.put(identity, Unit) != null) continue
+                // A storage address is an exact variant, independent of any GUI Slot table.
+                // Re-resolution uses that variant, never the candidate's transient list index.
+                val variants = hashMapOf<Int, MutableList<ItemStack>>()
+                var index = 0
+                for (candidate in store.candidates()) {
+                    if (candidate.isEmpty) continue
+                    val sample = candidate.copyWithCount(1)
+                    if (needs.none { it.ingredient.test(sample) }) continue
+                    val matches = variants.getOrPut(ItemStack.hashItemAndComponents(sample)) { mutableListOf() }
+                    if (matches.any { ItemStack.isSameItemSameComponents(sample, it) }) continue
+                    matches += sample
+                    original += RecipeStock(PhysicalCell(identity, --index), candidate.copy(), true, storage = store)
+                }
+            } else for (cell in source.resolve(context)) {
+                if (++count > MAX_ORIGINAL_CELLS) return Refusal(CommandRejection.UNAVAILABLE)
+                if (seen.add(cell.identity)) original += RecipeMaterials.stock(player, cell)
+            }
         }
-        val extras = ready.filter { it.token in participating }.sortedBy { it.token }.map { access ->
-            val bank = authority.banks[access.bankId]
-            if (bank == null || bank.session?.token != access.token || bank.session?.ready != true ||
-                access.kind !in setOf(CarriedKind.SHULKER, CarriedKind.ENDER)) return Refusal(CommandRejection.STALE_TARGET)
-            RecipeFillBank(access.token, access.bankId, bank.slots.mapNotNull { slot ->
-                val identity = bank.stockIdentity
-                if (seen.add(PhysicalCell(identity, slot.containerSlot))) stock(RecipeMaterialCell(slot, identity)) else null
+        val pages = RecipeMaterials.pages(player, participating) ?: return Refusal(CommandRejection.STALE_TARGET)
+        val extras = pages.map { page ->
+            RecipeFillBank(page, page.slots.mapNotNull { (key, slot) ->
+                if (seen.add(key)) RecipeMaterials.stock(player, key, slot) else null
             })
         }
         val returnCells = target.returns
         if (returnCells.size > MAX_ORIGINAL_CELLS) return Refusal(CommandRejection.UNAVAILABLE)
         val returnSeen = old.map { it.key }.toMutableSet()
         val returns = returnCells.mapNotNull { cell ->
-            if (!proof(cell.slot.item) && returnSeen.add(PhysicalCell(cell.inventoryIdentity, cell.cellIndex))) stock(cell)
+            if (proofs.none { it === cell.slot.item } && returnSeen.add(cell.identity))
+                RecipeMaterials.stock(player, cell)
             else null
         }
         if (player.containerMenu !== menu || player.server.recipeManager.byKey(query.recipe).orElse(null) !== holder)
             return Refusal(CommandRejection.STALE_TARGET)
-        return Prepared(RecipeFillSnapshot(generation, width, height, holder, old, original, extras, returns),
+        return Prepared(RecipeFillSnapshot(generation, width, height, holder, old, original, extras, returns,
+            target.returnStorage?.inventoryIdentity, target.returnStorageFirst),
             RecipeFillPlanner.plan(context, target, recipe, needs, query.amount, old, original, extras.map { it.cells }, returns))
     }
 
@@ -146,13 +158,18 @@ internal object RecipeFillCoordinator {
             fun stock(cells: List<RecipeStock>) {
                 out.writeInt(cells.size)
                 for (cell in cells) {
-                    out.writeInt(System.identityHashCode(cell.key.inventory)); out.writeInt(cell.key.index)
+                    out.writeInt(cell.key.hashCode()); out.writeInt(cell.key.cell)
                     out.writeBoolean(cell.delegates)
                     stack(cell.before)
                 }
             }
             stock(snapshot.inputs); stock(snapshot.original); out.writeInt(snapshot.extras.size)
-            snapshot.extras.forEach { stock(it.cells) }; stock(snapshot.returns)
+            snapshot.extras.forEach {
+                out.writeLong(it.page.session.token); out.writeLong(it.page.generation)
+                stock(it.cells)
+            }
+            stock(snapshot.returns)
+            out.writeInt(System.identityHashCode(snapshot.returnStorage)); out.writeBoolean(snapshot.returnStorageFirst)
             val plan = requireNotNull(result.plan)
             out.writeInt(result.report.status.ordinal); out.writeInt(result.report.copies)
             plan.grid.forEach(::stack)
@@ -163,7 +180,7 @@ internal object RecipeFillCoordinator {
 
 internal const val MAX_ORIGINAL_CELLS = 1024
 
-internal data class RecipeFillBank(val token: Long, val bankId: Int, val cells: List<RecipeStock>)
+internal data class RecipeFillBank(val page: MaterialPage, val cells: List<RecipeStock>)
 
 internal data class RecipeFillSnapshot(
     val generation: Long,
@@ -174,9 +191,12 @@ internal data class RecipeFillSnapshot(
     val original: List<RecipeStock>,
     val extras: List<RecipeFillBank>,
     val returns: List<RecipeStock>,
+    val returnStorage: Any?,
+    val returnStorageFirst: Boolean,
 ) {
     fun cells(): Sequence<RecipeStock> =
-        inputs.asSequence() + original.asSequence() + extras.asSequence().flatMap { it.cells.asSequence() } + returns.asSequence()
+        inputs.asSequence() + original.asSequence().filter { it.storage == null } +
+            extras.asSequence().flatMap { it.cells.asSequence() } + returns.asSequence()
 }
 
 internal fun recipeAllowed(player: ServerPlayer, recipe: RecipeHolder<CraftingRecipe>): Boolean {

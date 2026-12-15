@@ -33,6 +33,7 @@ internal class ClientHostInteraction(
     private val live: () -> Boolean,
     private val cancelGesture: () -> Unit,
     private val collectionScope: () -> List<Long> = { emptyList() },
+    private val materialScope: () -> List<Long> = { emptyList() },
     private val dynamicScope: () -> List<DynamicSlotGroupRef> = { emptyList() },
     private val maySynchronizeInventory: () -> Boolean = { false },
     private val inventoryChanged: () -> Unit = {},
@@ -135,7 +136,7 @@ internal class ClientHostInteraction(
         // A removed projection must not turn into a native outside click or another slot.
         if (dynamic != null && CarriedContainerAccess.interactionSlot(menu, index) !== slot) return
         actions.submitClick(CarriedContainerClientState.readyTokens(menu.containerId), index, button, type,
-            collectionScope, dynamic, dynamicScope)
+            collectionScope, dynamic, dynamicScope, materialScope)
     }
     fun nativeInput(input: () -> Boolean): Boolean {
         if (epoch == 0L) return input()

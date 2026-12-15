@@ -162,6 +162,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
     private var disposed = false
     private val interactions: ClientHostInteraction = ClientHostInteraction(menu, player, ::live, ::cancelGesture,
         collectionScope = { tabHost.collectionTokens() },
+        materialScope = { tabHost.recipeMaterialTokens() },
         dynamicScope = { moduleContent?.runtime?.inventoryCollectionScope(tabHost.pageSurface.hoverSurface?.bounds).orEmpty() },
         maySynchronizeInventory = { !carriedTabBusy() },
         inventoryChanged = { moduleContent?.runtime?.inventoryChanged() },
@@ -415,12 +416,11 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
 
     private fun sameNativeHost(): Boolean = client.screen === screen && client.player === player &&
         client.level === world && client.connection?.connection === connection && connection?.isConnected == true &&
-        player.containerMenu === menu && player.isAlive && !player.isRemoved && !player.isSpectator &&
-        client.gameMode?.hasInfiniteItems() == false
+        player.containerMenu === menu && player.isAlive && !player.isRemoved && CarriedContainerClientState.allowsAccessMode(client)
 
     private fun lifecycleLost(): Boolean = client.player !== player || client.level !== world ||
         client.connection?.connection !== connection || connection?.isConnected != true || !player.isAlive ||
-        player.isRemoved || player.isSpectator || client.gameMode?.hasInfiniteItems() != false
+        player.isRemoved || !CarriedContainerClientState.allowsAccessMode(client)
 
     fun inputBlocked(): Boolean = NativeScreenLifecycle.blocksInput(screen) || !live() || !nativeShapeValid ||
         protection.enabled && (!savedRestoreQueried || cancellationPending()) ||
@@ -1525,7 +1525,8 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
                     tooltips.enqueue(listOf(hint), { !disposed && carriedTabs.popupBounds == null && pointerSurface(pointerX, pointerY) in setOf(UiSurface.IN_PLACE, UiSurface.POPUP) &&
                         panel.inPlaceTooltip(pointerX, pointerY) == hint }, Runnable { gui.renderTooltip(client.font, hint, mouseX, mouseY) })
                 }
-                if (!tooltips.render(gui)) moduleContent?.runtime?.renderTooltips()
+                if (com.nullsora.latticeui.api.client.recipe.RecipeFillOverlay.blocks(screen)) tooltips.clear()
+                else if (!tooltips.render(gui)) moduleContent?.runtime?.renderTooltips()
                 if (renderFrame.claimCursor()) bridge.`latticeui$renderUiCursor`(gui, mouseX, mouseY)
             }
         } finally { performance.endFrame() }
@@ -1718,8 +1719,8 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
 
             fun isCurrent(client: Minecraft): Boolean = client.screen === screen && client.player === player &&
                 client.level === world && client.connection?.connection === connection && connection?.isConnected == true &&
-                player.containerMenu === menu && player.isAlive && !player.isRemoved && !player.isSpectator &&
-                client.gameMode?.hasInfiniteItems() == false && client.hasSingleplayerServer() == singleplayer &&
+                player.containerMenu === menu && player.isAlive && !player.isRemoved &&
+                CarriedContainerClientState.allowsAccessMode(client) && client.hasSingleplayerServer() == singleplayer &&
                 client.singleplayerServer === integratedServer && (singleplayer ||
                     ClientTransferLayoutScope.endpointFor(connection, client.currentServer?.ip) == endpoint) &&
                 CarriedContainerAccess.hasNativeShape(menu) && NativeProtectionRegions.supportedSharedOverlayGeometry(
@@ -1750,7 +1751,7 @@ class SharedOverlayHost private constructor(val screen: AbstractContainerScreen<
             pendingInitialization = null
             val eligibleHostScreen = screen is AbstractContainerScreen<*> && screen.menu !is net.minecraft.world.inventory.InventoryMenu &&
                 screen !is LatticeInventoryScreen && screen !is net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen
-            if (!eligibleHostScreen || client.player == null || client.gameMode?.hasInfiniteItems() != false) return
+            if (!eligibleHostScreen || !CarriedContainerClientState.allowsAccessMode(client)) return
             if (client.player?.containerMenu !== screen.menu || !CarriedContainerAccess.hasNativeShape(screen.menu)) return
             if (!NativeProtectionRegions.supportedSharedOverlayGeometry(UiRect(screen.guiLeft.toDouble(), screen.guiTop.toDouble(), screen.xSize.toDouble(), screen.ySize.toDouble()))) return
             if (current?.screen !== screen) {

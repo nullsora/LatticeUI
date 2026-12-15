@@ -52,13 +52,27 @@ object ShulkerAccessGameTests {
             player.inventory.setItem(9, source)
             val grant = GameTestCarriedAccess.openOnServer(player, 9, 1)
             check(GameTestCarriedAccess.readyOnServer(player, grant.token), "survival source Ready")
+            player.inventory.setItem(10, box(6))
+            val pending = GameTestCarriedAccess.openOnServer(player, 10, 2)
+            val host = GameTestCarriedAccess.host(player)
             player.inventoryMenu.carried = ItemStack(Items.CARROT, 2)
             check(player.setGameMode(mode), "actual player changes game mode")
-            check(!GameTestCarriedAccess.intent(player, listOf(grant.token), 46, 0, ClickType.PICKUP) &&
-                GameTestCarriedAccess.openOnServer(player, 9, 2).token == 0L && CarriedContainerAccess.accesses(player).isEmpty() &&
+            check(pending.token > 0 && !CarriedContainerAccess.ownsInteractions(player.inventoryMenu) &&
+                GameTestCarriedAccess.host(player) == 0L &&
+                !GameTestCarriedAccess.intent(player, listOf(grant.token), 46, 0, ClickType.PICKUP) &&
+                GameTestCarriedAccess.openOnServer(player, 9, 3).token == 0L && CarriedContainerAccess.accesses(player).isEmpty() &&
                 CarriedContainerAccess.externalSlots(player.inventoryMenu).isEmpty() && player.inventoryMenu.slots.size == 46 &&
                 player.inventoryMenu.carried.`is`(Items.CARROT) && player.inventoryMenu.carried.count == 2 && appleCount(source) == 3,
                 "creative/spectator cannot keep or reacquire carried authority; source, native table and sole cursor stay intact")
+            player.setGameMode(GameType.SURVIVAL)
+            val restored = GameTestCarriedAccess.savedRestoreOnServer(player, 4)
+            check(restored.results.map { it.source } == listOf(grant.source) && restored.epoch > grant.epoch &&
+                restored.results.single().token > pending.token && GameTestCarriedAccess.host(player) != host &&
+                !GameTestCarriedAccess.readyOnServer(player, pending.token, epoch = pending.epoch) &&
+                GameTestCarriedAccess.batchReadyOnServer(player, 4, restored.results.map { it.token }) &&
+                !GameTestCarriedAccess.intent(player, listOf(grant.token), 46, 0, ClickType.PICKUP) &&
+                GameTestCarriedAccess.stockItem(player, 46).count == 3 && player.inventoryMenu.carried.count == 2,
+                "only displayed intent returns under a fresh host, epoch and token; neither old grant is usable")
         }
     }
 

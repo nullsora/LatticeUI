@@ -20,4 +20,6 @@ object CarriedAccessModel {
     data class SavedState(val requestId: Long, val results: List<SavedRestoreResult>, val epoch: Long = 0, val containerId: Int = 0) : ActionReply
     data class CancelRestore(val requestId: Long, val scope: RestoreScope) : ActionRequest
     data class RestoreCancelled(val requestId: Long, val accepted: Boolean, val scope: RestoreScope) : ActionReply
+    /** Native InventoryMenu indices only. Never a grant or an inventory snapshot. */
+    data class CreativeBaseline(val slots: Long) : ActionReply
 }

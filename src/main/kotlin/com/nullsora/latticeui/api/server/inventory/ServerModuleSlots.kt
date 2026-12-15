@@ -88,6 +88,13 @@ object ServerModuleSlots {
     const val MAX_METADATA_BYTES = 4096
 
     private val providers = mutableMapOf<String, ServerModuleSlotProvider>()
+    private val cursorOnly = ServerModuleSlotProvider { ServerModuleSlotGroup(Unit, emptyList()) }
+
+    /** One shared managed cursor stage, no inventory cells. Each view must still independently
+     * qualify its resource endpoint inside its commands. */
+    fun registerCursorOnly(moduleType: String) = register(moduleType, cursorOnly)
+
+    internal fun cursorOnly(provider: ServerModuleSlotProvider) = provider === cursorOnly
 
     @Synchronized
     fun register(moduleType: String, provider: ServerModuleSlotProvider) {

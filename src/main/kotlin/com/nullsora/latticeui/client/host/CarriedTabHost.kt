@@ -110,8 +110,7 @@ internal class CarriedTabHost(
 
     fun recipeMaterialTokens(): List<Long> {
         if (!enabled()) return emptyList()
-        val supported = groups.accesses.values.filter { it.kind != CarriedKind.EXTENSION }.mapTo(hashSetOf()) { it.token }
-        return groups.eligibleTokens(LatticeUIClientConfig.supplyBackgroundPages).filter(supported::contains)
+        return groups.eligibleTokens(LatticeUIClientConfig.supplyBackgroundPages)
     }
 
     fun firstSlots(nativeSlotCount: Int): Map<String, Int> {

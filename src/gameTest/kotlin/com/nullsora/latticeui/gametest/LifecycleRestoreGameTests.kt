@@ -5,6 +5,9 @@ import com.nullsora.latticeui.gametest.GameTestCarriedAccess.box
 import com.nullsora.latticeui.server.CarriedContainerAccess
 import com.nullsora.latticeui.protocol.carried.CarriedContainerPackets
 import com.nullsora.latticeui.server.actions.CarriedRequests
+import com.nullsora.latticeui.server.carried.ServerReplyPort
+import com.nullsora.latticeui.shared.actions.ActionReply
+import com.nullsora.latticeui.shared.carried.CarriedAccessModel
 import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain as mainSource
 import com.nullsora.latticeui.shared.carried.MAX_CARRIED_BANKS
 import com.nullsora.latticeui.shared.carried.RestoreScope
@@ -381,6 +384,92 @@ object LifecycleRestoreGameTests {
             remaining.results.none { it.token in tokens } &&
             !GameTestCarriedAccess.batchReadyOnServer(next, CarriedContainerPackets.BatchReady(2, tokens, 8, reply.epoch)),
             "omitted source is permanently cancelled only for shared intent and stale partial batch cannot revive it on a new host")
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun creativeBaselineTracksOnlyGuardedNativeSlots(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        val player = fixture.create()
+        val masks = mutableListOf<Long>()
+        val transport = ServerReplyPort.current
+        ServerReplyPort.current = object : ServerReplyPort {
+            override fun send(player: ServerPlayer, reply: ActionReply) {
+                if (reply is CarriedAccessModel.CreativeBaseline) masks += reply.slots
+                transport.send(player, reply)
+            }
+        }
+        try {
+            player.setGameMode(GameType.CREATIVE)
+            player.setGameMode(GameType.SURVIVAL)
+            check(masks.isEmpty(), "native creative inventory has no baseline without carried intent")
+            player.inventory.setItem(0, box(3))
+            player.inventory.setItem(9, box(3))
+            player.inventory.setItem(10, box(3))
+            open(player, 0, 1)
+            open(player, 9, 2)
+            player.doCloseContainer()
+            player.setGameMode(GameType.CREATIVE)
+            val hotbar = 1L shl 36
+            check(masks == listOf(hotbar or (1L shl 9)), "protect the native hotbar and main slots, not an identical sibling")
+            player.inventory.setItem(9, player.inventory.getItem(9).copy())
+            CarriedContainerAccess.check(player)
+            check(masks.size == 2 && masks.last() == hotbar, "real equivalent replacement retires its own protection")
+            player.setGameMode(GameType.SURVIVAL)
+            check(masks.size == 3 && masks.last() == 0L, "leaving creative clears the listener filter")
+        } finally { ServerReplyPort.current = transport }
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun closedInventoryIntentsStayGuardedInCreativeThroughSaveAndLogout(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        val player = fixture.create()
+        for (slot in 9..11) player.inventory.setItem(slot, box(slot))
+        player.inventory.setItem(12, ItemStack(Items.ENDER_CHEST, 3))
+        val grants = (9..12).map { open(player, it, it.toLong()) }
+        player.doCloseContainer()
+        player.setGameMode(GameType.CREATIVE)
+        NeoForge.EVENT_BUS.post(PlayerTickEvent.Post(player))
+        val moved = player.inventory.getItem(9)
+        player.inventory.setItem(13, moved)
+        player.inventory.setItem(13, ItemStack.EMPTY)
+        player.inventory.setItem(10, player.inventory.getItem(10).copy())
+        player.inventory.getItem(12).apply { shrink(1); grow(1) }
+        player.load(player.saveWithoutId(CompoundTag()))
+        check(player.gameMode.isCreative && GameTestCarriedAccess.savedRestoreOnServer(player, 13).results.isEmpty() &&
+            !CarriedContainerAccess.ownsInteractions(player.inventoryMenu), "creative load retains no inventory authority")
+        helper.level.server.playerList.remove(player)
+        val next = fixture.create(player.gameProfile)
+        val batch = GameTestCarriedAccess.savedRestoreOnServer(next, 1)
+        check(batch.results.map { it.source } == listOf(mainSource(11)) && batch.results.single().token > grants.last().token &&
+            GameTestCarriedAccess.batchReadyOnServer(next, 1, batch.results.map { it.token }) &&
+            GameTestCarriedAccess.stockItem(next, 46).count == 11 && next.inventory.getItem(12).count == 3,
+            "only untouched source survives creative save and handoff, never moved, equivalent-replaced or count-round-tripped sources")
+    }
+
+    @JvmStatic @GameTest(template = "inventory_menu_empty")
+    fun sameTickModeRoundTripInterruptsSharedRestoreWithoutConsumingItsIntent(helper: GameTestHelper) = GameTestPlayers.run(helper) { fixture ->
+        val player = fixture.create()
+        player.inventory.setItem(9, box(5))
+        open(player, 9, 1)
+        player.doCloseContainer()
+        val menu = ChestMenu.threeRows(7, player.inventory)
+        player.containerMenu = menu
+        val shared = open(player, 9, 2)
+        player.setGameMode(GameType.SPECTATOR)
+        player.setGameMode(GameType.SURVIVAL)
+        val first = GameTestCarriedAccess.savedRestoreOnServer(player, 3)
+        check(first.epoch > shared.epoch && first.results.single().token > shared.token &&
+            CarriedContainerAccess.externalSlots(menu).isEmpty(), "same native host gets a new pending grant only")
+        player.setGameMode(GameType.CREATIVE)
+        player.setGameMode(GameType.SURVIVAL)
+        val second = GameTestCarriedAccess.savedRestoreOnServer(player, 4)
+        check(second.epoch > first.epoch && second.results.single().token > first.results.single().token &&
+            !GameTestCarriedAccess.batchReadyOnServer(player, 3, first.results.map { it.token }, epoch = first.epoch) &&
+            GameTestCarriedAccess.batchReadyOnServer(player, 4, second.results.map { it.token }) &&
+            GameTestCarriedAccess.stockItem(player, 63).count == 5, "interrupted restore issues fresh authority, not the old batch")
+        player.closeContainer()
+        val backpack = GameTestCarriedAccess.savedRestoreOnServer(player, 5)
+        check(backpack.results.map { it.source } == listOf(mainSource(9)) &&
+            GameTestCarriedAccess.batchReadyOnServer(player, 5, backpack.results.map { it.token }),
+            "shared mode interruptions do not consume the independent backpack intent")
     }
 
     @JvmStatic @GameTest(template = "inventory_menu_empty")
@@ -1000,8 +1089,10 @@ object LifecycleRestoreGameTests {
                     check(reply.results.isEmpty() && capture.snapshots.isEmpty(), "spectator/creative saved queries grant no authority")
                     next.setGameMode(GameType.SURVIVAL)
                     val later = GameTestCarriedAccess.savedRestoreOnServer(next, 2)
-                    check(later.results.none { it.token > 0 } && CarriedContainerAccess.accesses(next).isEmpty(),
-                        "an ineligible controlled handoff/query cancels live intent, rather than deferring authority until survival returns, path=$path")
+                    check(later.results.map { it.source } == states.map { it.source } &&
+                        later.results.all { it.token > states.last().token } && CarriedContainerAccess.accesses(next).none { it.ready } &&
+                        GameTestCarriedAccess.batchReadyOnServer(next, 2, later.results.map { it.token }) && capture.snapshots.size == 1,
+                        "mode during handoff/query retains only revalidated intent until fresh survival Ready, path=$path")
                 } else {
                     val statuses = when (path) { 1 -> listOf(4, 0, 0); 2 -> listOf(4, 4, 0); 5 -> listOf(0, 0, 4); else -> listOf(0, 0, 0) }
                     check(reply.results.map { it.source } == listOf(9, 10, 11).map(::mainSource) && reply.results.map { it.status } == statuses,

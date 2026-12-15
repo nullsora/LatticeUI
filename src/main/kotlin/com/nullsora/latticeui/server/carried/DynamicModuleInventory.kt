@@ -190,6 +190,15 @@ internal class DynamicModuleInventory {
         }
     }
 
+    fun carriedMaterials(token: Long): Pair<Long, List<ServerModuleSlot>>? {
+        val group = expanded[carriedDynamicGroup(token)]?.live ?: return null
+        val carried = group.carried ?: return null
+        return group.generation to group.slots.filterIndexed { index, _ ->
+            val cell = carried.slots[index]
+            group.active[index] && cell.role == CarriedSlotRole.STORAGE && cell.suppliesMaterials
+        }
+    }
+
     fun carriedStock(stock: DynamicSlotGroupStock): CarriedExtensionStock? {
         val carried = expanded[stock.moduleType]?.live?.takeIf { it.generation == stock.generation }?.carried ?: return null
         return CarriedExtensionStock(carried.descriptor, stock.generation, stock.slots.mapIndexed { index, slot ->

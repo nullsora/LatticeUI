@@ -6,7 +6,6 @@ import com.nullsora.latticeui.api.commands.recipe.RecipeFillReport
 import com.nullsora.latticeui.api.commands.recipe.RecipeFillStatus
 import com.nullsora.latticeui.api.server.commands.ServerCommandContext
 import com.nullsora.latticeui.api.server.recipe.RecipeFillTarget
-import com.nullsora.latticeui.api.server.recipe.RecipeMaterialCell
 import net.minecraft.world.inventory.Slot
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.crafting.CraftingInput
@@ -15,18 +14,9 @@ import net.minecraft.world.item.crafting.Ingredient
 import net.minecraft.world.item.crafting.ShapedRecipe
 import net.minecraft.world.item.crafting.ShapelessRecipe
 
-internal class PhysicalCell(val inventory: Any, val index: Int) {
-    override fun equals(other: Any?): Boolean = other is PhysicalCell && inventory === other.inventory && index == other.index
-    override fun hashCode(): Int = System.identityHashCode(inventory) * 31 + index
-}
-
-internal class RecipeStock(val material: RecipeMaterialCell, val before: ItemStack, val delegates: Boolean) {
-    val key = PhysicalCell(material.inventoryIdentity, material.cellIndex)
-    val slot get() = material.slot
-}
-
 internal object RecipeFillPlanner {
-    data class Plan(val grid: List<ItemStack>, val takes: List<Withdrawal>, val returns: List<Deposit>)
+    data class Plan(val grid: List<ItemStack>, val takes: List<Withdrawal>, val returns: List<Deposit>,
+                    val routed: List<ItemStack> = emptyList())
     data class Withdrawal(val cell: RecipeStock, val count: Int)
     data class Deposit(val cell: RecipeStock, val afterExtraction: ItemStack, val stack: ItemStack)
     data class Result(val report: RecipeFillReport, val plan: Plan? = null)
@@ -64,7 +54,8 @@ internal object RecipeFillPlanner {
         fun report(status: RecipeFillStatus, copies: Int = 0, filled: Int = 0, plan: Plan? = null) =
             Result(RecipeFillReport(status, copies, filled, needs.size), plan)
 
-        val candidates = group(old + original, extras)
+        val pool = group(old + original, extras)
+        val candidates = pool.groups
         val upper = minOf(requested, MAX_COPIES, needs.minOf { need ->
             candidates.maxOfOrNull { candidate ->
                 if (need.ingredient.test(candidate.stack) && accepts(old[need.cell].slot, candidate.stack))
@@ -77,9 +68,9 @@ internal object RecipeFillPlanner {
             val options = options(old, needs, candidates, copies)
             if (options.any { it.isEmpty() }) continue
             // Exhaust the target's own pool before adding the oldest eligible page, then the next.
-            val frontier = firstFrontier(options, candidates, copies, extras.size) ?: continue
-            val assignment = assign(options, candidates, copies, frontier)
-            val next = placeAndReturn(target, old, returns, needs, candidates, options, assignment, copies, frontier)
+            val (assignment, frontier) = assign(options, pool, copies)
+            if (assignment.any { it < 0 }) continue
+            val next = placeAndReturn(target, old, returns, needs, pool, options, assignment, copies, frontier)
             if (next == null) { blockedReturns = true; continue }
             if (!recipe.matches(CraftingInput.of(target.width, target.height, next.grid.map { it.copy() }), context.sender.level()))
                 continue
@@ -91,10 +82,10 @@ internal object RecipeFillPlanner {
         if (blockedReturns) return report(RecipeFillStatus.NO_RETURN_SPACE)
         if (target.allowsPartialFill) {
             val partial = options(old, needs, candidates, 1)
-            val assignment = assign(partial, candidates, 1, extras.size, incomplete = true)
+            val (assignment, frontier) = assign(partial, pool, 1)
             val filled = assignment.count { it >= 0 }
             if (filled in 1 until needs.size) {
-                val next = placeAndReturn(target, old, returns, needs, candidates, partial, assignment, 1, extras.size)
+                val next = placeAndReturn(target, old, returns, needs, pool, partial, assignment, 1, frontier)
                     ?: return report(RecipeFillStatus.NO_RETURN_SPACE)
                 if (unchanged(old, next)) return report(RecipeFillStatus.UNCHANGED, filled = filled)
                 return report(RecipeFillStatus.PARTIAL, filled = filled, plan = next)
@@ -105,31 +96,38 @@ internal object RecipeFillPlanner {
 
     private fun accepts(slot: Slot, stack: ItemStack): Boolean = slot.isActive && slot.mayPlace(stack)
 
-    private fun unchanged(old: List<RecipeStock>, next: Plan): Boolean = next.takes.isEmpty() && next.returns.isEmpty() &&
+    private fun unchanged(old: List<RecipeStock>, next: Plan): Boolean = next.takes.isEmpty() && next.returns.isEmpty() && next.routed.isEmpty() &&
         old.indices.all { ItemStack.matches(old[it].before, next.grid[it]) }
 
     private class Group(val stack: ItemStack) {
-        val stock = mutableListOf<Pair<Int, RecipeStock>>()
+        val stock = mutableListOf<Supply>()
         var total = 0
         fun copies(copies: Int, frontier: Int): Int = stock.sumOf { (tier, cell) ->
             if (tier <= frontier) cell.before.count.toLong() else 0L
         }.div(copies).coerceAtMost(9).toInt()
     }
 
-    private fun group(original: List<RecipeStock>, extras: List<List<RecipeStock>>): List<Group> {
-        val byHash = hashMapOf<Int, MutableList<Group>>()
+    private data class Supply(val tier: Int, val cell: RecipeStock, val group: Int)
+    private data class Pool(val groups: List<Group>, val supply: List<Supply>)
+
+    private fun group(original: List<RecipeStock>, extras: List<List<RecipeStock>>): Pool {
+        val byHash = hashMapOf<Int, MutableList<Int>>()
         val ordered = mutableListOf<Group>()
+        val supply = mutableListOf<Supply>()
         (listOf(original) + extras).forEachIndexed { tier, cells ->
             cells.forEach { cell ->
                 if (!cell.delegates || cell.before.isEmpty) return@forEach
                 val matching = byHash.getOrPut(ItemStack.hashItemAndComponents(cell.before)) { mutableListOf() }
-                val group = matching.firstOrNull { ItemStack.isSameItemSameComponents(it.stack, cell.before) }
-                    ?: Group(cell.before.copyWithCount(1)).also { matching += it; ordered += it }
-                group.stock += tier to cell
+                val index = matching.firstOrNull { ItemStack.isSameItemSameComponents(ordered[it].stack, cell.before) }
+                    ?: ordered.size.also { matching += it; ordered += Group(cell.before.copyWithCount(1)) }
+                val group = ordered[index]
+                val donor = Supply(tier, cell, index)
+                group.stock += donor
+                supply += donor
                 group.total += cell.before.count.coerceAtMost(9 * MAX_COPIES)
             }
         }
-        return ordered
+        return Pool(ordered, supply)
     }
 
     private fun options(old: List<RecipeStock>, needs: List<Need>, groups: List<Group>, copies: Int): List<List<Int>> =
@@ -143,87 +141,56 @@ internal object RecipeFillPlanner {
             }
         }
 
-    private fun firstFrontier(options: List<List<Int>>, groups: List<Group>, copies: Int, extras: Int): Int? {
-        fun feasible(frontier: Int): Boolean = match(options, groups.map { it.copies(copies, frontier) }.toIntArray()).none { it < 0 }
-        if (!feasible(extras)) return null
-        var left = 0
-        var right = extras
-        while (left < right) {
-            val mid = (left + right) / 2
-            if (feasible(mid)) right = mid else left = mid + 1
-        }
-        return left
-    }
-
-    private fun assign(options: List<List<Int>>, groups: List<Group>, copies: Int, frontier: Int, incomplete: Boolean = false,
-                       reserve: Int = -1, minimumUses: Int = 0): IntArray {
-        val capacity = groups.map { it.copies(copies, frontier) }.toIntArray()
-        if (incomplete) return match(options, capacity)
-        var needed = minimumUses
-        // Keep the earliest eligible substitution in each cell unless it would starve a later ingredient.
-        return IntArray(options.size) { cell ->
-            options[cell].first { group ->
-                if (capacity[group] == 0) false
-                else {
-                    capacity[group]--
-                    val stillNeeded = needed - if (group == reserve && needed > 0) 1 else 0
-                    val possible = canAssign(options.subList(cell + 1, options.size), capacity, reserve, stillNeeded)
-                    if (possible) needed = stillNeeded else capacity[group]++
-                    possible
-                }
-            }
-        }
-    }
-
-    private fun canAssign(options: List<List<Int>>, capacity: IntArray, reserve: Int, needed: Int): Boolean {
-        if (needed == 0) return match(options, capacity).none { it < 0 }
-        if (capacity[reserve] < needed || options.count { reserve in it } < needed) return false
-        // At most nine inputs: reserve the required uses by selecting only the cells for
-        // this one group, then match all other cells with the remaining capacity.
-        val reduced = capacity.copyOf().also { it[reserve] -= needed }
-        val reserved = BooleanArray(options.size)
-        fun choose(start: Int, remaining: Int): Boolean {
-            if (remaining == 0) return match(options.filterIndexed { cell, _ -> !reserved[cell] }, reduced).none { it < 0 }
-            for (cell in start..options.size - remaining) {
-                if (reserve !in options[cell]) continue
-                reserved[cell] = true
-                if (choose(cell + 1, remaining - 1)) return true
-                reserved[cell] = false
-            }
-            return false
-        }
-        return choose(0, needed)
-    }
-
-    /** Augment in a bounded (at most 9 inputs) capacitated bipartite graph. */
-    private fun match(options: List<List<Int>>, capacity: IntArray): IntArray {
+    /** Offer each additional stack-sized lot in physical source order. Grouping by variant
+     * alone would jump from an exhausted player stack to a matching late page even while
+     * a different legal player variant was still available. Move an earlier lot only to
+     * accommodate another input; never evict it in favour of a later source. */
+    private fun assign(options: List<List<Int>>, pool: Pool, copies: Int, limit: Int = Int.MAX_VALUE,
+                       reserve: Int = -1, minimumUses: Int = 0): Pair<IntArray, Int> {
         val assignment = IntArray(options.size) { -1 }
-        val used = IntArray(capacity.size)
-        fun place(cell: Int, seen: BooleanArray): Boolean {
-            for (group in options[cell]) {
-                if (seen[group] || capacity[group] == 0) continue
-                seen[group] = true
-                if (used[group] < capacity[group]) {
+        val compatible = IntArray(pool.groups.size)
+        options.forEachIndexed { index, possible ->
+            possible.forEach { compatible[it] = compatible[it] or (1 shl index) }
+        }
+        fun place(group: Int, seen: BooleanArray): Boolean {
+            for (empty in listOf(true, false)) for (cell in options.indices) {
+                if (seen[cell] || compatible[group] and (1 shl cell) == 0 || (assignment[cell] < 0) != empty) continue
+                seen[cell] = true
+                if (empty || place(assignment[cell], seen)) {
                     assignment[cell] = group
-                    used[group]++
                     return true
                 }
-                for (other in assignment.indices) {
-                    if (assignment[other] == group && place(other, seen)) {
-                        assignment[cell] = group
-                        return true
-                    }
-                }
             }
             return false
         }
-        for (cell in options.indices) place(cell, BooleanArray(capacity.size))
-        return assignment
+        val counts = IntArray(pool.groups.size)
+        repeat(minimumUses) {
+            if (!place(reserve, BooleanArray(options.size))) return assignment to limit
+            counts[reserve] -= copies
+        }
+        var frontier = 0
+        var filled = minimumUses
+        for ((tier, cell, group) in pool.supply) {
+            if (tier > limit || filled == options.size) break
+            if (compatible[group] == 0) continue
+            counts[group] += cell.before.count.coerceAtMost(options.size * copies)
+            while (counts[group] >= copies && filled < options.size) {
+                if (!place(group, BooleanArray(options.size))) {
+                    compatible[group] = 0 // Further identical lots cannot enlarge this matching.
+                    break
+                }
+                counts[group] -= copies
+                filled++
+                frontier = tier
+            }
+        }
+        return assignment to frontier
     }
 
     private fun placeAndReturn(target: RecipeFillTarget, old: List<RecipeStock>, returns: List<RecipeStock>,
-                               needs: List<Need>, groups: List<Group>, options: List<List<Int>>, assignment: IntArray,
+                               needs: List<Need>, pool: Pool, options: List<List<Int>>, assignment: IntArray,
                                copies: Int, frontier: Int): Plan? {
+        val groups = pool.groups
         val preferred = materialize(target, old, returns, needs, groups, assignment, copies, frontier)
         if (preferred != null) return preferred
         // Keep the current donor tier. When FIFO leaves no return space, first try draining
@@ -247,8 +214,9 @@ internal object RecipeFillPlanner {
                 val slot = returnCells[donor.key]?.slot ?: continue
                 if (displaced.none { accepts(slot, it.before) }) continue
                 val needed = (donor.before.count + copies - 1) / copies
-                if (assignment.count { it == group } >= needed || !canAssign(options, capacity, group, needed)) continue
-                val substitute = assign(options, groups, copies, frontier, reserve = group, minimumUses = needed)
+                if (assignment.count { it == group } >= needed || capacity[group] < needed) continue
+                val (substitute, _) = assign(options, pool, copies, frontier, reserve = group, minimumUses = needed)
+                if (substitute.any { it < 0 }) continue
                 val alternative = materialize(target, old, returns, needs, groups, substitute, copies, frontier, group to donor)
                 if (alternative != null) return alternative
             }
@@ -288,9 +256,13 @@ internal object RecipeFillPlanner {
 
         // Return replaced inputs to the original, explicitly legal destinations after accounting for withdrawals.
         fun left(stock: RecipeStock) = stock.before.copyWithCount(stock.before.count - (withdrawals[stock.key]?.count ?: 0))
+        val inputKeys = old.map { it.key }.toSet()
+        val takes = withdrawals.filterKeys { it !in inputKeys }.values.toList()
+        if (old.any { !it.before.isEmpty && !it.delegates }) return null
+        if (target.returnStorage != null)
+            return Plan(grid, takes, emptyList(), old.map(::left).filterNot { it.isEmpty })
         val projected = returns.map(::left).toMutableList()
         for ((index, cell) in old.withIndex()) {
-            if (!cell.before.isEmpty && !cell.delegates) return null
             var left = left(cell).count
             if (left == 0) continue
             for (empty in listOf(false, true)) for ((slotIndex, material) in returns.withIndex()) {
@@ -305,8 +277,6 @@ internal object RecipeFillPlanner {
             }
             if (left > 0) return null
         }
-        val inputKeys = old.map { it.key }.toSet()
-        val takes = withdrawals.filterKeys { it !in inputKeys }.values.toList()
         val deposits = returns.mapIndexedNotNull { index, stock ->
             val remaining = left(stock)
             if (ItemStack.matches(remaining, projected[index])) null else Deposit(stock, remaining, projected[index])

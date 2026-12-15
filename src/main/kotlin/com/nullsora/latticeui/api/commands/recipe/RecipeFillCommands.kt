@@ -5,7 +5,7 @@ import com.nullsora.latticeui.api.commands.CommandCodec
 import com.nullsora.latticeui.api.commands.CommandCodecs
 import com.nullsora.latticeui.api.commands.CommandDefinition
 import net.minecraft.resources.ResourceLocation
-import net.minecraft.world.entity.player.Inventory
+import com.nullsora.latticeui.shared.carried.MAX_CARRIED_BANKS
 import java.util.UUID
 
 enum class RecipeFillAmount { SINGLE, MAXIMUM }
@@ -33,7 +33,7 @@ class RecipeFillCommands(
 
     companion object {
         internal const val MAX_COPIES = 99
-        private val tokenList = CommandCodecs.list(CommandCodecs.long(1, Long.MAX_VALUE), Inventory.INVENTORY_SIZE)
+        private val tokenList = CommandCodecs.list(CommandCodecs.long(1, Long.MAX_VALUE), MAX_CARRIED_BANKS)
         private val recipeId = CommandCodecs.text(256).map({ requireNotNull(ResourceLocation.tryParse(it)) }, ResourceLocation::toString)
         private val amount = CommandCodecs.int(0, RecipeFillAmount.entries.lastIndex).map({ RecipeFillAmount.entries[it] }, { it.ordinal })
         private val queryCodec = CommandCodecs.pair(recipeId, CommandCodecs.pair(amount, CommandCodecs.pair(tokenList, tokenList)))

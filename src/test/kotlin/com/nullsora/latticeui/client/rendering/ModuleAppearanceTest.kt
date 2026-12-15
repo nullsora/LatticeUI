@@ -16,6 +16,7 @@ import com.nullsora.latticeui.api.client.ClientModuleRegistry
 import com.nullsora.latticeui.api.client.ClientModuleRegistrationResult
 import com.nullsora.latticeui.api.client.ClientModuleRegistrationFailure
 import com.nullsora.latticeui.api.client.ClientModuleFactory
+import com.nullsora.latticeui.api.client.ModuleFrameTint
 import com.nullsora.latticeui.client.rendering.extensions.moduleContentClip
 import com.nullsora.latticeui.client.support.readCompiledClass
 import org.objectweb.asm.tree.MethodInsnNode
@@ -227,6 +228,27 @@ class ModuleAppearanceTest {
         val runs = textureRuns(listOf(a, a, b, a))
         assertEquals(listOf(listOf(a, a), listOf(b), listOf(a)), runs)
         assertEquals(listOf(a, a, b, a), runs.flatten())
+    }
+
+    @Test fun `live frame color follows cached bases clipped rims and drag previews without dyeing stock`() {
+        val view = module().copy(displayBounds = UiRect(30.5, 40.5, 36.0, 36.0))
+        val tint = ModuleFrameTint()
+        val appearance = ModuleAppearanceSnapshot(1, emptyMap(), { null }, frameTint = { tint })
+        val cache = ModuleDrawingPlanCache(appearances = { appearance })
+        val views = listOf(view)
+        val base = cache.forLayout(1, views)
+        val trimmed = cache.forLayout(1, views, titleInstance = view.instanceId)
+        val rim = ModuleDrawingPlan.floatingTrim(view, null, null, UiRect(0.0, 0.0, 801.0, 601.0),
+            listOf(UiRect(20.0, 29.0, 18.0, 6.0)), appearance)
+        val drag = ModuleDrawingPlan.create(listOf(view.copy(isDragging = true)), appearance)
+        val glass = 0xA30C1018.toInt()
+        tint.argb = glass
+        assertSame(base, cache.forLayout(1, views))
+        assertTrue(base.slots.isNotEmpty() && base.slots.all { it.frameTint == null })
+        assertTrue(trimmed.background.isNotEmpty() && rim.isNotEmpty())
+        assertTrue((base.background + trimmed.background + rim).all { it.frameTint?.argb == glass })
+        assertEquals(base.background.size, drag.preview.count { it.frameTint?.argb == glass })
+        assertEquals(base.slots.size, drag.preview.count { it.frameTint == null })
     }
 
     @Test fun `appearance revision invalidates drawing surface and published exclusions at the same layout count`() {

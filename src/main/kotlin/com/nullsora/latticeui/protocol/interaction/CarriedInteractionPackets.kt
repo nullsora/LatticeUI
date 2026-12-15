@@ -65,12 +65,13 @@ object CarriedInteractionPackets {
     data class Intent(val containerId: Int, val epoch: Long, val revision: Long, val sequence: Long,
         val tokens: List<Long>, val slot: Int, val button: Int, val action: ClickType, val nativeStateId: Int = 0,
         val collectionScope: List<Long> = emptyList(), val dynamicTarget: DynamicSlotTarget? = null,
-        val dynamicCollectionScope: List<DynamicSlotGroupRef> = emptyList()) : CustomPacketPayload {
+        val dynamicCollectionScope: List<DynamicSlotGroupRef> = emptyList(),
+        val materialScope: List<Long> = emptyList()) : CustomPacketPayload {
         constructor(value: HostInventoryIntent) : this(value.containerId, value.epoch, value.revision, value.sequence,
             value.tokens, value.slot, value.button, value.action, value.nativeStateId, value.collectionScope,
-            value.dynamicTarget, value.dynamicCollectionScope)
+            value.dynamicTarget, value.dynamicCollectionScope, value.materialScope)
         fun model() = HostInventoryIntent(containerId, epoch, revision, sequence, tokens, slot, button, action, nativeStateId, collectionScope,
-            dynamicTarget, dynamicCollectionScope)
+            dynamicTarget, dynamicCollectionScope, materialScope)
         override fun type() = TYPE
         companion object {
             @JvmField val TYPE = CustomPacketPayload.Type<Intent>(id("shared_intent"))
@@ -80,6 +81,8 @@ object CarriedInteractionPackets {
                     b.writeVarInt(v.containerId); b.writeLong(v.epoch); b.writeLong(v.revision); b.writeLong(v.sequence)
                     b.writeVarInt(v.tokens.size); v.tokens.forEach(b::writeLong)
                     b.writeVarInt(v.collectionScope.size); v.collectionScope.forEach(b::writeLong)
+                    require(v.materialScope.size <= MAX_CARRIED_BANKS)
+                    b.writeVarInt(v.materialScope.size); v.materialScope.forEach(b::writeLong)
                     b.writeVarInt(v.slot); b.writeVarInt(v.button); b.writeEnum(v.action); b.writeVarInt(v.nativeStateId)
                     b.writeBoolean(v.dynamicTarget != null)
                     v.dynamicTarget?.let {
@@ -101,6 +104,8 @@ object CarriedInteractionPackets {
                     val tokens = List(count) { b.readLong() }
                     val scopeCount = b.readVarInt(); require(scopeCount in 0..MAX_CARRIED_BANKS)
                     val scope = List(scopeCount) { b.readLong() }
+                    val materialCount = b.readVarInt(); require(materialCount in 0..MAX_CARRIED_BANKS)
+                    val materials = List(materialCount) { b.readLong() }
                     val slot = b.readVarInt(); val button = b.readVarInt(); val action = b.readEnum(ClickType::class.java)
                     val native = b.readVarInt()
                     val target = if (b.readBoolean()) DynamicSlotTarget(b.readDynamicKey(), b.readGeneration(), b.readDynamicKey()) else null
@@ -111,7 +116,7 @@ object CarriedInteractionPackets {
                         val keys = b.readVarInt(); require(keys in 1..remainingKeys); remainingKeys -= keys
                         DynamicSlotGroupRef(module, generation, List(keys) { b.readDynamicKey() })
                     }
-                    Intent(host, epoch, revision, seq, tokens, slot, button, action, native, scope, target, groups)
+                    Intent(host, epoch, revision, seq, tokens, slot, button, action, native, scope, target, groups, materials)
                 })
         }
     }

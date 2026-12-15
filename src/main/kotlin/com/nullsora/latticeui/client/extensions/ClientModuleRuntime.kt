@@ -253,7 +253,10 @@ internal class ClientModuleRuntime(
 
     private fun mayRaise(entry: Entry) = activeHover()?.first?.let { it === entry } != false
 
-    private inner class Entry(val instance: ModuleInstance, val hasInventory: Boolean) : ModuleClientContext {
+    private inner class Entry(val instance: ModuleInstance, val hasInventory: Boolean, cursorOnly: Boolean) : ModuleClientContext {
+        // Multiple non-slot views share only the cursor stage, not an endpoint or Slot projection.
+        val inventoryOwner: Any = if (cursorOnly) instance.type else this
+        var ticking = false
         private val visibilityToken = instance.visibilityToken
         private val availabilityToken = availabilityTokens.getValue(instance.type.definition.id)
         override val instanceId = instance.instanceId
@@ -278,7 +281,7 @@ internal class ClientModuleRuntime(
 
         fun valid() = lifetimeValid() && session.visibleModuleViews.any { it.instanceId == instanceId }
 
-        private fun group() = inventoryHost?.group(typeId, this)
+        private fun group() = inventoryHost?.group(typeId, inventoryOwner)
         private fun inventoryView(): ModuleView? =
             if (lifetimeValid()) session.visibleModuleViews.firstOrNull { it.instanceId == instanceId } else null
 
@@ -292,7 +295,7 @@ internal class ClientModuleRuntime(
         fun retireHover() { stock?.retireHover() }
 
         override val inventory: ModuleInventoryPort? = if (hasInventory && inventoryHost != null) object : ModuleInventoryPort {
-            override val status get() = if (valid()) inventoryHost.status(typeId, this@Entry) else ModuleInventoryStatus.UNAVAILABLE
+            override val status get() = if (valid()) inventoryHost.status(typeId, inventoryOwner) else ModuleInventoryStatus.UNAVAILABLE
             override fun snapshot(): ModuleInventorySnapshot? = if (valid()) group()?.snapshot() else null
             override fun hoverArea(axis: ModuleInventoryAxis, lines: Int, controls: Boolean): ModuleInventoryHoverArea? {
                 return stock?.offer(axis, lines, controls, { inventoryCapacity(this@Entry) }, { mayRaise(this@Entry) },
@@ -348,13 +351,18 @@ internal class ClientModuleRuntime(
             override fun <P : Any, R : Any> availability(command: CommandDefinition<P, R>): CommandAvailability {
                 if (!valid() || command.moduleType != typeId) return CommandAvailability.Unavailable(CommandRejection.HOST_RETIRED)
                 if (!rendering && !cancellingInput && requestedCommands.size < 128) requestedCommands += command
+                // A sibling view can start a binding in the same tick. Defer automatic
+                // restoration until submission is possible instead of losing its one attempt.
+                if (ticking && command.viewBinding && !canUseControls(this@Entry))
+                    return CommandAvailability.Unavailable(CommandRejection.HOST_BUSY)
                 return commandAvailability[command] ?: CommandAvailability.Unavailable(CommandRejection.UNAVAILABLE)
             }
 
             override fun <P : Any, R : Any> submit(command: CommandDefinition<P, R>, parameters: P,
                 result: (CommandFinal<R>) -> Unit): CommandSubmission {
                 if (!valid()) return CommandSubmission.LocalRejected(CommandRejection.HOST_RETIRED)
-                if (rendering || cancellingInput || !canUseControls(this@Entry) || inputWindow !== this@Entry ||
+                val binding = ticking && command.viewBinding && inventory?.status == ModuleInventoryStatus.READY
+                if (rendering || cancellingInput || !canUseControls(this@Entry) || !binding && inputWindow !== this@Entry ||
                     session.mode != LayoutMode.USE || command.moduleType != typeId) {
                     return CommandSubmission.LocalRejected(CommandRejection.UNAUTHORIZED)
                 }
@@ -428,14 +436,17 @@ internal class ClientModuleRuntime(
             val failed = failedInstances[instance]
             if (failed != null && failed.first === instance.visibilityToken && failed.second === availabilityTokens[view.type.definition.id]) return@forEach
             if (view.instanceId !in entries) {
-                val entry = Entry(instance, registration.inventory)
+                val entry = Entry(instance, registration.inventory || registration.cursorOnly, registration.cursorOnly)
                 entries[view.instanceId] = entry
                 provider(entry, Unit) { entry.client = registration.factory.create(entry) }
             }
         }
-        inventoryHost?.synchronize(entries.values.filter { it.hasInventory && it.valid() }.associateBy { it.typeId })
+        inventoryHost?.synchronize(entries.values.filter { it.hasInventory && it.valid() }.associate { it.typeId to it.inventoryOwner })
         entries.values.toList().forEach { entry -> entry.snapshot()?.let { state -> provider(entry, Unit) {
-            entry.warmCommands(); entry.client.tick(state); if (entry.valid()) entry.warmCommands()
+            entry.warmCommands()
+            entry.ticking = true
+            try { entry.client.tick(state) } finally { entry.ticking = false }
+            if (entry.valid()) entry.warmCommands()
         } } }
     }
 

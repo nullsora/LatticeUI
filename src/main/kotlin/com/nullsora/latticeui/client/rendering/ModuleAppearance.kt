@@ -1,6 +1,7 @@
 package com.nullsora.latticeui.client.rendering
 
 import com.nullsora.latticeui.api.client.ClientModules
+import com.nullsora.latticeui.api.client.ModuleFrameTint
 import com.nullsora.latticeui.layout.ModuleView
 import com.nullsora.latticeui.layout.UiRect
 import net.minecraft.resources.ResourceLocation
@@ -31,6 +32,7 @@ internal class ModuleAppearanceSnapshot(val revision: Long, skins: Map<ResourceL
     private val select: (ModuleView) -> ResourceLocation? = { module ->
         ClientModules.snapshot().entries.firstOrNull { it.type.definition.id == module.type.definition.id }?.skinFor(module.variantId)
     },
+    val frameTint: (ModuleView) -> ModuleFrameTint? = { null },
     private val warn: (ResourceLocation, String) -> Unit = { _, _ -> },
 ) {
     private val skins = skins.toMap()
@@ -43,9 +45,11 @@ internal class ModuleAppearanceSnapshot(val revision: Long, skins: Map<ResourceL
 
 internal object ModuleAppearances {
     val TILED: ResourceLocation = ResourceLocation.parse("latticeui:tiled")
-    var snapshot = ModuleAppearanceSnapshot(0, emptyMap())
+    private fun registeredTint(view: ModuleView): ModuleFrameTint? =
+        ClientModules.snapshot().find(view.type.definition.id)?.frameTint
+    var snapshot = ModuleAppearanceSnapshot(0, emptyMap(), frameTint = ::registeredTint)
         private set
     fun replace(skins: Map<ResourceLocation, ModuleSkin>, warn: (ResourceLocation, String) -> Unit) {
-        snapshot = ModuleAppearanceSnapshot(snapshot.revision + 1, skins, warn = warn)
+        snapshot = ModuleAppearanceSnapshot(snapshot.revision + 1, skins, frameTint = ::registeredTint, warn = warn)
     }
 }

@@ -143,6 +143,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private val pageGroups by lazy { CarriedContainerTabs(session) }
     private val interactions: ClientHostInteraction = ClientHostInteraction(menu, openedPlayer, { mayAcceptCarriedContainerState() }, ::cancelNativeGesture,
         collectionScope = { tabHost.collectionTokens() },
+        materialScope = { tabHost.recipeMaterialTokens() },
         dynamicScope = { moduleContent?.runtime?.inventoryCollectionScope(tabHost.pageSurface.hoverSurface?.bounds).orEmpty() },
         maySynchronizeInventory = { !carriedTabBusy() },
         inventoryChanged = { moduleContent?.runtime?.inventoryChanged() },
@@ -412,7 +413,7 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             areaPublisher = HostAreaPublication(com.nullsora.latticeui.client.extensions.geometry.HostGeometryAccess.attach(this, { Minecraft.getInstance().screen }, LayoutKind.BACKPACK) {
                 val client = minecraft
                 !removedOnce && !closeRequested && client != null && !hasLifecycleLoss() && client.level != null &&
-                    client.player?.containerMenu === menu && client.player?.isSpectator == false && client.gameMode?.hasInfiniteItems() == false
+                    client.player?.containerMenu === menu
             }, performance)
         }
         collapseCarriedGroups()
@@ -448,6 +449,10 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
             minecraft!!.setScreen(CreativeModeInventoryScreen(
                 player, player.connection.enabledFeatures(), minecraft!!.options.operatorItemsTab().get(),
             ))
+            return
+        }
+        if (minecraft?.player?.isSpectator == true) {
+            minecraft!!.setScreen(InventoryScreen(openedPlayer))
             return
         }
         super.containerTick()
@@ -719,7 +724,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
                     tooltips.enqueue(listOf(hint), { carriedTabs.popupBounds == null && pointerSurface(pointerX, pointerY) in setOf(UiSurface.IN_PLACE, UiSurface.POPUP) &&
                         panel.inPlaceTooltip(pointerX, pointerY) == hint }, Runnable { gui.renderTooltip(font, hint, mouseX, mouseY) })
                 }
-                if (!tooltips.render(gui)) moduleContent?.runtime?.renderTooltips()
+                if (com.nullsora.latticeui.api.client.recipe.RecipeFillOverlay.blocks(this)) tooltips.clear()
+                else if (!tooltips.render(gui)) moduleContent?.runtime?.renderTooltips()
                 if (renderFrame.claimCursor()) nativeBridge.`latticeui$renderUiCursor`(gui, mouseX, mouseY)
             }
         } finally { performance.endFrame() }
@@ -1232,8 +1238,8 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
         val client = minecraft ?: return false
         val player = client.player ?: return false
         return (requestId == 0L || pendingCarriedContainerOpen?.requestId == requestId) &&
-            !closeRequested && !removedOnce && client.screen === this && player.isAlive && !player.isRemoved &&
-            !player.isSpectator && client.gameMode?.hasInfiniteItems() == false && player.containerMenu === menu &&
+            !closeRequested && !removedOnce && !lifecycleRevoked && client.screen === this && player.isAlive && !player.isRemoved &&
+            CarriedContainerClientState.allowsAccessMode(client) && player.containerMenu === menu &&
             openedConnection === client.connection?.connection && openedWorld === client.level &&
             player === openedPlayer && player.uuid == openedPlayerId &&
             (layoutScope == null || CarriedContainerClientState.matchesRestoreScope(layoutScope))
@@ -1489,7 +1495,10 @@ class LatticeInventoryScreen(player: Player) : AbstractContainerScreen<Inventory
     private fun hasLifecycleLoss(): Boolean {
         val client = minecraft ?: return true
         val player = client.player
+        // Creative can replace this screen before the next lifecycle tick. Do not
+        // turn that departure into an explicit Close(false) or erase its displays.
         return lifecycleRevoked || player == null || player !== openedPlayer || !player.isAlive || player.isRemoved ||
+            !CarriedContainerClientState.allowsAccessMode(client) ||
             openedConnection !== client.connection?.connection || openedConnection?.isConnected != true || openedWorld !== client.level
     }
 

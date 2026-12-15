@@ -13,6 +13,35 @@ import org.objectweb.asm.tree.MethodInsnNode
 
 /** Pinned 1.21.1 descriptors and injection sites only, not woven Screen or GPU behavior. */
 class NativeScreenContractTest {
+    @Test fun `creative attachment scopes initial echoes without an extra inventory broadcast`() {
+        val adapter = "CreativeInventoryLifecycleMixin"
+        val handler = readCompiledClass("com/nullsora/latticeui/mixin/$adapter").methods.single {
+            it.name == "latticeui\$baselineBeforeCreativeListener"
+        }
+        val wrapper = handler.visibleAnnotations.single { it.desc.endsWith("/WrapOperation;") }
+        val settings = wrapper.values.chunked(2).associate { it[0] as String to it[1] }
+        val at = ((settings["at"] as List<*>).single() as AnnotationNode).values.chunked(2).associate { it[0] as String to it[1] }
+        val calls = readCompiledClass("net/minecraft/client/gui/screens/inventory/CreativeModeInventoryScreen").methods
+            .single { listOf(it.name + it.desc) == settings["method"] }.instructions.filterIsInstance<MethodInsnNode>()
+        val attach = calls.single { "L${it.owner};${it.name}${it.desc}" == at["target"] }
+        assertEquals("addSlotListener", attach.name)
+        assertTrue(calls.indexOfFirst { it.owner == attach.owner && it.name == "removeSlotListener" } in 0 until calls.indexOf(attach))
+        assertEquals(listOf("attach"), handler.instructions.filterIsInstance<MethodInsnNode>().map { it.name })
+        val listener = readCompiledClass("net/minecraft/client/gui/screens/inventory/CreativeInventoryListener")
+        val change = listener.methods.single { it.name == "slotChanged" }
+        assertTrue(change.instructions.filterIsInstance<MethodInsnNode>().any { it.name == "handleCreativeModeItemAdd" })
+        val filter = readCompiledClass("com/nullsora/latticeui/mixin/CreativeInventoryListenerMixin")
+            .methods.single { it.name == "latticeui\$initialEcho" }
+        assertEquals(change.desc.removeSuffix(")V") + "Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V", filter.desc)
+        val config = requireNotNull(javaClass.classLoader.getResourceAsStream("latticeui.mixins.json")).reader().use {
+            com.google.gson.JsonParser.parseReader(it).asJsonObject
+        }
+        for (name in listOf(adapter, "CreativeInventoryListenerMixin")) {
+            assertTrue(config.getAsJsonArray("client").any { it.asString == name })
+            assertFalse(config.getAsJsonArray("mixins").any { it.asString == name })
+        }
+    }
+
     @Test fun `native page departure sees the final destination at actual native removal rather than a candidate opening`() {
         val minecraft = "net/minecraft/client/Minecraft"
         val screen = "net/minecraft/client/gui/screens/Screen"

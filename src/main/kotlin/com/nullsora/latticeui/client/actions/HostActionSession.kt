@@ -14,13 +14,14 @@ import net.minecraft.world.inventory.ClickType
 internal sealed interface HostAction {
     data class Click(val tokens: List<Long>, val slot: Int, val button: Int, val type: ClickType,
                      val collectionScope: List<Long> = emptyList(), val dynamicTarget: DynamicSlotTarget? = null,
-                     val dynamicCollectionScope: List<DynamicSlotGroupRef> = emptyList()) : HostAction {
+                     val dynamicCollectionScope: List<DynamicSlotGroupRef> = emptyList(),
+                     val materialScope: List<Long> = emptyList()) : HostAction {
         fun toIntent(command: HostActionQueue.Command<*>, containerId: Int, nativeSlotCount: Int, currentReady: List<Long>): HostInventoryIntent {
             // For native targets only, earlier actions may already have closed a captured
             // access. This adjusts the ready context, never the captured donor scope.
             val ready = if (dynamicTarget == null && slot < nativeSlotCount) tokens.filter { it in currentReady } else tokens
             return HostInventoryIntent(containerId, command.epoch, command.revision, command.sequence,
-                ready, slot, button, type, command.nativeStateId, collectionScope, dynamicTarget, dynamicCollectionScope)
+                ready, slot, button, type, command.nativeStateId, collectionScope, dynamicTarget, dynamicCollectionScope, materialScope)
         }
     }
     class Semantic(val id: String, val schema: Int, val parameters: ByteArray, val promotesInventory: Boolean = false,
@@ -45,11 +46,13 @@ internal class HostActionSession(
     fun cancelSemantics(reason: CommandRejection) { pending.toList().forEach { it.complete(CommandFinal.Rejected(reason)) } }
     fun close() { fifo.close(); active = null; cancelSemantics(CommandRejection.HOST_RETIRED) }
     fun submitClick(tokens: List<Long>, slot: Int, button: Int, type: ClickType, collectionScope: () -> List<Long>,
-                    dynamicTarget: DynamicSlotTarget? = null, dynamicScope: () -> List<DynamicSlotGroupRef> = { emptyList() }) {
+                    dynamicTarget: DynamicSlotTarget? = null, dynamicScope: () -> List<DynamicSlotGroupRef> = { emptyList() },
+                    materialScope: () -> List<Long> = { emptyList() }) {
         val collect = type == ClickType.PICKUP_ALL
         fifo.submit(HostAction.Click(tokens, if (dynamicTarget == null) slot else -999, button, type,
             if (collect) collectionScope().toList() else emptyList(), dynamicTarget,
-            if (collect) dynamicScope() else emptyList()))
+            if (collect) dynamicScope() else emptyList(),
+            if (dynamicTarget != null && !collect && type != ClickType.QUICK_CRAFT) materialScope().toList() else emptyList()))
     }
     fun receiveStock(receipt: HostActionQueue.Receipt, apply: (Boolean) -> Unit): Boolean =
         if (semanticInFlight != null) false else fifo.receive(receipt) { active = null; apply(it) }

@@ -29,7 +29,7 @@ internal object HostCommands {
         val lifecycle = CarriedContainerAccess.controller(player.inventoryMenu).restoreIntents
         return lifecycle?.let { !it.loading && !it.retired } != false &&
             player.server.playerList.getPlayer(player.uuid) === player && !player.hasDisconnected() &&
-            player.isAlive && !player.isRemoved && !player.isSpectator && player.containerMenu === menu &&
+            player.isAlive && !player.isRemoved && CarriedContainerAccess.allowsAccessMode(player) && player.containerMenu === menu &&
             CarriedContainerAccess.supportsMenu(menu) && !CarriedContainerAccess.controller(menu).closed &&
             menu.stillValid(player) && CarriedContainerAccess.hasNativeShape(menu) && player.containerMenu === menu
     }
@@ -64,6 +64,7 @@ internal object HostCommands {
         if (attach <= owner.lastHostAttach) return Bound(attach, 0, 0)
         owner.lastHostAttach = attach
         val binding = HostActionBinding(epochs.incrementAndGet(), attach, player, menu, access.actions)
+        if (access.menuLifetime == null) access.menuLifetime = com.nullsora.latticeui.api.server.commands.ServerHostLifetime()
         access.commandHost = binding
         if (menu !is InventoryMenu) owner.transientHost = menu
         return Bound(attach, binding.epoch, access.lastIntentSequence)
@@ -192,7 +193,7 @@ internal object HostCommands {
         if (!validDynamicSlotKey(module)) return CommandFinal.Rejected(CommandRejection.INVALID_PARAMETERS)
         val definition = ModuleRegistries.find(module)?.definition ?: return CommandFinal.Rejected(CommandRejection.UNAVAILABLE)
         val provider = ServerModuleSlots.find(module) ?: return CommandFinal.Rejected(CommandRejection.UNAVAILABLE)
-        if (definition.instances != InstancePolicy.SINGLE || host !in definition.contexts)
+        if (definition.instances != InstancePolicy.SINGLE && !ServerModuleSlots.cursorOnly(provider) || host !in definition.contexts)
             return CommandFinal.Rejected(CommandRejection.UNAUTHORIZED)
         if (expand) {
             if (request.nativeStateId != menu.stateId) return CommandFinal.Rejected(CommandRejection.REFRESH_REQUIRED)

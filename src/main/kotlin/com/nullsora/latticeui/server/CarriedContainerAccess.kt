@@ -1,5 +1,7 @@
 package com.nullsora.latticeui.server
 
+import com.nullsora.latticeui.api.server.carried.ServerSourceProof
+
 import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.api.server.carried.ServerCarriedCommandAccess
 import com.nullsora.latticeui.api.server.carried.ServerCarriedSource
@@ -94,6 +96,7 @@ object CarriedContainerAccess {
 
     @JvmStatic fun beforeSourceCountChange(stack: ItemStack, count: Int) {
         if (count == stack.count) return
+        ServerSourceProof.changing(stack)
         restoreSources[stack]?.toList()?.forEach { ticket ->
             val access = restore(ticket.player)
             forgetCatalogSource(access, ticket.source, ticket.scope)
@@ -117,13 +120,20 @@ object CarriedContainerAccess {
         }
     }
 
-    private fun endManaged(menu: AbstractContainerMenu) {
+    private fun endManaged(menu: AbstractContainerMenu, normal: Boolean = true, nativeMenuClosed: Boolean = true) {
         val access = controller(menu)
+        val stage = access.commandHost
         access.commandHost = null
+        val retiring = if (nativeMenuClosed) access.menuLifetime.also { access.menuLifetime = null } else null
+        val release = stage?.lifetime?.retire(normal && stage.player.isAlive &&
+            !stage.player.isRemoved && !stage.player.hasDisconnected())
+        val settle = retiring?.retire(normal)
         access.endEpoch()
         // InventoryMenu is reused even when only native cells were enrolled in a drag.
         if (access.operationDepth == 0) nativeInventory.resetQuickCraft(menu)
         else access.resetAfterOperation = true
+        release?.let(access.actions::afterAction)
+        settle?.let(access.actions::afterAction)
     }
 
     internal fun controller(menu: AbstractContainerMenu): CarriedMenuSession {
@@ -239,12 +249,17 @@ object CarriedContainerAccess {
         menu.javaClass.getMethod("clicked", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, ClickType::class.java, Player::class.java)
             .declaringClass == AbstractContainerMenu::class.java
 
+    // A mode change ends the host, not the player's watched source references.
     private fun mayRetainSource(player: ServerPlayer): Boolean =
-        restore(player).let { !it.loading && !it.retired } && !player.isSpectator && !player.gameMode.isCreative &&
+        restore(player).let { !it.loading && !it.retired } &&
             player.isAlive && !player.isRemoved && !player.hasDisconnected()
 
+    internal fun allowsAccessMode(player: ServerPlayer): Boolean = !player.isSpectator && !player.gameMode.isCreative
+
+    private fun mayAccess(player: ServerPlayer): Boolean = allowsAccessMode(player) && mayRetainSource(player)
+
     private fun mayInteract(player: ServerPlayer, menu: AbstractContainerMenu): Boolean =
-        mayRetainSource(player) && supportsMenu(menu) && !controller(menu).closed &&
+        mayAccess(player) && supportsMenu(menu) && !controller(menu).closed &&
             player.containerMenu === menu && menu.stillValid(player) && hasNativeShape(menu) && player.containerMenu === menu
 
     internal fun expandDynamicSlots(player: ServerPlayer, menu: AbstractContainerMenu, host: LayoutKind,
@@ -306,7 +321,7 @@ object CarriedContainerAccess {
     }
 
     private fun canReserve(player: ServerPlayer, menu: AbstractContainerMenu): Boolean {
-        if (player.containerMenu !== menu || !mayRetainSource(player)) return false
+        if (player.containerMenu !== menu || !mayAccess(player)) return false
         val access = controller(menu)
         return !access.closed && access.operationDepth == 0 && (access.epoch == 0L || access.owner === player)
     }
@@ -450,6 +465,7 @@ object CarriedContainerAccess {
             revoke(menu, session)
             return false
         }
+        session.restoreOrigin = null
         writePersistedRecord(player)
         return true
     }
@@ -549,6 +565,7 @@ object CarriedContainerAccess {
             val token = if (ticket == null) 0L else prepareScopedRestore(player, menu, ticket.previousToken)
             val session = access.banks.values.firstOrNull { it.session?.token == token }?.session
             session?.batchRequestId = requestId
+            session?.restoreOrigin = ticket
             CarriedAccessModel.SavedRestoreResult(key.source, token, if (token > 0) 0 else 4,
                 key.kind, session?.bankId ?: -1, session?.descriptor)
         }
@@ -588,6 +605,7 @@ object CarriedContainerAccess {
 
     private fun removeTicket(access: PlayerRestoreIntents, token: Long): RestoreTicket? {
         val ticket = access.restoreTickets.remove(token) ?: return null
+        if (access.creativeBaseline != 0L) access.baselineDirty = true
         CarriedLocations.unwatch(ticket.watch)
         ticket.watch = null
         restoreSources[ticket.sourceStack]?.let {
@@ -622,7 +640,9 @@ object CarriedContainerAccess {
         }
     }
 
-    @JvmStatic fun closeMenu(menu: InventoryMenu) {
+    @JvmStatic fun closeMenu(menu: InventoryMenu) = endInventoryStage(menu, nativeMenuClosed = true)
+
+    private fun endInventoryStage(menu: InventoryMenu, nativeMenuClosed: Boolean) {
         val access = controller(menu)
         access.dynamic.clear() // Revoke the lease before any carried-close callbacks, even though this Menu is reused.
         cancelRestoreBatch(menu)
@@ -631,7 +651,7 @@ object CarriedContainerAccess {
             if (retain) restore(it.player).restoreTickets[it.token]?.eligible = true
             revoke(menu, it, retain = retain)
         }
-        endManaged(menu)
+        endManaged(menu, nativeMenuClosed = nativeMenuClosed)
     }
 
     @JvmStatic fun closeNativeMenu(player: ServerPlayer) {
@@ -652,7 +672,10 @@ object CarriedContainerAccess {
     }
 
     private fun endHostStage(player: ServerPlayer, menu: AbstractContainerMenu, nativeMenuClosed: Boolean) {
-        if (menu is InventoryMenu) { closeNativeMenu(player); return }
+        if (menu is InventoryMenu) {
+            if (nativeMenuClosed) closeNativeMenu(player) else endInventoryStage(menu, nativeMenuClosed = false)
+            return
+        }
         if (!supportsMenu(menu)) return
         val access = controller(menu)
         if (access.owner != null && access.owner !== player) return
@@ -664,7 +687,7 @@ object CarriedContainerAccess {
             revoke(menu, it, retain = retain)
         }
         if (nativeMenuClosed) access.closed = true
-        endManaged(menu)
+        endManaged(menu, nativeMenuClosed = nativeMenuClosed)
         if (nativeMenuClosed && controller(player.inventoryMenu).transientHost === menu)
             controller(player.inventoryMenu).transientHost = null
     }
@@ -685,12 +708,12 @@ object CarriedContainerAccess {
         liveSessions(player).forEach { revoke(it.menu, it) }
         access.transientHost?.let {
             controller(it).closed = true
-            endManaged(it)
+            endManaged(it, normal = false)
         }
         access.transientHost = null
         cancelRestoreBatch(player.inventoryMenu)
         discardTickets(intents) { true }
-        endManaged(player.inventoryMenu)
+        endManaged(player.inventoryMenu, normal = false)
     }
 
     private fun revoke(menu: AbstractContainerMenu, session: BankSession, status: Int = 5, retain: Boolean = false) {
@@ -727,6 +750,38 @@ object CarriedContainerAccess {
         access.stockEstablished = true
     }
 
+    @JvmStatic fun gameModeChanged(player: ServerPlayer) {
+        val access = controller(player.inventoryMenu).restoreIntents ?: return
+        if (!allowsAccessMode(player)) check(player)
+        updateCreativeBaseline(player, access)
+    }
+
+    /** Respawn packets replace the client's InventoryMenu even for a dimension transfer. */
+    internal fun creativeInventoryReplaced(player: ServerPlayer) {
+        if (!player.gameMode.isCreative) return
+        val access = controller(player.inventoryMenu).restoreIntents ?: return
+        access.creativeBaseline = 0L
+        updateCreativeBaseline(player, access)
+    }
+
+    /** Only the native slots that would echo a watched source on listener attachment.
+     * No client-side layout record is needed, including on a creative login. */
+    private fun updateCreativeBaseline(player: ServerPlayer, access: PlayerRestoreIntents) {
+        access.baselineDirty = false
+        var mask = 0L
+        if (player.gameMode.isCreative && !access.retired && access.restoreTickets.isNotEmpty()) {
+            for (slot in player.inventoryMenu.slots) {
+                if (slot.index !in 5 until VANILLA_INVENTORY_SLOT_COUNT || slot.container !== player.inventory) continue
+                val stack = slot.item
+                if (!stack.isEmpty && access.restoreTickets.values.any { it.eligible && it.sourceStack === stack })
+                    mask = mask or (1L shl slot.index)
+            }
+        }
+        if (access.creativeBaseline == mask) return
+        access.creativeBaseline = mask
+        ServerReplyPort.current.send(player, CarriedAccessModel.CreativeBaseline(mask))
+    }
+
     @JvmStatic fun check(player: ServerPlayer) {
         val access = restore(player)
         if (access.loading) return
@@ -742,7 +797,7 @@ object CarriedContainerAccess {
         }
         settleDeferredRestore(player, deadline = false)
         val inventoryAccess = controller(player.inventoryMenu)
-        if (player.containerMenu !== player.inventoryMenu && (inventoryAccess.epoch > 0 || inventoryAccess.commandHost != null) && inventoryAccess.operationDepth == 0)
+        if (player.containerMenu !== player.inventoryMenu && (inventoryAccess.epoch > 0 || inventoryAccess.menuLifetime != null) && inventoryAccess.operationDepth == 0)
             closeMenu(player.inventoryMenu)
         inventoryAccess.transientHost?.takeIf { it !== player.containerMenu }?.let { closeHostMenu(player, it) }
         access.restoreTickets.values.filterNot(::valid).forEach { ticket ->
@@ -750,6 +805,7 @@ object CarriedContainerAccess {
             forgetCatalogSource(access, ticket.source, ticket.scope)
             removeTicket(access, ticket.previousToken)
         }
+        if (!allowsAccessMode(player)) suspendHost(player)
         liveSessions(player).forEach {
             if (!valid(it)) revoke(it.menu, it)
         }
@@ -760,11 +816,27 @@ object CarriedContainerAccess {
                 clearDynamicSlots(menu, current)
         }
         if (access.archiveDirty) writePersistedRecord(player)
+        if (access.baselineDirty) updateCreativeBaseline(player, access)
+    }
+
+    private fun suspendHost(player: ServerPlayer) {
+        val menu = player.containerMenu
+        if (!supportsMenu(menu)) return
+        val current = controller(menu)
+        if (current.owner !== player && current.commandHost?.player !== player) return
+        // A mode switch between SavedRestore and BatchReady interrupts an existing
+        // intent, unlike a pending manual Open. Its session has guarded the same stack
+        // since the ticket was consumed. Never promote a new or invalid source here.
+        current.banks.values.mapNotNull { it.session?.restoreOrigin }.forEach { ticket ->
+            if (valid(ticket) && registerTicket(ticket)) restore(player).archiveDirty = true
+        }
+        retireClientHost(player, menu)
     }
 
     /** Called by a guarded provider on its actual backing write, while the old reference is still installed. */
     @JvmStatic fun beforeSourceWrite(player: ServerPlayer, source: SourceAddress, replacement: ItemStack) {
         val menu = player.inventoryMenu ?: return
+        ServerSourceProof.writing(player, source, replacement)
         val access = controller(menu).restoreIntents ?: return
         if (access.loading || CarriedLocations.resolve(player, source)?.stack === replacement) return
         beforeSourcePlacement(player, access, source, replacement)
@@ -772,6 +844,7 @@ object CarriedContainerAccess {
     }
 
     @JvmStatic fun beforeSourceChange(player: ServerPlayer, source: SourceAddress) {
+        ServerSourceProof.writing(player, source, null)
         val menu = player.inventoryMenu ?: return
         val access = controller(menu).restoreIntents ?: return
         if (access.loading) return
@@ -789,6 +862,7 @@ object CarriedContainerAccess {
 
     /** The destination is outside the provider; only moved tracked stacks matter here. */
     @JvmStatic fun beforeNonSourceWrite(player: ServerPlayer, replacement: ItemStack) {
+        ServerSourceProof.writing(player, null, replacement)
         val menu = player.inventoryMenu ?: return
         val access = controller(menu).restoreIntents ?: return
         if (!access.loading) beforeSourcePlacement(player, access, null, replacement)
@@ -817,6 +891,9 @@ object CarriedContainerAccess {
         return (!session.ready && session.inventoryIdentity == null || identity.value == session.inventoryIdentity) &&
             !stockInUse(session.player, extension.descriptor.family, identity.value, session)
     }
+
+    internal fun currentDonor(session: BankSession): Boolean = session.ready && valid(session) &&
+        controller(session.menu).banks[session.bankId]?.session === session
 
     private fun resolveSessionSource(session: BankSession): LocatedSource? {
         val access = controller(session.menu)
@@ -914,7 +991,7 @@ object CarriedContainerAccess {
             // removal of InventoryMenu. Settle only that hand, not its crafting grid.
             retireClientHost(player, menu)
             fun stillOwnsSource() = player.containerMenu === menu && player.connection === session.connection &&
-                player.server.playerList.getPlayer(player.uuid) === player && mayRetainSource(player) && validSource(session)
+                player.server.playerList.getPlayer(player.uuid) === player && mayAccess(player) && validSource(session)
             if (!stillOwnsSource()) false
             else if (menu !== player.inventoryMenu) true
             else {
@@ -937,9 +1014,8 @@ object CarriedContainerAccess {
 
     private fun persistIntents(player: ServerPlayer, handoff: Boolean) {
         val access = restore(player)
-        if (handoff) discardTickets(access) { ticket ->
-            player.isSpectator || player.gameMode.isCreative || !validSource(ticket)
-        } else {
+        if (handoff) discardTickets(access) { !validSource(it) }
+        else {
             check(player)
             // check can freeze a newly terminal owner. Never overwrite that handoff with an empty live table.
             if (access.retired) return
@@ -1032,7 +1108,7 @@ object CarriedContainerAccess {
 
     private fun equivalentSource(player: ServerPlayer, entry: SavedSource): EquivalentSource? {
         val key = entry.key
-        if (player.isSpectator || player.gameMode.isCreative || !key.kind.enabled()) return null
+        if (!key.kind.enabled()) return null
         val located = CarriedLocations.resolve(player, key.source) ?: return null
         val proof = restoreProof(player, located, key.kind, key.scope, key.family) ?: return null
         return EquivalentSource(located, proof).takeIf { located.stack.save(player.registryAccess()) == entry.expected }
@@ -1159,11 +1235,11 @@ object CarriedContainerAccess {
         liveSessions(player).forEach { revoke(it.menu, it) }
         controller(player.inventoryMenu).transientHost?.let {
             controller(it).closed = true
-            endManaged(it)
+            endManaged(it, normal = false)
         }
         controller(player.inventoryMenu).transientHost = null
         discardTickets(access) { true }
-        endManaged(player.inventoryMenu)
+        endManaged(player.inventoryMenu, normal = false)
     }
 
     @JvmStatic fun finishNativeLoad(player: ServerPlayer) {
@@ -1243,7 +1319,8 @@ object CarriedContainerAccess {
     /** Execution is available only inside the versioned production Intent handler. */
     @JvmStatic @JvmOverloads fun click(player: ServerPlayer, tokens: List<Long>, address: Int, button: Int, type: ClickType?,
                                       containerId: Int = 0, collectionScope: List<Long> = emptyList(),
-                                      dynamicTarget: DynamicSlotTarget? = null, dynamicCollectionScope: List<DynamicSlotGroupRef> = emptyList()): Boolean {
+                                      dynamicTarget: DynamicSlotTarget? = null, dynamicCollectionScope: List<DynamicSlotGroupRef> = emptyList(),
+                                      materialScope: List<Long> = emptyList()): Boolean {
         val menu = player.containerMenu
         if (!supportsMenu(menu)) return false
         val access = controller(menu)
@@ -1272,6 +1349,9 @@ object CarriedContainerAccess {
         // rather than dropping them or falling back to all ready banks.
         val collection = collectionScope.toSet()
         if (collection.size != collectionScope.size || !ready.containsAll(collection)) return false
+        if (materialScope.size > MAX_CARRIED_BANKS || materialScope.toSet().size != materialScope.size ||
+            !ready.containsAll(materialScope) || materialScope.isNotEmpty() &&
+            (dynamicTarget == null || type == ClickType.PICKUP_ALL || type == ClickType.QUICK_CRAFT)) return false
         val dynamicCollection = access.dynamic.collection(dynamicCollectionScope) ?: return false
         val bankTarget = dynamicSlot == null && slot >= nativeSlotCount(menu)
         if (bankTarget && access.banks[(slot - nativeSlotCount(menu)) / SLOT_COUNT]?.session?.ready != true) return false
@@ -1280,11 +1360,12 @@ object CarriedContainerAccess {
             player.displayClientMessage(net.minecraft.network.chat.Component.translatable("screen.latticeui.shared.special_click_policy"), true)
             return false
         }
-        return NativeClickSettlement(menu, player, access, operation).run(slot, button, type, collection, dynamicCollection)
+        return NativeClickSettlement(menu, player, access, operation).run(slot, button, type, collection, dynamicCollection, materialScope)
     }
 
     class CarriedMenuSession internal constructor(private val shared: MenuState) : com.nullsora.latticeui.shared.menu.MenuProjection {
         internal var commandHost: HostStage? = null
+        internal var menuLifetime: com.nullsora.latticeui.api.server.commands.ServerHostLifetime? = null
         internal var lastHostAttach = 0L
         override val banks = sortedMapOf<Int, CarriedContainerInventory>()
         internal var nativeSlots: List<Slot>? by shared::nativeSlots
@@ -1344,6 +1425,8 @@ object CarriedContainerAccess {
         var savedCatalog: List<SavedSourceKey>? = null
         val deferredSources = linkedMapOf<SavedSourceKey, DeferredSource>()
         var archiveDirty = false
+        var creativeBaseline = 0L
+        var baselineDirty = false
         val frozenSources = linkedMapOf<SourceAddress, FrozenSourceGuard>()
     }
 
@@ -1437,6 +1520,7 @@ object CarriedContainerAccess {
         val epoch = controller(menu).epoch
         var closeStatus = 5
         var batchRequestId = 0L
+        var restoreOrigin: RestoreTicket? = null
         var shulkerContents: ItemContainerContents = if (kind == CarriedKind.SHULKER)
             sourceStack.getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY) else ItemContainerContents.EMPTY
             private set

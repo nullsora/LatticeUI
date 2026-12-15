@@ -496,7 +496,7 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
         target = "Lnet/minecraft/world/inventory/AbstractContainerMenu;removed(Lnet/minecraft/world/entity/player/Player;)V"),
         require = 1, allow = 1)
     private void latticeui$removeMenu(AbstractContainerMenu menu, Player player, Operation<Void> original) {
-        // A native child temporarily replaces the Screen, not the actual Menu or its result slots.
+        // A native child or mode transition can replace only the Screen, not the actual Menu.
         if (!NativeScreenLifecycle.preservesMenuOnRemoval(this, menu, player)) original.call(menu, player);
     }
 }

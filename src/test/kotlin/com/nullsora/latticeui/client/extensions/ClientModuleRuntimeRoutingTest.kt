@@ -140,8 +140,9 @@ class ClientModuleRuntimeRoutingTest {
         LayoutKind.entries.map { kind -> DynamicTest.dynamicTest(kind.name) {
             val host = InventoryHostFixture()
             var releaseCount = 0
+            var pointer: ModuleInventoryHoverHost? = null
             lateinit var context: ModuleClientContext
-            openInputRuntime(inventoryHost = host, kind = kind, cursorHeld = { true }) { created ->
+            openInputRuntime(inventoryHost = host, kind = kind, cursorHeld = { true }, hoverHost = { pointer }) { created ->
                 context = created
                 object : ClientModule {
                     override fun render(frame: ModuleRenderFrame) {}
@@ -171,6 +172,14 @@ class ClientModuleRuntimeRoutingTest {
                 val slotY = bounds.top + 3
                 val earlier = requireNotNull(runtime.inventorySlotAt(slotX, slotY))
                 assertNull(runtime.inventorySlotAt(slotX - 0.25, slotY), "native targets are clipped at the fractional cell edge")
+                val center = ModuleInventoryHoverHost(UiRect(0.0, 0.0, 801.0, 601.0), emptyList(),
+                    slotX + 8, slotY + 7, gesture = false)
+                pointer = center
+                assertEquals(stock.key, port.hoveredSlotKey())
+                pointer = center.copy(mouseX = slotX - 0.25)
+                assertNull(port.hoveredSlotKey(), "the decorative rim does not activate a real slot")
+                pointer = null
+                assertNull(port.hoveredSlotKey(), "an overlay suppressing the host pointer clears the marker")
                 assertEquals(listOf(stock.key), runtime.inventoryCollectionScope().single().keys,
                     "inactive display cells cannot invalidate an otherwise legal double-collect")
                 assertFalse(runtime.mousePressed(slotX, slotY, 0), "real cells yield the event to the native inventory")
@@ -633,6 +642,54 @@ class ClientModuleRuntimeRoutingTest {
     }
 
     @Test
+    fun `two cursor views restore in turn without tick permission for stock mutations`() {
+        val host = InventoryHostFixture()
+        val type = "examplemod:input"
+        val select = CommandDefinition("examplemod:select", type, 1, CommandCodecs.boolean, CommandCodecs.boolean,
+            LayoutKind.entries.toSet(), viewBinding = true)
+        val transfer = CommandDefinition("examplemod:transfer", type, 1, CommandCodecs.boolean, CommandCodecs.boolean,
+            LayoutKind.entries.toSet())
+        val restored = mutableListOf<String>()
+        val attempts = mutableListOf<CommandSubmission>()
+        var busy = false
+        val port = object : HostCommandPort {
+            override fun <P : Any, R : Any> availability(command: CommandDefinition<P, R>) = CommandAvailability.Available
+            override fun <P : Any, R : Any> submit(command: CommandDefinition<P, R>, parameters: P,
+                result: (CommandFinal<R>) -> Unit): CommandSubmission {
+                check(command === select && !busy)
+                busy = true
+                return CommandSubmission.Queued(com.nullsora.latticeui.api.client.commands.CommandRequestId())
+            }
+        }
+        openInputRuntime(ports = { _, _ -> port }, inventoryHost = host, cursorOnly = true,
+            cursorHeld = { true }, inputAllowed = { !busy }) { context ->
+            object : ClientModule {
+                override fun tick(state: ModuleClientSnapshot) {
+                    if (context.instanceId in restored || context.inventory?.status != ModuleInventoryStatus.READY ||
+                        context.commands.availability(select) != CommandAvailability.Available) return
+                    attempts += context.commands.submit(transfer, true) {}
+                    attempts += context.commands.submit(select, true) {}
+                    restored += context.instanceId
+                }
+                override fun render(frame: ModuleRenderFrame) {}
+            }
+        }.use { (runtime, session, first) ->
+            session.setMode(LayoutMode.EDIT)
+            val second = requireNotNull(session.addModule(session.visibleModuleViews.single().type)).instanceId
+            session.setMode(LayoutMode.USE)
+            host.offer(DynamicSlotGroupStock(type, 1, emptyList()))
+            repeat(3) { ClientModuleDispatcher.tick(listOf(runtime)) }
+            assertEquals(1, restored.size)
+            busy = false
+            ClientModuleDispatcher.tick(listOf(runtime))
+            assertEquals(setOf(first, second), restored.toSet())
+            assertTrue(runtime.inventoryCollectionScope().isEmpty())
+            assertEquals(2, attempts.count { it is CommandSubmission.Queued })
+            assertEquals(2, attempts.count { it == CommandSubmission.LocalRejected(CommandRejection.UNAUTHORIZED) })
+        }
+    }
+
+    @Test
     fun `command catalog warms on tick not render and asynchronous final survives the input window but not instance retirement`() {
         val command = CommandDefinition("examplemod:toggle", "examplemod:input", 1, CommandCodecs.boolean, CommandCodecs.boolean, LayoutKind.entries.toSet())
         var probes = 0
@@ -996,13 +1053,15 @@ class ClientModuleRuntimeRoutingTest {
         },
         availability: com.nullsora.latticeui.api.client.ClientModuleAvailability = com.nullsora.latticeui.api.client.ClientModuleAvailability.ALWAYS_AVAILABLE,
         inventoryHost: ClientModuleInventoryHost? = null,
+        cursorOnly: Boolean = false,
+        inputAllowed: () -> Boolean = { true },
         kind: LayoutKind = LayoutKind.BACKPACK,
         cursorHeld: () -> Boolean = { false },
         hoverHost: () -> ModuleInventoryHoverHost? = { null },
         keepContentInEdit: () -> Boolean = { false },
         factory: (ModuleClientContext) -> ClientModule): InputFixture {
         val common = ModuleRegistry.Builder(includeBuiltIns = false)
-        val instances = if (inventoryHost != null) InstancePolicy.SINGLE else InstancePolicy.MULTIPLE
+        val instances = if (inventoryHost != null && !cursorOnly) InstancePolicy.SINGLE else InstancePolicy.MULTIPLE
         common.register(ModuleDefinition("examplemod:input", "examplemod.input", LayoutKind.entries.toSet(), instances,
             listOf(DisplayVariant("fixed", "examplemod.fixed", FootprintSpec.Fixed(ModuleGridSize(4, 4))))))
         val registry = common.freeze()
@@ -1013,13 +1072,14 @@ class ClientModuleRuntimeRoutingTest {
         assertTrue(store.saveEdit(session))
         session.setMode(LayoutMode.USE)
         val clients = ClientModuleRegistry.Builder(registry)
-        clients.register("examplemod:input", ClientModuleFactory(factory), availability, inventory = inventoryHost != null)
+        clients.register("examplemod:input", ClientModuleFactory(factory), availability,
+            inventory = inventoryHost != null && !cursorOnly, cursorOnly = cursorOnly)
         val runtime = ClientModuleRuntime(session, kind, clients.freeze(), { store.settingsPort(session, it) },
             ports, { true }, { x, y ->
                 UiSurfaceOrder.pointerOwner(x, y, session.visibleModuleViews.mapNotNull { view ->
                     view.contentBounds?.let { UiSurfaceHit(UiSurface.MODULE, it) }
                 })
-              }, nativePage = nativePage, inventoryHost = inventoryHost, cursorHeld = cursorHeld, hoverHost = hoverHost,
+              }, nativePage = nativePage, inventoryHost = inventoryHost, cursorHeld = cursorHeld, hoverHost = hoverHost, inputAllowed = inputAllowed,
             keepContentInEdit = keepContentInEdit)
         return InputFixture(runtime, session, first)
     }

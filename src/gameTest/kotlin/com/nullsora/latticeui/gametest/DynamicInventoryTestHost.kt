@@ -75,10 +75,11 @@ class DynamicInventoryTestHost(private val player: ServerPlayer) {
         command(definition.id, definition.schemaVersion, definition.parameters.encode(parameters), decode = definition.reply::decode)
 
     fun capture(target: DynamicSlotTarget? = null, slot: Int = -999, button: Int = 0, type: ClickType = ClickType.PICKUP,
-                collectionScope: List<Long> = emptyList(), dynamicCollectionScope: List<DynamicSlotGroupRef> = emptyList()): HostInventoryIntent {
+                collectionScope: List<Long> = emptyList(), dynamicCollectionScope: List<DynamicSlotGroupRef> = emptyList(),
+                materialScope: List<Long> = emptyList()): HostInventoryIntent {
         val stock = stock()
         return HostInventoryIntent(menu.containerId, stock.epoch, stock.revision, sequence, stock.banks.map { it.token },
-            slot, button, type, menu.stateId, collectionScope, target, dynamicCollectionScope)
+            slot, button, type, menu.stateId, collectionScope, target, dynamicCollectionScope, materialScope)
     }
 
     fun click(request: HostInventoryIntent): HostStockReceipt {

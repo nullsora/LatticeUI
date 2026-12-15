@@ -8,6 +8,7 @@ import com.nullsora.latticeui.server.CarriedContainerAccess.CarriedMenuSession
 import com.nullsora.latticeui.server.CarriedContainerAccess.SLOT_COUNT
 import com.nullsora.latticeui.server.CarriedContainerAccess.SOURCE_SLOT_COUNT
 import com.nullsora.latticeui.server.CarriedContainerAccess.nativeInventory
+import com.nullsora.latticeui.server.recipe.RecipeMaterials
 import com.nullsora.latticeui.shared.menu.CarriedContainerSlots
 import com.nullsora.latticeui.shared.carried.CarriedSlotRole
 import com.nullsora.latticeui.shared.carried.MAX_CARRIED_BANKS
@@ -16,6 +17,7 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.inventory.ClickType
+import net.minecraft.world.inventory.ResultSlot
 import net.minecraft.world.inventory.Slot
 import net.minecraft.world.item.ItemStack
 import net.neoforged.neoforge.items.SlotItemHandler
@@ -51,7 +53,13 @@ internal class NativeClickSettlement(
     private var collection: Collection? = null
     val collectionCandidates get() = collection?.candidates
 
-    internal fun run(slot: Int, button: Int, type: ClickType, bankCollection: Set<Long>, dynamicCollection: List<Slot>): Boolean {
+    private var refill: RecipeMaterials.Refill? = null
+
+    fun takeMaterial(player: ServerPlayer, template: ItemStack): ItemStack =
+        if (player === owner && stageUsable()) refill?.takeOne(template) ?: ItemStack.EMPTY else ItemStack.EMPTY
+
+    internal fun run(slot: Int, button: Int, type: ClickType, bankCollection: Set<Long>, dynamicCollection: List<Slot>,
+                     materialScope: List<Long>): Boolean {
         val targetCell = dynamicCell(slot)
         val dynamicTarget = targetCell?.entry?.slot
         val carriedTarget = targetCell?.carried
@@ -64,13 +72,17 @@ internal class NativeClickSettlement(
         try {
             if (!CarriedContainerAccess.beforeClick(owner, menu, slot, button, type)) return false
             if (dynamicTarget != null && !isSlotUsable(dynamicTarget)) return false
+            if (dynamicTarget is ResultSlot && materialScope.isNotEmpty()) {
+                val pages = RecipeMaterials.pages(owner, materialScope) ?: return false
+                refill = RecipeMaterials.Refill(owner, pages) { isSlotUsable(dynamicTarget) }
+            }
             restores = access.banks.values.mapNotNull { bank ->
                 bank.session?.takeIf { session ->
-                    session.extension != null && session.ready && when (type) {
+                    session.extension != null && session.ready && (refill != null && session.token in materialScope || when (type) {
                         ClickType.PICKUP_ALL -> session.token in bankCollection
                         ClickType.QUICK_CRAFT -> AbstractContainerMenu.getQuickcraftHeader(button) == 2
                         else -> targetCell?.module == carriedDynamicGroup(session.token)
-                    }
+                    })
                 }
             }.associateWith(CarriedContainerAccess::extensionTickets)
             if (dynamicTarget != null && carriedTarget != null) {
@@ -289,7 +301,7 @@ internal class NativeClickSettlement(
         }.sortedBy { it.second.token }
         val candidates = (menu.slots.toList() + banks.flatMap { (bank, session) ->
             if (session.extension != null) access.dynamic.carriedCollection(session.token) else bank.slots
-        } + dynamic).filter { seen.add(stockCell(it)) }
+        } + dynamic.filterNot { it is ResultSlot }).filter { seen.add(stockCell(it)) }
         return Collection(candidates, banks.toMap())
     }
 

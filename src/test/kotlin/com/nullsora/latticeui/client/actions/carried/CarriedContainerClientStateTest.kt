@@ -8,6 +8,8 @@ import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
 import com.nullsora.latticeui.client.session.CarriedContainerTabs
 import com.nullsora.latticeui.client.session.CarriedPresentationTransaction
 import com.nullsora.latticeui.client.session.LayoutPresentationPersistence
+import com.nullsora.latticeui.client.session.NativeScreenLifecycle
+import com.nullsora.latticeui.client.host.LatticeInventoryScreen
 import com.nullsora.latticeui.client.storage.layout.LayoutStore
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.nullsora.latticeui.client.support.withReadOnlyFile
@@ -47,6 +49,8 @@ import net.minecraft.client.ClientRecipeBook
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen
+import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen
+import net.minecraft.client.gui.screens.inventory.InventoryScreen
 import net.minecraft.client.multiplayer.ClientCommonPacketListenerImpl
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.multiplayer.ClientPacketListener
@@ -56,13 +60,18 @@ import net.minecraft.network.chat.Component
 import net.minecraft.stats.StatsCounter
 import net.minecraft.world.SimpleContainer
 import net.minecraft.world.entity.Entity
+import net.minecraft.world.entity.player.Abilities
 import net.minecraft.world.entity.player.Inventory
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.inventory.ClickType
+import net.minecraft.world.inventory.ContainerListener
+import net.minecraft.world.inventory.InventoryMenu
 import net.minecraft.world.inventory.Slot
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
+import net.minecraft.world.level.GameType
+import net.minecraft.world.level.Level
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent
 import net.minecraft.network.Connection
 import net.minecraft.network.protocol.PacketFlow
@@ -77,6 +86,116 @@ import java.util.UUID
 
 class CarriedContainerClientStateTest {
     @TempDir lateinit var root: Path
+
+    @Test
+    fun `mode views share the native crafting result without any carried grant or resync`() = readyFixture(seed = false) {
+        val client = Minecraft.getInstance()
+        val player = client.player as FixturePlayer
+        val mode = requireNotNull(client.gameMode)
+        val menu = player.inventoryMenu
+        val result = menu.getSlot(0)
+        result.set(ItemStack(Items.OAK_PLANKS, 4))
+        val thread = Minecraft::class.java.getDeclaredField("gameThread").also { it.isAccessible = true }
+        val previous = thread.get(client)
+        thread.set(client, Thread.currentThread())
+        try {
+            // Use real menus and the production removal guard, without initializing the GPU screens.
+            val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").let { it.isAccessible = true; it.get(null) as Unsafe }
+            fun <T : AbstractContainerScreen<*>> view(type: Class<T>, native: AbstractContainerMenu) =
+                type.cast(unsafe.allocateInstance(type)).also { screen ->
+                    AbstractContainerScreen::class.java.getDeclaredField("menu").apply { isAccessible = true }.set(screen, native)
+                }
+            val host = view(LatticeInventoryScreen::class.java, menu)
+            val vanilla = view(InventoryScreen::class.java, menu)
+            val fresh = view(LatticeInventoryScreen::class.java, menu)
+            val picker = view(CreativeModeInventoryScreen::class.java, CreativeModeInventoryScreen.ItemPickerMenu(player))
+            fun leave(from: AbstractContainerScreen<*>, to: AbstractContainerScreen<*>?) {
+                client.screen = from
+                NativeScreenLifecycle.removing(from, to) {
+                    if (!NativeScreenLifecycle.preservesMenuOnRemoval(from, menu, player)) menu.removed(player)
+                }
+                assertFalse(NativeScreenLifecycle.preservesMenuOnRemoval(from, menu, player))
+            }
+            for (splitPackets in listOf(false, true)) {
+                player.spectatorInfo = true
+                if (!splitPackets) mode.setLocalMode(GameType.SPECTATOR)
+                else assertEquals(GameType.SURVIVAL, mode.playerMode)
+                leave(host, vanilla)
+                assertEquals(4, result.item.count, "PlayerInfo can precede the local mode packet")
+                if (splitPackets) mode.setLocalMode(GameType.SPECTATOR)
+                player.spectatorInfo = false
+                mode.setLocalMode(GameType.SURVIVAL)
+                leave(vanilla, fresh)
+                assertEquals(4, result.item.count)
+            }
+            mode.setLocalMode(GameType.CREATIVE)
+            mode.setLocalMode(GameType.SURVIVAL)
+            leave(host, fresh)
+            assertEquals(4, result.item.count)
+            mode.setLocalMode(GameType.CREATIVE)
+            player.containerMenu = picker.menu
+            leave(host, picker)
+            assertEquals(4, result.item.count)
+            player.containerMenu = menu
+            leave(host, null)
+            assertTrue(result.item.isEmpty)
+        } finally { thread.set(client, previous) }
+    }
+
+    @Test
+    fun `only watched creative attachment echoes are skipped while other listeners and later edits see native deltas`() =
+        readyFixture(seed = false) { host ->
+            val player = requireNotNull(Minecraft.getInstance().player)
+            val menu = player.inventoryMenu
+            val other = mutableListOf<Int>()
+            val creative = mutableListOf<Int>()
+            fun observer(events: MutableList<Int>) = object : ContainerListener {
+                override fun slotChanged(menu: AbstractContainerMenu, index: Int, stack: ItemStack) {
+                    if (!CreativeSourceBaseline.initialEcho(this, menu, index)) events += index
+                }
+                override fun dataChanged(menu: AbstractContainerMenu, index: Int, value: Int) = Unit
+            }
+            menu.addSlotListener(observer(other))
+            val picker = observer(creative)
+            fun attach() = CreativeSourceBaseline.attach(menu, picker) { menu.addSlotListener(picker) }
+            player.inventory.setItem(9, ItemStack(Items.SHULKER_BOX))
+            attach()
+            assertEquals(listOf(9), creative, "no previous access: unchanged native listener attachment")
+            menu.removeSlotListener(picker)
+            CreativeSourceBaseline.accept(1L shl 9, host.connection)
+            player.inventory.setItem(9, ItemStack(Items.BLUE_SHULKER_BOX))
+            player.inventory.setItem(10, ItemStack(Items.STONE))
+            attach()
+            assertEquals(listOf(9, 9, 10), other)
+            assertEquals(listOf(9, 10), creative)
+            player.inventory.setItem(9, ItemStack.EMPTY)
+            menu.broadcastChanges()
+            assertEquals(listOf(9, 10, 9), creative)
+            menu.removeSlotListener(picker)
+            CreativeSourceBaseline.accept(0, host.connection)
+            player.inventory.setItem(9, ItemStack(Items.SHULKER_BOX))
+            attach()
+            assertEquals(listOf(9, 10, 9, 9), creative)
+        }
+
+    @Test
+    fun `mode packet retires displayed mirrors without sending an explicit preference cancellation`() {
+        for (mode in listOf(GameType.CREATIVE, GameType.SPECTATOR)) readyFixture { host ->
+            host.open()
+            host.stock()
+            val gameMode = requireNotNull(Minecraft.getInstance().gameMode)
+            gameMode.setLocalMode(mode)
+            NativeScreenLifecycle.gameModeChanged(host.connection)
+            assertTrue(CarriedContainerClientState.readyTokens.isEmpty())
+            assertTrue(NativeMenuAccess.externalSlots(host.menu).isEmpty())
+            assertFalse(NativeMenuAccess.ownsInteractions(host.menu))
+            assertTrue(host.wire.none { it is CarriedAccessModel.Close || it is CarriedAccessModel.CancelRestore })
+            gameMode.setLocalMode(GameType.SURVIVAL)
+            host.stock(revision = 2)
+            assertFalse(CarriedContainerClientState.ownsPage(host.grant))
+            assertEquals(listOf(host.grant.source), host.persistence.presentations.single().sources)
+        }
+    }
 
     @Test
     fun `preferred Open commits once after exact authoritative stock and before the FIFO releases input`() = readyFixture { host ->
@@ -178,7 +297,9 @@ class CarriedContainerClientStateTest {
             host.savePreference(stale)
             val chosen = host.preference.position
             val untouched = chosen.copy(gridOffset = GridOffset(0, 120))
-            host.layout.loadShulkerPositions(listOf(olderPosition, chosen, untouched))
+            host.layout.loadPositionPools(mapOf(host.type.stableId to listOf(olderPosition, chosen, untouched).map {
+                host.preference.copy(position = it).preference()
+            }))
             host.open()
             assertEquals(chosen, host.layout.captureCarriedContainerPresentation(host.tabs.groups.last().instanceId)?.position)
             assertEquals(listOf(olderPosition, chosen, untouched), host.layout.shulkerPositions,
@@ -317,6 +438,12 @@ class CarriedContainerClientStateTest {
                 owner.getDeclaredField(field).also { it.isAccessible = true }.set(target, value)
             set(Entity::class.java, player, "uuid", playerId)
             set(Player::class.java, player, "inventory", Inventory(player))
+            val level = unsafe.allocateInstance(ClientLevel::class.java)
+            set(Level::class.java, level, "isClientSide", true)
+            set(Entity::class.java, player, "level", level)
+            set(Player::class.java, player, "inventoryMenu", InventoryMenu(player.inventory, false, player))
+            player.containerMenu = player.inventoryMenu
+            set(Player::class.java, player, "abilities", Abilities())
             set(LocalPlayer::class.java, player, "connection", listener)
             set(ClientCommonPacketListenerImpl::class.java, listener, "connection", connection)
             minecraft.player = player
@@ -435,7 +562,8 @@ class CarriedContainerClientStateTest {
     private class FixturePlayer(client: Minecraft, level: ClientLevel, listener: ClientPacketListener,
         stats: StatsCounter, recipes: ClientRecipeBook) : LocalPlayer(client, level, listener, stats, recipes, false, false) {
         override fun isAlive() = true
-        override fun isSpectator() = false
+        var spectatorInfo = false
+        override fun isSpectator() = spectatorInfo
     }
 
     @Test

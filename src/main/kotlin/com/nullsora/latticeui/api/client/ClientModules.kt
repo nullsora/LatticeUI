@@ -31,6 +31,10 @@ sealed interface ModuleAvailability {
     data class Unavailable(val reason: Component) : ModuleAvailability
 }
 
+/** Live ARGB multiplier for a module's backing and decorative rim, including edit previews.
+ * Publish on the client thread before rendering. May be shared by types using the same theme. */
+class ModuleFrameTint(var argb: Int = -1)
+
 class ClientModuleRegistration internal constructor(
     val type: ModuleType,
     val factory: ClientModuleFactory,
@@ -38,6 +42,8 @@ class ClientModuleRegistration internal constructor(
     val skin: ResourceLocation?,
     variantSkins: Map<String, ResourceLocation>,
     val inventory: Boolean,
+    val cursorOnly: Boolean = false,
+    val frameTint: ModuleFrameTint? = null,
 ) {
     val variantSkins: Map<String, ResourceLocation> = Collections.unmodifiableMap(LinkedHashMap(variantSkins))
     fun skinFor(variant: String?): ResourceLocation? = variantSkins[variant] ?: skin
@@ -67,6 +73,8 @@ class ClientModuleRegistry private constructor(entries: List<ClientModuleRegistr
             skin: ResourceLocation? = null,
             variantSkins: Map<String, ResourceLocation> = emptyMap(),
             inventory: Boolean = false,
+            cursorOnly: Boolean = false,
+            frameTint: ModuleFrameTint? = null,
         ): ClientModuleRegistrationResult {
             if (frozen != null) return ClientModuleRegistrationResult.Rejected(ClientModuleRegistrationFailure.FROZEN)
             if (entries.any { it.type.definition.id == typeId }) {
@@ -76,9 +84,9 @@ class ClientModuleRegistry private constructor(entries: List<ClientModuleRegistr
                 ?: return ClientModuleRegistrationResult.Rejected(ClientModuleRegistrationFailure.MISSING_DEFINITION)
             if (variantSkins.keys.any { key -> type.variants.none { it.stableId == key } })
                 return ClientModuleRegistrationResult.Rejected(ClientModuleRegistrationFailure.INVALID_VARIANT)
-            if (inventory && type.definition.instances != InstancePolicy.SINGLE)
+            if (inventory && (cursorOnly || type.definition.instances != InstancePolicy.SINGLE))
                 return ClientModuleRegistrationResult.Rejected(ClientModuleRegistrationFailure.INVALID_INVENTORY)
-            val entry = ClientModuleRegistration(type, factory, availability, skin, variantSkins, inventory)
+            val entry = ClientModuleRegistration(type, factory, availability, skin, variantSkins, inventory, cursorOnly, frameTint)
             entries += entry
             return ClientModuleRegistrationResult.Registered(entry)
         }
@@ -98,7 +106,9 @@ object ClientModules {
         skin: ResourceLocation? = null,
         variantSkins: Map<String, ResourceLocation> = emptyMap(),
         inventory: Boolean = false,
-    ): ClientModuleRegistrationResult = production.register(typeId, factory, availability, skin, variantSkins, inventory)
+        cursorOnly: Boolean = false,
+        frameTint: ModuleFrameTint? = null,
+    ): ClientModuleRegistrationResult = production.register(typeId, factory, availability, skin, variantSkins, inventory, cursorOnly, frameTint)
 
     /** First actual client layout opening freezes both directories after provider setup. */
     @JvmStatic fun snapshot(): ClientModuleRegistry {

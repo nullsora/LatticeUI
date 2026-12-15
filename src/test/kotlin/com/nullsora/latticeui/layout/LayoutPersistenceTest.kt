@@ -582,9 +582,9 @@ class LayoutPersistenceTest {
         val ender = overlay.activateCarriedContainer(requireNotNull(overlay.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)))!!
         assertTrue(store.saveIfChanged(overlay))
         val localRoot = JsonParser.parseString(Files.readString(store.path(world, LayoutKind.SHARED_OVERLAY))).asJsonObject
-        assertEquals(setOf("version", "kind", "nextInstanceNumber", "modules", "shulkerPositions"), localRoot.keySet())
+        assertEquals(setOf("version", "kind", "nextInstanceNumber", "modules", "carriedPositions"), localRoot.keySet())
         assertEquals(1, localRoot.getAsJsonArray("modules").size())
-        assertTrue(localRoot.getAsJsonArray("shulkerPositions").isEmpty)
+        assertEquals(0, localRoot.getAsJsonObject("carriedPositions").size())
         assertTrue(store.carriedContainerPresentations(overlay).isEmpty())
 
         val export = store.exportLayout(overlay) as LayoutTransferResult.Exported

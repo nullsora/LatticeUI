@@ -1,5 +1,7 @@
 package com.nullsora.latticeui.layout
 import com.nullsora.latticeui.client.extensions.settings.settingsPort
+import com.nullsora.latticeui.client.session.CarriedContainerTabs
+import com.nullsora.latticeui.client.session.LayoutPresentationPersistence
 import com.nullsora.latticeui.client.session.importLayout
 import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
 import com.nullsora.latticeui.client.storage.layout.LayoutStore
@@ -32,6 +34,52 @@ import org.junit.jupiter.api.io.TempDir
 
 class ExtensionLayoutTest {
     @TempDir lateinit var directory: Path
+
+    @Test
+    fun `idle extension geometry survives restart and falls back for incompatible sources without consuming on preflight`() {
+        val builder = ModuleRegistry.Builder()
+        val small = ModuleGridSize(20, 6)
+        val definition = ModuleDefinition("test:viewport", "test.viewport", LayoutKind.entries.toSet(),
+            InstancePolicy.MULTIPLE, listOf(
+                DisplayVariant("basic", "test.basic", FootprintSpec.Fixed(small)),
+                DisplayVariant("scroll", "test.scroll", FootprintSpec.Resizable(small, ModuleGridSize(20, 10),
+                    ModuleGridSize(1, 2), small))
+            ), supportsHoverTitle = true, carried = true)
+        assertTrue(builder.register(definition) is ModuleRegistrationResult.Registered)
+        val registry = builder.freeze()
+        val type = requireNotNull(registry.find(definition.id))
+        val scope = LayoutEnvironment.singleplayer(directory.resolve("viewport"))
+        for (kind in LayoutKind.entries) {
+            val store = LayoutStore(directory, registry = registry)
+            val first = store.open(scope, kind, listOf(type)).also { it.resize(900, 600) }
+            val original = first.activateCarriedContainer(first.planCarriedContainerOpen(type = type)!!)!!
+            first.setMode(LayoutMode.EDIT)
+            assertTrue(first.setVariant(original.instanceId, "scroll"))
+            assertTrue(first.resizeModule(original.instanceId, 180, 90))
+            assertTrue(first.setTitleDisplay(original.instanceId, ModuleTitleDisplay.ON_HOVER))
+            val expected = first.captureModulePresentation(original.instanceId)!!
+            val persistence = LayoutPresentationPersistence(first, { store }, CarriedContainerTabs(first))
+            assertTrue(first.endCarriedContainer(original.instanceId))
+            assertTrue(persistence.savePending(), "an idle extension entry alone must trigger a layout save")
+
+            val next = LayoutStore(directory, registry = registry)
+            val layout = next.open(scope, kind, listOf(type)).also { it.resize(900, 600) }
+            layout.setProtectedBounds(UiRect(0.0, 81.0, 900.0, 519.0))
+            assertEquals(type.defaultSize, layout.planCarriedContainerOpen(type = type)!!.size)
+            layout.setProtectedBounds(null)
+            val fallback = layout.planCarriedContainerOpen(type = type, preferred = null,
+                supportsDisplay = { variant, _ -> variant == "basic" })!!
+            assertEquals("basic", fallback.variantId)
+            assertEquals(type.defaultSize, fallback.size)
+            assertTrue(layout.moduleViews.none { it.type.isCarried })
+            val exported = next.exportLayout(layout) as LayoutTransferResult.Exported
+            assertFalse(Files.readString(exported.path).contains("carriedPositions"))
+            val reopened = layout.activateCarriedContainer(layout.planCarriedContainerOpen(type = type)!!)!!
+            assertEquals(expected, layout.captureModulePresentation(reopened.instanceId))
+            assertTrue(next.saveIfChanged(layout))
+            assertTrue(next.open(scope, kind, listOf(type)).positionPools.isEmpty())
+        }
+    }
 
     @Test
     fun `external carried modules require access placement and restore the edited viewport size`() {

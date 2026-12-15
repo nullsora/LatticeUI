@@ -23,7 +23,7 @@ class ServerCarriedSource internal constructor(val player: ServerPlayer, val add
 }
 
 data class ServerCarriedSlot(val entry: ServerModuleSlot, val role: CarriedSlotRole = CarriedSlotRole.STORAGE,
-    val suppliesMaterials: Boolean = role == CarriedSlotRole.STORAGE, val beforeClick: ServerCarriedSlotClick? = null)
+    val suppliesMaterials: Boolean = false, val beforeClick: ServerCarriedSlotClick? = null)
 
 fun interface ServerCarriedSlotClick {
     /** Called once for the current explicit target, with the live host cursor. True means

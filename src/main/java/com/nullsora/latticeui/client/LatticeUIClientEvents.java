@@ -1,5 +1,6 @@
 package com.nullsora.latticeui.client;
 
+import com.nullsora.latticeui.api.client.recipe.RecipeFillOverlay;
 import com.nullsora.latticeui.client.host.NativeUiDiagnostics;
 import com.nullsora.latticeui.client.session.scope.ClientTransferLayoutScope;
 import com.nullsora.latticeui.client.actions.carried.CarriedContainerClientState;
@@ -50,6 +51,7 @@ public final class LatticeUIClientEvents {
         CarriedContainerClientState.checkLifecycle();
         SharedOverlayHost.tick();
         ClientModuleDispatcher.tick();
+        RecipeFillOverlay.tick();
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
@@ -102,11 +104,15 @@ public final class LatticeUIClientEvents {
             inventory.finishUiFrame(event.getGuiGraphics(), event.getMouseX(), event.getMouseY());
         var overlay = SharedOverlayHost.find(event.getScreen());
         if (overlay != null) overlay.finishUiFrame(event.getGuiGraphics(), event.getMouseX(), event.getMouseY());
+        RecipeFillOverlay.render(event.getScreen(), event.getGuiGraphics(), event.getMouseX(), event.getMouseY());
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void sharedKey(ScreenEvent.KeyPressed.Pre event) {
         NativeScreenLifecycle.observeKeyPress(event.getScreen(), event.getKeyCode(), event.getScanCode());
+        if (RecipeFillOverlay.key(event.getScreen(), event.getKeyCode())) {
+            ClientModuleInputRetirement.INSTANCE.retireKey(event.getKeyCode(), event.getScanCode()); event.setCanceled(true); return;
+        }
         if (NativeScreenLifecycle.blockedKey(event.getScreen(), event.getKeyCode(), event.getScanCode())) {
             ClientModuleInputRetirement.INSTANCE.retireKey(event.getKeyCode(), event.getScanCode()); event.setCanceled(true); return;
         }
@@ -131,7 +137,8 @@ public final class LatticeUIClientEvents {
     public static void sharedPress(ScreenEvent.MouseButtonPressed.Pre event) {
         ClientModuleInputRetirement.newMousePress(event.getButton());
         NativeScreenLifecycle.observeMousePress(event.getScreen(), event.getButton());
-        if (NativeScreenLifecycle.blocksInput(event.getScreen())) {
+        if (RecipeFillOverlay.press(event.getScreen(), event.getMouseX(), event.getMouseY(), event.getButton())
+                || NativeScreenLifecycle.blocksInput(event.getScreen())) {
             ClientModuleInputRetirement.INSTANCE.retireMousePress(event.getButton()); event.setCanceled(true); return;
         }
         if (event.getScreen() instanceof LatticeInventoryScreen inventory
@@ -144,7 +151,7 @@ public final class LatticeUIClientEvents {
     public static void sharedRelease(ScreenEvent.MouseButtonReleased.Pre event) {
         NativeScreenLifecycle.observeMouseRelease(event.getButton());
         if (ClientModuleInputRetirement.consumeMouseRelease(event.getButton())) { event.setCanceled(true); return; }
-        if (NativeScreenLifecycle.blocksInput(event.getScreen())) { event.setCanceled(true); return; }
+        if (RecipeFillOverlay.blocks(event.getScreen()) || NativeScreenLifecycle.blocksInput(event.getScreen())) { event.setCanceled(true); return; }
         if (event.getScreen() instanceof LatticeInventoryScreen inventory
             && inventory.preModuleRelease(event.getMouseX(), event.getMouseY(), event.getButton())) { event.setCanceled(true); return; }
         var overlay = SharedOverlayHost.find(event.getScreen());
@@ -153,7 +160,7 @@ public final class LatticeUIClientEvents {
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void sharedDrag(ScreenEvent.MouseDragged.Pre event) {
-        if (NativeScreenLifecycle.blocksInput(event.getScreen())) { event.setCanceled(true); return; }
+        if (RecipeFillOverlay.blocks(event.getScreen()) || NativeScreenLifecycle.blocksInput(event.getScreen())) { event.setCanceled(true); return; }
         if (event.getScreen() instanceof LatticeInventoryScreen inventory
             && inventory.preModuleDrag(event.getMouseX(), event.getMouseY(), event.getMouseButton(), event.getDragX(), event.getDragY())) { event.setCanceled(true); return; }
         var overlay = SharedOverlayHost.find(event.getScreen());
@@ -162,7 +169,7 @@ public final class LatticeUIClientEvents {
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void sharedScroll(ScreenEvent.MouseScrolled.Pre event) {
-        if (NativeScreenLifecycle.blocksInput(event.getScreen())) { event.setCanceled(true); return; }
+        if (RecipeFillOverlay.blocks(event.getScreen()) || NativeScreenLifecycle.blocksInput(event.getScreen())) { event.setCanceled(true); return; }
         if (event.getScreen() instanceof LatticeInventoryScreen inventory
             && inventory.preModuleScroll(event.getMouseX(), event.getMouseY(), event.getScrollDeltaX(), event.getScrollDeltaY())) { event.setCanceled(true); return; }
         var overlay = SharedOverlayHost.find(event.getScreen());
@@ -180,7 +187,7 @@ public final class LatticeUIClientEvents {
             if (measuredOverlay != null) diagnostic |= measuredOverlay.performanceKeyReleased(event.getKeyCode());
         }
         if (ClientModuleInputRetirement.consumeKeyRelease(event.getKeyCode(), event.getScanCode()) || diagnostic) { event.setCanceled(true); return; }
-        if (NativeScreenLifecycle.blocksInput(event.getScreen())) { event.setCanceled(true); return; }
+        if (RecipeFillOverlay.blocks(event.getScreen()) || NativeScreenLifecycle.blocksInput(event.getScreen())) { event.setCanceled(true); return; }
         if (event.getScreen() instanceof LatticeInventoryScreen inventory
             && inventory.preModuleKeyRelease(event.getKeyCode(), event.getScanCode(), event.getModifiers())) { event.setCanceled(true); return; }
         var overlay = SharedOverlayHost.find(event.getScreen());
@@ -197,7 +204,7 @@ public final class LatticeUIClientEvents {
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void sharedCharacter(ScreenEvent.CharacterTyped.Pre event) {
-        if (NativeScreenLifecycle.blocksInput(event.getScreen())) { event.setCanceled(true); return; }
+        if (RecipeFillOverlay.blocks(event.getScreen()) || NativeScreenLifecycle.blocksInput(event.getScreen())) { event.setCanceled(true); return; }
         if (event.getScreen() instanceof LatticeInventoryScreen inventory
             && inventory.preModuleCharacter(event.getCodePoint(), event.getModifiers())) { event.setCanceled(true); return; }
         var overlay = SharedOverlayHost.find(event.getScreen());

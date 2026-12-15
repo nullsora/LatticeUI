@@ -1,6 +1,8 @@
 package com.nullsora.latticeui.mixin;
 
 import com.nullsora.latticeui.server.CarriedContainerAccess;
+import com.nullsora.latticeui.api.server.carried.ServerSourceProof;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import com.nullsora.latticeui.shared.menu.FrozenSourceCarrier;
 import net.minecraft.world.item.ItemStack;
 import org.spongepowered.asm.mixin.Mixin;
@@ -21,5 +23,15 @@ public abstract class ItemStackSourceCountMixin implements FrozenSourceCarrier {
     private void latticeui$beforeCount(int count, CallbackInfo ci) {
         if (latticeui$frozenSource != null) latticeui$frozenSource.beforeCount(count);
         CarriedContainerAccess.beforeSourceCountChange((ItemStack)(Object)this, count);
+    }
+
+    @Inject(method = {"set", "remove"}, at = @At("HEAD"))
+    private void latticeui$beforeComponent(CallbackInfoReturnable<?> ci) {
+        ServerSourceProof.changing((ItemStack)(Object)this);
+    }
+
+    @Inject(method = {"applyComponents", "applyComponentsAndValidate"}, at = @At("HEAD"))
+    private void latticeui$beforePatch(CallbackInfo ci) {
+        ServerSourceProof.changing((ItemStack)(Object)this);
     }
 }

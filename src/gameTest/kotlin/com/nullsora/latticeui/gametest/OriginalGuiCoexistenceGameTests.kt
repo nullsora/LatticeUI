@@ -945,6 +945,7 @@ object OriginalGuiCoexistenceGameTests {
                     buf.readVarInt(); buf.skipBytes(3 * Long.SIZE_BYTES)
                     repeat(buf.readVarInt()) { buf.readLong() } // Ready set
                     repeat(buf.readVarInt()) { buf.readLong() } // Carried collection scope
+                    repeat(buf.readVarInt()) { buf.readLong() } // Separate material scope
                     buf.readVarInt(); buf.readVarInt()           // Address and button
                 }
                 buf.clear()

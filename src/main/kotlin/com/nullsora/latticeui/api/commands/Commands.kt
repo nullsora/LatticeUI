@@ -11,6 +11,8 @@ class CommandDefinition<P : Any, R : Any>(
     val parameters: CommandCodec<P>,
     val reply: CommandCodec<R>,
     hosts: Set<LayoutKind>,
+    /** May initialize a visible inventory view from tick. Never use for a stock mutation. */
+    val viewBinding: Boolean = false,
 ) {
     val hosts: Set<LayoutKind> = Collections.unmodifiableSet(LinkedHashSet(hosts))
     init {

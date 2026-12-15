@@ -8,8 +8,6 @@ import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.shared.catalog.sizeForSwitch
 import com.nullsora.latticeui.shared.catalog.supports
 
-internal const val SHULKER_POSITION_HISTORY_CAPACITY = 16
-
 /** A location preference only; neither this nor a preflight grants inventory access. */
 data class CarriedContainerPosition(val anchor: LayoutAnchor, val gridOffset: GridOffset)
 
@@ -50,16 +48,12 @@ class LayoutSession(
     private val savedOrder = mutableListOf<String>()
     private val dormantModules = mutableMapOf<String, SavedModule>()
     private val hasModuleCapacity: Boolean get() = moduleInstances.size + dormantModules.size < MAX_LAYOUT_MODULES
-    private val shulkerPositionHistory = mutableListOf<CarriedContainerPosition>() // newest first
-    val shulkerPositions: List<CarriedContainerPosition> get() = shulkerPositionHistory.toList()
-    private val enderPositionHistory = mutableListOf<CarriedContainerPosition>() // at most the last location
-    val enderPosition: CarriedContainerPosition? get() = enderPositionHistory.singleOrNull()
-    private val externalPositionHistory = mutableMapOf<ModuleType, MutableList<CarriedContainerPosition>>()
-    private fun positionPool(type: ModuleType) = when (type) {
-        ModuleType.CARRIED_SHULKER -> shulkerPositionHistory
-        ModuleType.CARRIED_ENDER -> enderPositionHistory
-        else -> externalPositionHistory.getOrPut(type) { mutableListOf() }
-    }
+    // Copy on write: save baselines and edit checkpoints retain their exact snapshot.
+    internal var positionPools: PositionPools = emptyMap()
+        private set
+    private fun positionPool(type: ModuleType) = positionPools[type.stableId].orEmpty()
+    val shulkerPositions get() = positionPool(ModuleType.CARRIED_SHULKER).map { it.position }
+    val enderPosition get() = positionPool(ModuleType.CARRIED_ENDER).singleOrNull()?.position
     private var viewportWidth = 0
     private var viewportHeight = 0
     private var protectedRegions: List<UiRect> = emptyList()
@@ -247,18 +241,27 @@ class LayoutSession(
         return evaluatePlacement {
             val blockers = additionBlockers()
             val qualified = preferred?.takeIf { supportsDisplay(it.variantId, it.size) }
-            preferredPlacement(type, qualified, blockers)?.let { return@evaluatePlacement it.carriedPlacement() }
+            preferredPlacement(type, qualified, blockers)?.let {
+                return@evaluatePlacement it.carriedPlacement(usesPositionPool = true)
+            }
             val title = when (showTitle) {
                 true -> ModuleTitleDisplay.ALWAYS
                 false -> ModuleTitleDisplay.ON_HOVER
                 null -> initial.titleDisplay
             }
+            val pool = positionPool(type)
+            for (entry in pool) {
+                val display = entry.forType(type).let { if (showTitle == null) it else it.copy(titleDisplay = title) }
+                if (type.supports(kind, display.variantId, display.size) && type.supports(display.titleDisplay) &&
+                    supportsDisplay(display.variantId, display.size) && fitsAddition(display, blockers))
+                    return@evaluatePlacement display.carriedPlacement(usesPositionPool = true)
+            }
             for (variant in type.variantsFor(kind).sortedBy { it.stableId != initial.variantId }) {
                 val size = if (variant.stableId == initial.variantId) initial.size else variant.size
                 if (!supportsDisplay(variant.stableId, size)) continue
                 val display = initial.presentation(type).copy(titleDisplay = title, variantId = variant.stableId, size = size)
-                val reused = positionPool(type).firstNotNullOfOrNull { position ->
-                    display.copy(position = position).takeIf { fitsAddition(it, blockers) }
+                val reused = pool.firstNotNullOfOrNull { entry ->
+                    display.copy(position = entry.position).takeIf { fitsAddition(it, blockers) }
                 }
                 val placement = reused ?: LayoutGeometry.findModuleAddition(
                     viewportWidth, viewportHeight, display, variant.minSize, variant.sizeStep, blockers,
@@ -456,18 +459,23 @@ class LayoutSession(
         val display = ModulePresentation(type, placement.position, placement.size, placement.variantId, placement.titleDisplay)
         if (!evaluatePlacement { fitsAddition(display, additionBlockers()) }) return null
         clearInput()
-        val pool = positionPool(type)
         val expanded = layoutCache.committedResolution.accepted
-        val consumed = pool.filter { position ->
-            position == placement.position || placement.usesPositionPool && run {
+        val consumed = positionPool(type).filter { entry ->
+            entry.position == placement.position || placement.usesPositionPool && run {
                 // A merely offscreen preference can work again at another GUI scale.
-                val bounds = additionBounds(display.copy(position = position))
+                val bounds = additionBounds(entry.forType(type))
                 LayoutGeometry.isFullyInViewport(bounds, viewportWidth, viewportHeight) &&
                     expanded.any { it.bounds.intersects(bounds) }
             }
         }
-        fun consumePositions(): Boolean =
-            pool.removeAll { position -> consumed.any { it === position } }
+        fun consumePositions(): Boolean {
+            val current = positionPool(type)
+            val remaining = current.filterNot { entry -> consumed.any { it === entry } }
+            if (remaining.size == current.size) return false
+            positionPools = if (remaining.isEmpty()) positionPools - type.stableId
+                else positionPools + (type.stableId to remaining)
+            return true
+        }
         if (deferPositionConsumption == null) consumePositions()
         else deferPositionConsumption {
             // Match the captured entries, not new position values remembered by another group.
@@ -480,19 +488,18 @@ class LayoutSession(
         return layoutCache.viewFor(instance)
     }
 
-    /** Normal close/invalidity/collapse remembers a location; explicit removal does not. */
+    /** Normal close/invalidity/collapse remembers committed geometry; explicit removal does not. */
     fun endCarriedContainer(instanceId: String, rememberPosition: Boolean = true): Boolean {
         val instance = instanceById(instanceId)?.takeIf { it.type.isCarried } ?: return false
         clearInput()
         moduleInstances.remove(instance)
         savedOrder.remove(instanceId)
         if (rememberPosition) {
-            val positionHistory = positionPool(instance.type)
-            val position = CarriedContainerPosition(instance.anchor, instance.gridOffset)
-            positionHistory.remove(position)
-            positionHistory.add(0, position)
-            val capacity = if (instance.type == ModuleType.CARRIED_ENDER) 1 else SHULKER_POSITION_HISTORY_CAPACITY
-            while (positionHistory.size > capacity) positionHistory.removeAt(capacity)
+            val id = instance.type.stableId
+            val entry = DisplayPreference(CarriedContainerPosition(instance.anchor, instance.gridOffset),
+                instance.size, requireNotNull(instance.variantId), instance.titleDisplay)
+            val history = listOf(entry) + positionPool(instance.type).filterNot { it.position == entry.position }
+            positionPools = positionPools + (id to history.take(positionCapacity(id)))
         }
         layoutRevision++
         recalculateLayout()
@@ -503,18 +510,12 @@ class LayoutSession(
     val collapsedCarriedContainerIds: List<String>
         get() = moduleViews.filter { it.type.isCarried && it.isTemporarilyCollapsed }.map { it.instanceId }
 
-    internal fun loadShulkerPositions(saved: List<CarriedContainerPosition>) {
-        shulkerPositionHistory.clear()
-        shulkerPositionHistory.addAll(saved.distinct().take(SHULKER_POSITION_HISTORY_CAPACITY))
-    }
-
-    internal fun loadEnderPosition(saved: CarriedContainerPosition?) {
-        enderPositionHistory.clear()
-        if (saved != null) enderPositionHistory.add(saved)
+    internal fun loadPositionPools(saved: PositionPools) {
+        positionPools = saved
     }
 
     internal fun clearCarriedContainerPositionHistory() {
-        shulkerPositionHistory.clear(); enderPositionHistory.clear(); externalPositionHistory.clear()
+        positionPools = emptyMap()
     }
 
     /** Adds a new instance using the best supported footprint at a stable grid location. */
@@ -903,8 +904,7 @@ class LayoutSession(
     /** A transfer can stage new instances for save, then restore these exact instances on failure. */
     internal fun checkpoint(): TransferCheckpoint = TransferCheckpoint(
         moduleInstances.toList(), savedOrder.toList(), dormantModules.toMap(),
-        nextInstanceNumber, layoutRevision, lastEditedInstanceId, shulkerPositionHistory.toList(), enderPosition,
-        restoreResetRevision, externalPositionHistory.mapValues { it.value.toList() },
+        nextInstanceNumber, layoutRevision, lastEditedInstanceId, restoreResetRevision, positionPools,
     )
 
     internal class TransferCheckpoint internal constructor(
@@ -914,10 +914,8 @@ class LayoutSession(
         internal val nextNumber: Int,
         internal val revision: Long,
         internal val lastEdited: String?,
-        internal val shulkerPositionHistory: List<CarriedContainerPosition>,
-        internal val enderPosition: CarriedContainerPosition?,
         internal val restoreResetRevision: Long,
-        internal val externalPositionHistory: Map<ModuleType, List<CarriedContainerPosition>>,
+        internal val positionPools: PositionPools,
     )
 
     internal fun restore(checkpoint: TransferCheckpoint) {
@@ -932,10 +930,7 @@ class LayoutSession(
         layoutRevision = checkpoint.revision
         restoreResetRevision = checkpoint.restoreResetRevision
         lastEditedInstanceId = checkpoint.lastEdited
-        loadShulkerPositions(checkpoint.shulkerPositionHistory)
-        loadEnderPosition(checkpoint.enderPosition)
-        externalPositionHistory.clear()
-        checkpoint.externalPositionHistory.forEach { (type, positions) -> positionPool(type).addAll(positions) }
+        positionPools = checkpoint.positionPools
         recalculateLayout()
     }
 

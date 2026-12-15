@@ -16,6 +16,7 @@ internal object ServerPayloads : ServerReplyPort {
         val payload = when (reply) {
             is HostStockReceipt -> CarriedInteractionPackets.Snapshot(reply)
             is CarriedAccessModel.State -> CarriedContainerPackets.State(reply)
+            is CarriedAccessModel.CreativeBaseline -> CarriedContainerPackets.CreativeBaseline(reply.slots)
             else -> error("Unsupported unsolicited server reply: ${reply.javaClass.name}")
         }
         if (!player.hasDisconnected() && player.connection.hasChannel(payload.type())) player.connection.send(payload)

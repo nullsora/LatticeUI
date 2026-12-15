@@ -7,7 +7,9 @@ import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.MAX_LAYOUT_MODULES
 import com.nullsora.latticeui.layout.ModulePresentation
 import com.nullsora.latticeui.layout.ModuleSize
-import com.nullsora.latticeui.layout.SHULKER_POSITION_HISTORY_CAPACITY
+import com.nullsora.latticeui.layout.DisplayPreference
+import com.nullsora.latticeui.layout.PositionPools
+import com.nullsora.latticeui.layout.positionCapacity
 import com.nullsora.latticeui.layout.SavedModule
 import com.nullsora.latticeui.shared.carried.CarriedLocations
 import com.nullsora.latticeui.shared.carried.SourceAddress
@@ -95,9 +97,7 @@ class LayoutStore(
         presentations[session]?.baseline?.toList() ?: emptyList()
 
     internal fun recentlyClosed(session: LayoutSession, type: ModuleType): ModulePresentation? =
-        presentations[session]?.recentlyClosed?.get(type.stableId)?.let {
-            ModulePresentation(type, it.position, it.size, it.variantId, it.titleDisplay)
-        }
+        presentations[session]?.recentlyClosed?.get(type.stableId)?.forType(type)
 
     /** Keep the restoration catalog and a one-shot close independent, even when sharing a file. */
     internal fun saveRecentlyClosed(
@@ -111,7 +111,7 @@ class LayoutStore(
         require(preference == null || preference.type == type)
         val closed = loaded.recentlyClosed.toMutableMap()
         if (preference == null) closed.remove(type.stableId)
-        else closed[type.stableId] = ClosedPresentation(preference.position, preference.size, preference.variantId, preference.titleDisplay)
+        else closed[type.stableId] = preference.preference()
         return savePresentations(session, records, acceptUnchanged = true, recentlyClosed = closed,
             clearUnavailableGroups = false, commitBase = commitLayout)
     }
@@ -124,7 +124,7 @@ class LayoutStore(
         session: LayoutSession,
         records: List<CarriedGroupPresentation>,
         acceptUnchanged: Boolean,
-        recentlyClosed: Map<String, ClosedPresentation> = presentations[session]?.recentlyClosed.orEmpty(),
+        recentlyClosed: Map<String, DisplayPreference> = presentations[session]?.recentlyClosed.orEmpty(),
         clearUnavailableGroups: Boolean = records.isEmpty(),
         commitBase: Boolean = false,
         clearDormantGroups: Boolean = commitBase && clearUnavailableGroups,
@@ -375,8 +375,7 @@ class LayoutStore(
                 source = readBounded(file)
                 val layout = decode(source, kind, effectiveTypes)
                 session.loadSaved(layout.modules, layout.nextInstanceNumber)
-                session.loadShulkerPositions(layout.shulkerPositionHistory)
-                session.loadEnderPosition(layout.enderPosition)
+                session.loadPositionPools(layout.pools)
             } catch (exception: UnsupportedLayoutException) {
                 writable = false
                 warning = LayoutWarning.READ_ONLY
@@ -395,8 +394,7 @@ class LayoutStore(
                     try {
                         val recovered = decode(readBounded(backup), kind, effectiveTypes)
                         session.loadSaved(recovered.modules, recovered.nextInstanceNumber)
-                        session.loadShulkerPositions(recovered.shulkerPositionHistory)
-                        session.loadEnderPosition(recovered.enderPosition)
+                        session.loadPositionPools(recovered.pools)
                         warning = if (writable) LayoutWarning.RECOVERED_BACKUP else LayoutWarning.READ_ONLY_BACKUP
                     } catch (backupException: Exception) {
                         logger.warn("LatticeUI backup {} is unavailable; editing defaults instead", backup, backupException)
@@ -406,7 +404,7 @@ class LayoutStore(
             }
         }
         opened[session] = OpenedLayout(file, kind, effectiveTypes, session.savedModules(), session.nextSavedInstanceNumber, source,
-            writable, archivePrimary, warning, session.shulkerPositions, session.enderPosition)
+            writable, archivePrimary, warning, session.positionPools)
         if (playerId != null) {
             val presentationFile = presentationPath(scope, playerId, kind)
             val loaded = OpenedPresentations(presentationFile, kind)
@@ -444,7 +442,7 @@ class LayoutStore(
 
     private fun encodePresentations(
         records: List<CarriedGroupPresentation>,
-        recentlyClosed: Map<String, ClosedPresentation>,
+        recentlyClosed: Map<String, DisplayPreference>,
         kind: LayoutKind,
     ): JsonObject = JsonObject().apply {
         addProperty("version", PRESENTATION_VERSION)
@@ -464,17 +462,27 @@ class LayoutStore(
             })
         } })
         add("recentlyClosed", JsonArray().also { array -> recentlyClosed.forEach { (typeId, record) ->
-            array.add(JsonObject().apply {
-                addProperty("type", typeId)
-                addProperty("anchor", record.position.anchor.name)
-                addProperty("gridX", record.position.gridOffset.x)
-                addProperty("gridY", record.position.gridOffset.y)
-                addProperty("width", record.size.width)
-                addProperty("height", record.size.height)
-                addProperty("variant", record.variantId)
-                addProperty("titleDisplay", record.titleDisplay.id)
-            })
+            array.add(encodePreference(record).apply { addProperty("type", typeId) })
         } })
+    }
+
+    private fun encodePreference(record: DisplayPreference) = JsonObject().apply {
+        addProperty("anchor", record.position.anchor.name)
+        addProperty("gridX", record.position.gridOffset.x)
+        addProperty("gridY", record.position.gridOffset.y)
+        addProperty("width", record.size.width)
+        addProperty("height", record.size.height)
+        addProperty("variant", record.variantId)
+        addProperty("titleDisplay", record.titleDisplay.id)
+    }
+
+    // Preserve unavailable extension preferences. The planner checks current display support.
+    private fun JsonObject.displayPreference(): DisplayPreference {
+        val variant = string("variant")
+        require(variant.matches(TYPE_ID))
+        val size = ModuleSize(int("width"), int("height"))
+        require(size.width in 1..MAX_SIZE && size.height in 1..MAX_SIZE)
+        return DisplayPreference(presentationPosition(), size, variant, titleDisplay())
     }
 
     private fun decodePresentations(bytes: ByteArray, kind: LayoutKind): DecodedPresentations {
@@ -535,13 +543,8 @@ class LayoutStore(
                 val record = element.asJsonObject
                 require(record.keySet() == CLOSED_FIELDS)
                 val typeId = record.string("type")
-                val variantId = record.string("variant")
-                require(typeId.matches(TYPE_ID) && typeId != ModuleType.INVENTORY_CONTROLS.stableId && variantId.matches(TYPE_ID))
-                val size = ModuleSize(record.int("width"), record.int("height"))
-                require(size.width in 1..MAX_SIZE && size.height in 1..MAX_SIZE)
-                // An unavailable definition remains a preference, not a layout instance. The
-                // planner validates current variant/size support when a definition is available.
-                require(put(typeId, ClosedPresentation(record.presentationPosition(), size, variantId, record.titleDisplay())) == null)
+                require(typeId.matches(TYPE_ID) && typeId != ModuleType.INVENTORY_CONTROLS.stableId)
+                require(put(typeId, record.displayPreference()) == null)
             }
         }
         return DecodedPresentations(groups, recentlyClosed, hasUnavailableAddresses, dormantGroups)
@@ -621,17 +624,16 @@ class LayoutStore(
         val modules = session.savedModules().map { record ->
             if (record.instanceId == settingsOverride?.first) record.copy(settings = settingsOverride.second) else record
         }
-        val shulkerPositionHistory = session.shulkerPositions
-        val enderPosition = session.enderPosition
+        val pools = session.positionPools
         val unchanged = modules == openedLayout.baseline && session.nextSavedInstanceNumber == openedLayout.baselineNextNumber &&
-            shulkerPositionHistory == openedLayout.baselineShulkerPositionHistory && enderPosition == openedLayout.baselineEnderPosition
+            pools == openedLayout.baselinePools
         if (!openedLayout.writable || (!force && unchanged)) return false
         val file = openedLayout.file
         var temporary: Path? = null
         var committed = false
         try {
             Files.createDirectories(directory)
-            val bytes = gson.toJson(encode(modules, openedLayout.kind, session.nextSavedInstanceNumber, shulkerPositionHistory, enderPosition)).toByteArray(Charsets.UTF_8)
+            val bytes = gson.toJson(encode(modules, openedLayout.kind, session.nextSavedInstanceNumber, pools)).toByteArray(Charsets.UTF_8)
             require(bytes.size <= MAX_FILE_BYTES) { "Layout output exceeds file limit" }
             decode(bytes, openedLayout.kind, openedLayout.availableTypes, session.dormantModuleTypeIds.keys)
 
@@ -677,8 +679,7 @@ class LayoutStore(
                     openedLayout.source = bytes
                     openedLayout.baseline = modules
                     openedLayout.baselineNextNumber = session.nextSavedInstanceNumber
-                    openedLayout.baselineShulkerPositionHistory = shulkerPositionHistory
-                    openedLayout.baselineEnderPosition = enderPosition
+                    openedLayout.baselinePools = pools
                     openedLayout.archivePrimary = false
                     openedLayout.warning = null
                     return true
@@ -735,8 +736,7 @@ class LayoutStore(
 
     private fun encode(
         modules: List<SavedModule>, kind: LayoutKind, nextInstanceNumber: Int,
-        shulkerPositionHistory: List<CarriedContainerPosition>? = null,
-        enderPosition: CarriedContainerPosition? = null,
+        pools: PositionPools? = null,
         sharing: Boolean = false,
     ): JsonObject = JsonObject().apply {
         addProperty("version", VERSION)
@@ -772,19 +772,10 @@ class LayoutStore(
         }
         add("modules", array)
         // Only the local file includes location history; transfer files never carry it.
-        if (shulkerPositionHistory != null) add("shulkerPositions", JsonArray().also { entries ->
-            shulkerPositionHistory.forEach { position ->
-                entries.add(JsonObject().apply {
-                    addProperty("anchor", position.anchor.name)
-                    addProperty("gridX", position.gridOffset.x)
-                    addProperty("gridY", position.gridOffset.y)
-                })
+        if (pools != null) add("carriedPositions", JsonObject().apply {
+            pools.forEach { (typeId, entries) ->
+                add(typeId, JsonArray().apply { entries.forEach { add(encodePreference(it)) } })
             }
-        })
-        if (shulkerPositionHistory != null && enderPosition != null) add("enderPosition", JsonObject().apply {
-            addProperty("anchor", enderPosition.anchor.name)
-            addProperty("gridX", enderPosition.gridOffset.x)
-            addProperty("gridY", enderPosition.gridOffset.y)
         })
     }
 
@@ -842,25 +833,18 @@ class LayoutStore(
         val nextNumber = root.get("nextInstanceNumber")?.let {
             root.int("nextInstanceNumber").also { number -> require(number >= minimum) { "Invalid instance allocator" } }
         }
-        val shulkerPositionHistory = root.get("shulkerPositions")?.asJsonArray?.let { entries ->
-            require(entries.size() <= SHULKER_POSITION_HISTORY_CAPACITY) { "Too many position preferences" }
-            entries.map { element ->
-                val position = element.asJsonObject
-                require(position.keySet() == POSITION_FIELDS) { "Unexpected position field" }
-                val x = position.int("gridX")
-                val y = position.int("gridY")
-                require(x in -MAX_OFFSET..MAX_OFFSET && y in -MAX_OFFSET..MAX_OFFSET) { "Invalid position" }
-                CarriedContainerPosition(LayoutAnchor.valueOf(position.string("anchor")), GridOffset(x, y))
-            }.also { require(it.distinct().size == it.size) { "Duplicate position preference" } }
-        } ?: emptyList()
-        val enderPosition = root.get("enderPosition")?.asJsonObject?.let { position ->
-            require(position.keySet() == POSITION_FIELDS) { "Unexpected ender position field" }
-            val x = position.int("gridX")
-            val y = position.int("gridY")
-            require(x in -MAX_OFFSET..MAX_OFFSET && y in -MAX_OFFSET..MAX_OFFSET) { "Invalid ender position" }
-            CarriedContainerPosition(LayoutAnchor.valueOf(position.string("anchor")), GridOffset(x, y))
-        }
-        return LoadedLayout(modules, nextNumber, shulkerPositionHistory, enderPosition)
+        val pools = root.get("carriedPositions")?.asJsonObject?.entrySet()?.associate { (typeId, raw) ->
+            require(typeId.matches(TYPE_ID))
+            val entries = raw.asJsonArray
+            require(entries.size() in 1..positionCapacity(typeId)) { "Invalid position preference count" }
+            val seen = mutableSetOf<CarriedContainerPosition>()
+            typeId to entries.map { element ->
+                val record = element.asJsonObject
+                require(record.keySet() == PREFERENCE_FIELDS)
+                record.displayPreference().also { require(seen.add(it.position)) { "Duplicate position preference" } }
+            }
+        }.orEmpty()
+        return LoadedLayout(modules, nextNumber, pools)
     }
 
     /** Transfer files have no extension fields; local save files retain their older dormant raw records. */
@@ -987,15 +971,14 @@ class LayoutStore(
         var writable: Boolean,
         var archivePrimary: Boolean,
         var warning: LayoutWarning?,
-        var baselineShulkerPositionHistory: List<CarriedContainerPosition>,
-        var baselineEnderPosition: CarriedContainerPosition?,
+        var baselinePools: PositionPools,
     )
 
     private data class OpenedPresentations(
         val file: Path,
         val kind: LayoutKind,
         var baseline: List<CarriedGroupPresentation> = emptyList(),
-        var recentlyClosed: Map<String, ClosedPresentation> = emptyMap(),
+        var recentlyClosed: Map<String, DisplayPreference> = emptyMap(),
         var source: ByteArray? = null,
         var hasUnavailableAddresses: Boolean = false,
         var dormantGroups: List<DormantPresentationGroup> = emptyList(),
@@ -1004,19 +987,15 @@ class LayoutStore(
         var resetRevision: Long = 0L,
     )
 
-    private data class ClosedPresentation(val position: CarriedContainerPosition, val size: ModuleSize,
-        val variantId: String, val titleDisplay: ModuleTitleDisplay)
-
     private data class DecodedPresentations(val groups: List<CarriedGroupPresentation>,
-        val recentlyClosed: Map<String, ClosedPresentation>, val hasUnavailableAddresses: Boolean,
+        val recentlyClosed: Map<String, DisplayPreference>, val hasUnavailableAddresses: Boolean,
         val dormantGroups: List<DormantPresentationGroup>)
 
     private data class DormantPresentationGroup(val record: JsonObject, val sources: List<SourceAddress>,
         val selected: SourceAddress, val projected: CarriedGroupPresentation? = null)
 
     private data class LoadedLayout(
-        val modules: List<SavedModule>, val nextInstanceNumber: Int?, val shulkerPositionHistory: List<CarriedContainerPosition>,
-        val enderPosition: CarriedContainerPosition?,
+        val modules: List<SavedModule>, val nextInstanceNumber: Int?, val pools: PositionPools,
     )
 
     private class UnsupportedLayoutException : IllegalArgumentException("Unsupported version or layout kind")
@@ -1037,9 +1016,9 @@ class LayoutStore(
         val TYPE_ID = Regex("(?=.{1,128}$)([a-z0-9_.:-]+|[a-z0-9_.-]+:[a-z0-9_./-]+)")
         val INSTANCE_ID = Regex("[A-Za-z0-9_.:-]{1,128}")
         val TRANSFER_ROOT_FIELDS = setOf("version", "kind", "nextInstanceNumber", "modules")
-        val POSITION_FIELDS = setOf("anchor", "gridX", "gridY")
+        val PREFERENCE_FIELDS = setOf("anchor", "gridX", "gridY", "width", "height", "variant", "titleDisplay")
         val TRANSFER_MODULE_FIELDS = setOf("type", "instanceId", "gridX", "gridY", "anchor", "width", "height", "hidden", "variant", "titleDisplay", "schemaVersion", "settings")
-        val CLOSED_FIELDS = POSITION_FIELDS + setOf("type", "width", "height", "variant", "titleDisplay")
+        val CLOSED_FIELDS = PREFERENCE_FIELDS + "type"
         val GROUP_FIELDS = CLOSED_FIELDS + setOf("sources", "selectedSource")
         val EXPORT_TIMESTAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd_HH-mm-ss-SSS")
     }

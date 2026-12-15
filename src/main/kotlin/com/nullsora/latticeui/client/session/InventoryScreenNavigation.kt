@@ -1,6 +1,7 @@
 package com.nullsora.latticeui.client.session
 
 import com.mojang.logging.LogUtils
+import com.nullsora.latticeui.client.actions.carried.CarriedContainerClientState
 import com.nullsora.latticeui.client.host.LatticeInventoryScreen
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.screens.Screen
@@ -81,7 +82,7 @@ internal object VanillaInventoryNavigation {
         val client = Minecraft.getInstance()
         val player = client.player
         val eligible = candidate?.javaClass == InventoryScreen::class.java && player != null &&
-            client.gameMode?.hasInfiniteItems() == false &&
+            CarriedContainerClientState.allowsAccessMode(client) &&
             (player.containerMenu === player.inventoryMenu || current is CreativeModeInventoryScreen &&
                 player.containerMenu is CreativeModeInventoryScreen.ItemPickerMenu)
         return navigation.opening(candidate, eligible) { LatticeInventoryScreen(requireNotNull(player)) }

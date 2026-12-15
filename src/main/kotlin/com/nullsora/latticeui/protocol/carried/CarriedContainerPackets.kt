@@ -194,6 +194,15 @@ object CarriedContainerPackets {
         override fun type() = TYPE
     }
 
+    data class CreativeBaseline(val slots: Long) : CustomPacketPayload {
+        companion object {
+            @JvmField val TYPE = CustomPacketPayload.Type<CreativeBaseline>(id("creative_baseline"))
+            @JvmField val CODEC: StreamCodec<RegistryFriendlyByteBuf, CreativeBaseline> = StreamCodec.of(
+                { buf, value -> buf.writeLong(value.slots) }, { buf -> CreativeBaseline(buf.readLong()) })
+        }
+        override fun type() = TYPE
+    }
+
     /** Explicit layout target; no host, epoch, token or inventory input. */
     data class CancelRestore(val requestId: Long, val scope: RestoreScope) : CustomPacketPayload {
         constructor(value: CarriedAccessModel.CancelRestore) : this(value.requestId, value.scope)

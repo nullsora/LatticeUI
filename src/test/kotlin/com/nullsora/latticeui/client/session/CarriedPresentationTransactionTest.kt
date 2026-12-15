@@ -357,7 +357,7 @@ class CarriedPresentationTransactionTest {
 
             current = true
             // The tentative activation cannot claim an idle position until its save succeeds.
-            layout.loadShulkerPositions(listOf(display.position))
+            layout.loadPositionPools(mapOf(type.stableId to listOf(display.preference())))
             val revision = layout.layoutRevision
             val rejected = prepare(transaction, plan(), fresh)
             FileChannel.open(path.resolveSibling("${path.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->

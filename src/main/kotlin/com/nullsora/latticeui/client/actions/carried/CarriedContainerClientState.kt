@@ -32,6 +32,9 @@ import java.util.concurrent.atomic.AtomicLong
 
 /** Sole owner of pending requests, grants, mirrors and exact closing barriers for both hosts. */
 object CarriedContainerClientState {
+    internal fun allowsAccessMode(client: Minecraft): Boolean =
+        client.player?.isSpectator == false && client.gameMode?.playerMode?.isSurvival == true
+
     private class Owner(val view: CarriedHostView, val generation: Long) {
         val client = Minecraft.getInstance()
         val screen = view.screen
@@ -47,7 +50,7 @@ object CarriedContainerClientState {
                 client.level, client.connection?.connection, generation)
         }
         fun environmentValid(): Boolean = !ended && currentIdentity()?.let(identity::sameEnvironment) == true && connection?.isConnected == true &&
-            player.isAlive && !player.isRemoved && !player.isSpectator && client.gameMode?.hasInfiniteItems() == false
+            player.isAlive && !player.isRemoved && allowsAccessMode(client)
         fun live(): Boolean = environmentValid() && client.screen === screen && currentIdentity()?.let(identity::sameHost) == true
     }
     private var generation = 0L
@@ -236,8 +239,10 @@ object CarriedContainerClientState {
         owner?.let { if (!it.live()) endOwner(it, lifecycle = !it.environmentValid()) }
         val scope = restoreScope ?: return
         val client = Minecraft.getInstance()
+        // Mode loss retires the host above, but the same player's environment and
+        // outstanding close/cancellation barriers still belong to this connection.
         if (client.player !== scope.player || client.level == null || client.connection?.connection !== scope.connection ||
-            scope.connection.isConnected != true || !scope.player.isAlive || scope.player.isRemoved || scope.player.isSpectator || client.gameMode?.hasInfiniteItems() != false) {
+            scope.connection.isConnected != true || !scope.player.isAlive || scope.player.isRemoved) {
             if (awaitingRestore) restoreDiscardNotice = true
             resetForLifecycle()
         }

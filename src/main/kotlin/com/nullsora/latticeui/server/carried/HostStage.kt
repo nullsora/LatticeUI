@@ -6,6 +6,7 @@ import net.minecraft.world.inventory.AbstractContainerMenu
 
 /** Borrowed action-stage facts used by source authority; the coordinator owns the binding. */
 internal interface HostStage {
+    val lifetime: com.nullsora.latticeui.api.server.commands.ServerHostLifetime
     val epoch: Long
     val attach: Long
     val player: ServerPlayer
@@ -21,6 +22,10 @@ internal class HostActionState(private val host: () -> HostStage?, private val e
     var sequence = 0L
         private set
     private var active: Completion? = null
+    private val settlements = mutableListOf<() -> Unit>()
+    fun afterAction(release: () -> Unit) {
+        if (executing) settlements += release else release()
+    }
     val executing get() = active != null
     private var generation = 0L
 
@@ -37,7 +42,10 @@ internal class HostActionState(private val host: () -> HostStage?, private val e
             if (requested <= 0 || requested != sequence + 1) return outOfOrder(completion)
             sequence = requested
             return action(completion)
-        } finally { active = null }
+        } finally {
+            active = null
+            if (settlements.isNotEmpty()) settlements.toList().also { settlements.clear() }.forEach { it() }
+        }
     }
 
     inner class Completion internal constructor(private val player: ServerPlayer, private val menu: AbstractContainerMenu) {

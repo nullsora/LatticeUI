@@ -137,11 +137,11 @@ internal object LatticeModuleRenderer {
         val material = materials.getOrPut(quads.first().texture) { material(quads.first().texture) }
         val buffer = gui.bufferSource().getBuffer(material)
         for (quad in quads) {
-            val color = quad.tintInstanceId?.let { shulkerColors[it] } ?: -1
+            val color = quad.frameTint?.argb ?: quad.tintInstanceId?.let { shulkerColors[it] } ?: -1
             val red = (color shr 16 and 255) * (quad.tint shr 16 and 255) / 255
             val green = (color shr 8 and 255) * (quad.tint shr 8 and 255) / 255
             val blue = (color and 255) * (quad.tint and 255) / 255
-            val alpha = quad.tint ushr 24
+            val alpha = (color ushr 24) * (quad.tint ushr 24) / 255
             val r = quad.rect
             val x0 = r.left.toFloat(); val x1 = r.right.toFloat()
             val y0 = r.top.toFloat(); val y1 = r.bottom.toFloat()

@@ -2,7 +2,7 @@ package com.nullsora.latticeui.client.session
 
 import com.nullsora.latticeui.layout.CarriedContainerPresentation
 import com.nullsora.latticeui.client.storage.layout.CarriedGroupPresentation
-import com.nullsora.latticeui.layout.CarriedContainerPosition
+import com.nullsora.latticeui.layout.PositionPools
 import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.layout.ModuleView
 import com.nullsora.latticeui.layout.ModulePresentation
@@ -39,8 +39,8 @@ internal class LayoutPresentationPersistence(
     private var recordResetRevision = session.restoreResetRevision
     var savedRevision = session.layoutRevision
         private set
-    private data class BaseState(val modules: List<SavedModule>, val shulkers: List<CarriedContainerPosition>, val ender: CarriedContainerPosition?)
-    private fun baseState() = BaseState(session.savedModules(), session.shulkerPositions, session.enderPosition)
+    private data class BaseState(val modules: List<SavedModule>, val pools: PositionPools)
+    private fun baseState() = BaseState(session.savedModules(), session.positionPools)
     private var savedBase = baseState()
     private var savedResetRevision = session.restoreResetRevision
     private data class PendingState(val base: BaseState, val resetRevision: Long,

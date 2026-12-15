@@ -10,7 +10,23 @@ internal data class ModulePresentation(
     val size: ModuleSize,
     val variantId: String,
     val titleDisplay: ModuleTitleDisplay,
-)
+) {
+    fun preference() = DisplayPreference(position, size, variantId, titleDisplay)
+}
+
+/** Independent of a live module definition, including while its extension is unavailable. */
+internal data class DisplayPreference(
+    val position: CarriedContainerPosition,
+    val size: ModuleSize,
+    val variantId: String,
+    val titleDisplay: ModuleTitleDisplay,
+) {
+    fun forType(type: ModuleType) = ModulePresentation(type, position, size, variantId, titleDisplay)
+}
+
+internal typealias PositionPools = Map<String, List<DisplayPreference>>
+
+internal fun positionCapacity(typeId: String) = if (typeId == ModuleType.CARRIED_ENDER.stableId) 1 else 16
 
 /** Disk-free verdict for a manual add, using the current layout and creation defaults. */
 internal sealed interface ModuleAddition {

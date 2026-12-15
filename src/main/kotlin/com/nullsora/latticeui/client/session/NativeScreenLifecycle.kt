@@ -12,9 +12,13 @@ import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.screens.DeathScreen
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen
+import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen
+import net.minecraft.client.gui.screens.inventory.InventoryScreen
+import net.minecraft.network.Connection
 import net.minecraft.network.chat.Component
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.inventory.AbstractContainerMenu
+import net.minecraft.world.level.GameType
 import org.lwjgl.glfw.GLFW
 import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
 
@@ -40,7 +44,7 @@ internal object NativeScreenLifecycle {
             if (player == null || world == null || client.player !== player || player.uuid != playerId || client.level !== world ||
                 client.connection?.connection !== connection || connection?.isConnected != true ||
                 client.singleplayerServer !== server || client.currentServer?.ip != endpoint ||
-                !player.isAlive || player.isRemoved || player.isSpectator || client.gameMode?.hasInfiniteItems() != false ||
+                !player.isAlive || player.isRemoved || !CarriedContainerClientState.allowsAccessMode(client) ||
                 player.containerMenu !== menu || !CarriedContainerAccess.hasNativeShape(menu)) return false
             return try { menu.stillValid(player) } catch (failure: Throwable) {
                 if (failure is VirtualMachineError || failure is ThreadDeath) throw failure
@@ -65,6 +69,8 @@ internal object NativeScreenLifecycle {
             { SharedOverlayHost.nativePageReturned(it) })) { retire() }
     }
     fun open(screen: Screen, open: Runnable): PageOpenResult = lifecycle.open(screen, open)
+    fun canReturnFrom(page: Screen, parent: Screen) = lifecycle.canReturnFrom(page, parent)
+    fun closePage(page: Screen, parent: Screen) = lifecycle.closePage(page, parent, page::onClose)
     @JvmStatic fun removing(screen: Screen, next: Screen?, remove: Runnable) {
         val terminal = next is DeathScreen
         // CombatKill may install DeathScreen before Health(0). Use the accepted destination,
@@ -75,10 +81,29 @@ internal object NativeScreenLifecycle {
         lifecycle.removing(screen, next, terminal, remove)
     }
     @JvmStatic fun preservesMenuOnRemoval(screen: Screen, menu: AbstractContainerMenu, player: Player): Boolean {
-        if (!lifecycle.preservesMenuOnRemoval(screen) || (screen as? AbstractContainerScreen<*>)?.menu !== menu) return false
+        val next = lifecycle.removalDestination(screen) ?: return false
+        if ((screen as? AbstractContainerScreen<*>)?.menu !== menu) return false
         val client = Minecraft.getInstance()
-        return client.isSameThread && client.player === player && player.isAlive && !player.isRemoved &&
-            player.containerMenu === menu
+        if (!client.isSameThread || client.player !== player || !player.isAlive || player.isRemoved) return false
+        if (lifecycle.preservesMenuOnRemoval(screen)) return player.containerMenu === menu
+        // A mode transition replaces the inventory view without closing the server's
+        // InventoryMenu. This also applies with no carried grants or restore reply.
+        if (menu !== player.inventoryMenu || next === screen || client.connection?.connection?.isConnected != true ||
+            screen !is LatticeInventoryScreen && screen.javaClass != InventoryScreen::class.java) return false
+        val mode = client.gameMode ?: return false
+        return when {
+            // The picker constructor has already replaced player.containerMenu.
+            next is CreativeModeInventoryScreen -> mode.hasInfiniteItems() && player.containerMenu === next.menu &&
+                (screen is LatticeInventoryScreen || mode.previousPlayerMode == GameType.SPECTATOR)
+            player.containerMenu !== menu -> false
+            next is LatticeInventoryScreen -> next.menu === menu && mode.playerMode.isSurvival &&
+                mode.previousPlayerMode?.isSurvival == false
+            // PlayerInfo can trigger containerTick's spectator transition a tick
+            // before CHANGE_GAME_MODE updates the local game mode.
+            next is InventoryScreen && next.javaClass == InventoryScreen::class.java -> screen is LatticeInventoryScreen &&
+                next.menu === menu && (player.isSpectator || mode.playerMode == GameType.SPECTATOR)
+            else -> false
+        }
     }
     @JvmStatic fun removed(screen: Screen) = lifecycle.removed(screen)
     fun explicitlyClosed(screen: Screen) = lifecycle.explicitlyClosed(screen)
@@ -105,6 +130,12 @@ internal object NativeScreenLifecycle {
         VanillaInventoryNavigation.installed(screen)
         input.installed(screen)
         if (screen == null) return
+        // Creative -> spectator installs a vanilla inventory, bypassing the
+        // Lattice inventory's normal repair of the client-only picker menu.
+        val player = client.player
+        if (screen.javaClass == InventoryScreen::class.java && player != null &&
+            player.containerMenu is CreativeModeInventoryScreen.ItemPickerMenu && client.gameMode?.hasInfiniteItems() == false)
+            player.containerMenu = player.inventoryMenu
         if (screen is LatticeInventoryScreen && screen.retiredNativeHost) { rejectReturn(screen); return }
         if (!lifecycle.mayAttach(screen) || !lifecycle.installed(screen)) { rejectReturn(screen); return }
         if (client.screen === screen) SharedOverlayHost.initialized(screen)
@@ -127,6 +158,27 @@ internal object NativeScreenLifecycle {
         if (key == GLFW.GLFW_KEY_ESCAPE || client.options.keyInventory.isActiveAndMatches(InputConstants.getKey(key, scan))) screen.onClose()
         return true
     }
+    /** Observe both edges even when two mode packets arrive in the same client tick. */
+    @JvmStatic fun gameModeChanged(connection: Connection) {
+        val client = Minecraft.getInstance()
+        if (client.connection?.connection !== connection || !connection.isConnected) return
+        val screen = client.screen
+        if (!CarriedContainerClientState.allowsAccessMode(client)) {
+            CarriedContainerClientState.checkLifecycle()
+            if (screen is AbstractContainerScreen<*> && screen !is LatticeInventoryScreen && client.screen === screen)
+                lifecycle.suspendOverlay(screen)
+            return
+        }
+        val player = client.player ?: return
+        if (client.gameMode?.previousPlayerMode?.isSurvival != false || !player.isAlive || player.isRemoved ||
+            screen !is AbstractContainerScreen<*> || player.containerMenu !== screen.menu) return
+        // Creative's picker already transitions through InventoryScreen on its own.
+        // A spectator inventory or a rapid round trip needs a new inventory owner.
+        if (screen is LatticeInventoryScreen || screen.javaClass == InventoryScreen::class.java)
+            client.setScreen(InventoryScreen(player))
+        else SharedOverlayHost.initialized(screen)
+    }
+
     @JvmStatic fun tick() {
         VanillaInventoryNavigation.tick()
         val screen = Minecraft.getInstance().screen ?: return

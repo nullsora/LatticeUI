@@ -1,7 +1,9 @@
 package com.nullsora.latticeui.mixin;
 
 import com.nullsora.latticeui.client.actions.carried.CarriedContainerClientState;
+import com.nullsora.latticeui.client.session.NativeScreenLifecycle;
 import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
 import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -21,5 +23,12 @@ public abstract class ClientPacketListenerRespawnMixin {
     private void latticeui$revokeBeforeRespawn(ClientboundRespawnPacket packet, CallbackInfo callback) {
         // Off-thread dispatch throws at the guard; only its main-thread replay reaches here.
         CarriedContainerClientState.resetForLifecycle(((ClientPacketListener)(Object)this).getConnection());
+    }
+
+    @Inject(method = "handleGameEvent", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/multiplayer/MultiPlayerGameMode;setLocalMode(Lnet/minecraft/world/level/GameType;)V",
+        shift = At.Shift.AFTER), require = 1, allow = 1)
+    private void latticeui$modeChanged(ClientboundGameEventPacket packet, CallbackInfo callback) {
+        NativeScreenLifecycle.gameModeChanged(((ClientPacketListener)(Object)this).getConnection());
     }
 }

@@ -15,8 +15,119 @@ import com.nullsora.latticeui.client.diagnostics.UiPerformanceMeasurement
 import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.api.client.HostGeometryPublisher
 import com.nullsora.latticeui.api.client.HostGuiRect
+import com.nullsora.latticeui.api.client.recipe.ClientRecipeFillPrompt
+import com.nullsora.latticeui.api.client.recipe.RecipeFillOverlay
+import com.nullsora.latticeui.client.support.withNativeWidgetAudio
+import net.minecraft.client.Minecraft
+import net.minecraft.client.gui.GuiGraphics
+import net.minecraft.client.gui.screens.Screen
+import net.minecraft.network.chat.Component
+import org.lwjgl.glfw.GLFW
 
 class NativePageLifecycleTest {
+    @Test fun `recipe feedback releases host input immediately without waiting for the notice to expire`() = withNativeWidgetAudio {
+        val client = Minecraft.getInstance()
+        val previous = client.screen
+        val host = object : Screen(Component.empty()) {}
+        val prompt = object : ClientRecipeFillPrompt {
+            override var closed = false
+            override var blocksInput = true
+            var choices = 0
+            override fun tick(screen: Screen, ready: Boolean) = Unit
+            override fun render(screen: Screen, graphics: GuiGraphics, mouseX: Int, mouseY: Int) = Unit
+            override fun press(screen: Screen, mouseX: Double, mouseY: Double) { choices++; blocksInput = false }
+        }
+        try {
+            client.screen = host
+            RecipeFillOverlay.attach(prompt) { client.screen === host }
+            assertTrue(RecipeFillOverlay.press(host, 1.0, 1.0, 0))
+            assertFalse(RecipeFillOverlay.blocks(host))
+            assertFalse(RecipeFillOverlay.press(host, 1.0, 1.0, 0))
+            assertFalse(RecipeFillOverlay.key(host, GLFW.GLFW_KEY_ESCAPE))
+            assertEquals(1, prompt.choices)
+        } finally {
+            prompt.closed = true
+            RecipeFillOverlay.blocks(host)
+            client.screen = previous
+        }
+    }
+
+    @Test fun `accepted destination is visible during early retirement and never leaks into nested or failed removals`() {
+        val parent = Any()
+        val destination = Any()
+        val lifecycle = NativePageLifecycle { parent }
+        lifecycle.register(parent, NativePageLifecycle.ReturnTarget({ false }, { it }, {})) {
+            assertSame(destination, lifecycle.removalDestination(parent))
+            lifecycle.removing(parent, null) { assertNull(lifecycle.removalDestination(parent)) }
+            assertSame(destination, lifecycle.removalDestination(parent))
+        }
+        assertThrows(IllegalStateException::class.java) {
+            lifecycle.removing(parent, destination) { error("native removal failed") }
+        }
+        assertNull(lifecycle.removalDestination(parent))
+    }
+
+    @Test fun `mode suspension permits a fresh overlay on the same native screen without reusing the old callback`() {
+        val screen = Any()
+        val lifecycle = NativePageLifecycle { screen }
+        val target = NativePageLifecycle.ReturnTarget<Any>({ true }, { it }, {})
+        val exits = mutableListOf<Int>()
+        lifecycle.register(screen, target) { exits += 1 }
+        lifecycle.suspendOverlay(screen)
+        assertEquals(listOf(1), exits)
+        assertFalse(lifecycle.tracks(screen))
+        assertTrue(lifecycle.mayAttach(screen))
+        lifecycle.register(screen, target) { exits += 2 }
+        lifecycle.removed(screen)
+        assertEquals(listOf(1, 2), exits)
+    }
+
+    @Test fun `recipe prompt follows only its installed native return and never the next use of the same screen`() {
+        for (reuseScreen in listOf(true, false)) {
+            val original = Any()
+            val page = Any()
+            var current = original
+            var valid = true
+            val lifecycle = NativePageLifecycle { current }
+            val target = NativePageLifecycle.ReturnTarget<Any>({ valid }, { if (reuseScreen) it else Any() }, {})
+            lifecycle.register(original, target) {}
+            fun open() {
+                val host = current
+                assertEquals(PageOpenResult.Opened, lifecycle.open(host, Runnable {
+                    lifecycle.removing(host, page) {}
+                    current = page
+                }))
+            }
+            fun install(parent: Any) {
+                current = (lifecycle.prepareReturn(parent) as NativePageLifecycle.ReturnDecision.Replace).screen
+                assertTrue(lifecycle.installed(current))
+            }
+            fun attachAndBind() {
+                lifecycle.register(current, target) {}
+                lifecycle.qualify(current, { valid }, { accept, _ -> assertTrue(accept()) }, { error("unexpected rejection") })
+            }
+
+            open()
+            current = Any()
+            assertFalse(lifecycle.canReturnFrom(current, original), "a different page cannot claim this parent")
+            current = page
+            assertNull(lifecycle.closePage(page, original) {}, "a canceled close is not an installation")
+            val first = requireNotNull(lifecycle.closePage(page, original) { install(original) })
+            assertTrue(first())
+            assertTrue(lifecycle.blocksInput(current), "the prompt must wait for a new binding")
+            attachAndBind()
+            assertTrue(first())
+            assertFalse(lifecycle.blocksInput(current))
+            val returned = current
+            open()
+            val second = requireNotNull(lifecycle.closePage(page, returned) { install(returned); attachAndBind() })
+            assertFalse(first())
+            assertTrue(second())
+            valid = false
+            assertFalse(second())
+        }
+    }
+
     @Test fun `only a valid committed native page departure preserves carried restore without changing return qualification`() {
         val parent = Any(); val page = Any()
         var current: Any? = parent

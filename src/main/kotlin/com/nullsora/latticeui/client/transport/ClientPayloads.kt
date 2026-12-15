@@ -5,6 +5,7 @@ import com.nullsora.latticeui.LatticeUI
 import com.nullsora.latticeui.client.actions.ClientActionTransport
 import com.nullsora.latticeui.client.actions.ClientHostCommands
 import com.nullsora.latticeui.client.actions.carried.CarriedContainerClientState
+import com.nullsora.latticeui.client.actions.carried.CreativeSourceBaseline
 import com.nullsora.latticeui.shared.actions.ActionRequest
 import com.nullsora.latticeui.shared.actions.HostInventoryIntent
 import com.nullsora.latticeui.shared.actions.HostCommandModel
@@ -49,4 +50,5 @@ internal object ClientPayloads : ClientActionTransport {
     fun accept(v: Carried.Closed, c: Connection) = CarriedContainerClientState.acceptClosed(v.model(), c)
     fun accept(v: Carried.SavedState, c: Connection) = CarriedContainerClientState.acceptSaved(v.model(), c)
     fun accept(v: Carried.RestoreCancelled, c: Connection) = CarriedContainerClientState.acceptRestoreCancelled(v.model(), c)
+    fun accept(v: Carried.CreativeBaseline, c: Connection) = CreativeSourceBaseline.accept(v.slots, c)
 }
