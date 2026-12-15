@@ -1,12 +1,19 @@
 # 跨仓任务队列：JEI、容器标签与来源联动
 
+## 2026-12-15：结案与当前依赖
+
+- [本体 21](issues/21-extension-inventory-lifecycle.md) 已结案。核对本体 25～28 的 `Completion` 字段，原结案日期分别为 2026-10-15、2026-11-24、2026-11-25、2026-11-28。
+- 下表八张任务及附属 08～10 均已完成。[本体 22](issues/22-extension-regions-complete-example.md) 和[附属 11](../../../latticeui-compat-1.21.1/.scratch/latticeui-compat/issues/11-protected-regions-and-coexistence.md) 的前置均已满足；[附属 12](../../../latticeui-compat-1.21.1/.scratch/latticeui-compat/issues/12-first-batch-verification-and-guide.md) 仍依赖附属 11。
+
+## 2026-11-16：原始编排快照
+
 确认日期：2026-11-16。用户批准合并后的五张新票及其阻塞边，仅授权发布本地Markdown，不启动实现、构建、客户端、提交或推送。
 
 本体沿原编号追加26～28，附属沿原编号追加13～14；复用附属05／06／07，不重编号、不复制票据，不修改或关闭父票21／22及已有任务。`ready-for-agent` 是triage，不等于已完成或本次获得实施授权。
 
 ## 建议资源顺序（不是额外阻塞边）
 
-| 顺序 | 票据 | 真正Blocked by | 当前含义 |
+| 顺序 | 票据 | 真正Blocked by | 发布时说明 |
 | --- | --- | --- | --- |
 | 1 | [附属13：JEI显隐与独立书签](../../../latticeui-compat-1.21.1/.scratch/latticeui-compat/issues/13-jei-host-visibility-and-bookmarks.md) | 无 | 设计已确认，未实施 |
 | 2 | [本体26：潜影盒标签交互／批量范围](issues/26-carried-container-tabs-and-operation-scopes.md) | 无 | 含必要prefactor，本次GUI完整闭环 |
@@ -19,7 +26,7 @@
 
 本体28不依赖标签完成，附属05也不等待本体21；上表是降低交叉修改与先交付价值的建议顺序，不能改写为一条串行阻塞链。并行工作仍须用户授权并处理同文件冲突，不因队列显示可执行而自动开代理或实施。
 
-## Frontier
+## 发布时的可执行任务
 
 截至本次发布，无完成字段的新票均未实施。新票中附属13、本体26、本体28无票据阻塞；旧附属05的唯一硬前置01已有完成字段，也在可执行前沿。本体27、附属06／07／14按其实际前置完成字段解锁。开始时重新读取票据和完成记录，不把本文静态快照当作永久状态。
 

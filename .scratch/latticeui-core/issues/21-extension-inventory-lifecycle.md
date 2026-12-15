@@ -4,6 +4,8 @@
 
 Blocked by: 20 — 公开模块接入与真实显示／命令联动。
 Status: ready-for-agent
+Completion: completed
+Completed: 2026-12-15
 Phase: P5
 
 依据：[本体规格](../spec.md)、[附属规格](../../../../latticeui-compat-1.21.1/.scratch/latticeui-compat/spec.md)、[ADR 0008](../../../../docs/adr/0008-generic-recipe-fill-and-jei-entry.md)。覆盖故事 51、53～60、63，验证 E2～E4／S1。
@@ -88,3 +90,9 @@ Phase: P5
 ### 2026-12-15：附属 08～10 结案记录
 
 用户确认附属 08～10 结案。填入操作改为确定目标后后台核验、直接提交，结果提示立即放行宿主输入。两仓最终验证见[附属 09](../../../../latticeui-compat-1.21.1/.scratch/latticeui-compat/issues/09-recipe-targets-and-jei-action.md#2026-12-15直接填入)。本票仍按独立验收条件保留开放。
+
+### 2026-12-15：用户确认结案
+
+- 用户确认按整体验收结案。本体 `c53e39a`、附属 `05b95ec`：附属 05～10 已完成，Curios、精妙背包及 BD 的真实接入覆盖动态槽、来源撤权、目标与材料源；原版工作台验证用 Adapter 覆盖扩展性。上述复审阻塞均已解决。
+- 最终两仓 `fullCheck`：本体 JUnit 758 通过、4 项符号链接测试跳过，GameTest 185/185；附属 JUnit 139/139，GameTest 41/41。两仓发布包隔离通过。沿用附属 05 已记录的 Curios 外观槽缩减限制。
+- 本次接受用户整体验收，不将未单独记录的 GUI、手势或双客户端走查记为逐项通过。解除[本体 22](22-extension-regions-complete-example.md) 和[附属 11](../../../../latticeui-compat-1.21.1/.scratch/latticeui-compat/issues/11-protected-regions-and-coexistence.md) 对本票的依赖；四目标组合共存与专服玩家隔离按后续票的验证范围执行。
