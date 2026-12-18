@@ -1,5 +1,8 @@
 package com.nullsora.latticeui.client.extensions
 import com.nullsora.latticeui.client.extensions.settings.settingsPort
+import com.nullsora.latticeui.client.editing.ManagementPanel
+import com.nullsora.latticeui.client.host.openTitleProperties
+import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.nullsora.latticeui.client.interaction.UiSurfaceOrder
 import com.nullsora.latticeui.client.session.NativePageLifecycle
 import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
@@ -29,6 +32,7 @@ import com.nullsora.latticeui.api.client.ClientModuleRegistry
 import com.nullsora.latticeui.api.client.ModuleClientSnapshot
 import com.nullsora.latticeui.api.client.ModuleInput
 import com.nullsora.latticeui.api.client.ModuleInputReply
+import com.nullsora.latticeui.api.client.ModuleMinimizedState
 import com.nullsora.latticeui.api.client.ModuleRenderFrame
 import com.nullsora.latticeui.api.client.inventory.ModuleInventoryAxis
 import com.nullsora.latticeui.api.client.inventory.ModuleInventoryHoverArea
@@ -48,6 +52,7 @@ import com.nullsora.latticeui.api.client.commands.CommandSubmission
 import com.nullsora.latticeui.api.client.commands.HostCommandPort
 import com.nullsora.latticeui.api.commands.CommandCodecs
 import net.minecraft.client.gui.GuiGraphics
+import net.minecraft.client.gui.components.Button
 import net.minecraft.SharedConstants
 import net.minecraft.network.chat.Component
 import net.minecraft.server.Bootstrap
@@ -194,7 +199,7 @@ class ClientModuleRuntimeRoutingTest {
                 assertTrue(port.place(13, placements))
                 assertEquals(13L, runtime.inventorySlotAt(slotX, slotY)?.target?.generation)
                 session.setMode(LayoutMode.EDIT)
-                assertTrue(session.hideModule(first))
+                assertTrue(session.minimizeModule(first))
                 assertNull(port.snapshot())
                 assertNull(runtime.inventorySlotAt(slotX, slotY))
             }
@@ -747,7 +752,7 @@ class ClientModuleRuntimeRoutingTest {
             runtime.mousePressed(bounds.left + 3, bounds.top + 4, 0)
             runtime.mouseReleased(bounds.left + 3, bounds.top + 4, 0)
             session.setMode(LayoutMode.EDIT)
-            session.hideModule(first); session.restoreModule(first)
+            session.minimizeModule(first); session.restoreModule(first)
             session.setMode(LayoutMode.USE)
             assertFalse(requireNotNull(liveGuard).invoke())
             callbacks.last().invoke()
@@ -877,7 +882,7 @@ class ClientModuleRuntimeRoutingTest {
             assertTrue(instance.visibilityToken === visibility, "availability alone must establish a new lifetime")
             assertEquals(2, contexts.size)
             session.setMode(LayoutMode.EDIT)
-            assertTrue(session.hideModule(first))
+            assertTrue(session.minimizeModule(first))
             assertTrue(session.restoreModule(first))
             session.setMode(LayoutMode.USE)
             ClientModuleDispatcher.tick(listOf(runtime))
@@ -1085,7 +1090,75 @@ class ClientModuleRuntimeRoutingTest {
     }
 
     @Test
-    fun `hide then restore before a tick cannot revive old context or writer and does not rebuild another instance`() {
+    fun `minimizing transfers only local presentation to a fresh lifetime and retires input immediately`() {
+        val clients = mutableListOf<ModuleClientContext>()
+        val events = mutableListOf<String>()
+        val browsing = object : ModuleMinimizedState { override val taskbarLabel = "#12" }
+        openInputRuntime { context ->
+            clients += context
+            object : ClientModule {
+                override fun render(frame: ModuleRenderFrame) {}
+                override fun input(event: ModuleInput) =
+                    ModuleInputReply(consumed = true, capturePointer = true, focus = ModuleFocusRequest.TEXT)
+                override fun saveMinimizedState(): ModuleMinimizedState {
+                    assertNull(context.snapshot())
+                    events += "save"
+                    return browsing
+                }
+                override fun restoreMinimizedState(state: ModuleMinimizedState) {
+                    assertTrue(state === browsing)
+                    assertEquals(ModuleFocus.NONE, context.snapshot()?.focus)
+                    events += "restore"
+                }
+                override fun tick(state: ModuleClientSnapshot) { events += "tick" }
+                override fun close() { events += "close" }
+            }
+        }.use { (runtime, session, id) ->
+            runtime.tick(1)
+            val old = clients.single()
+            val bounds = requireNotNull(session.visibleModuleView(id)?.contentBounds)
+            assertTrue(runtime.mousePressed(bounds.left + 2, bounds.top + 2, 0))
+            assertTrue(runtime.hasTextFocus && runtime.hasPointerCapture)
+            assertTrue(session.minimizeModule(id))
+            runtime.synchronizeVisibility()
+            assertNull(old.snapshot())
+            assertFalse(runtime.hasFocus || runtime.hasPointerCapture)
+            assertEquals("#12", runtime.taskbarLabel(id))
+            assertTrue(runtime.mouseReleased(bounds.left + 2, bounds.top + 2, 0))
+            runtime.tick(2)
+            assertEquals(listOf("tick", "save", "close"), events)
+            assertTrue(session.restoreModule(id))
+            assertNull(runtime.taskbarLabel(id))
+            runtime.tick(3)
+            assertEquals(listOf("tick", "save", "close", "restore", "tick"), events)
+            assertTrue(old.generation != clients.last().generation)
+            assertNull(old.snapshot())
+            assertFalse(runtime.hasFocus || runtime.hasPointerGesture)
+
+            val beforeFailure = clients.last()
+            events.clear()
+            val panel = ManagementPanel(session, {}, {}, saveModuleAction = { false })
+            panel.openTitleProperties(session, id, 800, 600)
+            val minimize = panel.inPlaceWidgets.filterIsInstance<Button>().single {
+                it.message == Component.translatable("screen.latticeui.manage.minimize")
+            }
+            val x = minimize.x + 1.0
+            val y = minimize.y + 1.0
+            assertTrue(withNativeWidgetAudio { panel.mouseClicked(x, y, 0) })
+            assertTrue(panel.mouseReleased(x, y, 0))
+            assertEquals(Component.translatable("screen.latticeui.inplace.save_failed"), panel.inPlaceStatus)
+            assertTrue(session.isModuleExpanded(id))
+            runtime.synchronizeVisibility()
+            assertNull(beforeFailure.snapshot())
+            assertNull(runtime.taskbarLabel(id))
+            runtime.tick(4)
+            assertEquals(listOf("save", "close", "restore", "tick"), events)
+            assertTrue(beforeFailure.generation != clients.last().generation)
+        }
+    }
+
+    @Test
+    fun `minimize then restore before a tick cannot revive old context or writer and does not rebuild another instance`() {
         val text = StringSetting("text", "", 32, SettingSharing.SHARED_DISPLAY)
         val common = ModuleRegistry.Builder(includeBuiltIns = false)
         common.register(ModuleDefinition("examplemod:lifetime", "examplemod.lifetime", setOf(LayoutKind.BACKPACK), InstancePolicy.MULTIPLE,
@@ -1117,7 +1190,7 @@ class ClientModuleRuntimeRoutingTest {
             val other = contexts.getValue(b.instanceId).single()
             assertTrue(old.settings.submit(0, 1, mapOf("text" to "kept")) is SettingsCommitResult.Applied)
             session.setMode(LayoutMode.EDIT)
-            assertTrue(session.hideModule(a.instanceId))
+            assertTrue(session.minimizeModule(a.instanceId))
             assertTrue(session.restoreModule(a.instanceId))
             session.setMode(LayoutMode.USE)
             val bytes = Files.readAllBytes(store.path(scope, LayoutKind.BACKPACK))

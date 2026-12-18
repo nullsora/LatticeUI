@@ -27,15 +27,18 @@ import org.lwjgl.glfw.GLFW
 import com.nullsora.latticeui.client.host.SharedOverlayHostRouting
 import com.nullsora.latticeui.client.editing.ManagementPanel
 import com.nullsora.latticeui.client.host.openTitleProperties
-import com.nullsora.latticeui.shared.catalog.ModuleType
 
 class ClientModuleHostContentTest {
     @TempDir lateinit var directory: Path
 
     @TestFactory fun `title editor fences consumed key repeats until the matching physical release`() =
         LayoutKind.entries.map { kind -> DynamicTest.dynamicTest(kind.name) {
-            val session = LayoutSession(kind).also { it.resize(801, 601) }
-            val id = session.visibleModuleViews.first { it.type == ModuleType.INVENTORY_CONTROLS }.instanceId
+            val registry = ModuleRegistry.Builder(includeBuiltIns = false).apply {
+                register(ModuleDefinition("trace:title", "trace.title", LayoutKind.entries.toSet(), InstancePolicy.SINGLE,
+                    listOf(DisplayVariant("fixed", "trace.fixed", FootprintSpec.Fixed(ModuleGridSize(4, 4))))))
+            }.freeze()
+            val session = LayoutSession(kind, registry.types).also { it.resize(801, 601) }
+            val id = requireNotNull(session.addModule(registry.types.single())).instanceId
             val panel = ManagementPanel(session, {}, {})
             val drop = GLFW.GLFW_KEY_Q
             val esc = GLFW.GLFW_KEY_ESCAPE

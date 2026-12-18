@@ -20,6 +20,7 @@ enum class UiSurface(val layer: UiLayer, val z: Int, val acceptsPointer: Boolean
     MODULE_PREVIEW(UiLayer.EDIT, 3100), MODULE_PREVIEW_ITEM(UiLayer.EDIT, 3110), EDIT_OUTLINE(UiLayer.EDIT, 3200),
     PROTECTION(UiLayer.EDIT, 3300, true), IN_PLACE(UiLayer.IN_PLACE, 4000, true),
     MANAGEMENT(UiLayer.MANAGEMENT, 5200, true), BANNER(UiLayer.MANAGEMENT, 5500, true),
+    TASKBAR(UiLayer.MANAGEMENT, 5600, true),
     POPUP(UiLayer.POPUP, 6000, true), TOOLTIP(UiLayer.TOOLTIP, 7000), CURSOR(UiLayer.CURSOR, 8200),
 }
 

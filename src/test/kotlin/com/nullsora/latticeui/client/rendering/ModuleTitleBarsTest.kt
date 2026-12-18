@@ -20,23 +20,24 @@ class ModuleTitleBarsTest {
     private val viewport = UiRect(0.0, 0.0, 201.0, 137.0)
 
     @Test
-    fun `constant title rows are half open with separate group grab page and close regions`() {
-        val control = view("control", UiRect(10.5, 20.5, 18.0, 36.0), ModuleType.INVENTORY_CONTROLS, always = true)
+    fun `constant title rows are half open with separate group grab page minimize and close regions`() {
+        val narrow = view("narrow", UiRect(10.5, 20.5, 18.0, 36.0), always = true)
         val carried = view("carried", UiRect(35.5, 20.5, 162.0, 54.0), ModuleType.CARRIED_SHULKER, always = true)
-        val hidden = control.copy(instanceId = "hidden", isVisible = false)
+        val minimized = narrow.copy(instanceId = "minimized", isVisible = false, minimizedOrder = 1)
         val collapsed = carried.copy(instanceId = "collapsed", isTemporarilyCollapsed = true)
-        val result = ModuleTitleBars.project(listOf(control, carried, hidden, collapsed), viewport, emptyList(), 50.5, 12.0,
+        val result = ModuleTitleBars.project(listOf(narrow, carried, minimized, collapsed), viewport, emptyList(), 50.5, 12.0,
             canHover = false)
-        val (required, tabs) = result.titles
+        val (ordinary, tabs) = result.titles
 
-        assertEquals(UiRect(10.5, 11.5, 18.0, 9.0), required.bounds)
-        assertEquals(UiSurface.MODULE_TITLE, required.surface)
-        assertNull(required.close)
-        assertNull(required.grab)
-        assertEquals(required.bounds, required.tabBounds)
+        assertEquals(UiRect(10.5, 11.5, 18.0, 9.0), ordinary.bounds)
+        assertEquals(UiSurface.MODULE_TITLE, ordinary.surface)
+        assertNull(ordinary.minimize)
+        assertNull(ordinary.grab)
+        assertEquals(10.0, ordinary.tabBounds.width)
         assertEquals(UiRect(35.5, 11.5, 162.0, 9.0), tabs.bounds)
-        assertEquals(UiRect(35.5, 11.5, 8.0, 8.0), tabs.grab)
-        assertEquals(UiRect(43.5, 11.5, 146.0, 9.0), tabs.tabBounds)
+        assertEquals(UiRect(35.5, 11.5, 8.0, 9.0), tabs.grab)
+        assertEquals(UiRect(43.5, 11.5, 138.0, 9.0), tabs.tabBounds)
+        assertEquals(UiRect(181.5, 11.5, 8.0, 9.0), tabs.minimize)
         assertEquals(UiRect(189.5, 11.5, 8.0, 9.0), tabs.close)
         assertEquals(carried.contentBounds, tabs.content)
         assertEquals(tabs, result.titleAt(197.499, 20.499))
@@ -77,6 +78,8 @@ class ModuleTitleBarsTest {
         val base = checkNotNull(project(172.0, 21.0).hover)
         val inward = checkNotNull(project(172.0, 12.0, base).hover)
         assertEquals(UiRect(162.5, 11.5, 27.0, 9.0), inward.bounds)
+        assertEquals(UiRect(173.5, 11.5, 8.0, 9.0), inward.minimize)
+        assertEquals(11.0, inward.tabBounds.width)
         assertEquals(UiSurface.HOVER_TITLE, inward.surface)
         assertEquals(inward, project(163.0, 12.0, inward).titleAt(163.0, 12.0))
         assertEquals("neighbour", project(163.0, 12.0, inward, canHover = false).titleAt(163.0, 12.0)?.instanceId)
@@ -98,11 +101,13 @@ class ModuleTitleBarsTest {
         assertEquals(UiRect(12.5, 11.5, 9.0, 9.0), title?.bounds)
         assertEquals(title?.bounds, title?.tabBounds)
         assertNull(title?.close)
+        assertNull(title?.minimize)
         assertNull(compact.hover)
 
         val extended = ModuleTitleBars.project(listOf(module), viewport, emptyList(), 14.0, 13.0, canHover = true)
         assertEquals(extended.hover, extended.titles.single())
         assertEquals(UiRect(31.5, 11.5, 8.0, 9.0), extended.hover?.close)
+        assertEquals(UiRect(23.5, 11.5, 8.0, 9.0), extended.hover?.minimize)
     }
 
     @Test
@@ -276,21 +281,20 @@ class ModuleTitleBarsTest {
     @Test
     fun `extended always title and pinned bottom preview use the same title body silhouette`() {
         val content = UiRect(30.5, 45.5, 18.0, 18.0)
-        val owner = view("controls", content, ModuleType.INVENTORY_CONTROLS, always = true)
+        val owner = view("wide", content.copy(width = 36.0), always = true)
         val projection = ModuleTitlePresentation()
         projection.update(listOf(owner), viewport, emptyList(), 31.5, 39.5, true, null, null, null)
-        // Compact required controls extend only when narrower than two layout units.
         assertNull(projection.redrawnTitleOwner)
-        val compact = view("controls", content.copy(width = 9.0), ModuleType.INVENTORY_CONTROLS, always = true)
+        val compact = view("offhand", content, always = true)
         projection.update(listOf(compact), viewport, emptyList(), 31.5, 39.5, true, null, null, null)
         val extended = requireNotNull(projection.title(compact.instanceId))
-        assertEquals(18.0, extended.bounds.width)
+        assertEquals(27.0, extended.bounds.width)
         assertTrue(projection.replacementTrim(null).any { it.rect.contains(45.5, 34.5) })
         val cache = ModuleDrawingPlanCache()
         val normal = cache.forLayout(1, listOf(compact))
         val stripped = cache.forLayout(1, listOf(compact), titleInstance = projection.redrawnTitleOwner)
-        assertTrue(normal.controls.any { !requireNotNull(compact.displayBounds).encloses(it.rect) })
-        assertTrue(stripped.controls.all { requireNotNull(compact.displayBounds).encloses(it.rect) })
+        assertTrue(normal.background.any { !requireNotNull(compact.displayBounds).encloses(it.rect) })
+        assertTrue(stripped.background.all { requireNotNull(compact.displayBounds).encloses(it.rect) })
 
         val hover = view("moving", content)
         val upperRow = content.copy(top = content.top - 9, height = 9.0)

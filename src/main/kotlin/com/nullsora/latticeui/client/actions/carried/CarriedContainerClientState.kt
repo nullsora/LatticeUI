@@ -65,10 +65,14 @@ object CarriedContainerClientState {
     private val requestSequence = AtomicLong(System.currentTimeMillis() * 1000)
     internal fun nextRequestId(): Long = requestSequence.incrementAndGet()
     val accesses: List<CarriedAccessModel.State> get() = active.values.filter { pendingReady?.grant !== it }
-    val readyTokens: List<Long> get() = accesses.map { it.token }
-    fun readyTokens(containerId: Int): List<Long> = accesses.filter { it.containerId == containerId }.map { it.token }
+    val readyTokens: List<Long> get() = active.values.mapNotNull { if (pendingReady?.grant === it) null else it.token }
+    fun readyTokens(containerId: Int): List<Long> = active.values.mapNotNull {
+        if (it.containerId == containerId && pendingReady?.grant !== it) it.token else null
+    }
     /** Presentation can exist while Ready stock is pending, without granting inventory input. */
     internal fun ownsPage(grant: CarriedAccessModel.State): Boolean = active[grant.token] === grant
+    internal fun isReadyPage(grant: CarriedAccessModel.State): Boolean =
+        ownsPage(grant) && pendingReady?.grant !== grant
 
     internal fun stockBindings(host: ClientHostInteraction, containerId: Int, epoch: Long): List<CarriedAccessModel.State> =
         active.values.filter { it.containerId == containerId && it.epoch == epoch && grantOwners[it.token]?.view?.interactions === host }

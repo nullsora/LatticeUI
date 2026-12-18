@@ -12,7 +12,6 @@ internal data class SavedModule(
     val offset: GridOffset,
     val anchor: LayoutAnchor,
     val size: ModuleSize,
-    val hidden: Boolean,
     val variantId: String? = null,
     val original: JsonObject? = null,
     val settings: ModuleSettings? = null,

@@ -20,6 +20,44 @@ class ShulkerLayoutTest {
     @TempDir lateinit var directory: Path
 
     @Test
+    fun `minimized groups reuse the only slot and reauthorize in taskbar order without free space`() {
+        val type = ModuleType.CARRIED_SHULKER
+        for (kind in LayoutKind.entries) {
+            val layout = LayoutSession(kind, listOf(type)).also { it.resize(162, 72) }
+            val first = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(true))))
+            val display = requireNotNull(layout.captureCarriedContainerPresentation(first.instanceId))
+            assertTrue(layout.minimizeModule(first.instanceId))
+            assertEquals(display, layout.captureCarriedContainerPresentation(first.instanceId))
+            assertFalse(layout.isCarriedExpanded(first.instanceId))
+            assertTrue(layout.shulkerPositions.isEmpty())
+            val second = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(true))))
+            assertEquals(first.displayBounds, second.displayBounds)
+            assertFalse(layout.restoreModule(first.instanceId))
+            assertEquals(second, layout.visibleModuleViews.single())
+            assertTrue(layout.minimizeModule(second.instanceId))
+            assertTrue(layout.restoreModule(first.instanceId))
+            assertEquals(first, layout.visibleModuleViews.single())
+            assertTrue(layout.shulkerPositions.isEmpty())
+
+            val fresh = LayoutSession(kind, listOf(type))
+            fresh.reserveMinimizedOrder(8)
+            val later = requireNotNull(fresh.activateMinimizedCarriedContainer(display, 8))
+            val earlier = requireNotNull(fresh.activateMinimizedCarriedContainer(display, 3))
+            assertNull(fresh.activateMinimizedCarriedContainer(display, 3))
+            assertEquals(listOf(earlier, later), fresh.minimizedModuleViews)
+            assertTrue(fresh.collapsedCarriedContainerIds.isEmpty())
+            assertFalse(fresh.restoreModule(earlier.instanceId))
+            fresh.resize(162, 72)
+            assertTrue(fresh.restoreModule(earlier.instanceId))
+            assertTrue(fresh.minimizeModule(earlier.instanceId))
+            assertEquals(listOf(8L, 9L), fresh.minimizedModuleViews.map { it.minimizedOrder })
+            assertTrue(fresh.endCarriedContainer(later.instanceId))
+            assertEquals(listOf(display.position), fresh.shulkerPositions)
+            assertEquals(earlier.instanceId, fresh.minimizedModuleViews.single().instanceId)
+        }
+    }
+
+    @Test
     fun `one receipt style restore of thirty six presentations keeps original order positions and title variants`() = LayoutKind.entries.forEach { kind ->
         val types = listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)
         val old = LayoutSession(kind, types).also { it.resize(1800, 1200) }
@@ -208,9 +246,10 @@ class ShulkerLayoutTest {
         assertEquals(ModuleSize(162, 54), active.size)
         assertEquals(63.0, active.displayBounds?.height)
         assertNotNull(active.displayBounds)
-        assertFalse(session.hideModule(active.instanceId))
+        assertTrue(session.minimizeModule(active.instanceId))
         session.setMode(LayoutMode.EDIT)
-        assertFalse(session.hideModule(active.instanceId))
+        assertFalse(session.minimizeModule(active.instanceId))
+        assertTrue(session.restoreModule(active.instanceId))
         assertTrue(session.setTitleDisplay(active.instanceId, ModuleTitleDisplay.ON_HOVER))
         assertEquals(ModuleSize(162, 54), session.moduleViews.single { it.instanceId == active.instanceId }.size)
         assertTrue(session.endCarriedContainer(active.instanceId, rememberPosition = true))
@@ -483,7 +522,6 @@ class ShulkerLayoutTest {
             addProperty("anchor", "CENTER")
             addProperty("width", 162)
             addProperty("height", 54)
-            addProperty("hidden", false)
             addProperty("variant", "default")
             addProperty("titleDisplay", "always")
         })

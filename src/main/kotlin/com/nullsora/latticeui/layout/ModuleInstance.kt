@@ -12,13 +12,25 @@ internal class ModuleInstance(
     var size: ModuleSize = type.defaultSize,
     var variantId: String? = type.defaultVariantId,
     var anchor: LayoutAnchor = LayoutAnchor.CENTER,
-    var hidden: Boolean = false,
+    var minimizedOrder: Long = 0,
     var settings: ModuleSettings = type.definition.settings.defaults,
     var settingsRevision: Long = 0,
     var titleDisplay: ModuleTitleDisplay = type.defaultTitleDisplay,
 ) {
-    /** Runtime-only lifetime identity; never restored by an edit/transfer checkpoint. */
-    var visibilityToken: Any = Any()
+    val isMinimized: Boolean get() = minimizedOrder > 0
+
+    /** The outgoing lifetime knows why it ended, even if a failed save restores the layout
+     * before the runtime observes it. Checkpoints never restore this capability. */
+    class VisibilityToken {
+        var retiredByMinimize = false
+    }
+    var visibilityToken = VisibilityToken()
+        private set
+
+    fun retireVisibility() {
+        visibilityToken.retiredByMinimize = isMinimized
+        visibilityToken = VisibilityToken()
+    }
 }
 
 internal fun createModuleInstance(

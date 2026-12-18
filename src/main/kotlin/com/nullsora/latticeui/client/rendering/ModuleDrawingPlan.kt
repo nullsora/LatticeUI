@@ -111,7 +111,6 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
         val arrows: List<TextureQuad> = emptyList(),
         val preview: List<TextureQuad> = emptyList(),
         val edges: List<DecorativeEdge> = emptyList(),
-        val controls: List<TextureQuad> = emptyList(),
     )
 
     val background: List<TextureQuad> = modules.flatMap { it.background }
@@ -119,22 +118,17 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
     val arrows: List<TextureQuad> = modules.flatMap { it.arrows }
     val preview: List<TextureQuad> = modules.flatMap { it.preview }
     val edges: List<DecorativeEdge> = modules.flatMap { it.edges }
-    /** Full ordinary-generator control geometry, committed or dragging, submitted once at L10/2600. */
-    val controls: List<TextureQuad> = modules.flatMap { it.controls }
-    val committedControls: List<TextureQuad> = modules.filter { it.footprint != null }.flatMap { it.controls }
     private val footprints = modules.mapNotNull { it.footprint }
 
     /** Background, slot covers, then arrows in vertex order; only adjacent materials are batched. */
     val committedQuads: List<TextureQuad> = background + slots + arrows
     val committedRuns = textureRuns(committedQuads)
-    val controlRuns = textureRuns(controls)
     val previewRuns = textureRuns(preview)
 
     /** Inside-GUI surface only, not layout occupancy, pointer ownership or a real Slot hit.
      * Do not approximate clipped sides/corners with an outset. */
     fun containsSurface(x: Double, y: Double, includeDecoration: Boolean = true): Boolean =
-        footprints.any { it.contains(x, y) } || includeDecoration &&
-            (committedQuads.any { it.rect.contains(x, y) } || controls.any { it.rect.contains(x, y) })
+        footprints.any { it.contains(x, y) } || includeDecoration && committedQuads.any { it.rect.contains(x, y) }
 
     /** Pointer ownership is narrower than the painted inside surface when native UI is present. */
     fun ownsPointer(x: Double, y: Double, nativeRegions: Collection<UiRect>, nativeTarget: () -> Boolean): Boolean =
@@ -148,7 +142,6 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
     /** In a title-only hover, keep normal contents and slots; replace only the old outer rim. */
     private fun ModulePaint.withoutTrim(bounds: UiRect): ModulePaint = copy(
         background = background.flatMap { clipInside(it, bounds) },
-        controls = controls.flatMap { clipInside(it, bounds) },
         preview = preview.flatMap { clipInside(it, bounds) },
         edges = emptyList(),
     )
@@ -208,7 +201,6 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
                     val arrow = InventorySlotGeometry.craftingArrow(requireNotNull(module.variantId))
                     listOf(craftingArrowQuad(arrow.bounds.translated(content.left, content.top), arrow.pointsDown))
                 } else emptyList()
-                val controls = module.type == ModuleType.INVENTORY_CONTROLS
                 val tintInstance = module.instanceId.takeIf { module.type == ModuleType.CARRIED_SHULKER }
                 fun paint(quads: List<TextureQuad>, instanceTint: String? = null, frame: ModuleFrameTint? = null): List<TextureQuad> {
                     val tinted = if (skin.tint == -1 && instanceTint == null && frame == null) quads
@@ -217,13 +209,11 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
                 }
                 val base = paint(backdrop, tintInstance, appearances.frameTint(module))
                 ModulePaint(module.instanceId, bounds.takeUnless { module.isDragging },
-                    background = if (!controls && !module.isDragging) base else emptyList(),
+                    background = if (!module.isDragging) base else emptyList(),
                     slots = if (!module.isDragging) paint(slots, tintInstance) else emptyList(),
                     arrows = if (!module.isDragging) paint(arrows) else emptyList(),
-                    preview = if (module.isDragging) (if (controls) emptyList() else base) + paint(slots + arrows, tintInstance)
-                        else emptyList(),
-                    edges = if (module.isDragging) emptyList() else edges,
-                    controls = if (controls) base else emptyList())
+                    preview = if (module.isDragging) base + paint(slots + arrows, tintInstance) else emptyList(),
+                    edges = if (module.isDragging) emptyList() else edges)
             })
         }
 

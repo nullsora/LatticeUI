@@ -5,7 +5,6 @@ import com.nullsora.latticeui.client.rendering.CarriedTabRow
 import com.nullsora.latticeui.client.rendering.ModuleTitle
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.LayoutMode
-import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.layout.ModuleView
 import com.nullsora.latticeui.protection.ScreenProtectionSession
 import com.nullsora.latticeui.protection.ScreenProtectionRegion
@@ -16,8 +15,8 @@ import kotlin.math.round
 internal enum class ManagementPage { MAIN, ADD, TRANSFER, PROTECTION }
 internal enum class UiEditTool { USE, MODULE, PROTECTION }
 internal enum class ModuleAction(val translationKey: String) {
-    HIDE("screen.latticeui.manage.hide"), REMOVE("screen.latticeui.manage.remove"),
-    RESTORE("screen.latticeui.manage.restore"), RECOVER("screen.latticeui.manage.recover"),
+    MINIMIZE("screen.latticeui.manage.minimize"), REMOVE("screen.latticeui.manage.remove"),
+    RECOVER("screen.latticeui.manage.recover"),
     ORGANIZE_TABS("screen.latticeui.carried_tabs.manage"),
 }
 internal data class ProtectionOverlay(val id: String, val number: Int, val bounds: UiRect, val selected: Boolean, val preview: Boolean, val valid: Boolean)
@@ -33,6 +32,8 @@ internal class LayoutUiSession(
     private val endCarriedContainer: (String, Boolean) -> Boolean = { _, _ -> false },
     private val organizeCarriedTabs: ((String) -> Boolean)? = null,
     private val closeModule: (String) -> Boolean = { false },
+    private val minimizeAllowed: () -> Boolean = { true },
+    private val minimizeModule: (String) -> Unit = {},
 ) {
     var page = ManagementPage.MAIN
         private set
@@ -44,7 +45,9 @@ internal class LayoutUiSession(
     private var moduleTargetRevision = -1L
     var inPlaceExpanded = false
         private set
-    private enum class TitleAction { MOVE, PROPERTIES, CLOSE }
+    private enum class TitleAction { MOVE, PROPERTIES, MINIMIZE, CLOSE }
+    private fun allowed(action: TitleAction) =
+        if (action == TitleAction.MINIMIZE) minimizeAllowed() else editAllowed()
     private data class TitlePress(
         val title: ModuleTitle,
         val identity: Any,
@@ -65,9 +68,7 @@ internal class LayoutUiSession(
     val inPlaceVisible get() = inPlaceExpanded &&
         (modulesEditable && selectedModule != null ||
             protectionEditable && selectedRegion != null && !selectedRegionOffscreen && protectionDrag?.dragged != true)
-    val selectedModule get() = layout.visibleModuleViews.firstOrNull {
-        it.instanceId == moduleTarget && it.isVisible && !it.isTemporarilyCollapsed && it.displayBounds != null
-    }
+    val selectedModule get() = moduleTarget?.let(layout::visibleModuleView)
     val targetBounds get() = if (protectionEditable) selectedRegion?.bounds else selectedModule?.committedBounds
     val editTargetIdentity: Any? get() = if (protectionEditable) regionTarget?.let { "region:$it" } else moduleTargetIdentity
     fun ownsEditTarget(identity: Any): Boolean = if (protectionEditable) identity == editTargetIdentity else identity === moduleTargetIdentity
@@ -170,26 +171,24 @@ internal class LayoutUiSession(
     fun moduleActions(id: String): List<ModuleAction> {
         val module = layout.moduleViews.firstOrNull { it.instanceId == id } ?: return emptyList()
         return when {
-            !module.isVisible -> listOf(ModuleAction.RESTORE)
-            module.isOffscreen || module.isTemporarilyCollapsed -> listOf(ModuleAction.RECOVER)
+            module.isMinimized -> emptyList()
+            module.isTemporarilyCollapsed -> if (module.type.isCarried) emptyList() else listOf(ModuleAction.RECOVER)
             module.type.isCarried && !module.type.singleton && organizeCarriedTabs != null ->
-                listOf(ModuleAction.ORGANIZE_TABS, ModuleAction.REMOVE)
-            module.type.isCarried -> listOf(ModuleAction.REMOVE)
-            module.type == ModuleType.INVENTORY_CONTROLS -> emptyList()
-            else -> listOf(ModuleAction.HIDE, ModuleAction.REMOVE)
+                listOf(ModuleAction.ORGANIZE_TABS, ModuleAction.MINIMIZE, ModuleAction.REMOVE)
+            else -> listOf(ModuleAction.MINIMIZE, ModuleAction.REMOVE)
         }
     }
 
     fun canRecoverModule(id: String): Boolean =
         tool == UiEditTool.USE && protection?.enabled != false &&
-            moduleActions(id).any { it == ModuleAction.RESTORE || it == ModuleAction.RECOVER }
+            ModuleAction.RECOVER in moduleActions(id)
 
     fun performModuleAction(id: String, action: ModuleAction): EditResult {
         validate()
-        val recovery = action == ModuleAction.RESTORE || action == ModuleAction.RECOVER
+        val recovery = action == ModuleAction.RECOVER
         if (!editAllowed() || action !in moduleActions(id) ||
             (if (recovery) !canRecoverModule(id) else !modulesEditable || moduleTarget != id)) return EditResult.INVALID
-        // The pre-operation target determines the destination: hide/remove intentionally make
+        // The pre-operation target determines the destination: minimize/remove intentionally make
         // it disappear from visibleModuleViews before persistence is called.
         val target = layout.moduleViews.firstOrNull { it.instanceId == id } ?: return EditResult.INVALID
         if (action == ModuleAction.ORGANIZE_TABS) {
@@ -210,9 +209,8 @@ internal class LayoutUiSession(
         var accepted = false
         val saved = layout.commitEdit({ saveModuleAction(target) }) {
             when (action) {
-                ModuleAction.HIDE -> layout.hideModule(id)
+                ModuleAction.MINIMIZE -> layout.minimizeModule(id)
                 ModuleAction.REMOVE -> layout.removeModule(id)
-                ModuleAction.RESTORE -> layout.restoreModule(id)
                 ModuleAction.RECOVER -> layout.recoverModule(id)
                 ModuleAction.ORGANIZE_TABS -> false
             }.also { accepted = it }
@@ -334,8 +332,8 @@ internal class LayoutUiSession(
         }
         if (titlePress?.let { press ->
                 liveModuleIdentity(press.title.instanceId) !== press.identity ||
-                    layout.visibleModuleViews.none { it.instanceId == press.title.instanceId } ||
-                    draggingModule && !layout.hasInputConsumption || !editAllowed()
+                    !layout.isModuleExpanded(press.title.instanceId) ||
+                    draggingModule && !layout.hasInputConsumption || !allowed(press.action)
             } == true) {
             cancelInput()
             invalidated = true
@@ -410,10 +408,11 @@ internal class LayoutUiSession(
     fun pressTitle(title: ModuleTitle, x: Double, y: Double, button: Int, pageCount: Int = 0): Boolean {
         validate()
         if (!title.contains(x, y) || tool == UiEditTool.PROTECTION) return false
-        val module = layout.visibleModuleViews.firstOrNull { it.instanceId == title.instanceId } ?: return false
+        val module = layout.visibleModuleView(title.instanceId) ?: return false
         val action = when {
             button == 1 -> TitleAction.PROPERTIES
             button != 0 -> return false
+            title.minimize?.contains(x, y) == true -> TitleAction.MINIMIZE
             title.close?.contains(x, y) == true -> TitleAction.CLOSE
             module.type.isCarried && title.grab?.contains(x, y) != true &&
                 CarriedTabRow.at(title, pageCount)?.inEmptyTail(x, y) != true -> return false
@@ -421,7 +420,7 @@ internal class LayoutUiSession(
         }
         if (capturedButton != null || awaitingRelease(button)) return true
         // A rejected secondary press must not take the native gesture's first release.
-        if (layout.mode != LayoutMode.USE || !editAllowed()) {
+        if (layout.mode != LayoutMode.USE || !allowed(action)) {
             ClientModuleInputRetirement.retireMousePress(button)
             return true
         }
@@ -535,9 +534,10 @@ internal class LayoutUiSession(
             editFailure = legal && !saved
             return
         }
-        if (hit?.instanceId != id || !editAllowed()) return
+        if (hit?.instanceId != id || !hit.contains(x, y) || !allowed(press.action)) return
         when (press.action) {
             TitleAction.PROPERTIES -> if (!press.dragged && !press.crosses(x, y)) openProperties(id, press.title)
+            TitleAction.MINIMIZE -> if (hit.minimize?.contains(x, y) == true) minimizeModule(id)
             TitleAction.CLOSE -> if (hit.close?.contains(x, y) == true) editFailure = !closeModule(id)
             TitleAction.MOVE -> Unit
         }

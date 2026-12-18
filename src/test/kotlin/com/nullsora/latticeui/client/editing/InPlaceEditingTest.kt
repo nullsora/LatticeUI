@@ -40,7 +40,7 @@ class InPlaceEditingTest {
     }
 
     @Test fun `focused module controls can repeat until the editor dismisses their held keys`() {
-        val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CONTROLS)).also { it.resize(801, 601) }
+        val layout = EditingTestModule.layout().also { it.resize(801, 601) }
         val panel = ManagementPanel(layout, {}, {})
         val key = GLFW_KEY_DOWN
         val scan = 80
@@ -66,7 +66,7 @@ class InPlaceEditingTest {
     }
 
     @Test fun `keyboard candidate has native narration priority independent of the committed marker and Tab leaves without saving`() {
-        val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CONTROLS)).also {
+        val layout = EditingTestModule.layout().also {
             it.resize(801, 601)
         }
         val panel = ManagementPanel(layout, {}, {})
@@ -109,7 +109,7 @@ class InPlaceEditingTest {
 
     @Test fun `dropdown measures the live native labels and exposes full clipped text through its owning panel tooltip`() {
         val font = nativeTestFont()
-        val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CONTROLS)).also {
+        val layout = EditingTestModule.layout().also {
             it.resize(801, 601)
         }
         val panel = ManagementPanel(layout, {}, {}, inputFont = { font })
@@ -158,14 +158,14 @@ class InPlaceEditingTest {
     }
 
     @Test fun `compact popup keeps six contiguous sixteen pixel anchor rows and scrolls in the original order`() {
-        val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CONTROLS)).also {
+        val layout = EditingTestModule.layout().also {
             it.resize(801, 601)
         }
         val panel = ManagementPanel(layout, {}, {}, inputFont = ::nativeTestFont)
         openProperties(panel, layout, 801, 601)
         click(panel, panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Field>().last())
         val popup = requireNotNull(panel.popupPointerBounds)
-        fun rows() = panel.inPlaceWidgets.filter { it.visible && it.height <= 20 &&
+        fun rows() = panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Item>().filter { it.visible &&
             it.x >= popup.left && it.x + it.width <= popup.right && it.y >= popup.top && it.y + it.height <= popup.bottom }
         assertEquals(6, rows().size)
         assertTrue(rows().all { it.height == 16 })
@@ -199,7 +199,7 @@ class InPlaceEditingTest {
             it.updateGeometry(body, emptyMap())
             assertTrue(it.update("body", relative))
         }
-        val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(width, height) }
+        val layout = EditingTestModule.layout(LayoutKind.SHARED_OVERLAY).also { it.resize(width, height) }
         val panel = ManagementPanel(layout, { if (synchronousRebuild) rebuild() }, {}, protection = settings,
             inputFont = ::nativeTestFont, protectionChanged = {
                 if (synchronousRebuild) protectionSaved()
@@ -326,7 +326,7 @@ class InPlaceEditingTest {
     }
 
     @Test fun `resize retires module properties and a reopened anchor dropdown uses the new viewport`() {
-        val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CONTROLS)).also {
+        val layout = EditingTestModule.layout().also {
             it.resize(801, 601); it.setMode(LayoutMode.EDIT)
         }
         val id = layout.visibleModuleViews.single().instanceId
@@ -573,8 +573,8 @@ class InPlaceEditingTest {
     }
 
     @Test fun `finite dropdown arrows only locate enter persists and Escape dismisses popup before module properties`() {
-        val store = LayoutStore(root.resolve("layout"))
-        val layout = store.open(LayoutEnvironment.multiplayer("dropdown.example"), LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CONTROLS))
+        val store = EditingTestModule.store(root.resolve("layout"))
+        val layout = store.open(LayoutEnvironment.multiplayer("dropdown.example"), LayoutKind.BACKPACK, listOf(EditingTestModule.type))
             .also { it.resize(801, 601) }
         val panel = ManagementPanel(layout, {}, {}, saveLayoutEdit = { store.saveEdit(layout) }, inputFont = ::nativeTestFont)
         openProperties(panel, layout, 801, 601)
@@ -586,7 +586,7 @@ class InPlaceEditingTest {
         assertTrue(panel.keyPressed(GLFW_KEY_ESCAPE, 0, 0)); assertNull(panel.popupPointerBounds)
         open(); panel.keyPressed(GLFW_KEY_DOWN, 0, 0); panel.keyPressed(GLFW_KEY_ENTER, 0, 0)
         assertEquals("compact", layout.moduleViews.single().variantId)
-        assertEquals("compact", store.open(LayoutEnvironment.multiplayer("dropdown.example"), LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CONTROLS)).moduleViews.single().variantId)
+        assertEquals("compact", store.open(LayoutEnvironment.multiplayer("dropdown.example"), LayoutKind.BACKPACK, listOf(EditingTestModule.type)).moduleViews.single().variantId)
         open()
         val hiddenOwnerWidgets = panel.inPlaceWidgets.filter { it.visible }
         assertTrue(panel.handleEscape())
@@ -606,9 +606,9 @@ class InPlaceEditingTest {
     }
 
     @Test fun `small viewport dropdown scroll click and Enter commit while scrolling its owner away retires every old widget`() {
-        val store = LayoutStore(root.resolve("small-dropdown"))
+        val store = EditingTestModule.store(root.resolve("small-dropdown"))
         val scope = LayoutEnvironment.multiplayer("small-dropdown.example")
-        val layout = store.open(scope, LayoutKind.SHARED_OVERLAY, listOf(ModuleType.INVENTORY_CONTROLS)).also {
+        val layout = store.open(scope, LayoutKind.SHARED_OVERLAY, listOf(EditingTestModule.type)).also {
             it.resize(175, 58); it.setMode(LayoutMode.EDIT)
             assertTrue(it.setVariant(it.moduleViews.single().instanceId, "compact"))
             it.setMode(LayoutMode.USE)
@@ -640,7 +640,7 @@ class InPlaceEditingTest {
         assertTrue(panel.keyPressed(GLFW_KEY_ENTER, 0, 0))
         assertEquals(LayoutAnchor.BOTTOM_LEFT, layout.moduleViews.single().anchor)
         assertEquals(LayoutAnchor.BOTTOM_LEFT,
-            store.open(scope, LayoutKind.SHARED_OVERLAY, listOf(ModuleType.INVENTORY_CONTROLS)).moduleViews.single().anchor)
+            store.open(scope, LayoutKind.SHARED_OVERLAY, listOf(EditingTestModule.type)).moduleViews.single().anchor)
 
         val oldOwner = owners().single()
         click(panel, oldOwner)
@@ -679,9 +679,9 @@ class InPlaceEditingTest {
     }
 
     @Test fun `first footer press dismisses module properties without saving and the second reaches management`() {
-        val store = LayoutStore(root.resolve("collapse"))
+        val store = EditingTestModule.store(root.resolve("collapse"))
         val scope = LayoutEnvironment.multiplayer("collapse.example")
-        val layout = store.open(scope, LayoutKind.BACKPACK, listOf(ModuleType.INVENTORY_CONTROLS)).also {
+        val layout = store.open(scope, LayoutKind.BACKPACK, listOf(EditingTestModule.type)).also {
             it.resize(801, 601)
         }
         assertTrue(store.saveEdit(layout))
@@ -724,8 +724,8 @@ class InPlaceEditingTest {
 
         assertTrue(editor.panel.mouseClicked(350.0, 250.0, 0))
         assertTrue(editor.panel.mouseDragged(365.0, 256.0, 0))
-        val controlId = editor.layout.moduleViews.single().instanceId
-        assertTrue(editor.layout.setVariant(controlId, "compact"))
+        val moduleId = editor.layout.moduleViews.single().instanceId
+        assertTrue(editor.layout.setVariant(moduleId, "compact"))
         val changedLayout = editor.layout.moduleViews
         editor.panel.validation()
         assertFalse(editor.panel.hasPointerCapture)

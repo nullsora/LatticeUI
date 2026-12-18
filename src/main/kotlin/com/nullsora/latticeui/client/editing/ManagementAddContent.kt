@@ -106,9 +106,11 @@ internal class ManagementAddContent(
     private fun sizeHint(key: String, size: ModuleSize): Component =
         Component.translatable("screen.latticeui.manage.$key", size.width / GRID_SIZE.toInt(), size.height / GRID_SIZE.toInt())
 
-    private fun reason(plan: ModuleAddition.Blocked): Component = when (plan) {
+    private fun reason(type: ModuleType, plan: ModuleAddition.Blocked): Component = when (plan) {
         is ModuleAddition.NoSpace -> sizeHint("add_no_space", plan.minimum)
-        ModuleAddition.AlreadyPresent.EXPANDED -> Component.translatable("screen.latticeui.manage.add_already_present")
+        ModuleAddition.AlreadyPresent.EXPANDED -> Component.translatable(
+            if (session.minimizedModuleViews.any { it.type == type }) "screen.latticeui.manage.add_find_existing"
+            else "screen.latticeui.manage.add_already_present")
         ModuleAddition.AlreadyPresent.NEEDS_RECOVERY -> Component.translatable("screen.latticeui.manage.add_find_existing")
         ModuleAddition.Unavailable.SESSION_CLOSED -> Component.translatable("screen.latticeui.manage.change_rejected")
         ModuleAddition.Unavailable.LAYOUT_FULL -> Component.translatable("screen.latticeui.manage.add_limit")
@@ -154,7 +156,7 @@ internal class ManagementAddContent(
             val hint = when (plan) {
                 null -> unavailable
                 is ModuleAddition.Ready -> sizeHint(if (plan.size == plan.initialSize) "add_size" else "add_will_fit", plan.size)
-                is ModuleAddition.Blocked -> reason(plan)
+                is ModuleAddition.Blocked -> reason(type, plan)
             }
             surface.button(surface.left, headerHeight + index * TYPE_STEP, surface.width,
                 Component.translatable(type.addTranslationKey), hint?.let { Tooltip.create(it) }) {

@@ -199,7 +199,7 @@ internal object GameTestCarriedAccess {
         }, {})
         val session: HostActionQueue<HostAction> get() = actions.fifo
         val lastSequence: Long get() = CarriedContainerAccess.controller(menu).lastIntentSequence
-        val commands: HostCommandPort = actions.port("latticeui:inventory_controls", { true }, { CommandAvailability.Available })
+        val commands: HostCommandPort = actions.port(TestCommandModule.ID, { true }, { CommandAvailability.Available })
         init {
             check(host > 0)
             session.bind(stock.epoch.takeIf { it > 0 } ?: host, stockRequired = stock.epoch > 0)

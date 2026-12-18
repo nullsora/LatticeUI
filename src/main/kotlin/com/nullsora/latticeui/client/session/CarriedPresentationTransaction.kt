@@ -135,7 +135,9 @@ internal class CarriedPresentationTransaction(
         fun bound(): Boolean =
             !rolledBack && id?.let {
                 tabs.page(it) === grant && tabs.groupForPage(it)?.let { group ->
-                    group.current == it && session.captureCarriedContainerPresentation(group.instanceId) != null
+                    // A saved minimized group may be reauthorized offscreen, but a tentative
+                    // manual Open must still be expanded when Ready settles its preference.
+                    group.current == it && session.isCarriedExpanded(group.instanceId)
                 } == true
             } == true
         return PreparedCarriedView(commit = {

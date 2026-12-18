@@ -63,6 +63,8 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
     }
 
     private val pages = linkedMapOf<CarriedPageId, Page>() // access opening order, never tab order
+    private val pageBySource = mutableMapOf<SourceAddress, CarriedPageId>()
+    private var accessSnapshot: Map<CarriedPageId, State>? = null
     private val groupByPage = mutableMapOf<CarriedPageId, String>()
     private val groupByInstance = linkedMapOf<String, Group>()
     private val viewports = mutableMapOf<CarriedPageId, Viewport>()
@@ -80,17 +82,19 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
         }
     }
 
-    val accesses: Map<CarriedPageId, State> get() = pages.mapValues { it.value.access }
+    /** Includes minimized and tentative pages. Retirement may remove pages while traversing this snapshot. */
+    val accesses: Map<CarriedPageId, State>
+        get() = accessSnapshot ?: pages.mapValues { it.value.access }.also { accessSnapshot = it }
+    val sources: Set<SourceAddress> get() = pageBySource.keys
     val groups: List<Group> get() = groupByInstance.values.toList()
     val currentAccesses: Map<String, State>
         get() = groupByInstance.values.mapNotNull { group ->
-            if (session.isCarriedExpanded(group.instanceId)) group.instanceId to pages.getValue(group.current).access else null
+            if (session.isModuleExpanded(group.instanceId)) group.instanceId to pages.getValue(group.current).access else null
         }.toMap()
 
     fun page(id: CarriedPageId): State? = pages[id]?.access
     fun sourceAppearance(id: CarriedPageId): ItemStack? = pages[id]?.sourceAppearance
-    fun pageForSource(source: SourceAddress): CarriedPageId? =
-        pages.entries.firstOrNull { it.value.access.source == source }?.key
+    fun pageForSource(source: SourceAddress): CarriedPageId? = pageBySource[source]
     fun group(instanceId: String): Group? = groupByInstance[instanceId]
     fun groupForPage(id: CarriedPageId): Group? = groupByPage[id]?.let(::group)
     fun viewport(id: CarriedPageId): Viewport? {
@@ -102,9 +106,28 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
         return if (row == view.row) view else view.copy(row = row).also { viewports[id] = it }
     }
 
-    fun eligibleTokens(includeBackground: Boolean): List<Long> = pages.keys.mapNotNull { id ->
-        val group = groupForPage(id) ?: return@mapNotNull null
-        id.token.takeIf { (includeBackground || group.current == id) && session.isCarriedExpanded(group.instanceId) }
+    /** Scope is captured per action, never used as the full ready-token authorization set. */
+    fun eligibleTokens(includeBackground: Boolean, valid: (State) -> Boolean = { true }): List<Long> =
+        pages.mapNotNull { (id, page) ->
+            val group = groupForPage(id) ?: return@mapNotNull null
+            id.token.takeIf { (includeBackground || group.current == id) &&
+                session.isModuleExpanded(group.instanceId) && valid(page.access) }
+        }
+
+    /** The shortcut restores the window and changes its selection in the same sidecar write. */
+    fun restoreAndSelect(id: CarriedPageId, persist: () -> Boolean): Boolean {
+        val group = groupForPage(id) ?: return false
+        val restored = session.commitEdit(persist) {
+            if (!session.restoreModule(group.instanceId)) return@commitEdit false
+            groupByInstance[group.instanceId] = group.copy(current = id)
+            true
+        }
+        if (!restored) groupByInstance[group.instanceId] = group
+        else if (group.current != id) {
+            resetViewport(id)
+            organizationChanged()
+        }
+        return restored
     }
 
     fun select(id: CarriedPageId, persist: () -> Boolean): Boolean {
@@ -129,6 +152,7 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
             typeFor(grant)?.let { !it.singleton || pages.values.none { page -> typeFor(page.access) == it } } == true
 
     fun activate(instanceId: String, grant: State, sourceAppearance: ItemStack? = null): CarriedPageId? {
+        if (!session.isModuleExpanded(instanceId)) return null
         val display = session.captureCarriedContainerPresentation(instanceId) ?: return null
         if (!canActivate(grant) || instanceId in groupByInstance || display.type != typeFor(grant) ||
             !supportsDisplay(grant, display.variantId, display.size)) return null
@@ -148,8 +172,9 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
             }
             val seed = eligible(record.selectedSource) ?: record.sources.firstNotNullOfOrNull(::eligible) ?: continue
             val group = record.retaining { source -> eligible(source)?.sameFamily(seed) == true } ?: continue
-            val placement = session.planCarriedContainerRestore(display)
-            val view = placement?.let(session::activateCarriedContainer)
+            val view = if (group.minimizedOrder > 0) {
+                session.activateMinimizedCarriedContainer(display, group.minimizedOrder)
+            } else session.planCarriedContainerRestore(display)?.let(session::activateCarriedContainer)
             if (view == null) {
                 noRoom()
                 continue
@@ -161,12 +186,15 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
         val ordered = candidates.filter { it.id in restored }
         restored.forEach(pages::remove)
         ordered.forEach { pages[it.id] = it }
+        accessSnapshot = null
         return ordered.map(Page::access)
     }
 
     private fun bindGroup(instanceId: String, members: List<Page>, selectedSource: SourceAddress): Group {
+        accessSnapshot = null
         val ids = members.map { page ->
             pages[page.id] = page
+            pageBySource[page.access.source] = page.id
             groupByPage[page.id] = instanceId
             page.id
         }
@@ -179,6 +207,8 @@ internal class CarriedContainerTabs(private val session: LayoutSession) {
     fun remove(pageId: CarriedPageId, rememberPosition: Boolean = true): State? {
         val group = groupForPage(pageId) ?: return null
         val grant = pages.remove(pageId)?.access ?: return null
+        accessSnapshot = null
+        pageBySource.remove(grant.source)
         groupByPage.remove(pageId)
         viewports.remove(pageId)
         unavailableViewports.remove(pageId)

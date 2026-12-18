@@ -40,7 +40,7 @@ class ClientHostGeometryTest {
         val directory = HostGeometryDirectory { screen }
         HostAreaPublication(directory.attach(screen) { true }, UiPerformanceMeasurement()).use { publication ->
             fun publish() = publication.publish(1000, 700, panel.sharedDisplayModules(), panel.externalOccupiedBounds,
-                panel.sharedControlsBounds(), protection.enabled, protection.effectiveRegions)
+                UiRect(0.0, 682.0, 1000.0, 18.0), protection.enabled, protection.effectiveRegions)
             try {
                 panel.syncGeometry(1000, 700)
                 panel.openProtection(); panel.toggleOpen()
@@ -70,7 +70,7 @@ class ClientHostGeometryTest {
                 register(ModuleDefinition("test:areas", "test.areas", LayoutKind.entries.toSet(), InstancePolicy.MULTIPLE,
                     listOf(DisplayVariant("default", "test.default", FootprintSpec.Fixed(ModuleGridSize(8, 8))))))
             }.freeze()
-            val session = LayoutSession(kind, definitions.types + listOf(ModuleType.INVENTORY_CONTROLS, ModuleType.CARRIED_SHULKER))
+            val session = LayoutSession(kind, definitions.types + ModuleType.CARRIED_SHULKER)
                  .also { it.resize(1000, 700) }
             val module = requireNotNull(session.addModule(definitions.types.single()))
             val panel = ManagementPanel(session, {}, {}, inputFont = { null })
@@ -141,7 +141,7 @@ class ClientHostGeometryTest {
                  assertTrue(covers(directory.snapshot(screen), carriedBounds.left + 2, carriedBounds.top + 2))
                  session.endCarriedContainer(carried.instanceId, false)
                  session.setMode(LayoutMode.EDIT) // Model fixture mutation, not a panel gesture.
-                 assertTrue(session.hideModule(module.instanceId)); publish()
+                 assertTrue(session.minimizeModule(module.instanceId)); publish()
                 assertFalse(covers(directory.snapshot(screen), bounds.left + 2, bounds.top + 2))
                 val fallback = UiRect(0.0, 0.0, 20.0, 20.0)
                 publish(false, fallback)

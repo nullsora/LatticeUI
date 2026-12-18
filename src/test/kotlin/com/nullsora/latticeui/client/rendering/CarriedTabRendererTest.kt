@@ -157,7 +157,7 @@ class CarriedTabRendererTest {
         }
         val bounds = UiRect(9.5, 4.5, width, 63.0)
         val row = bounds.copy(height = 9.0)
-        val title = ModuleTitle("box", row, surface, row.copy(width = 8.0, height = 8.0),
+        val title = ModuleTitle("box", row, surface, row.copy(width = 8.0),
             row.copy(left = row.right - 8.0, width = 8.0), bounds, row, listOf(row), "")
         val group = CarriedTabControls.Group("box", bounds, "default", ModuleTitleDisplay.ALWAYS, pages, pages.first().id, title)
         val controls = CarriedTabControls(

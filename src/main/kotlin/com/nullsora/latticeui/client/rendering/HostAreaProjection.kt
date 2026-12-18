@@ -11,7 +11,7 @@ internal object HostAreaProjection {
         val footprints = if (modulesVisible) modules.filter { it.isVisible && !it.isTemporarilyCollapsed }.mapNotNull { it.committedBounds } else emptyList()
         val painted = buildList {
             addAll(footprints)
-            if (modulesVisible) (plan.committedQuads + plan.committedControls).forEach { quad ->
+            if (modulesVisible) plan.committedQuads.forEach { quad ->
                 // Footprints already cover interior tiles. Keep the actual clipped exterior pieces.
                 if (footprints.none { quad.rect.left >= it.left && quad.rect.top >= it.top && quad.rect.right <= it.right && quad.rect.bottom <= it.bottom }) add(quad.rect)
             }

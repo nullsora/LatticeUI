@@ -10,6 +10,7 @@ import com.nullsora.latticeui.api.ModuleRegistry
 import com.nullsora.latticeui.api.client.carried.ClientCarriedContainers
 import com.nullsora.latticeui.api.client.carried.ClientCarriedPresentation
 import com.nullsora.latticeui.client.editing.ManagementPanel
+import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
 import com.nullsora.latticeui.client.interaction.UiSurfaceOrder
 import com.nullsora.latticeui.client.rendering.InventorySlotDisplay
 import com.nullsora.latticeui.client.rendering.ModuleTitleBars
@@ -57,6 +58,89 @@ import sun.misc.Unsafe
 /** Shared production host adapter and management/slot display seams, without a window or simulated stock. */
 class CarriedTabHostTest {
     @TempDir lateinit var root: Path
+
+    @Test fun `a source shortcut restores the original group and page atomically without ever toggling it`() = withNativeWidgetAudio {
+        val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").let { it.isAccessible = true; it.get(null) as Unsafe }
+        val player = LocalPlayer::class.java.cast(unsafe.allocateInstance(LocalPlayer::class.java))
+        val inventory = Inventory(player)
+        Player::class.java.getDeclaredField("inventory").also { it.isAccessible = true }.set(player, inventory)
+        for (kind in LayoutKind.entries) {
+            val screen = Fixture(kind)
+            val blue = ItemStack(Items.BLUE_SHULKER_BOX)
+            screen.sources[playerMain(10)] = blue
+            inventory.setItem(10, blue)
+            val (_, second, target) = screen.openPair()
+            val first = CarriedPageId(3, 101)
+            val layout = screen.layout
+            val tabs = screen.tabs
+            layout.setMode(LayoutMode.EDIT)
+            val plan = tabs.previewMove(CarriedContainerTabs.MoveSource.Page(first),
+                CarriedContainerTabs.MoveDestination.Insert(target, 1))!!
+            assertTrue(tabs.commitMove(plan, screen.persistence::saveCarriedTabEdit))
+            layout.setMode(LayoutMode.USE)
+            fun minimize() = assertTrue(layout.commitEdit({ screen.persistence.saveTarget(target) }) {
+                layout.minimizeModule(target)
+            })
+            minimize()
+            val host = screen.host
+            val bar = HostTaskbar(layout, screen.panel, host, screen.persistence, { null }, { true },
+                { true }, { true }, {}, {}, { error("unexpected close") }, { error(it) })
+            bar.resize(1200, 818, true)
+            val title = Component.translatable(layout.minimizedModuleViews.single().type.titleTranslationKey)
+            assertEquals(title, bar.tooltip(9.0, 809.0), "no window number or page count on a multi-page group")
+            assertEquals(first, tabs.group(target)?.current)
+            assertEquals(Items.SHULKER_BOX, host.taskbarStack(target)?.item)
+            assertTrue(host.firstSlots(46).isEmpty())
+            assertTrue(host.collectionTokens().isEmpty())
+            assertTrue(host.recipeMaterialTokens().isEmpty())
+            val notices = mutableListOf<String>()
+            fun shortcut(slot: Slot? = Slot(inventory, 10, 0, 0)) = host.sourceKey(player, slot, 40.0, 40.0, { true },
+                { fail<Unit>("a minimized source must never be opened or closed here") }, { notices.add(it) })
+
+            screen.busy = true
+            assertFalse(shortcut())
+            screen.busy = false
+            screen.invalid = second.token
+            assertTrue(shortcut())
+            assertEquals("screen.latticeui.carried_tabs.source_changed", notices.single())
+            screen.invalid = null
+            layout.resize(40, 40)
+            assertTrue(shortcut())
+            assertEquals("screen.latticeui.carried_container.no_room", notices.last())
+            layout.resize(1200, 800)
+            val file = screen.store.presentationPath(screen.scope, screen.player, kind)
+            FileChannel.open(file.resolveSibling("${file.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->
+                channel.lock().use { assertTrue(shortcut()) }
+            }
+            assertEquals(1, screen.failedEdits)
+            assertEquals(target, layout.minimizedModuleViews.single().instanceId)
+            assertEquals(first, tabs.group(target)?.current)
+            assertEquals(2, tabs.accesses.size)
+            screen.holding = true
+            assertTrue(shortcut())
+            assertTrue(layout.isModuleExpanded(target))
+            assertEquals(second, tabs.group(target)?.current)
+            assertEquals(playerMain(10), screen.persistence.presentations.single().selectedSource)
+            assertEquals(0L, screen.persistence.presentations.single().minimizedOrder)
+            assertEquals(listOf(102L), host.recipeMaterialTokens())
+            assertEquals(73, host.firstSlots(46)[target])
+            screen.invalid = second.token
+            assertTrue(host.collectionTokens().isEmpty())
+            assertTrue(host.recipeMaterialTokens().isEmpty())
+            screen.invalid = null
+
+            minimize()
+            assertEquals(title, bar.tooltip(9.0, 809.0))
+            assertEquals(second, tabs.group(target)?.current)
+            assertEquals(Items.BLUE_SHULKER_BOX, host.taskbarStack(target)?.item)
+            assertTrue(shortcut(null))
+            val row = host.controls.popupView!!.rows.single().bounds
+            assertTrue(host.controls.press(row.left + 1, row.top + 1, GLFW_MOUSE_BUTTON_LEFT))
+            assertTrue(host.controls.release(row.left + 1, row.top + 1, GLFW_MOUSE_BUTTON_LEFT))
+            assertTrue(layout.isModuleExpanded(target))
+            assertEquals(listOf(second, first), tabs.groups.single().pages)
+        }
+    }
 
     @Test fun `both hosts can choose real chest and offhand sources with no menu slot and reject a changed source`() = withNativeWidgetAudio {
         val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").let { it.isAccessible = true; it.get(null) as Unsafe }
@@ -306,10 +390,95 @@ class CarriedTabHostTest {
         }
     }
 
+    @Test fun `both hosts dismiss properties on the first bar press without acting on entries blank space or gear`() = withNativeWidgetAudio {
+        for (kind in LayoutKind.entries) {
+            val f = Fixture(kind)
+            val (first, _, second) = f.openPair()
+            val bar = HostTaskbar(f.layout, f.panel, f.host, f.persistence, { null }, { true },
+                { true }, { true }, {}, {}, { error("unexpected close") }, { error(it) })
+            val route = HostPointerRoute(bar, f.panel, f.host, { _, _, _ -> false }, { _, _, _ -> false },
+                { _, _, _ -> false })
+            bar.resize(1200, 818, true)
+            bar.minimize(second)
+            for ((x, button) in listOf(9.0 to 0, 9.0 to 1, 600.0 to 0, 1191.0 to 0)) {
+                f.panel.syncGeometry(1200, 800)
+                val title = requireNotNull(f.title(first))
+                val b = f.bounds(first)
+                assertTrue(f.panel.pressTitle(title, b.left + 3, b.top + 2, 1))
+                assertTrue(f.panel.mouseReleased(b.left + 3, b.top + 2, 1, title))
+                assertTrue(f.panel.modulePanelOpen)
+                ClientModuleInputRetirement.newMousePress(button)
+                assertTrue(route.press(x, 809.0, button))
+                assertFalse(f.panel.modulePanelOpen || f.panel.isOpen || bar.modal)
+                assertEquals(LayoutMode.USE, f.layout.mode)
+                assertEquals(second, f.layout.minimizedModuleViews.single().instanceId)
+                assertTrue(route.release(10.0, 20.0, button) { assertTrue(f.panel.mouseReleased(10.0, 20.0, button)) })
+                assertFalse(f.panel.hasPointerCapture || f.panel.awaitingRelease(button))
+            }
+        }
+    }
+
+    @Test fun `both hosts can switch carried windows with a held stack and retire the release outside the bar`() = withNativeWidgetAudio {
+        for (kind in LayoutKind.entries) {
+            val f = Fixture(kind)
+            val (first, _, second) = f.openPair()
+            val notices = mutableListOf<String>()
+            val bar = HostTaskbar(f.layout, f.panel, f.host, f.persistence, { null }, { true },
+                { !f.busy }, { !f.holding }, {}, {}, { error("unexpected close") }, notices::add)
+            val route = HostPointerRoute(bar, f.panel, f.host, { _, _, _ -> false }, { _, _, _ -> false },
+                { _, _, _ -> false })
+            bar.resize(1200, 818, true)
+            fun click(x: Double, y: Double, button: Int = 0) {
+                ClientModuleInputRetirement.newMousePress(button)
+                assertTrue(route.press(x, y, button))
+                assertTrue(route.drag(10.0, 20.0, button) { error("not a panel drag") })
+                assertTrue(route.release(10.0, 20.0, button) { error("not a panel release") })
+                assertFalse(ClientModuleInputRetirement.isRetiredMouse(button))
+            }
+            try {
+                f.holding = true
+                bar.minimize(second)
+                bar.minimize(first)
+                assertEquals(listOf(second, first), f.layout.minimizedModuleViews.map { it.instanceId })
+                assertTrue(f.host.collectionTokens().isEmpty())
+                click(500.0, 809.0)
+                f.busy = true
+                click(9.0, 809.0)
+                assertEquals(2, f.layout.minimizedModuleViews.size)
+                f.busy = false
+                click(9.0, 809.0)
+                assertTrue(f.layout.isModuleExpanded(second))
+                assertFalse(f.layout.isModuleExpanded(first))
+                assertEquals(listOf(102L), f.host.collectionTokens())
+                click(9.0, 809.0, 1)
+                click(9.0, 770.0)
+                assertEquals(listOf("screen.latticeui.taskbar.empty_hand"), notices)
+                f.holding = false
+                click(9.0, 809.0, 1)
+                click(9.0, 770.0)
+                assertTrue(bar.modal)
+                assertTrue(bar.key(GLFW_KEY_ESCAPE, 1))
+                assertTrue(ClientModuleInputRetirement.consumeKeyRelease(GLFW_KEY_ESCAPE, 1))
+                assertFalse(bar.modal)
+                assertEquals(first, f.layout.minimizedModuleViews.single().instanceId)
+                click(9.0, 809.0, 1)
+                click(9.0, 770.0)
+                click(100.0, 100.0)
+                assertFalse(bar.modal)
+                assertTrue(f.layout.isModuleExpanded(first))
+                assertEquals(listOf(101L, 102L), f.host.collectionTokens())
+            } finally { ClientModuleInputRetirement.clear() }
+        }
+    }
+
     @Test fun `actual native hosts use the tested adapter for slots collection and matching release`() {
         val client = "com/nullsora/latticeui/client/"
         val host = "${client}host/CarriedTabHost"
-        val controls = "${client}interaction/CarriedTabControls"
+        val controls = "${client}host/HostPointerRoute"
+        assertTrue(readCompiledClass(controls).methods.single { it.name == "release" }
+            .instructions.filterIsInstance<MethodInsnNode>().any {
+                it.owner == "${client}interaction/CarriedTabControls" && it.name == "release"
+            })
         for ((type, release) in listOf("LatticeInventoryScreen" to "preModuleRelease", "SharedOverlayHost" to "mouseReleased")) {
             val screen = readCompiledClass("${client}host/$type")
             val calls = screen.methods.associate { it.name to it.instructions.filterIsInstance<MethodInsnNode>() }
@@ -348,6 +517,7 @@ class CarriedTabHostTest {
         val persistence = LayoutPresentationPersistence(layout, { store }, tabs)
         val transaction = CarriedPresentationTransaction(layout, persistence, tabs)
         var busy = false
+        var invalid: Long? = null
         var holding = false
         var failedEdits = 0
         var savedCloses = 0
@@ -359,7 +529,7 @@ class CarriedTabHostTest {
             viewport = { UiRect(0.0, 0.0, 1200.0, 800.0) },
             enabled = { true }, editing = { panel.modulesEditable },
             busy = { busy || panel.hasPointerCapture || layout.hasInputConsumption },
-            inputRevision = { panel.ui.inputRevision }, valid = { true },
+            inputRevision = { panel.ui.inputRevision }, valid = { it.token != invalid },
             pointerOwner = ::owner, focus = { it.setFocused(true) },
             close = ::closePage, selected = {}, organized = { if (!it) failedEdits++ }, title = ::title,
             canOrganize = { !busy && !holding }, organizingChanged = panel.ui::tabOrganization)

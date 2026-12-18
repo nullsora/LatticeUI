@@ -74,7 +74,7 @@ object MultiContainerInteractionGameTests {
             val access = CarriedContainerAccess.controller(menu)
             val host = requireNotNull(access.commandHost)
             val capture = ActionCapture(); menu.setSynchronizer(capture); capture.trace.clear()
-            val command = CommandDefinition("fixture:af_matrix", "latticeui:inventory_controls", 1,
+            val command = CommandDefinition("fixture:af_matrix", TestCommandModule.ID, 1,
                 CommandCodecs.boolean, CommandCodecs.boolean, setOf(LayoutKind.BACKPACK))
             var calls = 0
             ServerCommands.register(command) { _, value -> calls++; CommandFinal.Completed(value) }
@@ -139,7 +139,7 @@ object MultiContainerInteractionGameTests {
             furnace.setItem(0, ItemStack(Items.IRON_ORE, 2))
             val access = CarriedContainerAccess.controller(menu); val host = requireNotNull(access.commandHost)
             val capture = ActionCapture(); menu.setSynchronizer(capture); capture.trace.clear()
-            val command = CommandDefinition("fixture:af_reenter", "latticeui:inventory_controls", 1,
+            val command = CommandDefinition("fixture:af_reenter", TestCommandModule.ID, 1,
                 CommandCodecs.boolean, CommandCodecs.boolean, setOf(LayoutKind.SHARED_OVERLAY))
             fun intent(sequence: Long): HostInventoryIntent {
                 val stock = carriedStockSnapshot(player)
@@ -257,7 +257,7 @@ object MultiContainerInteractionGameTests {
             val stock = carriedStockSnapshot(player)
             armed = true
             if (inFull) {
-                val command = CommandDefinition("fixture:af_full_switch", "latticeui:inventory_controls", 1,
+                val command = CommandDefinition("fixture:af_full_switch", TestCommandModule.ID, 1,
                     CommandCodecs.boolean, CommandCodecs.boolean, setOf(LayoutKind.SHARED_OVERLAY))
                 var calls = 0
                 ServerCommands.register(command) { _, value -> calls++; CommandFinal.Completed(value) }
@@ -285,7 +285,7 @@ object MultiContainerInteractionGameTests {
             player.inventory.setItem(9, box(3)); GameTestCarriedAccess.openReadyOnServer(player, 9, 1)
             val access = CarriedContainerAccess.controller(menu); val old = requireNotNull(access.commandHost)
             val stock = carriedStockSnapshot(player)
-            val command = CommandDefinition("fixture:af_same_menu_rebind", "latticeui:inventory_controls", 1,
+            val command = CommandDefinition("fixture:af_same_menu_rebind", TestCommandModule.ID, 1,
                 CommandCodecs.boolean, CommandCodecs.boolean, setOf(LayoutKind.SHARED_OVERLAY))
             var calls = 0; var fresh = 0L
             ServerCommands.register(command) { _, value ->
@@ -317,7 +317,7 @@ object MultiContainerInteractionGameTests {
             player.inventory.setItem(9, box(4))
             val bank = GameTestCarriedAccess.openReadyOnServer(player, 9, 1)
             val fifo = GameTestCarriedAccess.CommandFifo(player)
-            val command = CommandDefinition("fixture:set_cell_name", "latticeui:inventory_controls", 1,
+            val command = CommandDefinition("fixture:set_cell_name", TestCommandModule.ID, 1,
                 CommandCodecs.pair(CommandCodecs.int(0, 35), CommandCodecs.pair(CommandCodecs.long(1, Long.MAX_VALUE), CommandCodecs.text(64))),
                 CommandCodecs.pair(CommandCodecs.long(1, Long.MAX_VALUE), CommandCodecs.text(64)), setOf(LayoutKind.BACKPACK))
             var targetRevision = 1L
@@ -358,7 +358,7 @@ object MultiContainerInteractionGameTests {
     fun commandOnlyHostPromotesWithoutResettingTheSharedSequence(helper: GameTestHelper) {
         withPlayer(helper) { player ->
             player.inventory.setItem(12, ItemStack(Items.APPLE, 4))
-            val command = CommandDefinition("fixture:command_only_name", "latticeui:inventory_controls", 1,
+            val command = CommandDefinition("fixture:command_only_name", TestCommandModule.ID, 1,
                 CommandCodecs.text(64), CommandCodecs.text(64), setOf(LayoutKind.BACKPACK))
             ServerCommands.register(command) { context, name ->
                 context.sender.inventory.getItem(12).set(DataComponents.CUSTOM_NAME, Component.literal(name))
@@ -391,7 +391,7 @@ object MultiContainerInteractionGameTests {
             val menu = player.inventoryMenu
             player.inventory.setItem(12, ItemStack(Items.APPLE, 4))
             foreign.inventory.setItem(12, ItemStack(Items.CARROT, 2))
-            val command = CommandDefinition("fixture:host_lifetime", "latticeui:inventory_controls", 1,
+            val command = CommandDefinition("fixture:host_lifetime", TestCommandModule.ID, 1,
                 CommandCodecs.text(64), CommandCodecs.text(64), setOf(LayoutKind.BACKPACK))
             var calls = 0
             ServerCommands.register(command) { context, name ->
@@ -425,7 +425,7 @@ object MultiContainerInteractionGameTests {
     fun retiredSharedHostCanBindFreshAuthorityToTheSameStillValidNativeMenu(helper: GameTestHelper) {
         GameTestPlayers.withFurnace(helper) { player, menu, _ ->
             player.inventory.setItem(12, ItemStack(Items.APPLE, 4))
-            val command = CommandDefinition("fixture:shared_host_return", "latticeui:inventory_controls", 1,
+            val command = CommandDefinition("fixture:shared_host_return", TestCommandModule.ID, 1,
                 CommandCodecs.text(64), CommandCodecs.text(64), setOf(LayoutKind.SHARED_OVERLAY))
             var calls = 0
             ServerCommands.register(command) { context, name ->
@@ -578,7 +578,7 @@ object MultiContainerInteractionGameTests {
             foreign.containerMenu = foreignMenu
             player.inventory.setItem(12, ItemStack(Items.APPLE, 4))
             foreign.inventory.setItem(12, ItemStack(Items.CARROT, 2))
-            val command = CommandDefinition("fixture:shared_return_isolation", "latticeui:inventory_controls", 1,
+            val command = CommandDefinition("fixture:shared_return_isolation", TestCommandModule.ID, 1,
                 CommandCodecs.text(64), CommandCodecs.text(64), setOf(LayoutKind.SHARED_OVERLAY))
             var calls = 0
             ServerCommands.register(command) { context, name ->
@@ -655,7 +655,7 @@ object MultiContainerInteractionGameTests {
             player.inventory.setItem(9, box(3))
             GameTestCarriedAccess.openReadyOnServer(player, 9, 1)
             player.inventory.setItem(12, ItemStack(Items.APPLE, 4))
-            val command = CommandDefinition("fixture:failing_mutation", "latticeui:inventory_controls", 1,
+            val command = CommandDefinition("fixture:failing_mutation", TestCommandModule.ID, 1,
                 CommandCodecs.text(64), CommandCodecs.text(64), setOf(LayoutKind.BACKPACK))
             var calls = 0
             ServerCommands.register(command) { context, name ->
@@ -682,7 +682,7 @@ object MultiContainerInteractionGameTests {
     fun commandAdapterRejectsInvalidParametersMissingTargetsAndStaleRevisionsBeforeMutation(helper: GameTestHelper) {
         withPlayer(helper) { player ->
             player.inventory.setItem(12, ItemStack(Items.APPLE, 4).apply { set(DataComponents.REPAIR_COST, 1) })
-            val command = CommandDefinition("fixture:validated_state", "latticeui:inventory_controls", 1,
+            val command = CommandDefinition("fixture:validated_state", TestCommandModule.ID, 1,
                 CommandCodecs.pair(CommandCodecs.int(0, 35), CommandCodecs.pair(CommandCodecs.long(1, 1000), CommandCodecs.boolean)),
                 CommandCodecs.pair(CommandCodecs.long(1, 1000), CommandCodecs.boolean), setOf(LayoutKind.BACKPACK))
             var mutations = 0

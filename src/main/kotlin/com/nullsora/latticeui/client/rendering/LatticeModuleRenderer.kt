@@ -75,17 +75,6 @@ internal object LatticeModuleRenderer {
         }
     }
 
-    /** Ordinary plan geometry, not a repaint: controls are excluded from renderContent and
-     * the L20 preview. Hosts call this once after slots/titles, before native control buttons. */
-    fun renderControls(guiGraphics: GuiGraphics, viewportWidth: Int, viewportHeight: Int, plan: ModuleDrawingPlan) {
-        if (plan.controls.isEmpty()) return
-        withViewportScissor(guiGraphics, viewportWidth, viewportHeight) {
-            UiLayers.render(guiGraphics, UiSurface.CONTROLS, NativeUiPath.NONE) {
-                drawQuads(guiGraphics, plan.controlRuns, emptyMap())
-            }
-        }
-    }
-
     fun renderEditing(guiGraphics: GuiGraphics, viewportWidth: Int, viewportHeight: Int, target: ModuleView?) {
         val bounds = target?.displayBounds ?: return
         withViewportScissor(guiGraphics, viewportWidth, viewportHeight) {

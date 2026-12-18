@@ -158,14 +158,7 @@ internal object CarriedTabRenderer {
     private fun drawName(gui: GuiGraphics, font: Font, label: Component, text: UiRect, color: Int,
         scale: Float = 1f, allowIconOnly: Boolean = false) {
         val budget = floor(text.width / scale).toInt()
-        if (budget <= 0) return
-        val clipped: FormattedText = if (font.width(label) <= budget) label else {
-            val ellipsis = font.width(ELLIPSIS)
-            if (ellipsis > budget) return
-            val prefix = font.substrByWidth(label, budget - ellipsis)
-            if (allowIconOnly && font.width(prefix) == 0) return
-            FormattedText.composite(prefix, ELLIPSIS)
-        }
+        val clipped = ModuleTitleBars.ellipsizedName(font, label, budget, allowIconOnly) ?: return
         clippedTo(gui, text) {
             val pose = gui.pose()
             pose.pushPose()
@@ -226,7 +219,6 @@ internal object CarriedTabRenderer {
     private val PREVIEW_SELECTED = 0xFF497863.toInt()
     private val INSERT_MARKER = 0xFFB4FFC6.toInt()
     private val POPUP = 0xFF232C36.toInt()
-    private val ELLIPSIS = Component.literal("…")
     private const val CLOSE_TEXT = "×"
     private const val CLOSE_HINT_REDUCTION = 4
     private val CLOSE_HINT_COLOR = 0xFFAAAAAA.toInt()

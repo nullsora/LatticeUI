@@ -89,21 +89,18 @@ class HostAreaPublicationTest {
                 assertTrue(changes.last().contains("geometry=2..2"))
             }
         } }
-    @TestFactory fun `canceling control drag discards stale native widget bounds before their next rebuild`() =
+    @TestFactory fun `a fixed taskbar reserves the whole bottom row even when all modules are minimized`() =
         LayoutKind.entries.map { kind -> DynamicTest.dynamicTest(kind.name) {
             Fixture(kind).use { fixture ->
-                val control = fixture.session.visibleModuleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }
-                val bounds = requireNotNull(control.displayBounds)
+                assertTrue(fixture.session.minimizeModule(fixture.module.instanceId))
+                val bounds = UiRect(0.0, 682.0, 1000.0, 18.0)
                 fixture.publish(controls = bounds)
                 val before = fixture.areas()
-                 val start = fixture.beginDrag(control.instanceId)
-                 assertTrue(fixture.panel.mouseDragged(start.x + 180, start.y + 90, 0))
-                val preview = requireNotNull(fixture.session.visibleModuleViews.single { it.instanceId == control.instanceId }.displayBounds)
-                fixture.publish(controls = preview)
+                assertEquals(listOf(HostGuiRect(0.0, 682.0, 1000.0, 18.0)), before)
+                fixture.publish(controls = bounds)
                 assertSame(before, fixture.areas())
-                 fixture.panel.cancelInput()
-                fixture.publish(controls = preview)
-                assertSame(before, fixture.areas(), "A separately cached native control rectangle cannot revive a canceled preview")
+                fixture.publish(controls = null)
+                assertTrue(fixture.areas().isEmpty())
             }
         } }
 
@@ -153,7 +150,7 @@ class HostAreaPublicationTest {
                 fixture.publish()
                 val small = fixture.bounds()
                 assertFalse(covers(fixture.areas(), bounds.right - 2, bounds.bottom - 2))
-                assertTrue(fixture.session.hideModule(fixture.module.instanceId))
+                assertTrue(fixture.session.minimizeModule(fixture.module.instanceId))
                 fixture.publish()
                 assertFalse(covers(fixture.areas(), small.left + 2, small.top + 2))
                 assertTrue(fixture.session.restoreModule(fixture.module.instanceId))
@@ -242,32 +239,25 @@ class HostAreaPublicationTest {
             }
         } }
 
-    @TestFactory fun `compact control dragging does not leak its separately supplied preview bounds`() =
+    @TestFactory fun `module dragging cannot move the taskbar or its management anchor`() =
         LayoutKind.entries.map { kind -> DynamicTest.dynamicTest(kind.name) {
             Fixture(kind).use { fixture ->
-                 val control = fixture.session.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }
-                 fixture.session.setMode(LayoutMode.EDIT)
-                 assertTrue(fixture.session.setVariant(control.instanceId, "compact"))
-                 fixture.session.setMode(LayoutMode.USE)
-                fun controlBounds() = requireNotNull(fixture.session.visibleModuleViews.single { it.instanceId == control.instanceId }.displayBounds)
-                val bounds = controlBounds()
+                val bounds = UiRect(982.0, 682.0, 18.0, 18.0)
                 fixture.panel.toggleOpen()
                 fixture.panel.rebuild(1000, 700, controls = bounds) { it }
                 val management = requireNotNull(fixture.panel.pointerBounds)
                 fixture.publish(controls = bounds)
                 val before = fixture.areas()
-                val start = fixture.beginDrag(control.instanceId)
+                val start = fixture.beginDrag()
                 assertTrue(fixture.panel.mouseDragged(start.x + 180, start.y + 90, 0))
-                val preview = controlBounds()
-                assertNotEquals(bounds, preview)
-                fixture.panel.rebuild(1000, 700, controls = preview) { it }
+                fixture.panel.rebuild(1000, 700, controls = bounds) { it }
                 assertEquals(management, fixture.panel.pointerBounds)
-                fixture.publish(controls = preview)
-                assertSame(before, fixture.areas(), "Neither the control preview nor a management rebuild moves JEI exclusions")
+                fixture.publish(controls = bounds)
+                assertSame(before, fixture.areas())
                 assertTrue(fixture.panel.mouseReleased(start.x + 180, start.y + 90, 0))
                 assertTrue(fixture.panel.isOpen, "Dragging the title cannot activate the gear")
-                fixture.panel.rebuild(1000, 700, controls = controlBounds()) { it }
-                fixture.publish(controls = controlBounds())
+                fixture.panel.rebuild(1000, 700, controls = bounds) { it }
+                fixture.publish(controls = bounds)
                 assertNotEquals(before, fixture.areas())
             }
         } }
@@ -326,7 +316,7 @@ class HostAreaPublicationTest {
                 listOf(DisplayVariant("default", "test.default", FootprintSpec.Fixed(ModuleGridSize(8, 8))),
                     DisplayVariant("small", "test.small", FootprintSpec.Fixed(ModuleGridSize(4, 4))))))
         }.freeze()
-        val session = LayoutSession(kind, registry.types + ModuleType.INVENTORY_CONTROLS).also {
+        val session = LayoutSession(kind, registry.types).also {
              it.resize(1000, 700)
         }
         val module = requireNotNull(session.addModule(registry.types.single()))

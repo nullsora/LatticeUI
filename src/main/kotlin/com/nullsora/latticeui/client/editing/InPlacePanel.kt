@@ -51,9 +51,9 @@ internal class InPlacePanel(
     private val numbers = mutableListOf<NumberRow>()
     private val choices = mutableListOf<ChoiceRow>()
     private val dropdowns get() = choices.mapNotNull { (it as? ChoiceRow.Menu)?.dropdown }
-    private val actions = mutableListOf<ModuleAction>()
+    private val actionRows = mutableListOf<List<ModuleAction>>()
     private val actionWidgets = mutableMapOf<ModuleAction, Button>()
-    private val rowCount get() = numbers.size + choices.size + if (actions.isEmpty()) 0 else 1
+    private val rowCount get() = numbers.size + choices.size + actionRows.size
     private val controls = mutableListOf<AbstractWidget>()
     private data class StepControl(val box: NumericEditBox, val delta: Double)
     private val steps = mutableMapOf<Button, StepControl>()
@@ -198,7 +198,8 @@ internal class InPlacePanel(
             }
             choice("anchor", { LayoutAnchor.entries.map { it.name to Component.translatable(it.translationKey) } },
                 { requireNotNull(ui.selectedModule).anchor.name }) { value -> moduleEdit { id -> ui.layout.setAnchor(id, LayoutAnchor.valueOf(value)) } }
-            actions += ui.moduleActions(module.instanceId)
+            // Give the tab organizer a full row; the two window actions always share a row.
+            actionRows += ui.moduleActions(module.instanceId).groupBy { it == ModuleAction.ORGANIZE_TABS }.values
         }
     }
 
@@ -281,10 +282,14 @@ internal class InPlacePanel(
                 }
             }
         }
-        val actionRow = if (actions.isNotEmpty()) rowGeometry("", numbers.size + choices.size, 0) else null
-        val actionWidth = if (actions.isEmpty()) 0 else ((right - left - (actions.size - 1) * PANEL_GAP) / actions.size).coerceAtLeast(1)
+        actionRows.forEachIndexed { index, actions ->
+            layoutActions(actions, rowGeometry("", numbers.size + choices.size + index, 0), left, right)
+        }
+    }
+
+    private fun layoutActions(actions: List<ModuleAction>, geometry: RowLayout, left: Int, right: Int) {
+        val actionWidth = ((right - left - (actions.size - 1) * PANEL_GAP) / actions.size).coerceAtLeast(1)
         actions.forEachIndexed { index, action ->
-            val geometry = requireNotNull(actionRow)
             val actionLeft = left + index * (actionWidth + PANEL_GAP)
             val buttonWidth = if (index == actions.lastIndex) right - actionLeft else actionWidth
             val token = identity
@@ -325,7 +330,7 @@ internal class InPlacePanel(
     }
     fun clear() {
         hide()
-        numbers.clear(); choices.clear(); actions.clear(); actionWidgets.clear(); controls.clear()
+        numbers.clear(); choices.clear(); actionRows.clear(); actionWidgets.clear(); controls.clear()
         tips.clear(); steps.clear(); rowLayouts.clear()
         identity = null; moduleRows = null; placement = null; scroll = 0; failure = null; titleFailure = null
     }
@@ -395,8 +400,7 @@ internal class InPlacePanel(
         if (!ui.inPlaceVisible) return false
         if (popup?.keyPressed(key) == true) return true
         if (key == GLFW_KEY_TAB) {
-            val fields = numbers.map { it.box } + choices.mapNotNull { it.field } +
-                actions.mapNotNull(actionWidgets::get)
+            val fields = numbers.map { it.box } + choices.mapNotNull { it.field } + actionWidgets.values
             val visible = fields.filter { it.visible && it.active }
             if (visible.isEmpty()) return false
             val index = visible.indexOfFirst { it.isFocused }

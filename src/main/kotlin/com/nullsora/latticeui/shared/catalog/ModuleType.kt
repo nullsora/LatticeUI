@@ -89,15 +89,6 @@ class ModuleType private constructor(
         singleton = true,
         variants = listOf(ModuleVariant("default", "screen.latticeui.module.inventory_hotbar", FootprintSpec.Fixed(ModuleGridSize(18, 2)), 0, emptyList())),
     )
-    val INVENTORY_CONTROLS = ModuleType(
-        stableId = "inventory_controls",
-        allowedKinds = setOf(LayoutKind.BACKPACK, LayoutKind.SHARED_OVERLAY),
-        titleTranslationKey = "screen.latticeui.module.inventory_controls",
-        addTranslationKey = "screen.latticeui.module.inventory_controls",
-        singleton = true,
-        variants = ControlModuleLayout.entries.map { it.variant },
-        defaultVariantId = ControlModuleLayout.ROOMY.variant.stableId,
-    )
     val INVENTORY_EQUIPMENT = ModuleType(
         stableId = "inventory_equipment",
         titleTranslationKey = "screen.latticeui.module.inventory_equipment",
@@ -173,7 +164,7 @@ class ModuleType private constructor(
 
     /** Built-ins only, retained for existing inventory implementations; not the registration catalog. */
     val entries: List<ModuleType> = java.util.Collections.unmodifiableList(listOf(INVENTORY_MAIN, INVENTORY_HOTBAR,
-        INVENTORY_CONTROLS, INVENTORY_EQUIPMENT, INVENTORY_OFFHAND, PLAYER_PREVIEW, INVENTORY_CRAFTING,
+        INVENTORY_EQUIPMENT, INVENTORY_OFFHAND, PLAYER_PREVIEW, INVENTORY_CRAFTING,
         CARRIED_SHULKER, CARRIED_ENDER))
 
     internal fun fromDefinition(definition: ModuleDefinition): ModuleType {

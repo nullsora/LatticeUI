@@ -38,16 +38,8 @@ internal class HostAreaPublication(
         performance.measure(UiMeasurementStage.GEOMETRY_PUBLISH) {
             val geometry = modules.map { module -> ModuleGeometry(module.instanceId, module.type, module.variantId,
                 if (module.isDragging) module.committedBounds else module.displayBounds, module.isVisible, module.isTemporarilyCollapsed) }
-            // Native widget bounds can still describe the final preview until their next rebuild.
-            // A visible module is authoritative; the supplied control is only the host's fallback.
-            val controlModule = modules.firstOrNull { modulesVisible && it.type == ModuleType.INVENTORY_CONTROLS }
-            val committedControls = when {
-                controlModule == null -> controls
-                controlModule.isDragging -> controlModule.committedBounds
-                else -> controlModule.displayBounds
-            }
             val appearance = appearances()
-            val next = Projection(width, height, geometry, surfaces.toList(), committedControls, modulesVisible,
+            val next = Projection(width, height, geometry, surfaces.toList(), controls, modulesVisible,
                 appearance.revision, protectedRegions.toList())
             if (previous == next) {
                 recordGeometry()
@@ -61,7 +53,7 @@ internal class HostAreaPublication(
                 previous?.protectedRegions == protectedRegions) requireNotNull(drawingPlan) else
                 performance.measure(UiMeasurementStage.DRAWING_PLAN_BUILD) { ModuleDrawingPlan.create(committed, appearance, protectedRegions) }
             val projected = performance.measure(UiMeasurementStage.GEOMETRY_PROJECT) {
-                HostAreaProjection.project(width, height, committed, plan, surfaces, committedControls, modulesVisible)
+                HostAreaProjection.project(width, height, committed, plan, surfaces, controls, modulesVisible)
             }
             if (areas != projected) {
                 publisher.publish(projected)
@@ -77,7 +69,7 @@ internal class HostAreaPublication(
 
     private fun recordGeometry() {
         val plan = drawingPlan ?: return
-        performance.recordGeometry(areas?.size ?: 0, plan.committedQuads.size + plan.controls.size + plan.preview.size)
+        performance.recordGeometry(areas?.size ?: 0, plan.committedQuads.size + plan.preview.size)
     }
 
     override fun close() {

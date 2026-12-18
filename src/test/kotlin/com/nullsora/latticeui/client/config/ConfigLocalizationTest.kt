@@ -7,6 +7,20 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class ConfigLocalizationTest {
+    @Test fun `one client taskbar setting defaults to fixed for both layouts`() {
+        val option = LatticeUIClientConfig.SPEC.spec.get<ModConfigSpec.ValueSpec>("autoHideTaskbar")
+        assertEquals(false, option.getDefault())
+        assertEquals(ModConfigSpec.RestartType.NONE, option.restartType())
+        assertEquals("latticeui.configuration.autoHideTaskbar", option.translationKey)
+        assertFalse(LatticeUIClientConfig.autoHideTaskbar)
+        for (language in listOf("zh_cn", "en_us")) {
+            val json = javaClass.getResourceAsStream("/assets/latticeui/lang/$language.json")!!.reader().use { JsonParser.parseReader(it).asJsonObject }
+            for (suffix in listOf("", ".tooltip")) {
+                assertTrue(json["latticeui.configuration.autoHideTaskbar$suffix"]?.asString?.isNotBlank() == true, language)
+            }
+        }
+    }
+
     @Test fun `collection and future ingredient supply are independent opt-in client settings`() {
         val spec = LatticeUIClientConfig.SPEC
         for (setting in listOf("collectBackgroundPages", "supplyBackgroundPages")) {

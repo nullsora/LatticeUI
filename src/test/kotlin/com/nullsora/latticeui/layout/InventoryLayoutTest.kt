@@ -17,11 +17,10 @@ import org.junit.jupiter.api.io.TempDir
 class InventoryLayoutTest {
     @TempDir lateinit var directory: Path
 
-    // The known seven base modules, independent of newly registered activity types.
+    // The six base modules, independent of newly registered activity types.
     private val defaultBackpackTypes = listOf(
         ModuleType.INVENTORY_MAIN,
         ModuleType.INVENTORY_HOTBAR,
-        ModuleType.INVENTORY_CONTROLS,
         ModuleType.INVENTORY_EQUIPMENT,
         ModuleType.INVENTORY_OFFHAND,
         ModuleType.PLAYER_PREVIEW,
@@ -29,7 +28,7 @@ class InventoryLayoutTest {
     )
 
     @Test
-    fun `crafting is a variant singleton with a nonoverlapping default and survives hide restore and move`() {
+    fun `crafting is a variant singleton with a nonoverlapping default and survives minimize restore and move`() {
         val session = LayoutSession().also { it.resize(800, 600) }
         val crafting = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
         assertTrue(crafting.type.singleton)
@@ -41,11 +40,12 @@ class InventoryLayoutTest {
         assertTrue(session.visibleModuleViews.filter { it != crafting }.none { it.displayBounds!!.intersects(crafting.displayBounds!!) })
         session.resize(320, 240)
         assertEquals(UiRect(160.0, 39.0, 72.0, 36.0), session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }.displayBounds)
-        assertEquals(7, session.visibleModuleViews.size, "all defaults fit a 320 by 240 GUI viewport")
+        session.resize(320, 222)
+        assertEquals(6, session.visibleModuleViews.size, "all defaults fit above the fixed taskbar")
         session.resize(800, 600)
         session.setMode(LayoutMode.EDIT)
         assertNull(session.addModule(ModuleType.INVENTORY_CRAFTING))
-        assertTrue(session.hideModule(crafting.instanceId))
+        assertTrue(session.minimizeModule(crafting.instanceId))
         assertFalse(session.canAdd(ModuleType.INVENTORY_CRAFTING))
         assertTrue(session.restoreModule(crafting.instanceId))
         assertTrue(session.mouseClicked(crafting.displayBounds!!.left + 1, crafting.displayBounds.top + 1, 0))
@@ -82,7 +82,7 @@ class InventoryLayoutTest {
         assertEquals(otherBounds, session.moduleViews.filter { it.instanceId != crafting.instanceId }
             .associate { it.instanceId to it.displayBounds })
         assertFalse(session.setVariant(crafting.instanceId, "vertical"))
-        assertTrue(session.hideModule(crafting.instanceId))
+        assertTrue(session.minimizeModule(crafting.instanceId))
         assertEquals("vertical", session.moduleViews.single { it.instanceId == crafting.instanceId }.variantId)
         assertTrue(session.restoreModule(crafting.instanceId))
         assertTrue(session.removeModule(crafting.instanceId))
@@ -208,10 +208,10 @@ class InventoryLayoutTest {
             assertFalse(shared.canAdd(type))
             assertNull(shared.addModule(type))
         }
-        assertEquals(listOf(ModuleType.INVENTORY_CONTROLS), shared.moduleViews.map { it.type })
+        assertTrue(shared.moduleViews.isEmpty())
         val records = LayoutSession().savedModules()
         shared.loadSaved(records)
-        assertEquals(listOf(ModuleType.INVENTORY_CONTROLS), shared.moduleViews.map { it.type })
+        assertTrue(shared.moduleViews.isEmpty())
         assertEquals(records, shared.savedModules()) // Dormant local records must not become inventory slots.
         assertEquals(defaultBackpackTypes,
             LayoutSession(LayoutKind.BACKPACK).moduleViews.map { it.type }.sortedBy { ModuleType.entries.indexOf(it) })
@@ -231,7 +231,7 @@ class InventoryLayoutTest {
             assertEquals(bounds, view.displayBounds)
             assertTrue(view.isVisible)
         }
-        assertEquals(7, session.visibleModuleViews.size)
+        assertEquals(6, session.visibleModuleViews.size)
         assertEquals(expected.keys, session.moduleTypes.filter { it in expected }.toSet())
     }
 
@@ -261,7 +261,7 @@ class InventoryLayoutTest {
         assertEquals("horizontal", reopened.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.variantId)
         reopened.setMode(LayoutMode.EDIT)
         assertTrue(reopened.setVariant(equipment.instanceId, "square"))
-        assertTrue(reopened.hideModule(equipment.instanceId))
+        assertTrue(reopened.minimizeModule(equipment.instanceId))
         assertEquals("square", reopened.moduleViews.single { it.instanceId == equipment.instanceId }.variantId)
         assertTrue(reopened.restoreModule(equipment.instanceId))
         assertEquals("square", reopened.moduleViews.single { it.instanceId == equipment.instanceId }.variantId)
@@ -310,14 +310,14 @@ class InventoryLayoutTest {
     }
 
     @Test
-    fun `new modules hide restore and move without changing their neighbors`() {
+    fun `new modules minimize restore and move without changing their neighbors`() {
         val session = LayoutSession().also { it.resize(800, 600) }
         session.setMode(LayoutMode.EDIT)
         val types = listOf(ModuleType.INVENTORY_EQUIPMENT, ModuleType.INVENTORY_OFFHAND, ModuleType.PLAYER_PREVIEW)
         for (type in types) {
             val module = session.moduleViews.single { it.type == type }
             assertFalse(session.canAdd(type))
-            assertTrue(session.hideModule(module.instanceId))
+            assertTrue(session.minimizeModule(module.instanceId))
             assertFalse(session.canAdd(type))
             assertFalse(session.hasVisibleModuleAt(module.displayBounds!!.left + 1, module.displayBounds.top + 1))
             assertTrue(session.restoreModule(module.instanceId))
@@ -332,7 +332,7 @@ class InventoryLayoutTest {
     }
 
     @Test
-    fun `inventory definitions are fixed-size singletons and overlay omits unavailable controls`() {
+    fun `inventory definitions are fixed-size singletons and unavailable on the overlay`() {
         assertEquals(listOf("inventory_main", "inventory_hotbar"), inventoryTypes.map { it.stableId })
         inventoryTypes.zip(listOf(ModuleSize(162, 54), ModuleSize(162, 18))).forEach { (type, size) ->
             assertTrue(type.singleton)
@@ -367,19 +367,19 @@ class InventoryLayoutTest {
     }
 
     @Test
-    fun `inventory modules hide recover and remain unique even while hidden`() {
+    fun `inventory modules minimize restore and remain unique even while minimized`() {
         val session = inventorySession()
         session.setMode(LayoutMode.EDIT)
         val main = session.moduleViews.first()
         val hotbar = session.moduleViews.last()
         assertFalse(session.canAdd(ModuleType.INVENTORY_MAIN))
         assertNull(session.addModule(ModuleType.INVENTORY_HOTBAR))
-        assertTrue(session.hideModule(main.instanceId))
-        assertTrue(session.hideModule(hotbar.instanceId))
+        assertTrue(session.minimizeModule(main.instanceId))
+        assertTrue(session.minimizeModule(hotbar.instanceId))
         assertTrue(session.visibleModuleViews.isEmpty())
         assertFalse(session.canAdd(ModuleType.INVENTORY_MAIN))
         assertNull(session.addModule(ModuleType.INVENTORY_HOTBAR))
-        assertTrue(session.recoverModule(main.instanceId))
+        assertTrue(session.restoreModule(main.instanceId))
         assertTrue(session.restoreModule(hotbar.instanceId))
         assertEquals(setOf(main.instanceId, hotbar.instanceId), session.visibleModuleViews.map { it.instanceId }.toSet())
         assertFalse(session.resizeModule(main.instanceId, 198, 62))
@@ -404,14 +404,14 @@ class InventoryLayoutTest {
     }
 
     @Test
-    fun `saved inventory positions and hidden state reopen unchanged and reset restores defaults`() {
+    fun `base layout saves positions but not minimization and reset restores defaults`() {
         val store = LayoutStore(directory)
         val scope = LayoutEnvironment.singleplayer(directory.resolve("inventory-test"))
         val session = store.open(scope, LayoutKind.BACKPACK, inventoryTypes)
         session.resize(800, 600)
         session.setMode(LayoutMode.EDIT)
         val (main, hotbar) = session.moduleViews
-        assertTrue(session.hideModule(hotbar.instanceId))
+        assertTrue(session.minimizeModule(hotbar.instanceId))
         val bounds = main.displayBounds!!
         assertTrue(session.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
         assertTrue(session.mouseReleased(bounds.left + 10, bounds.top + 1, 0))
@@ -419,8 +419,8 @@ class InventoryLayoutTest {
 
         val reopened = store.open(scope, LayoutKind.BACKPACK, inventoryTypes)
         reopened.resize(800, 600)
-        assertEquals(session.moduleViews.map { listOf(it.instanceId, it.gridOffset, it.isVisible) },
-            reopened.moduleViews.map { listOf(it.instanceId, it.gridOffset, it.isVisible) })
+        assertEquals(session.savedModules(), reopened.savedModules())
+        assertTrue(reopened.minimizedModuleViews.isEmpty())
         assertEquals(listOf(ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR), reopened.moduleViews.map { it.type })
         reopened.setMode(LayoutMode.EDIT)
         assertTrue(reopened.resetToDefaultLayout())
@@ -444,60 +444,20 @@ class InventoryLayoutTest {
     }
 
     @Test
-    fun `backpack controls remain visible unique and non-removable even after a layout replacement`() {
+    fun `empty replacement and closing every minimized module leave the entire layout available`() {
         val session = LayoutSession().also { it.resize(800, 600) }
-        val controls = session.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }
-        assertEquals(LayoutAnchor.TOP_LEFT, controls.anchor)
-        assertEquals(UiRect(9.0, 9.0, 36.0, 36.0), controls.displayBounds)
-        assertFalse(ModuleType.INVENTORY_CONTROLS in session.moduleTypes)
-
-        session.setMode(LayoutMode.EDIT)
-        assertFalse(session.hideModule(controls.instanceId))
-        assertFalse(session.removeModule(controls.instanceId))
-        assertNull(session.addModule(ModuleType.INVENTORY_CONTROLS))
-        session.loadSaved(emptyList()) // A replacement cannot remove the settings entry point.
-        assertEquals(listOf(ModuleType.INVENTORY_CONTROLS), session.moduleViews.map { it.type })
-        assertTrue(session.moduleViews.single().isVisible)
-
-        session.loadSaved(listOf(SavedModule(ModuleType.INVENTORY_CONTROLS.stableId,
-            "inventory_controls-9", GridOffset(1, 1), LayoutAnchor.TOP_LEFT, ModuleType.INVENTORY_CONTROLS.defaultSize, true,
-            variantId = ModuleType.INVENTORY_CONTROLS.defaultVariantId)))
-        assertEquals("inventory_controls-9", session.moduleViews.single().instanceId)
-        assertTrue(session.moduleViews.single().isVisible)
-        assertFalse(session.savedModules().single().hidden)
+        session.visibleModuleViews.forEach { assertTrue(session.minimizeModule(it.instanceId)) }
+        assertTrue(session.visibleModuleViews.isEmpty())
+        assertEquals(6, session.minimizedModuleViews.size)
+        session.minimizedModuleViews.forEach { assertTrue(session.closeModule(it.instanceId)) }
+        assertTrue(session.moduleViews.isEmpty())
+        assertTrue(session.savedModules().isEmpty())
+        assertTrue(session.canAdd(ModuleType.INVENTORY_MAIN))
+        requireNotNull(session.addModule(ModuleType.INVENTORY_MAIN))
+        session.loadSaved(emptyList())
+        assertTrue(session.moduleViews.isEmpty())
         session.resetToDefaultLayout()
-        assertEquals(1, session.moduleViews.count { it.type == ModuleType.INVENTORY_CONTROLS })
-    }
-
-    @Test
-    fun `control module can be moved saved and recovered when a smaller window leaves it out of view`() {
-        val store = LayoutStore(directory)
-        val scope = LayoutEnvironment.singleplayer(directory.resolve("control-module"))
-        val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
-        session.setMode(LayoutMode.EDIT)
-        val controls = session.moduleViews.first()
-        val bounds = controls.displayBounds!!
-        assertTrue(session.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
-        assertTrue(session.mouseReleased(bounds.left + 361, bounds.top + 1, 0))
-        assertEquals(GridOffset(41, 1), session.moduleViews.first().gridOffset)
-        assertTrue(store.saveIfChanged(session))
-        val reopened = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
-        assertEquals(session.moduleViews.first().displayBounds, reopened.moduleViews.first().displayBounds)
-        reopened.resize(320, 240)
-        val recovered = reopened.moduleViews.first()
-        assertEquals(ModuleType.INVENTORY_CONTROLS, recovered.type)
-        assertTrue(recovered.displayBounds != null)
-        assertTrue(recovered.displayBounds!!.right <= 320 && recovered.displayBounds.bottom <= 240)
-        assertEquals(1, reopened.moduleViews.count { it.type == ModuleType.INVENTORY_CONTROLS })
-        assertTrue(reopened.layoutRevision > 0)
-    }
-
-    @Test
-    fun `overlay mandatory controls cannot be manually added`() {
-        val overlay = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
-        overlay.setMode(LayoutMode.EDIT)
-        assertFalse(ModuleType.INVENTORY_CONTROLS in overlay.moduleTypes)
-        assertNull(overlay.addModule(ModuleType.INVENTORY_CONTROLS))
+        assertEquals(defaultBackpackTypes, session.visibleModuleViews.map { it.type })
     }
 
     private fun inventorySession(): LayoutSession = LayoutSession(availableTypes = inventoryTypes).also { it.resize(800, 600) }

@@ -15,7 +15,8 @@ internal class CarriedTabRow private constructor(val bounds: UiRect, count: Int)
 
     data class Cell(val index: Int, val bounds: UiRect, val close: UiRect, private val iconSize: Double) {
         fun label(showClose: Boolean, hasIcon: Boolean = false): Label {
-            val start = minOf(bounds.left + 2.0, bounds.right)
+            val inset = if (close.left - bounds.left < iconSize + 3.0) 1.0 else 2.0
+            val start = minOf(bounds.left + inset, bounds.right)
             // Only draw an icon that fits even when X appears, so it never jumps on hover.
             val icon = if (hasIcon && start + iconSize <= close.left - 1.0)
                 UiRect(start, bounds.top + (bounds.height - iconSize) / 2.0, iconSize, iconSize) else null
@@ -50,16 +51,21 @@ internal class CarriedTabRow private constructor(val bounds: UiRect, count: Int)
         private const val MIN_DIVISOR = 3
         // Group grip + group close, plus a full drag target beside the page close.
         const val MIN_SINGLE_TITLE_WIDTH = 2 * ACTION_WIDTH + MIN_DIVISOR * (8.0 + ACTION_WIDTH)
+        const val FULL_TITLE_WIDTH = MIN_SINGLE_TITLE_WIDTH + ACTION_WIDTH
         private const val NAME_HEIGHT = 8.0
 
         fun at(title: ModuleTitle, count: Int): CarriedTabRow? =
             title.tabBounds.takeIf { count > 0 && it.width > 0.0 }?.let { CarriedTabRow(it, count) }
 
-        // A projected multi-page carried group has the same grip and whole-group close as a
+        // A projected multi-page carried group has the same grip and whole-group actions as a
         // committed one, but has no effective title for hit testing until the move commits.
         fun projected(title: UiRect, count: Int): CarriedTabRow {
             val left = title.left + ACTION_WIDTH
-            val right = title.right - ACTION_WIDTH
+            val right = title.right - when {
+                title.width >= FULL_TITLE_WIDTH -> 2 * ACTION_WIDTH
+                title.width >= MIN_SINGLE_TITLE_WIDTH -> ACTION_WIDTH
+                else -> 0.0
+            }
             return CarriedTabRow(UiRect(left, title.top, (right - left).coerceAtLeast(0.0), title.height), count)
         }
     }

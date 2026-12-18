@@ -27,8 +27,13 @@ object LatticeUIClientConfig {
         .comment("Include background carried container pages as ingredient sources once recipe filling is available.")
         .translation("latticeui.configuration.containerTabs.supplyBackgroundPages")
         .define("supplyBackgroundPages", false)
-    @JvmField val SPEC: ModConfigSpec = containerTabs.pop().build()
+    private val taskbar = containerTabs.pop()
+        .comment("Auto-hide the taskbar in both the inventory and shared overlay instead of reserving the bottom 18 GUI pixels.")
+        .translation("latticeui.configuration.autoHideTaskbar")
+        .define("autoHideTaskbar", false)
+    @JvmField val SPEC: ModConfigSpec = builder.build()
 
+    val autoHideTaskbar: Boolean get() = SPEC.isLoaded && taskbar.get()
     val collectBackgroundPages: Boolean get() = SPEC.isLoaded && collectBackground.get()
     val supplyBackgroundPages: Boolean get() = SPEC.isLoaded && supplyBackground.get()
 

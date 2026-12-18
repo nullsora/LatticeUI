@@ -38,7 +38,7 @@ class EnderLayoutTest {
 
     @TempDir lateinit var directory: Path
     @Test
-    fun `ender confirmation creates one editable activity not a manual or hidden module`() {
+    fun `ender confirmation creates one editable activity even while minimized`() {
         val session = LayoutSession().also { it.resize(800, 600) }
         val placement = session.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!
         assertTrue(session.moduleViews.none { it.type.isCarried })
@@ -47,9 +47,12 @@ class EnderLayoutTest {
         assertEquals(ModuleSize(162, 54), active.size)
         assertEquals(63.0, active.displayBounds?.height)
         assertNull(session.planCarriedContainerOpen(false, ModuleType.CARRIED_ENDER))
+        assertTrue(session.minimizeModule(active.instanceId))
+        assertNull(session.planCarriedContainerOpen(false, ModuleType.CARRIED_ENDER))
+        assertNull(session.enderPosition)
         session.setMode(LayoutMode.EDIT)
         assertFalse(ModuleType.CARRIED_ENDER in session.moduleTypes)
-        assertFalse(session.hideModule(active.instanceId))
+        assertTrue(session.restoreModule(active.instanceId))
         assertNull(session.addModule(ModuleType.CARRIED_ENDER))
         assertTrue(session.setTitleDisplay(active.instanceId, ModuleTitleDisplay.ON_HOVER))
         assertEquals(ModuleSize(162, 54), session.moduleViews.single { it.type.isCarried }.size)
@@ -223,7 +226,6 @@ class EnderLayoutTest {
                 addProperty("anchor", "CENTER")
                 addProperty("width", 162)
                 addProperty("height", 54)
-                addProperty("hidden", false)
                 addProperty("variant", "default")
                 addProperty("titleDisplay", "always")
             })

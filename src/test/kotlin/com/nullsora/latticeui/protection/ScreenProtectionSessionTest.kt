@@ -1,12 +1,11 @@
 package com.nullsora.latticeui.protection
 import com.nullsora.latticeui.client.session.importLayout
 import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
-import com.nullsora.latticeui.client.storage.layout.LayoutStore
+import com.nullsora.latticeui.client.editing.EditingTestModule
 import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
 import com.nullsora.latticeui.client.storage.protection.ScreenProtectionStore
 import com.nullsora.latticeui.layout.GridOffset
 import com.nullsora.latticeui.layout.LayoutMode
-import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.client.interaction.*
 import com.nullsora.latticeui.api.LayoutKind
@@ -34,7 +33,7 @@ class ScreenProtectionSessionTest {
 
     @Test
     fun `layout persistence and sharing retain saved positions but never reset or transfer screen protection settings`() {
-        val layouts = LayoutStore(directory.resolve("layouts"))
+        val layouts = EditingTestModule.store(directory.resolve("layouts"))
         val protections = ScreenProtectionStore(directory.resolve("layouts"))
         val world = scope()
         val layout = layouts.open(world, LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
@@ -72,7 +71,7 @@ class ScreenProtectionSessionTest {
         val reopenedPolicy = protections.open(world, key).also { it.updateGeometry(body, emptyMap()) }
         assertFalse(reopenedPolicy.enabled)
         assertEquals(UiRect(-201.0, -191.0, 36.0, 63.0), reopenedPolicy.regions.single { it.source == ScreenProtectionSource.MANUAL }.relativeBounds)
-        val reopenedLayout = LayoutStore(directory.resolve("layouts")).open(world, LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
+        val reopenedLayout = EditingTestModule.store(directory.resolve("layouts")).open(world, LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
         reopenedLayout.setProtectedRegions(reopenedPolicy.effectiveRegions)
         assertEquals(savedBounds, reopenedLayout.moduleViews.single().displayBounds)
 
@@ -111,7 +110,7 @@ class ScreenProtectionSessionTest {
         assertFalse(unbound.setEnabled(false))
         assertNull(unbound.add(UiRect(0.0, 0.0, 10.0, 10.0)))
         assertEquals(listOf(body), unbound.effectiveRegions)
-        val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
+        val layout = EditingTestModule.layout(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
         layout.setProtectedRegions(unbound.effectiveRegions)
         assertFalse(layout.moduleViews.single().isTemporarilyCollapsed)
         assertTrue(original.contentEquals(Files.readAllBytes(file)))
@@ -149,7 +148,7 @@ class ScreenProtectionSessionTest {
         assertFalse(unsafeLock.writable)
         assertFalse(unsafeLock.enabled)
         assertFalse(unsafeLock.setEnabled(true))
-        val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
+        val layout = EditingTestModule.layout(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
         layout.setProtectedRegions(unsafeLock.effectiveRegions)
         assertFalse(layout.moduleViews.single().isTemporarilyCollapsed)
         assertTrue(original.contentEquals(Files.readAllBytes(userFile)))
@@ -182,7 +181,7 @@ class ScreenProtectionSessionTest {
         assertTrue(atCapacity.contentEquals(Files.readAllBytes(store.path(scope(), key))))
         val reopened = store.open(scope(), key).also { it.updateGeometry(body, emptyMap()) }
         assertEquals(128, reopened.regions.count { it.source == ScreenProtectionSource.MANUAL })
-        val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
+        val layout = EditingTestModule.layout(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
         layout.setProtectedRegions(reopened.effectiveRegions)
         assertTrue(layout.moduleViews.single().isTemporarilyCollapsed)
         assertTrue(settings.remove(id))
@@ -206,7 +205,7 @@ class ScreenProtectionSessionTest {
         assertTrue(settings.enabled)
         assertTrue(settings.regions.any { it.id == id })
         assertTrue(external.contentEquals(Files.readAllBytes(file)))
-        val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
+        val layout = EditingTestModule.layout(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
         layout.setProtectedRegions(settings.effectiveRegions)
         assertTrue(layout.moduleViews.single().isTemporarilyCollapsed)
 
@@ -274,7 +273,7 @@ class ScreenProtectionSessionTest {
             assertNotNull(settings.warning)
             assertTrue(settings.enabled)
             assertEquals(listOf(body), settings.effectiveRegions)
-            val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
+            val layout = EditingTestModule.layout(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
             layout.setProtectedRegions(settings.effectiveRegions)
             assertFalse(layout.moduleViews.single().isTemporarilyCollapsed)
             assertFalse(settings.setEnabled(false))
@@ -290,7 +289,7 @@ class ScreenProtectionSessionTest {
         val settings = store.open(scope(), key)
         val recipe = UiRect(9.0, 9.0, 150.0, 166.0)
         settings.updateGeometry(body, mapOf("recipe_book" to recipe))
-        val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
+        val layout = EditingTestModule.layout(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
         layout.setProtectedRegions(settings.effectiveRegions)
         assertTrue(layout.moduleViews.single().isTemporarilyCollapsed)
         assertTrue(settings.update("recipe_book", UiRect(-250.0, -150.0, 20.0, 20.0)))
@@ -335,7 +334,7 @@ class ScreenProtectionSessionTest {
         assertNull(settings.warning)
         assertFalse(Files.exists(store.path(scope(), key)), "runtime defaults do not create files")
         val id = requireNotNull(settings.add(UiRect(-291.0, -191.0, 36.0, 63.0)))
-        val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
+        val layout = EditingTestModule.layout(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
         layout.setProtectedRegions(settings.effectiveRegions)
         assertTrue(layout.moduleViews.single().isTemporarilyCollapsed)
         assertEquals(GridOffset(1, 1), layout.moduleViews.single().gridOffset)

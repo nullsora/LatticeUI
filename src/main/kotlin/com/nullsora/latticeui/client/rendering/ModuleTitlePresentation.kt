@@ -8,6 +8,7 @@ import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.shared.geometry.UiSurfaceHit
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
+import net.minecraft.network.chat.Component
 
 /** A separately skinned pane sharing the module's temporary outer rim. */
 internal data class ModuleFrameExtension(val instanceId: String, val bounds: UiRect)
@@ -98,7 +99,8 @@ internal class ModuleTitlePresentation {
     fun queueName(gui: GuiGraphics, font: Font, queue: UiTooltipQueue, x: Double, y: Double,
                   renderX: Int, renderY: Int, owner: () -> UiSurface?) {
         val title = at(x, y, owner()) ?: return
-        val name = ModuleTitleBars.nameTooltip(font, title) ?: return
+        val name = if (title.minimize?.contains(x, y) == true) Component.translatable("screen.latticeui.manage.minimize")
+            else ModuleTitleBars.nameTooltip(font, title) ?: return
         queue.enqueue(listOf(name), { at(x, y, owner()) == title },
             Runnable { gui.renderTooltip(font, name, renderX, renderY) })
     }

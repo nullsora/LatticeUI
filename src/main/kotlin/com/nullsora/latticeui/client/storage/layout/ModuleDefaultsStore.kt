@@ -207,7 +207,7 @@ class ModuleDefaultsStore(private val directory: Path, private val warn: (String
         addProperty("titleDisplay", value.titleDisplay.id)
         add("size", ints(value.size.width / 9, value.size.height / 9))
         addProperty("anchor", value.anchor.name); add("gridOffset", ints(value.gridOffset.x, value.gridOffset.y))
-        addProperty("present", value.present); addProperty("hidden", value.hidden); addProperty("order", value.order)
+        addProperty("present", value.present); addProperty("order", value.order)
         add("settings", Gson().toJsonTree(value.settings.values))
     }
 
@@ -251,7 +251,7 @@ class ModuleDefaultsStore(private val directory: Path, private val warn: (String
     }
 
     private fun decodeEntry(entry: JsonObject, type: ModuleType, kind: LayoutKind): ModuleInitialState {
-        require(entry.keySet().all { it in setOf("variant", "titleDisplay", "size", "anchor", "gridOffset", "present", "hidden", "order", "settings") }) { "unknown creation field" }
+        require(entry.keySet().all { it in setOf("variant", "titleDisplay", "size", "anchor", "gridOffset", "present", "order", "settings") }) { "unknown creation field" }
         val base = ModuleDefaults.author(type, kind)
         val titleDisplay = entry["titleDisplay"]?.let {
             val id = string(it)
@@ -270,10 +270,7 @@ class ModuleDefaultsStore(private val directory: Path, private val warn: (String
             require(x in -4096..4096 && y in -4096..4096) { "offset out of range" }; GridOffset(x, y)
         } } ?: base.gridOffset
         val present = entry["present"]?.let(::boolean) ?: base.present
-        val hidden = entry["hidden"]?.let(::boolean) ?: base.hidden
         require(!type.isCarried || !present) { "carried access cannot be pre-authorized by a template" }
-        require(!type.isCarried || !hidden) { "active carried modules cannot be hidden" }
-        require(type != ModuleType.INVENTORY_CONTROLS || present && !hidden) { "required controls must remain visible and present" }
         val order = entry["order"]?.let(::integer) ?: base.order
         require(order in 0 until MAX_LAYOUT_MODULES) { "order out of range" }
         val schema = type.definition.settings
@@ -294,7 +291,7 @@ class ModuleDefaultsStore(private val directory: Path, private val warn: (String
         } } }.toMap()
         val checked = schema.validate(schema.version, settings)
         require(checked is SettingsValidation.Valid) { "invalid settings: $checked" }
-        return ModuleInitialState(variant, size, anchor, offset, present, hidden, order, checked.settings, titleDisplay)
+        return ModuleInitialState(variant, size, anchor, offset, present, order, checked.settings, titleDisplay)
     }
 
     private fun integer(value: JsonElement?): Int {

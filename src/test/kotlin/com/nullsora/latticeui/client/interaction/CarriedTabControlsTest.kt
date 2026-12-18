@@ -165,8 +165,9 @@ class CarriedTabControlsTest {
 
         val title = f.title(f.target.id, f.target.projectedTitle!!, UiSurface.HOVER_TITLE)
         f.groups = listOf(f.target.copy(title = title.copy(visibleBounds = listOf(title.bounds.copy(width = 80.0),
-            title.bounds.copy(left = title.bounds.right - 8.0, width = 8.0)))))
+            title.bounds.copy(left = title.bounds.right - 16.0, width = 16.0)))))
         assertFalse(f.controls.press(193.0, 18.0, 0), "whole-group grip")
+        assertFalse(f.controls.press(342.0, 18.0, 0), "whole-group minimize")
         assertFalse(f.controls.press(350.0, 18.0, 0), "whole-group close")
         assertFalse(f.controls.press(300.0, 18.0, 0), "clipped title lane")
         assertFalse(f.controls.press(205.0, 18.0, GLFW_MOUSE_BUTTON_RIGHT), "title properties")
@@ -294,7 +295,7 @@ class CarriedTabControlsTest {
         assertTrue(f.controls.press(70.0, 6.0, 0))
         assertTrue(f.controls.drag(200.0, 25.0, 0))
         assertTrue(f.controls.dropPreview?.addsTitle == true)
-        assertEquals(UiRect(198.5, 14.5, 146.0, 9.0), f.controls.dropPreview?.insertRow)
+        assertEquals(UiRect(198.5, 14.5, 138.0, 9.0), f.controls.dropPreview?.insertRow)
         f.upper = f.target.bounds
         assertTrue(f.controls.release(200.0, 25.0, 0))
         assertTrue(f.committed.isEmpty())
@@ -671,7 +672,7 @@ class CarriedTabControlsTest {
 
         fun title(id: String, bounds: UiRect, surface: UiSurface = UiSurface.MODULE_TITLE): ModuleTitle {
             val row = bounds.copy(height = 9.0)
-            return ModuleTitle(id, row, surface, row.copy(width = 8.0, height = 8.0),
+            return ModuleTitle(id, row, surface, row.copy(width = 8.0),
                 row.copy(left = row.right - 8.0, width = 8.0), bounds, row, listOf(row), "")
         }
 

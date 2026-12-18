@@ -765,6 +765,72 @@ class CarriedPresentationTransactionTest {
         assertTrue(nextTabs.groups.isEmpty())
     }
 
+    @Test fun `minimized groups reauthorize without screen space and only expanded groups supply in grant order`() {
+        for (kind in LayoutKind.entries) {
+            val directory = root.resolve(kind.name)
+            val scope = LayoutEnvironment.multiplayer("minimized-tabs.example")
+            val types = listOf(ModuleType.CARRIED_SHULKER)
+            val store = LayoutStore(directory)
+            val layout = store.open(scope, kind, types, player).also { it.resize(900, 600) }
+            val display = CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+                CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(0, 0)), "default", ModuleTitleDisplay.ALWAYS)
+            val grouped = CarriedGroupPresentation(listOf(10, 11, 12).map(::playerMain), playerMain(11), display, 8L)
+            val solo = CarriedGroupPresentation(playerMain(13), display, 3L)
+            assertTrue(store.saveCarriedContainerPresentationsEdit(layout, listOf(grouped, solo)))
+            val reopened = LayoutStore(directory)
+            val next = reopened.open(scope, kind, types, player).also { it.resize(40, 40) }
+            val tabs = CarriedContainerTabs(next)
+            val persistence = LayoutPresentationPersistence(next, { reopened }, tabs)
+            val tx = CarriedPresentationTransaction(next, persistence, tabs)
+            val grants = listOf(12, 13, 11, 10).mapIndexed { index, source ->
+                State(90, 30L + index, playerMain(source), 0, bankId = index, epoch = 9)
+            }
+            val sources = grants.associate { it.source to ItemStack(Items.SHULKER_BOX) }.toMutableMap()
+            val pending = tx.prepareRestore(grants, sources::get, { true })
+            sources.getValue(playerMain(11)).count = 2
+            val result = pending.commit()
+            val survivors = grants.filterNot { it.source == playerMain(11) }
+            assertFalse(result.noRoom)
+            assertEquals(survivors, result.grants)
+            assertEquals(survivors, tabs.accesses.values.toList())
+            assertEquals(listOf(3L, 8L), next.minimizedModuleViews.map { it.minimizedOrder })
+            assertTrue(persistence.finishRestore(survivors.map { it.source }.toSet()))
+            val id = next.minimizedModuleViews.last().instanceId
+            val other = next.minimizedModuleViews.first().instanceId
+            val group = tabs.group(id)!!
+            assertEquals(listOf(33L, 30L), group.pages.map { it.token })
+            assertEquals(30L, group.current.token, "lost selection falls back to the right survivor")
+            assertEquals(display, next.captureCarriedContainerPresentation(id))
+            assertFalse(tx.collapse { _, _ -> fail<Boolean>("minimization is not space collapse") })
+            assertTrue(tabs.currentAccesses.isEmpty())
+            assertTrue(tabs.eligibleTokens(false).isEmpty())
+            assertTrue(tabs.eligibleTokens(true).isEmpty())
+            assertTrue(next.shulkerPositions.isEmpty())
+            assertNull(persistence.recentlyClosed(ModuleType.CARRIED_SHULKER))
+            assertFalse(next.restoreModule(id))
+            assertFalse(tabs.canActivate(grants.first().copy(token = 99)))
+            next.resize(900, 600)
+            assertTrue(next.restoreModule(other))
+            assertEquals(listOf(31L), tabs.eligibleTokens(true))
+            assertTrue(next.restoreModule(id))
+            assertEquals(listOf(30L, 31L), tabs.eligibleTokens(false))
+            assertEquals(listOf(30L, 31L, 33L), tabs.eligibleTokens(true))
+            assertTrue(next.minimizeModule(id))
+            assertTrue(tx.retire(listOf(group.current), true) { grant, _ ->
+                assertSame(survivors.first(), grant)
+                false
+            })
+            assertEquals(33L, tabs.group(id)?.current?.token)
+            assertNull(tabs.pageForSource(playerMain(12)))
+            assertEquals(listOf(31L), tabs.eligibleTokens(true))
+            assertTrue(tx.retire(tabs.group(id)!!.pages, true) { _, _ -> false })
+            assertTrue(next.minimizedModuleViews.isEmpty())
+            assertNull(tabs.group(id))
+            assertEquals(setOf(playerMain(13)), tabs.sources)
+            assertEquals(listOf(solo), persistence.presentations)
+        }
+    }
+
     @Test fun `either layout restores compatible survivors in tab order without changing interleaved access order`() {
         for (kind in LayoutKind.entries) for (case in listOf("right", "left", "only", "none")) {
             val store = LayoutStore(root.resolve("${kind.name}-$case"))

@@ -34,7 +34,6 @@ class ManagementNamespaceTabsTest {
             builder.register(definition("missing:view", LayoutKind.entries.toSet()))
             builder.register(definition("otherkind:only", setOf(LayoutKind.entries.single { it != kind })))
             val definitions = builder.freeze()
-            assertFalse(ModuleType.INVENTORY_CONTROLS.stableId.contains(':'))
             val waiting = Component.literal("Waiting for the provider index; it recovers when the provider publishes readiness.").withStyle(ChatFormatting.YELLOW)
             val disabled = Component.translatable("test.disabled", Component.literal("Enable this provider's client configuration."))
             var reads = 0
@@ -149,7 +148,7 @@ class ManagementNamespaceTabsTest {
             }
             try {
                 ui.open()
-                for (excluded in listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER, ModuleType.INVENTORY_CONTROLS)) {
+                for (excluded in listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)) {
                     assertFalse(ui.buttons.any { it.message == Component.translatable(excluded.addTranslationKey) },
                         "host catalog and availability must not leak ${excluded.stableId} into the list")
                 }
@@ -186,9 +185,7 @@ class ManagementNamespaceTabsTest {
                 assertEquals(ManagementPage.ADD, panel.page)
                 assertEquals(others, session.moduleViews.filter { it.type != type })
                 assertTrue(session.visibleModuleViews.any { it.type == type })
-                session.setMode(LayoutMode.EDIT) // Seed an externally hidden instance, then observe recovery-only catalog state.
-                assertTrue(session.hideModule(session.moduleViews.single { it.type == type }.instanceId))
-                session.setMode(LayoutMode.USE)
+                assertTrue(session.minimizeModule(session.moduleViews.single { it.type == type }.instanceId))
                 panel.refreshAddPage()
                 checkDisabled(Component.translatable("screen.latticeui.manage.add_find_existing"))
                 assertEquals(1, session.moduleViews.count { it.type == type })

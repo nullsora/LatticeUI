@@ -154,10 +154,8 @@ internal class ModuleDefaultsEntryScreen(
         }
         number(text("order"), draft["order"], text("integer_range", 0, MAX_LAYOUT_MODULES - 1, 1),
             integerRange(0, MAX_LAYOUT_MODULES - 1)) { draft.add("order", it) }
-        val locked = type == ModuleType.INVENTORY_CONTROLS || type.isCarried
-        val flagsHint = text(when { type.isCarried -> "carried_flags"; locked -> "control_flags"; else -> "flags_hint" })
-        boolean(text("present"), draft["present"].asBoolean, flagsHint, !locked) { draft.addProperty("present", it) }
-        boolean(text("hidden"), draft["hidden"].asBoolean, flagsHint, !locked) { draft.addProperty("hidden", it) }
+        val presentHint = text(if (type.isCarried) "carried_flags" else "flags_hint")
+        boolean(text("present"), draft["present"].asBoolean, presentHint, !type.isCarried) { draft.addProperty("present", it) }
         val settings = draft.getAsJsonObject("settings")
         for (key in type.definition.settings.keys) {
             val label = translatedOr("setting.${type.namespace}.${type.definition.id.substringAfter(':').replace('/', '.')}.${key.id}", key.id)

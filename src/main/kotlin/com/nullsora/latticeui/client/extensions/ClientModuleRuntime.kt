@@ -44,6 +44,8 @@ internal class ClientModuleRuntime(
 ) : AutoCloseable {
     private val ownerThread = Thread.currentThread()
     private val entries = linkedMapOf<String, Entry>()
+    private class Minimized(val state: ModuleMinimizedState, val label: String?, val revision: Long)
+    private val minimized = IdentityHashMap<ModuleInstance, Minimized>()
     // The identity can be restored synchronously by a failed layout transaction. Weak keys
     // retain its failure in that lifetime, without retaining every retired layout instance.
     private val failedInstances = java.util.WeakHashMap<ModuleInstance, Pair<Any, Any>>()
@@ -134,7 +136,32 @@ internal class ClientModuleRuntime(
             availableIds = available
             updateAvailableTypes(available)
         }
-        entries.values.filterNot { it.valid() }.toList().forEach { it.retire(); entries.remove(it.instanceId) }
+        synchronizeVisibility()
+    }
+
+    /** Called after a settled transaction, never during a speculative placement. A rolled-back
+     * minimize also retired its capability; transfer only its presentation to the replacement. */
+    fun synchronizeVisibility() {
+        if (!onThread() || closed) return
+        entries.values.filterNot { it.valid() }.forEach { entry ->
+            if (entries.remove(entry.instanceId, entry)) {
+                val instance = entry.instance
+                entry.retire(remember = live() && entry.retiredByMinimize &&
+                    session.instanceById(entry.instanceId) === instance &&
+                    availabilityStates[entry.typeId] == ModuleAvailability.Available)
+            }
+        }
+        minimized.entries.removeIf { (instance, saved) ->
+            session.instanceById(instance.instanceId) !== instance || instance.settingsRevision != saved.revision
+        }
+    }
+
+    fun taskbarIcon(type: ModuleType) = registry.find(type.stableId)?.taskbarIcon
+
+    fun taskbarLabel(id: String): String? {
+        if (!live()) return null
+        val instance = session.instanceById(id)?.takeIf { it.isMinimized } ?: return null
+        return minimized[instance]?.takeIf { it.revision == instance.settingsRevision }?.label
     }
 
     /** Read-only display metadata from the last non-render update; never reads/probes a source. */
@@ -197,7 +224,7 @@ internal class ClientModuleRuntime(
         }
         var geometryChanged = false
         entries.values.toList().filter { it.valid() }.forEach { entry ->
-            val bounds = session.visibleModuleViews.firstOrNull { it.instanceId == entry.instanceId }?.contentBounds
+            val bounds = session.visibleModuleView(entry.instanceId)?.contentBounds
             if (bounds != null && (bounds != entry.bounds || entry.variantId != entry.instance.variantId)) {
                 entry.bounds = bounds
                 entry.variantId = entry.instance.variantId
@@ -258,6 +285,7 @@ internal class ClientModuleRuntime(
         val inventoryOwner: Any = if (cursorOnly) instance.type else this
         var ticking = false
         private val visibilityToken = instance.visibilityToken
+        val retiredByMinimize get() = visibilityToken.retiredByMinimize
         private val availabilityToken = availabilityTokens.getValue(instance.type.definition.id)
         override val instanceId = instance.instanceId
         override val typeId = instance.type.definition.id
@@ -266,7 +294,7 @@ internal class ClientModuleRuntime(
         var active = true
         lateinit var client: ClientModule
         var contentRevision = 0L
-        var bounds = requireNotNull(session.visibleModuleViews.first { it.instanceId == instanceId }.contentBounds)
+        var bounds = requireNotNull(session.visibleModuleView(instanceId)?.contentBounds)
         var variantId = instance.variantId
         val stock = if (hasInventory && inventoryHost != null)
             ModuleInventoryProjection(instanceId, typeId, ::inventoryView, ::group) {
@@ -279,11 +307,11 @@ internal class ClientModuleRuntime(
             availabilityTokens[typeId] === availabilityToken && availabilityStates[typeId] == ModuleAvailability.Available &&
             session.instanceById(instanceId) === instance
 
-        fun valid() = lifetimeValid() && session.visibleModuleViews.any { it.instanceId == instanceId }
+        fun valid() = lifetimeValid() && session.isModuleExpanded(instanceId)
 
         private fun group() = inventoryHost?.group(typeId, inventoryOwner)
         private fun inventoryView(): ModuleView? =
-            if (lifetimeValid()) session.visibleModuleViews.firstOrNull { it.instanceId == instanceId } else null
+            if (lifetimeValid()) session.visibleModuleView(instanceId) else null
 
         fun inventoryChanged() {
             if (!hasInventory || !valid()) return
@@ -372,7 +400,7 @@ internal class ClientModuleRuntime(
 
         override fun snapshot(): ModuleClientSnapshot? {
             if (!valid()) return null
-            val settings = settings.snapshot() ?: ModuleSettingsSnapshot(instance.settings, instance.settingsRevision)
+            val settings = underlyingSettings?.snapshot() ?: ModuleSettingsSnapshot(instance.settings, instance.settingsRevision)
             return ModuleClientSnapshot(instance.size.width, instance.size.height, session.mode, settings,
                 contentRevision, if (focused === this) focus else ModuleFocus.NONE, clientTick, instance.variantId,
                 contentVisible = contentVisible())
@@ -400,7 +428,7 @@ internal class ClientModuleRuntime(
             try { return nativePage(open) } finally { transitioning = false }
         }
 
-        fun retire() {
+        fun retire(remember: Boolean = false) {
             if (!active) return
             active = false
             stock?.retire()
@@ -408,6 +436,11 @@ internal class ClientModuleRuntime(
             retirePresses(this)
             if (focused === this) { focused = null; focus = ModuleFocus.NONE }
             if (this::client.isInitialized) {
+                if (remember) cleanup {
+                    client.saveMinimizedState()?.let {
+                        minimized[instance] = Minimized(it, it.taskbarLabel, instance.settingsRevision)
+                    }
+                }
                 cleanup { client.invalidated(ModuleInvalidation.RETIRED) }
                 cleanup { client.close() }
             }
@@ -427,7 +460,7 @@ internal class ClientModuleRuntime(
             session.instanceById(instance.instanceId) !== instance || instance.visibilityToken !== tokens.first ||
                 availabilityTokens[instance.type.definition.id] !== tokens.second
         }
-        entries.values.filterNot { it.valid() }.toList().forEach { it.retire(); entries.remove(it.instanceId) }
+        synchronizeVisibility()
         session.visibleModuleViews.forEach { view ->
             if (!view.type.supports(kind, view.variantId, view.size)) return@forEach
             val registration = registry.find(view.type.definition.id) ?: return@forEach
@@ -438,7 +471,11 @@ internal class ClientModuleRuntime(
             if (view.instanceId !in entries) {
                 val entry = Entry(instance, registration.inventory || registration.cursorOnly, registration.cursorOnly)
                 entries[view.instanceId] = entry
-                provider(entry, Unit) { entry.client = registration.factory.create(entry) }
+                val saved = minimized.remove(instance)
+                provider(entry, Unit) {
+                    entry.client = registration.factory.create(entry)
+                    if (saved != null && entry.valid()) entry.client.restoreMinimizedState(saved.state)
+                }
             }
         }
         inventoryHost?.synchronize(entries.values.filter { it.hasInventory && it.valid() }.associate { it.typeId to it.inventoryOwner })
@@ -567,7 +604,7 @@ internal class ClientModuleRuntime(
                     if (live() && frame == frameNumber && entry.valid() && entry.contentRevision == revision &&
                         session.mode == LayoutMode.USE && entry.instance.variantId == state.variantId &&
                         ownsSurface() && targetAt(mouseX, mouseY) === entry && inventorySlotAt(mouseX, mouseY) == null &&
-                        session.visibleModuleViews.firstOrNull { it.instanceId == entry.instanceId }?.contentBounds == bounds) {
+                        session.visibleModuleView(entry.instanceId)?.contentBounds == bounds) {
                         provider(entry, Unit) { target.tooltip { tooltip.render(it()) } }
                     }
                 }
@@ -619,8 +656,7 @@ internal class ClientModuleRuntime(
             if (covered) ClientModuleInputRetirement.retireMousePress(button)
             return covered
         }
-        val view = session.visibleModuleViews.single { it.instanceId == entry.instanceId }
-        val bounds = requireNotNull(view.contentBounds)
+        val bounds = requireNotNull(session.visibleModuleView(entry.instanceId)?.contentBounds)
         presses[button] = entry
         dispatch(entry, ModuleInput.PointerPressed(x - bounds.left, y - bounds.top, button, modifiers))
         return true // NotHandled still owns the complete module footprint.
@@ -640,7 +676,7 @@ internal class ClientModuleRuntime(
         val entry = presses.remove(button) ?: return false
         if (capture?.first == button) capture = null
         if (entry.valid() && canUseControls(entry) && session.mode == LayoutMode.USE) {
-            val bounds = session.visibleModuleViews.firstOrNull { it.instanceId == entry.instanceId }?.contentBounds
+            val bounds = session.visibleModuleView(entry.instanceId)?.contentBounds
             if (bounds != null) dispatch(entry, ModuleInput.PointerReleased(x - bounds.left, y - bounds.top, button, modifiers))
         }
         return true
@@ -804,6 +840,7 @@ internal class ClientModuleRuntime(
         subscriptions.clear()
         entries.values.toList().forEach { it.retire() }
         entries.clear()
+        minimized.clear()
         failedInstances.clear()
     }
 }
@@ -819,6 +856,7 @@ internal object ClientModuleInputRetirement {
         return true
     }
     @JvmStatic fun newMousePress(button: Int) { mouseButtons -= button }
+    @JvmStatic fun isRetiredMouse(button: Int): Boolean = button in mouseButtons
     @JvmStatic fun consumeMouseRelease(button: Int): Boolean = mouseButtons.remove(button)
     fun retireKey(keyCode: Int, scanCode: Int) { keys += keyCode to scanCode }
     @JvmStatic fun isRetiredKey(keyCode: Int, scanCode: Int): Boolean = keyCode to scanCode in keys

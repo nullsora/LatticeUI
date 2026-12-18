@@ -50,7 +50,7 @@ internal class ManagementListContent(
             layout = Layout(0, noticeTop, 0, noticeTop + PANEL_NOTICE_HEIGHT)
             return
         }
-        val all = session.moduleViews.filter { !it.type.isCarried && (!it.isVisible || it.isOffscreen || it.isTemporarilyCollapsed) }
+        val all = session.moduleViews.filter { !it.type.isCarried && !it.isMinimized && it.isTemporarilyCollapsed }
         pageCount = ((all.size + PAGE_SIZE - 1) / PAGE_SIZE).coerceAtLeast(1)
         page = page.coerceIn(0, pageCount - 1)
         entries = all.drop(page * PAGE_SIZE).take(PAGE_SIZE)
@@ -118,7 +118,7 @@ internal class ManagementListContent(
     }
 
     private fun addEntry(module: ModuleView, relativeTop: Int) {
-        val action = if (!module.isVisible) ModuleAction.RESTORE else ModuleAction.RECOVER
+        val action = ModuleAction.RECOVER
         surface.button(surface.right - actionWidth, relativeTop, actionWidth, Component.translatable(action.translationKey),
             Tooltip.create(entryName(module).append("\n").append(status(module)))) {
             val result = ui.performModuleAction(module.instanceId, action)
@@ -159,13 +159,9 @@ internal class ManagementListContent(
             surface.width - PAGE_BUTTON_WIDTH * 2 - PANEL_GAP * 2, STATUS_COLOR)
     }
 
-    private fun status(module: ModuleView): Component = Component.translatable(when {
-        !module.isVisible -> "screen.latticeui.manage.status.hidden"
-        module.isTemporarilyCollapsed && module.isOffscreen -> "screen.latticeui.manage.status.collapsed_out_of_bounds"
-        module.isTemporarilyCollapsed -> "screen.latticeui.manage.status.collapsed_conflict"
-        module.isOffscreen -> "screen.latticeui.manage.status.out_of_bounds"
-        else -> "screen.latticeui.manage.status.visible"
-    })
+    private fun status(module: ModuleView): Component = Component.translatable(
+        if (module.isOffscreen) "screen.latticeui.manage.status.collapsed_out_of_bounds"
+        else "screen.latticeui.manage.status.collapsed_conflict")
 
     private data class Layout(
         val entryTop: Int,

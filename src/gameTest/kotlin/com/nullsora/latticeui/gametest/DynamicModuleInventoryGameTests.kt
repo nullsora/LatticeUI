@@ -51,7 +51,7 @@ object DynamicModuleInventoryGameTests {
     private val fixtures = mutableMapOf<ServerPlayer, Backing>()
     private val dynamicCommand = CommandDefinition("latticeui:dynamic_fixture_control", module, 1,
         CommandCodecs.long(1, Long.MAX_VALUE), CommandCodecs.boolean, LayoutKind.entries.toSet())
-    private val unrelatedCommand = CommandDefinition("latticeui:dynamic_fixture_unrelated", ModuleType.INVENTORY_CONTROLS.definition.id,
+    private val unrelatedCommand = CommandDefinition("latticeui:dynamic_fixture_unrelated", TestCommandModule.ID,
         1, CommandCodecs.boolean, CommandCodecs.boolean, LayoutKind.entries.toSet())
 
     private class Backing(var inventory: SimpleContainer = SimpleContainer(2)) {

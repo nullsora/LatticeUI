@@ -43,8 +43,7 @@ class LayoutTransferTest {
         assertTrue(store.saveCarriedContainerPresentationsEdit(layout, records))
         val exported = store.exportLayout(layout) as LayoutTransferResult.Exported
         layout.setMode(LayoutMode.EDIT)
-        val controls = layout.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }
-        assertTrue(layout.setVariant(controls.instanceId, "compact"))
+        assertTrue(layout.setAnchor(box.instanceId, LayoutAnchor.TOP_LEFT))
         assertTrue(store.saveEdit(layout))
         val before = layout.moduleViews
         val base = store.path(world, LayoutKind.SHARED_OVERLAY)
@@ -122,20 +121,29 @@ class LayoutTransferTest {
             CarriedContainerPosition(LayoutAnchor.TOP_RIGHT, GridOffset(-1, 10)), "default", ModuleTitleDisplay.ALWAYS)))
         assertTrue(store.saveCarriedContainerPresentations(first, records))
         first.setMode(LayoutMode.EDIT)
-        assertTrue(first.hideModule(first.moduleViews.single { it.type == ModuleType.INVENTORY_HOTBAR }.instanceId))
+        assertTrue(first.minimizeModule(first.moduleViews.single { it.type == ModuleType.INVENTORY_HOTBAR }.instanceId))
         assertTrue(store.saveIfChanged(first))
+        assertEquals(ModuleType.INVENTORY_HOTBAR,
+            store.open(world, LayoutKind.BACKPACK, playerId = alice).minimizedModuleViews.single().type)
         val second = store.open(world, LayoutKind.BACKPACK, playerId = bob).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
-        assertFalse(second.moduleViews.single { it.type == ModuleType.INVENTORY_HOTBAR }.isVisible)
+        assertTrue(second.moduleViews.single { it.type == ModuleType.INVENTORY_HOTBAR }.isVisible)
         assertTrue(store.carriedContainerPresentations(second).isEmpty())
         assertTrue(store.saveCarriedContainerPresentations(second, records))
+        assertTrue(second.minimizeModule(second.moduleViews.single { it.type == ModuleType.INVENTORY_MAIN }.instanceId))
+        assertTrue(store.saveIfChanged(second))
         val exported = store.exportLayout(first) as LayoutTransferResult.Exported
         val json = Files.readString(exported.path)
         assertFalse(json.contains("selectedSource") || json.contains("\"sources\""))
         assertFalse(json.contains("\"groups\""))
         assertFalse(json.contains("token"))
+        assertFalse("minimized" in json || "instanceKeys" in json || "hidden" in json)
         assertTrue(store.importLayout(second, exported.path.fileName.toString()) is LayoutTransferResult.Imported)
+        assertTrue(second.minimizedModuleViews.isEmpty())
         val reload = LayoutStore(directory)
-        assertEquals(records, reload.carriedContainerPresentations(reload.open(world, LayoutKind.BACKPACK, playerId = alice)))
+        val originalPlayer = reload.open(world, LayoutKind.BACKPACK, playerId = alice)
+        assertEquals(records, reload.carriedContainerPresentations(originalPlayer))
+        assertTrue(originalPlayer.minimizedModuleViews.isEmpty(), "imported labels do not revive old instance associations")
+        assertTrue(reload.open(world, LayoutKind.BACKPACK, playerId = bob).minimizedModuleViews.isEmpty())
         assertTrue(reload.carriedContainerPresentations(reload.open(world, LayoutKind.BACKPACK, playerId = bob)).isEmpty())
         assertTrue(second.shulkerPositions.isEmpty())
         assertNull(second.enderPosition)
@@ -167,7 +175,7 @@ class LayoutTransferTest {
         assertEquals(36, record.get("width").asInt)
         assertEquals(72, record.get("height").asInt)
         val target = open(store, "craft-target", ModuleType.entries).also { it.setMode(LayoutMode.EDIT) }
-        assertEquals(LayoutTransferResult.Imported(7, 0, emptyList<String>()),
+        assertEquals(LayoutTransferResult.Imported(6, 0, emptyList<String>()),
             store.importLayout(target, exported.fileName.toString()))
         assertEquals("vertical", target.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }.variantId)
         assertEquals(ModuleSize(36, 72), target.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }.size)
@@ -191,7 +199,7 @@ class LayoutTransferTest {
         val path = (store.exportLayout(open(store, "extension-source")) as LayoutTransferResult.Exported).path
         val root = JsonParser.parseString(Files.readString(path)).asJsonObject
         root.getAsJsonArray("modules").add(JsonParser.parseString(
-            """{"type":"future_module","instanceId":"future-custom","gridX":0,"gridY":0,"anchor":"CENTER","width":44,"height":44,"hidden":false,"variant":{"shape":[0,1]},"custom":{"tag":"opaque"}}"""))
+            """{"type":"future_module","instanceId":"future-custom","gridX":0,"gridY":0,"anchor":"CENTER","width":44,"height":44,"variant":{"shape":[0,1]},"custom":{"tag":"opaque"}}"""))
         Files.writeString(path, root.toString())
         val destination = open(store, "extension-target")
         destination.setMode(LayoutMode.EDIT)
@@ -218,13 +226,12 @@ class LayoutTransferTest {
         Files.writeString(local, root.toString())
         val overlay = store.open(scope, LayoutKind.SHARED_OVERLAY, ModuleType.entries).also { it.resize(800, 600) }
         assertEquals(null, store.warning(overlay))
-        assertEquals(listOf(ModuleType.INVENTORY_CONTROLS), overlay.moduleViews.map { it.type })
+        assertTrue(overlay.moduleViews.isEmpty())
         overlay.setMode(LayoutMode.EDIT)
         val ignored = root.getAsJsonArray("modules").map { it.asJsonObject.get("type").asString }
-            .filter { it != ModuleType.INVENTORY_CONTROLS.stableId }
-        assertEquals(LayoutTransferResult.Imported(1, 6, ignored), store.importLayout(overlay, path.fileName.toString()))
-        assertEquals(listOf(ModuleType.INVENTORY_CONTROLS), overlay.moduleViews.map { it.type })
-        assertEquals(listOf(ModuleType.INVENTORY_CONTROLS), store.open(scope, LayoutKind.SHARED_OVERLAY).moduleViews.map { it.type })
+        assertEquals(LayoutTransferResult.Imported(0, 6, ignored), store.importLayout(overlay, path.fileName.toString()))
+        assertTrue(overlay.moduleViews.isEmpty())
+        assertTrue(store.open(scope, LayoutKind.SHARED_OVERLAY).moduleViews.isEmpty())
     }
 
     @Test
@@ -247,14 +254,11 @@ class LayoutTransferTest {
         assertEquals(18, record.get("height").asInt)
         assertTrue(root.getAsJsonArray("modules").map { it.asJsonObject }
             .filter { it.get("type").asString !in setOf(ModuleType.INVENTORY_EQUIPMENT.stableId,
-                ModuleType.INVENTORY_CRAFTING.stableId, ModuleType.INVENTORY_CONTROLS.stableId) }
+                ModuleType.INVENTORY_CRAFTING.stableId) }
             .all { it.get("variant").asString == "default" })
-        val control = root.getAsJsonArray("modules").map { it.asJsonObject }
-            .single { it.get("type").asString == ModuleType.INVENTORY_CONTROLS.stableId }
-        assertEquals("roomy", control.get("variant").asString)
         val target = open(store, "variant-target", ModuleType.entries)
         target.setMode(LayoutMode.EDIT)
-        assertEquals(LayoutTransferResult.Imported(7, 0, emptyList<String>()),
+        assertEquals(LayoutTransferResult.Imported(6, 0, emptyList<String>()),
             store.importLayout(target, exported.fileName.toString()))
         assertEquals("horizontal", target.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.variantId)
         assertEquals(ModuleSize(72, 18), target.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }.size)
@@ -277,24 +281,17 @@ class LayoutTransferTest {
     }
 
     @Test
-    fun `backpack layout import without controls restores its unremovable entry point`() {
+    fun `empty backpack imports and reopens without synthesizing any modules`() {
         val store = store()
-        val source = open(store, "controls-source", ModuleType.entries)
+        val source = open(store, "empty-source", emptyList())
         val export = store.exportLayout(source) as LayoutTransferResult.Exported
-        assertEquals(7, export.moduleCount)
-        val root = JsonParser.parseString(Files.readString(export.path)).asJsonObject
-        val records = root.getAsJsonArray("modules")
-        val controlIndex = records.indexOfFirst { it.asJsonObject.get("type").asString == "inventory_controls" }
-        assertTrue(controlIndex >= 0)
-        records.remove(controlIndex)
-        Files.writeString(export.path, root.toString())
-
-        val target = open(store, "controls-target", ModuleType.entries)
+        assertEquals(0, export.moduleCount)
+        val target = open(store, "empty-target", ModuleType.entries)
         target.setMode(LayoutMode.EDIT)
-        assertEquals(LayoutTransferResult.Imported(6, 0, emptyList<String>()),
+        assertEquals(LayoutTransferResult.Imported(0, 0, emptyList<String>()),
             store.importLayout(target, export.path.fileName.toString()))
-        assertEquals(1, target.moduleViews.count { it.type == ModuleType.INVENTORY_CONTROLS && it.isVisible })
-        assertEquals(7, open(store, "controls-target", ModuleType.entries).moduleViews.size)
+        assertTrue(target.moduleViews.isEmpty())
+        assertTrue(open(store, "empty-target", ModuleType.entries).moduleViews.isEmpty())
     }
 
     @Test
@@ -305,7 +302,7 @@ class LayoutTransferTest {
         val first = store.exportLayout(session) as LayoutTransferResult.Exported
         val bytes = Files.readAllBytes(first.path)
         session.setMode(LayoutMode.EDIT)
-        assertTrue(session.hideModule(session.moduleViews.first().instanceId))
+        assertTrue(session.setAnchor(session.moduleViews.first().instanceId, LayoutAnchor.TOP_LEFT))
         val second = store.exportLayout(session) as LayoutTransferResult.Exported
         assertEquals("export-2026-09-26_12-34-56-789.json", first.path.fileName.toString())
         assertEquals("export-2026-09-26_12-34-56-789-1.json", second.path.fileName.toString())
@@ -340,7 +337,7 @@ class LayoutTransferTest {
         val store = store()
         val source = open(store, "private-world-A")
         source.setMode(LayoutMode.EDIT)
-        assertTrue(source.hideModule(source.moduleViews.last().instanceId))
+        assertTrue(source.minimizeModule(source.moduleViews.last().instanceId))
         val exported = store.exportLayout(source) as LayoutTransferResult.Exported
         assertFalse(exported.path.fileName.toString().contains("private-world-A"))
         val chosen = exported.path.resolveSibling("a friend layout.JSON")
@@ -349,7 +346,7 @@ class LayoutTransferTest {
         target.setMode(LayoutMode.EDIT)
         assertTrue(store.listTransferFiles().contains(chosen.fileName.toString()))
         assertEquals(LayoutTransferResult.Imported(2, 0, emptyList<String>()), store.importLayout(target, chosen.fileName.toString()))
-        assertFalse(open(store, "target").moduleViews.last().isVisible)
+        assertTrue(open(store, "target").moduleViews.last().isVisible)
         failure(store.importLayout(target, "../layouts/other.json"), LayoutTransferFailure.INVALID_DATA)
         failure(store.importLayout(target, exported.path.toString()), LayoutTransferFailure.INVALID_DATA)
     }
@@ -373,16 +370,16 @@ class LayoutTransferTest {
         source.setMode(LayoutMode.EDIT)
         val main = source.moduleViews.first()
         val hotbar = source.moduleViews.last()
-        assertTrue(source.hideModule(hotbar.instanceId))
+        assertTrue(source.minimizeModule(hotbar.instanceId))
         assertTrue(source.setAnchor(main.instanceId, LayoutAnchor.TOP_LEFT))
         val b = source.moduleViews.first().displayBounds!!
         assertTrue(source.mouseClicked(b.left + 1, b.top + 1, 0))
         assertTrue(source.mouseReleased(b.left + 28, b.top + 19, 0))
-        val expected = source.moduleViews.map { listOf(it.instanceId, it.type, it.gridOffset, it.anchor, it.size, it.isVisible) }
+        val expected = source.moduleViews.map { listOf(it.instanceId, it.type, it.gridOffset, it.anchor, it.size, true) }
         val exported = store.exportLayout(source) as LayoutTransferResult.Exported
         assertEquals(2, exported.moduleCount)
         val json = Files.readString(exported.path)
-        for (forbidden in listOf("sourceItem", "itemStack", "cursor", "session", "futureSetting")) {
+        for (forbidden in listOf("sourceItem", "itemStack", "cursor", "session", "futureSetting", "hidden", "minimized", "instanceKeys")) {
             assertFalse(json.contains(forbidden))
         }
         val root = JsonParser.parseString(json).asJsonObject
@@ -415,7 +412,7 @@ class LayoutTransferTest {
             store.importLayout(restricted, exported.path.fileName.toString()))
         assertEquals(listOf(ModuleType.INVENTORY_MAIN), restricted.moduleViews.map { it.type })
         val mixed = Files.readString(exported.path).replace("\"modules\": [",
-            "\"modules\": [{\"type\":\"future_module\",\"instanceId\":\"future-custom\",\"gridX\":0,\"gridY\":0,\"anchor\":\"CENTER\",\"width\":72,\"height\":54,\"hidden\":true,\"settings\":{\"x\":42}},")
+            "\"modules\": [{\"type\":\"future_module\",\"instanceId\":\"future-custom\",\"gridX\":0,\"gridY\":0,\"anchor\":\"CENTER\",\"width\":72,\"height\":54,\"settings\":{\"x\":42}},")
         Files.writeString(exported.path, mixed)
         val target = open(store, "target")
         target.setMode(LayoutMode.EDIT)
@@ -441,13 +438,13 @@ class LayoutTransferTest {
         val store = store()
         val session = open(store, "target")
         session.setMode(LayoutMode.EDIT)
-        assertTrue(session.hideModule(session.moduleViews.first().instanceId))
+        assertTrue(session.setAnchor(session.moduleViews.first().instanceId, LayoutAnchor.TOP_LEFT))
         assertTrue(store.saveIfChanged(session))
         val scope = LayoutEnvironment.singleplayer(directory.resolve("target"))
         val saved = Files.readString(store.path(scope, LayoutKind.BACKPACK))
         val original = session.moduleViews.map { listOf(it.instanceId, it.gridOffset, it.isVisible) }
-        val good = """{"version":1,"kind":"backpack","modules":[{"type":"inventory_main","instanceId":"main-1","gridX":0,"gridY":0,"anchor":"CENTER","width":162,"height":54,"hidden":false,"variant":"default"}]}"""
-        val duplicate = """{"type":"inventory_main","instanceId":"main-2","gridX":0,"gridY":0,"anchor":"CENTER","width":162,"height":54,"hidden":false,"variant":"default"}"""
+        val good = """{"version":1,"kind":"backpack","modules":[{"type":"inventory_main","instanceId":"main-1","gridX":0,"gridY":0,"anchor":"CENTER","width":162,"height":54,"variant":"default"}]}"""
+        val duplicate = """{"type":"inventory_main","instanceId":"main-2","gridX":0,"gridY":0,"anchor":"CENTER","width":162,"height":54,"variant":"default"}"""
         val cases = listOf(
             "not json" to LayoutTransferFailure.INVALID_DATA,
             good.replace("\"version\":1", "\"version\":2") to LayoutTransferFailure.UNSUPPORTED_FORMAT,
@@ -457,7 +454,9 @@ class LayoutTransferTest {
             good.replace("\"gridX\":0", "\"gridX\":1.5") to LayoutTransferFailure.INVALID_DATA,
             good.replace("\"gridX\":0", "\"gridX\":1000001") to LayoutTransferFailure.INVALID_DATA,
             good.replace("\"modules\":[", "\"modules\":[${duplicate},") to LayoutTransferFailure.INVALID_DATA,
-            good.replace("\"hidden\":false", "\"hidden\":false,\"sourceItem\":{}") to LayoutTransferFailure.INVALID_DATA,
+            good.replace("\"gridX\":0", "\"gridX\":0,\"sourceItem\":{}") to LayoutTransferFailure.INVALID_DATA,
+            good.replace("\"gridX\":0", "\"gridX\":0,\"minimizedOrder\":1") to LayoutTransferFailure.INVALID_DATA,
+            good.replace("\"modules\":[", "\"instanceKeys\":{},\"modules\":[") to LayoutTransferFailure.INVALID_DATA,
             good.replace("\"main-1\"", "\"../../other\"") to LayoutTransferFailure.INVALID_DATA,
         )
         val transfer = store.exportDirectory.resolve("invalid.json")
@@ -523,8 +522,8 @@ class LayoutTransferTest {
         failure(store.importLayout(backpack, export.fileName.toString()), LayoutTransferFailure.UNSUPPORTED_FORMAT)
         val other = store.open(LayoutEnvironment.singleplayer(directory.resolve("other")), LayoutKind.SHARED_OVERLAY)
         other.setMode(LayoutMode.EDIT)
-        assertEquals(LayoutTransferResult.Imported(1, 0, emptyList<String>()), store.importLayout(other, export.fileName.toString()))
-        assertEquals(listOf(ModuleType.INVENTORY_CONTROLS), other.moduleViews.map { it.type })
+        assertEquals(LayoutTransferResult.Imported(0, 0, emptyList<String>()), store.importLayout(other, export.fileName.toString()))
+        assertTrue(other.moduleViews.isEmpty())
     }
 
     @Test

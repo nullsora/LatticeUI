@@ -44,7 +44,7 @@ class DevModeTest {
         fun exercise(layout: LayoutSession) {
             layout.resize(800, 600); layout.setMode(LayoutMode.EDIT)
             val main = layout.moduleViews.first { it.type == com.nullsora.latticeui.shared.catalog.ModuleType.INVENTORY_MAIN }
-            assertTrue(layout.hideModule(main.instanceId)); assertTrue(layout.restoreModule(main.instanceId))
+            assertTrue(layout.minimizeModule(main.instanceId)); assertTrue(layout.restoreModule(main.instanceId))
         }
         exercise(measured); exercise(ordinary)
         assertEquals(0, reads, "enabled but not explicitly recording never runs an optional layout clock")
@@ -55,8 +55,8 @@ class DevModeTest {
         recorder.start(dimensions, measured.layoutMetrics, measured.visibleModuleViews.size, measured.mode)
         measured.resize(900, 600); ordinary.resize(900, 600)
         val main = measured.moduleViews.first { it.type == com.nullsora.latticeui.shared.catalog.ModuleType.INVENTORY_MAIN }
-        assertTrue(measured.hideModule(main.instanceId)); assertTrue(measured.restoreModule(main.instanceId))
-        assertTrue(ordinary.hideModule(main.instanceId)); assertTrue(ordinary.restoreModule(main.instanceId))
+        assertTrue(measured.minimizeModule(main.instanceId)); assertTrue(measured.restoreModule(main.instanceId))
+        assertTrue(ordinary.minimizeModule(main.instanceId)); assertTrue(ordinary.restoreModule(main.instanceId))
         assertTrue(reads > 0)
         assertNotNull(measured.layoutMetrics.totalNanos)
         assertNotNull(measured.layoutMetrics.placementEvaluationNanos)
@@ -160,7 +160,7 @@ class DevModeTest {
         assertSame(original, cache.forLayout(before, layout.visibleModuleViews))
         layout.setMode(LayoutMode.EDIT)
         val main = layout.moduleViews.first { it.type == com.nullsora.latticeui.shared.catalog.ModuleType.INVENTORY_MAIN }
-        assertTrue(layout.hideModule(main.instanceId))
+        assertTrue(layout.minimizeModule(main.instanceId))
         assertTrue(layout.restoreModule(main.instanceId))
         val metrics = layout.layoutMetrics
         assertTrue(metrics.calculationCount > before)

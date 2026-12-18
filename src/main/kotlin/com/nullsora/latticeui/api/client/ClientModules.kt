@@ -44,6 +44,8 @@ class ClientModuleRegistration internal constructor(
     val inventory: Boolean,
     val cursorOnly: Boolean = false,
     val frameTint: ModuleFrameTint? = null,
+    /** Item registry ID; available even when a saved window has never been expanded. */
+    val taskbarIcon: ResourceLocation? = null,
 ) {
     val variantSkins: Map<String, ResourceLocation> = Collections.unmodifiableMap(LinkedHashMap(variantSkins))
     fun skinFor(variant: String?): ResourceLocation? = variantSkins[variant] ?: skin
@@ -75,6 +77,7 @@ class ClientModuleRegistry private constructor(entries: List<ClientModuleRegistr
             inventory: Boolean = false,
             cursorOnly: Boolean = false,
             frameTint: ModuleFrameTint? = null,
+            taskbarIcon: ResourceLocation? = null,
         ): ClientModuleRegistrationResult {
             if (frozen != null) return ClientModuleRegistrationResult.Rejected(ClientModuleRegistrationFailure.FROZEN)
             if (entries.any { it.type.definition.id == typeId }) {
@@ -86,7 +89,7 @@ class ClientModuleRegistry private constructor(entries: List<ClientModuleRegistr
                 return ClientModuleRegistrationResult.Rejected(ClientModuleRegistrationFailure.INVALID_VARIANT)
             if (inventory && (cursorOnly || type.definition.instances != InstancePolicy.SINGLE))
                 return ClientModuleRegistrationResult.Rejected(ClientModuleRegistrationFailure.INVALID_INVENTORY)
-            val entry = ClientModuleRegistration(type, factory, availability, skin, variantSkins, inventory, cursorOnly, frameTint)
+            val entry = ClientModuleRegistration(type, factory, availability, skin, variantSkins, inventory, cursorOnly, frameTint, taskbarIcon)
             entries += entry
             return ClientModuleRegistrationResult.Registered(entry)
         }
@@ -108,7 +111,8 @@ object ClientModules {
         inventory: Boolean = false,
         cursorOnly: Boolean = false,
         frameTint: ModuleFrameTint? = null,
-    ): ClientModuleRegistrationResult = production.register(typeId, factory, availability, skin, variantSkins, inventory, cursorOnly, frameTint)
+        taskbarIcon: ResourceLocation? = null,
+    ): ClientModuleRegistrationResult = production.register(typeId, factory, availability, skin, variantSkins, inventory, cursorOnly, frameTint, taskbarIcon)
 
     /** First actual client layout opening freezes both directories after provider setup. */
     @JvmStatic fun snapshot(): ClientModuleRegistry {

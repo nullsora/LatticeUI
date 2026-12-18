@@ -12,12 +12,14 @@ internal data class CarriedGroupPresentation(
     val sources: List<SourceAddress>,
     val selectedSource: SourceAddress,
     val presentation: CarriedContainerPresentation,
+    val minimizedOrder: Long = 0,
 ) {
-    constructor(source: SourceAddress, presentation: CarriedContainerPresentation) : this(listOf(source), source, presentation)
+    constructor(source: SourceAddress, presentation: CarriedContainerPresentation, minimizedOrder: Long = 0) :
+        this(listOf(source), source, presentation, minimizedOrder)
 
     fun validMembers(): Boolean = validShape() && sources.all(CarriedLocations::isKnown)
 
-    fun validShape(): Boolean = sources.size in 1..MAX_CARRIED_TAB_PAGES &&
+    fun validShape(): Boolean = minimizedOrder in 0L until Long.MAX_VALUE && sources.size in 1..MAX_CARRIED_TAB_PAGES &&
         sources.distinct().size == sources.size && selectedSource in sources &&
         presentation.type.isCarried && (sources.size == 1 || !presentation.type.singleton &&
             presentation.titleDisplay == ModuleTitleDisplay.ALWAYS)

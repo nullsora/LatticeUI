@@ -61,16 +61,44 @@ internal class CarriedTabHost(
     val organizing: Boolean get() = controls.organizing
     val capturedGroupId: String? get() = controls.capturedGroupId
 
+    fun taskbarStack(id: String): ItemStack? = groups.group(id)?.current?.let(groups::sourceAppearance)
+
+    /** A minimized source consumes its shortcut even if the window cannot be restored. */
+    fun restoreMinimizedSource(address: SourceAddress, notice: (String) -> Unit = {}): Boolean {
+        val page = groups.pageForSource(address) ?: return false
+        val id = groups.groupForPage(page)?.instanceId ?: return false
+        if (layout.instanceById(id)?.isMinimized != true) return false
+        if (!enabled() || layout.mode != LayoutMode.USE || busy()) return true
+        if (!validGroup(id)) {
+            notice("screen.latticeui.carried_tabs.source_changed")
+            return true
+        }
+        var placed = false
+        val restored = groups.restoreAndSelect(page) {
+            placed = true
+            persistence().saveTarget(id)
+        }
+        if (!placed) notice("screen.latticeui.carried_container.no_room")
+        else {
+            if (restored) selected()
+            organized(restored)
+        }
+        return true
+    }
+
     /** A hovered source keeps the old direct shortcut. Otherwise discover physical carrying
      * positions, irrespective of whether this menu projects a Slot for any of them. */
     fun sourceKey(player: Player, slot: Slot?, x: Double, y: Double, available: () -> Boolean,
         toggle: (SourceAddress) -> Unit, notice: (String) -> Unit,
     ): Boolean {
         if (!enabled() || layout.mode != LayoutMode.USE || busy() || !available()) return false
+        fun choose(address: SourceAddress) {
+            if (!restoreMinimizedSource(address, notice)) toggle(address)
+        }
         val hit = slot?.let { carriedSourceAddress(player, it) }
         if (hit != null && (groups.pageForSource(hit) != null ||
                 CarriedLocations.resolve(player, hit)?.let { layout.carriedSourceCandidate(hit, it.stack) } != null)) {
-            toggle(hit)
+            choose(hit)
             return true
         }
         if (hit == null && slot != null && CarriedKind.of(slot.item) != null) {
@@ -88,8 +116,12 @@ internal class CarriedTabHost(
             if (candidate.kind != CarriedKind.EXTENSION && !candidate.kind.acceptsSource(address, stack)) return@mapNotNull null
             val page = groups.pageForSource(address)
             if (candidate.kind == CarriedKind.ENDER && enderOpen && page == null) return@mapNotNull null
-            val label = CarriedTabControls.text(if (page == null) "source_open" else "source_close",
-                stack.hoverName, sourceName(address))
+            val action = when {
+                page == null -> "source_open"
+                groups.groupForPage(page)?.let { layout.instanceById(it.instanceId)?.isMinimized } == true -> "source_restore"
+                else -> "source_close"
+            }
+            val label = CarriedTabControls.text(action, stack.hoverName, sourceName(address))
             Choice(stack, stack.copy(), candidate, page, CarriedTabControls.SourceChoice(address, label, page != null))
         }.associateBy { it.row.address }
         return controls.openSources(x, y, choices.values.map(Choice::row), available) { address ->
@@ -101,16 +133,16 @@ internal class CarriedTabHost(
                 notice("screen.latticeui.carried_tabs.source_changed")
                 return@openSources
             }
-            toggle(address)
+            choose(address)
         }
     }
 
     fun collectionTokens(): List<Long> = if (!enabled()) emptyList() else
-        groups.eligibleTokens(LatticeUIClientConfig.collectBackgroundPages)
+        groups.eligibleTokens(LatticeUIClientConfig.collectBackgroundPages, valid)
 
     fun recipeMaterialTokens(): List<Long> {
         if (!enabled()) return emptyList()
-        return groups.eligibleTokens(LatticeUIClientConfig.supplyBackgroundPages)
+        return groups.eligibleTokens(LatticeUIClientConfig.supplyBackgroundPages, valid)
     }
 
     fun firstSlots(nativeSlotCount: Int): Map<String, Int> {
@@ -162,7 +194,7 @@ internal class CarriedTabHost(
         if (enabled() && !busy() && groups.page(page)?.let(valid) == true) close(page)
     }
 
-    private fun visible(id: String): Boolean =
+    fun validGroup(id: String): Boolean =
         groups.group(id)?.pages?.all { groups.page(it)?.let(valid) == true } == true
 
     private fun plan(request: CarriedTabControls.DropRequest): CarriedContainerTabs.MovePlan? {
@@ -173,7 +205,7 @@ internal class CarriedTabHost(
             is Destination.Place -> CarriedContainerTabs.MoveDestination.Place(hit.left, hit.top)
             Destination.DetachNearby -> CarriedContainerTabs.MoveDestination.DetachNearby
         }
-        return groups.previewMove(CarriedContainerTabs.MoveSource.Page(request.pageId), destination, ::visible)
+        return groups.previewMove(CarriedContainerTabs.MoveSource.Page(request.pageId), destination, ::validGroup)
     }
 
     private fun preview(request: CarriedTabControls.DropRequest): CarriedTabControls.Preview? =
@@ -181,7 +213,7 @@ internal class CarriedTabHost(
 
     private fun commit(request: CarriedTabControls.DropRequest) {
         val candidate = plan(request) ?: return
-        organized(groups.commitMove(candidate, persistence()::saveCarriedTabEdit, ::visible))
+        organized(groups.commitMove(candidate, persistence()::saveCarriedTabEdit, ::validGroup))
     }
 
     private fun sourceName(source: SourceAddress): Component {

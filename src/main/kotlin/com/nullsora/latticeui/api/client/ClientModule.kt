@@ -14,8 +14,18 @@ fun interface ClientModuleFactory {
     fun create(context: ModuleClientContext): ClientModule
 }
 
+/** Local presentation only, retained for this instance in this host. Do not keep a context,
+ * inventory, subscription, native snapshot or pending input here. Never serialized. */
+interface ModuleMinimizedState {
+    val taskbarLabel: String? get() = null
+}
+
 /** One expanded instance in one host lifetime; rendering never initiates queries or saves. */
 interface ClientModule : AutoCloseable {
+    /** Called after revocation, before RETIRED and close, for an intentional minimize only. */
+    fun saveMinimizedState(): ModuleMinimizedState? = null
+    /** Called on a new expanded lifetime before its first tick. Reacquire any live data. */
+    fun restoreMinimizedState(state: ModuleMinimizedState) {}
     fun tick(state: ModuleClientSnapshot) {}
     fun render(frame: ModuleRenderFrame)
     /** Uses the same module-local origin as render/input, clipped to the published hover area. */

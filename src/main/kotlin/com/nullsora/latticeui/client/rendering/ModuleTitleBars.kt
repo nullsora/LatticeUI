@@ -6,7 +6,6 @@ import com.nullsora.latticeui.layout.GRID_SIZE
 import com.nullsora.latticeui.layout.MODULE_TITLE_HEIGHT
 import com.nullsora.latticeui.layout.ModuleView
 import com.nullsora.latticeui.layout.UiRect
-import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.shared.geometry.UiSurfaceHit
 import net.minecraft.client.gui.Font
@@ -28,10 +27,15 @@ internal data class ModuleTitle(
     val visibleBounds: List<UiRect>,
     val translationKey: String,
 ) {
+    // Keep a drag interval (and usable page cells) even if the temporary extension is blocked.
+    val minimize: UiRect? = close?.takeIf {
+        bounds.width >= if (grab != null) CarriedTabRow.FULL_TITLE_WIDTH else 3 * CarriedTabRow.ACTION_WIDTH
+    }?.translated(-CarriedTabRow.ACTION_WIDTH, 0.0)
+
     val tabBounds: UiRect
         get() {
             val left = grab?.right ?: bounds.left
-            val right = close?.left ?: bounds.right
+            val right = minimize?.left ?: close?.left ?: bounds.right
             return UiRect(left, bounds.top, right - left, bounds.height)
         }
 
@@ -54,7 +58,6 @@ internal object ModuleTitleBars {
     private data class Owner(val view: ModuleView, val content: UiRect) {
         val id get() = view.instanceId
         val carried get() = view.type.isCarried
-        val required get() = view.type == ModuleType.INVENTORY_CONTROLS
         val always get() = view.titleDisplay == ModuleTitleDisplay.ALWAYS
     }
 
@@ -150,17 +153,12 @@ internal object ModuleTitleBars {
         val owner = retained ?: if (raised != null) {
             raised.takeIf { body?.contains(x, y) == true || overTitle == raised }
         } else {
-            overTitle ?: owners.lastOrNull { it.required && !it.view.isDragging && it.content.contains(x, y) }
-                ?: owners.lastOrNull { !it.view.isDragging && it.content.contains(x, y) }
+            overTitle ?: owners.lastOrNull { !it.view.isDragging && it.content.contains(x, y) }
         } ?: return ordinary
         val row = base(owner) ?: return ordinary
         val overEffectiveTitle = retained != null || overTitle == owner
         // Give controls, labels and a usable drag interval room without measuring the name.
-        val width = when {
-            owner.carried -> 4 * GRID_SIZE
-            owner.required -> 2 * GRID_SIZE
-            else -> 3 * GRID_SIZE
-        }
+        val width = if (owner.carried) CarriedTabRow.FULL_TITLE_WIDTH else 3 * GRID_SIZE
         val expanded = if (overEffectiveTitle && row.width < width) {
             val left = row.copy(left = row.right - width, width = width)
             val right = row.copy(width = width)
@@ -169,7 +167,10 @@ internal object ModuleTitleBars {
             val alternative = if (inwardRight) left else right
             // Keep the side already under the pointer if the other side would strand it.
             val retainedBounds = previous?.bounds?.takeIf { retained != null && !row.contains(x, y) && it.width == width }
-            listOfNotNull(retainedBounds, preferred, alternative).firstOrNull { it.contains(x, y) && fits(it) }
+            listOfNotNull(retainedBounds, preferred, alternative).firstOrNull {
+                it.contains(x, y) && fits(it) &&
+                    !(owner.view.type.isCarriedExtension && row.top == owner.content.top && it.right > row.right)
+            }
         } else null
         if (owner.always && expanded == null) return ordinary
         val hover = title(owner, expanded ?: row, row, UiSurface.HOVER_TITLE)
@@ -177,10 +178,10 @@ internal object ModuleTitleBars {
     }
 
     private fun title(owner: Owner, bounds: UiRect, base: UiRect, phase: UiSurface, visible: List<UiRect> = listOf(bounds)): ModuleTitle {
-        val grab = if (owner.carried && bounds.width >= ACTION_SIZE) UiRect(bounds.left, bounds.top, ACTION_SIZE, ACTION_SIZE) else null
+        val grab = if (owner.carried && bounds.width >= ACTION_SIZE) bounds.copy(width = ACTION_SIZE) else null
         // A cramped fallback must still have a drag target (and an actual page area if carried).
-        val reserve = (grab?.width ?: 0.0) + ACTION_SIZE
-        val close = if (!owner.required && bounds.width >= reserve + ACTION_SIZE)
+        val closeWidth = if (owner.carried) CarriedTabRow.MIN_SINGLE_TITLE_WIDTH else 2 * ACTION_SIZE
+        val close = if (bounds.width >= closeWidth)
             UiRect(bounds.right - ACTION_SIZE, bounds.top, ACTION_SIZE, bounds.height) else null
         return ModuleTitle(owner.id, bounds, phase, grab, close, owner.content, base, visible, owner.view.type.titleTranslationKey)
     }
@@ -234,6 +235,11 @@ internal object ModuleTitleBars {
                             fill(gui, title, UiRect(grab.left + 2.5 + column * 2, grab.top + 1.5 + row * 2, 1.0, 1.0),
                                 if (active) TEXT else GRAB)
                         }
+                    }
+                    title.minimize?.let { minimize ->
+                        val active = hovered && minimize.contains(x, y)
+                        if (active) fill(gui, title, minimize, MINIMIZE_ACTIVE)
+                        fill(gui, title, UiRect(minimize.left + 1.5, minimize.top + 4, 5.0, 1.0), TEXT)
                     }
                     title.close?.let { close ->
                         val active = hovered && close.contains(x, y)
@@ -313,6 +319,7 @@ internal object ModuleTitleBars {
     private val BACKING = 0xFF303942.toInt()
     private val SEAM = 0xFF25303C.toInt()
     private val GRAB = 0xFFBCC9D5.toInt()
+    private val MINIMIZE_ACTIVE = 0xFF4E626F.toInt()
     private val CLOSE = 0xFFFFD5D5.toInt()
     private val CLOSE_ACTIVE = 0xFF744650.toInt()
 }

@@ -19,7 +19,10 @@ internal class LayoutResolutionCache(private val measurement: LayoutMeasurementP
     private var viewportWidth = 0
     private var viewportHeight = 0
     private var resolvedModules: List<ResolvedModule> = emptyList()
-    private var displayNumbers: Map<String, Int> = emptyMap()
+    private var instancesById: Map<String, ModuleInstance> = emptyMap()
+    private var resolvedById: Map<String, ResolvedModule> = emptyMap()
+    private var minimized: List<ModuleInstance> = emptyList()
+    private val views = mutableMapOf<String, ModuleView>()
     private var calculationCount = 0L
     private var totalNanos: Long? = null
     private var lastNanos: Long? = null
@@ -41,16 +44,14 @@ internal class LayoutResolutionCache(private val measurement: LayoutMeasurementP
         val startedAt = clock?.invoke()
         this.viewportWidth = viewportWidth
         this.viewportHeight = viewportHeight
-        // Display numbers describe the current management list (hidden instances included),
-        // not the immutable IDs or the persisted allocation history.
-        displayNumbers = instances.mapIndexed { index, instance -> instance.instanceId to index + 1 }.toMap()
+        instancesById = instances.associateBy(ModuleInstance::instanceId)
+        minimized = instances.filter { it.isMinimized }.sortedBy { it.minimizedOrder }
         committedResolution = LayoutGeometry.resolve(
             viewportWidth,
             viewportHeight,
             instances.map { it.toLayoutParticipant() },
             protectedRegions,
         )
-        val instancesById = instances.associateBy(ModuleInstance::instanceId)
         resolvedModules = committedResolution.accepted.mapNotNull { placement ->
             val instance = instancesById[placement.instanceId] ?: return@mapNotNull null
             val preview = dragPreview?.takeIf { it.instance === instance }
@@ -62,29 +63,46 @@ internal class LayoutResolutionCache(private val measurement: LayoutMeasurementP
                 dragPreviewOffset = preview?.gridOffset,
             )
         }
+        resolvedById = resolvedModules.associateBy { it.instance.instanceId }
+        // Rebuild together, including on previews and rollbacks that do not advance layoutRevision.
+        // Numbers follow the management list (minimized instances included), not allocation history.
+        views.clear()
+        instances.forEachIndexed { index, instance ->
+            views[instance.instanceId] = toView(instance, index + 1)
+        }
         lastNanos = if (clock != null && startedAt != null) (clock() - startedAt).coerceAtLeast(0) else null
         lastNanos?.let { totalNanos = (totalNanos ?: 0L) + it }
         calculationCount += 1
     }
 
-    fun moduleViews(instances: List<ModuleInstance>): List<ModuleView> =
-        instances.mapIndexed { index, instance -> toView(instance, index + 1) }
+    fun instanceById(id: String): ModuleInstance? = instancesById[id]
 
-    fun viewFor(instance: ModuleInstance): ModuleView = toView(instance, displayNumbers.getValue(instance.instanceId))
+    fun moduleViews(): List<ModuleView> = instancesById.values.map(::viewFor)
 
-    fun visibleModuleViews(): List<ModuleView> = resolvedModules.map { toView(it.instance, displayNumbers.getValue(it.instance.instanceId)) }
+    fun viewFor(instance: ModuleInstance): ModuleView {
+        val view = views.getValue(instance.instanceId)
+        // Settings ports publish without a geometry pass.
+        if (view.settingsRevision == instance.settingsRevision && view.settings === instance.settings) return view
+        return view.copy(settings = instance.settings, settingsRevision = instance.settingsRevision)
+            .also { views[instance.instanceId] = it }
+    }
+
+    fun visibleModuleViews(): List<ModuleView> = resolvedModules.map { viewFor(it.instance) }
+
+    fun minimizedModuleViews(): List<ModuleView> = minimized.map(::viewFor)
+
+    fun visibleModuleView(id: String): ModuleView? = resolvedById[id]?.let { viewFor(it.instance) }
+
+    fun isExpanded(id: String): Boolean = id in resolvedById
 
     fun editGridReference(preferredInstanceId: String?, lastEditedInstanceId: String?): ResolvedModule? =
         resolvedModules.firstOrNull { it.isDragging }
-            ?: resolvedModules.firstOrNull { it.instance.instanceId == preferredInstanceId }
-            ?: resolvedModules.firstOrNull { it.instance.instanceId == lastEditedInstanceId }
+            ?: preferredInstanceId?.let(resolvedById::get)
+            ?: lastEditedInstanceId?.let(resolvedById::get)
             ?: resolvedModules.firstOrNull()
 
     fun hit(screenX: Double, screenY: Double): ResolvedModule? =
         resolvedModules.asReversed().firstOrNull { it.bounds.contains(screenX, screenY) }
-
-    fun resolvedBoundsFor(instance: ModuleInstance): UiRect? =
-        resolvedModules.firstOrNull { it.instance === instance }?.bounds
 
     fun boundsFor(instance: ModuleInstance, gridOffset: GridOffset): UiRect = LayoutGeometry.bounds(
         viewportWidth,
@@ -95,7 +113,7 @@ internal class LayoutResolutionCache(private val measurement: LayoutMeasurementP
     )
 
     private fun toView(instance: ModuleInstance, displayNumber: Int): ModuleView {
-        val resolved = resolvedModules.firstOrNull { it.instance === instance }
+        val resolved = resolvedById[instance.instanceId]
         val bounds = resolved?.bounds
         val savedBounds = boundsFor(instance, instance.gridOffset)
         return ModuleView(
@@ -105,9 +123,9 @@ internal class LayoutResolutionCache(private val measurement: LayoutMeasurementP
             gridOffset = instance.gridOffset,
             size = instance.size,
             anchor = instance.anchor,
-            isVisible = !instance.hidden,
+            isVisible = !instance.isMinimized,
             isOffscreen = !LayoutGeometry.isFullyInViewport(bounds ?: savedBounds, viewportWidth, viewportHeight),
-            isTemporarilyCollapsed = !instance.hidden && instance.instanceId in committedResolution.collapsedInstanceIds,
+            isTemporarilyCollapsed = instance.instanceId in committedResolution.collapsedInstanceIds,
             displayBounds = bounds,
             isDragging = resolved?.isDragging ?: false,
             isDragPreviewValid = resolved?.isDragPreviewValid ?: true,
@@ -117,6 +135,7 @@ internal class LayoutResolutionCache(private val measurement: LayoutMeasurementP
             settings = instance.settings,
             settingsRevision = instance.settingsRevision,
             titleDisplay = instance.titleDisplay,
+            minimizedOrder = instance.minimizedOrder,
         )
     }
 }
@@ -126,6 +145,6 @@ internal fun ModuleInstance.toLayoutParticipant(): LayoutParticipant = LayoutPar
     gridOffset = gridOffset,
     size = size,
     anchor = anchor,
-    hidden = hidden,
+    minimized = isMinimized,
     titleDisplay = titleDisplay,
 )

@@ -88,7 +88,7 @@ class VariantLayoutTest {
     }
 
     @Test
-    fun `public manual additions fit around the visible fallback controls without moving the saved control`() {
+    fun `public manual additions can use the top left corner without a fallback blocker`() {
         val kind = LayoutKind.SHARED_OVERLAY
         val registry = ModuleRegistry.Builder().apply {
             register(ModuleDefinition("examplemod:fit_public", "examplemod.fit_public", setOf(kind), InstancePolicy.MULTIPLE,
@@ -96,19 +96,15 @@ class VariantLayoutTest {
                     ModuleGridSize(8, 8), ModuleGridSize(18, 16), ModuleGridSize(2, 2), ModuleGridSize(18, 16))))))
         }.freeze()
         val type = requireNotNull(registry.find("examplemod:fit_public"))
-        val controls = com.nullsora.latticeui.shared.catalog.ModuleType.INVENTORY_CONTROLS
         val defaults = ModuleDefaults(mapOf(
             (type.definition.id to kind) to ModuleDefaults.author(type, kind).copy(anchor = LayoutAnchor.TOP_LEFT),
-            (controls.definition.id to kind) to ModuleDefaults.author(controls, kind).copy(gridOffset = GridOffset(12, 6)),
         ))
         val layout = LayoutSession(kind, registry.types, defaults = defaults).also { it.resize(360, 240) }
         layout.setProtectedRegions(listOf(UiRect(92.0, 37.0, 176.0, 166.0)))
         layout.setMode(LayoutMode.EDIT)
-        val control = layout.moduleViews.single()
-        assertTrue(control.isTemporarilyCollapsed)
+        assertTrue(layout.moduleViews.isEmpty())
         val added = requireNotNull(layout.addModule(type))
-        assertEquals(UiRect(0.0, 36.0, 90.0, 153.0), added.displayBounds)
-        assertEquals(control, layout.moduleViews.first())
+        assertEquals(UiRect(0.0, 0.0, 90.0, 153.0), added.displayBounds)
     }
 
     @Test
@@ -166,10 +162,11 @@ class VariantLayoutTest {
             assertTrue(source.resizeModule(first.instanceId, 63, 54))
             assertTrue(source.setVariant(first.instanceId, "roomy"))
             val second = requireNotNull(source.addModule(type))
-            assertTrue(requireNotNull(store.settingsPort(source, first.instanceId)).submit(0, 1, mapOf("query" to "raw query")) is SettingsCommitResult.Applied)
-            assertTrue(source.hideModule(second.instanceId))
             assertTrue(store.saveEdit(source))
+            assertTrue(requireNotNull(store.settingsPort(source, first.instanceId)).submit(0, 1, mapOf("query" to "raw query")) is SettingsCommitResult.Applied)
             val expected = source.moduleViews.map { it.copy(settingsRevision = 0) } // revisions belong to the live instance, not the file
+            assertTrue(source.minimizeModule(second.instanceId))
+            assertTrue(store.saveEdit(source))
             val local = LayoutStore(directory.resolve("layouts"), registry = registry).open(scope, kind).also { it.resize(801, 601) }
             assertEquals(expected, local.moduleViews)
             val export = store.exportLayout(source) as LayoutTransferResult.Exported
@@ -287,7 +284,7 @@ class VariantLayoutTest {
         assertFalse(session.commitEdit(persist = { store.saveEdit(session) }) { session.setVariant(first.instanceId, "large") })
         assertEquals(before, session.moduleViews)
         assertArrayEquals(bytes, Files.readAllBytes(file))
-        assertTrue(session.hideModule(second.instanceId))
+        assertTrue(session.minimizeModule(second.instanceId))
         session.setProtectedRegions(listOf(UiRect(bounds.left + 27, bounds.top, 18.0, 18.0)))
         before = session.moduleViews
         assertFalse(session.setVariant(first.instanceId, "large"))

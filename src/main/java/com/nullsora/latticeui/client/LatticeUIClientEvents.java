@@ -2,6 +2,7 @@ package com.nullsora.latticeui.client;
 
 import com.nullsora.latticeui.api.client.recipe.RecipeFillOverlay;
 import com.nullsora.latticeui.client.host.NativeUiDiagnostics;
+import com.nullsora.latticeui.client.host.HostViewport;
 import com.nullsora.latticeui.client.session.scope.ClientTransferLayoutScope;
 import com.nullsora.latticeui.client.actions.carried.CarriedContainerClientState;
 import com.nullsora.latticeui.client.host.LatticeInventoryScreen;
@@ -19,6 +20,7 @@ import net.neoforged.bus.api.EventPriority;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ScreenEvent;
+import net.neoforged.neoforge.client.event.RenderTooltipEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.ContainerScreenEvent;
@@ -50,6 +52,7 @@ public final class LatticeUIClientEvents {
         NativeScreenLifecycle.tick();
         CarriedContainerClientState.checkLifecycle();
         SharedOverlayHost.tick();
+        HostViewport.checkOwner();
         ClientModuleDispatcher.tick();
         RecipeFillOverlay.tick();
     }
@@ -61,7 +64,7 @@ public final class LatticeUIClientEvents {
 
     @SubscribeEvent
     public static void sharedInitialized(ScreenEvent.Init.Post event) {
-        SharedOverlayHost.initialized(event.getScreen());
+        HostViewport.initialized(event.getScreen());
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
@@ -94,6 +97,20 @@ public final class LatticeUIClientEvents {
     public static void sharedPostRender(ScreenEvent.Render.Post event) {
         var overlay = SharedOverlayHost.find(event.getScreen());
         if (overlay != null) overlay.renderPost(event.getGuiGraphics(), event.getMouseX(), event.getMouseY());
+    }
+
+    // A floating bar does not change published exclusions. Guard direct third-party tooltips
+    // as well as the host's deferred slot/hover queue while the pointer belongs to the bar.
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void taskbarTooltip(RenderTooltipEvent.Pre event) {
+        var screen = Minecraft.getInstance().screen;
+        if (screen == null || RecipeFillOverlay.blocks(screen)) return;
+        if (screen instanceof LatticeInventoryScreen inventory) {
+            if (inventory.taskbarBlocksTooltip()) event.setCanceled(true);
+        } else {
+            var overlay = SharedOverlayHost.find(screen);
+            if (overlay != null && overlay.taskbarBlocksTooltip()) event.setCanceled(true);
+        }
     }
 
     // ClientHooks posts Post after Screen.renderWithTooltip, even on a canceled Pre. Only
@@ -160,6 +177,7 @@ public final class LatticeUIClientEvents {
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void sharedDrag(ScreenEvent.MouseDragged.Pre event) {
+        if (ClientModuleInputRetirement.isRetiredMouse(event.getMouseButton())) { event.setCanceled(true); return; }
         if (RecipeFillOverlay.blocks(event.getScreen()) || NativeScreenLifecycle.blocksInput(event.getScreen())) { event.setCanceled(true); return; }
         if (event.getScreen() instanceof LatticeInventoryScreen inventory
             && inventory.preModuleDrag(event.getMouseX(), event.getMouseY(), event.getMouseButton(), event.getDragX(), event.getDragY())) { event.setCanceled(true); return; }

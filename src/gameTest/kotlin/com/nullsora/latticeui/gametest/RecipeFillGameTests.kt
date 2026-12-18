@@ -393,7 +393,7 @@ object RecipeFillGameTests {
     @JvmStatic @GameTest(template = "inventory_menu_empty")
     fun realCraftingTableTargetAdapterKeepsItsPartialPolicyAndNativeResult(helper: GameTestHelper) {
         val target = RecipeFillCommands(ResourceLocation.fromNamespaceAndPath("latticeui", "fixture_crafting_table"),
-            "latticeui:inventory_controls", setOf(LayoutKind.SHARED_OVERLAY))
+            TestCommandModule.ID, setOf(LayoutKind.SHARED_OVERLAY))
         var callbacks = 0
         var shortWithdrawal = false
         var shortActual = 0

@@ -129,9 +129,11 @@ class ConfigScreenWiringTest {
         val suffixes = listOf("title", "edit", "restart", "saved", "read_failed", "invalid", "conflict", "save_failed",
             "module_kind", "module_id", "kind.backpack", "kind.shared_overlay", "variant", "variant_hint", "title_display", "width", "height",
             "size_fixed", "size_range", "anchor", "offset_x", "offset_y", "order", "integer_range", "decimal_range", "string_limit",
-            "present", "hidden", "flags_hint", "control_flags", "carried_flags", "true", "false", "save", "cancel", "back", "reload")
+            "present", "flags_hint", "carried_flags", "true", "false", "save", "cancel", "back", "reload")
         for (language in listOf("en_us", "zh_cn")) {
             val lang = javaClass.getResourceAsStream("/assets/latticeui/lang/$language.json")!!.reader().use { JsonParser.parseReader(it).asJsonObject }
+            for (key in listOf("autoHideTaskbar", "autoHideTaskbar.tooltip"))
+                assertTrue(lang["latticeui.configuration.$key"]?.asString?.isNotBlank() == true, "$language missing $key")
             for (suffix in suffixes) assertTrue(lang["latticeui.configuration.defaults.$suffix"]?.asString?.isNotBlank() == true, "$language missing $suffix")
         }
     }

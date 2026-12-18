@@ -84,21 +84,18 @@ class ModuleDefaultsEditingTest {
         }
     }
 
-    @Test fun `defaults cycle offers the same two control sizes in both layouts`() {
+    @Test fun `creation preferences offer presence only and cannot preauthorize carried modules`() {
         withNativeWidgetAudio {
-            val type = ModuleType.INVENTORY_CONTROLS
             val editor = ModuleDefaultsStore(directory, {}).openEditor(registry())
-            val expected = listOf("roomy", "compact")
-            for (kind in LayoutKind.entries) {
+            for (type in listOf(ModuleType.INVENTORY_MAIN, ModuleType.CARRIED_SHULKER)) for (kind in type.allowedKinds) {
                 val draft = editor.entry(type, kind)
-                val button = widgets(editor, type, kind, draft).filterIsInstance<CycleButton<*>>().first()
-                val actual = expected.map {
-                    val id = draft["variant"].asString
-                    assertTrue(button.mouseScrolled(0.0, 0.0, 0.0, -1.0))
-                    id
-                }
-                assertEquals(expected, actual, kind.name)
-                assertEquals("roomy", draft["variant"].asString, "the cycle wraps to the original default")
+                assertFalse(draft.has("hidden"))
+                val present = widgets(editor, type, kind, draft).filterIsInstance<CycleButton<*>>().single { it.value is Boolean }
+                assertEquals(!type.isCarried, present.active)
+                assertEquals(!type.isCarried, present.value)
+                if (present.active) assertTrue(present.mouseScrolled(0.0, 0.0, 0.0, -1.0))
+                assertFalse(draft["present"].asBoolean)
+                assertEquals(DefaultsSaveResult.SAVED, editor.save(type, kind, draft))
             }
         }
     }
@@ -141,10 +138,10 @@ class ModuleDefaultsEditingTest {
 
     @Test fun `CU-R1 module limit rejects a new entry without writes or state publication and still allows an existing entry`() {
         val registry = registry(); val type = requireNotNull(registry.find(definition.id))
-        val control = ModuleType.INVENTORY_CONTROLS
+        val equipment = ModuleType.INVENTORY_EQUIPMENT
         val modules = JsonObject().apply {
             repeat(2047) { add("missing_$it:panel", JsonObject()) }
-            add(control.definition.id, JsonObject().apply { add("backpack", JsonObject().apply { addProperty("variant", "compact") }) })
+            add(equipment.definition.id, JsonObject().apply { add("backpack", JsonObject().apply { addProperty("variant", "square") }) })
         }
         Files.writeString(file, JsonObject().apply { addProperty("schema", 1); add("modules", modules) }.toString())
         val store = ModuleDefaultsStore(directory, {}); val startup = store.load(registry)
@@ -160,13 +157,13 @@ class ModuleDefaultsEditingTest {
             { assertEquals(originalDraft, draft) },
             { assertSame(startup, store.load(registry)) },
         )
-        val existing = editor.entry(control, LayoutKind.BACKPACK).apply { addProperty("order", 21) }
-        assertEquals(DefaultsSaveResult.SAVED, editor.save(control, LayoutKind.BACKPACK, existing), "the rejected candidate must not poison the editor baseline")
+        val existing = editor.entry(equipment, LayoutKind.BACKPACK).apply { addProperty("order", 21) }
+        assertEquals(DefaultsSaveResult.SAVED, editor.save(equipment, LayoutKind.BACKPACK, existing), "the rejected candidate must not poison the editor baseline")
         assertEquals(2048, JsonParser.parseString(Files.readString(file)).asJsonObject.getAsJsonObject("modules").size())
         val next = ModuleDefaultsStore(directory, {}).load(registry)
         assertNotSame(ModuleDefaults.AUTHOR, next)
-        assertEquals(21, next.forModule(control, LayoutKind.BACKPACK).order)
-        assertEquals("compact", next.forModule(control, LayoutKind.BACKPACK).variantId)
+        assertEquals(21, next.forModule(equipment, LayoutKind.BACKPACK).order)
+        assertEquals("square", next.forModule(equipment, LayoutKind.BACKPACK).variantId)
     }
 
     @Test fun `CU-R1 object field limit is checked before writing and preserves another layout context`() {
@@ -224,6 +221,7 @@ class ModuleDefaultsEditingTest {
             { it.add("size", vector(3,4)) },
             { it.addProperty("variant", "fixed") },
             { it.addProperty("authority", true) },
+            { it.addProperty("hidden", false) },
             { it.addProperty("order", -1) },
             { it.add("gridOffset", vector(4097,0)) },
             { it.getAsJsonObject("settings").addProperty("style", "unknown") },
@@ -240,8 +238,8 @@ class ModuleDefaultsEditingTest {
             assertEquals(originalDraft, draft)
             assertArrayEquals(before, Files.readAllBytes(file))
         }
-        for ((target, key) in listOf(ModuleType.INVENTORY_CONTROLS to "present", ModuleType.CARRIED_SHULKER to "hidden", ModuleType.CARRIED_ENDER to "present")) {
-            val draft = editor.entry(target, LayoutKind.BACKPACK).apply { addProperty(key, target != ModuleType.INVENTORY_CONTROLS) }
+        for (target in listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)) {
+            val draft = editor.entry(target, LayoutKind.BACKPACK).apply { addProperty("present", true) }
             assertEquals(DefaultsSaveResult.INVALID, editor.save(target, LayoutKind.BACKPACK, draft))
         }
         assertEquals(DefaultsSaveResult.INVALID, editor.save(ModuleType.INVENTORY_MAIN, LayoutKind.SHARED_OVERLAY, editor.entry(type, LayoutKind.BACKPACK)))
@@ -308,7 +306,7 @@ class ModuleDefaultsEditingTest {
             val editor = store.openEditor(registry)
             val draft = editor.entry(type, LayoutKind.BACKPACK).apply {
                 addProperty("variant", "small"); add("size", vector(8,6)); addProperty("anchor", "BOTTOM_RIGHT")
-                add("gridOffset", vector(-12,7)); addProperty("present", true); addProperty("hidden", true); addProperty("order", 9)
+                add("gridOffset", vector(-12,7)); addProperty("present", true); addProperty("order", 9)
                 getAsJsonObject("settings").apply {
                     addProperty("count", 7); addProperty("caption", "中文😀".repeat(100)); addProperty("flag", true)
                     addProperty("scale", 2.5); addProperty("style", "b")
@@ -320,10 +318,11 @@ class ModuleDefaultsEditingTest {
             assertTrue(session.moduleViews.none { it.type == type }, "saved creation preferences do not manufacture a current instance")
             val next = ModuleDefaultsStore(directory, {}).load(registry).forModule(type, LayoutKind.BACKPACK)
             assertEquals(ModuleSize(72,54), next.size); assertEquals(LayoutAnchor.BOTTOM_RIGHT, next.anchor)
-            assertEquals(GridOffset(-12,7), next.gridOffset); assertTrue(next.present); assertTrue(next.hidden); assertEquals(9, next.order)
+            assertEquals(GridOffset(-12,7), next.gridOffset); assertTrue(next.present); assertEquals(9, next.order)
             assertEquals(7, next.settings[count]); assertEquals("中文😀".repeat(100), next.settings[caption])
             assertTrue(next.settings[flag]); assertEquals(2.5, next.settings[scale]); assertEquals("b", next.settings[style])
             val raw = JsonParser.parseString(Files.readString(file)).asJsonObject.getAsJsonObject("modules")
+            assertFalse(raw[definition.id].asJsonObject["backpack"].asJsonObject.has("hidden"))
             assertEquals("""{"future":{"leave":[1,"x",true]}}""", raw["missing:panel"].toString())
             assertEquals(22, raw[definition.id].asJsonObject["shared_overlay"].asJsonObject["order"].asInt)
         } finally { session.close() }

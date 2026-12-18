@@ -39,7 +39,18 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 
 class InventorySlotDisplayTest {
-    @Test fun `current backpack pointer resolves the current real slot without a hover render and ignores a hidden or inactive slot`() {
+    @Test fun `every native slot variant declares its complete fixed set of in-bounds cells`() {
+        for ((native, count) in mapOf(ModuleType.INVENTORY_EQUIPMENT to 4, ModuleType.INVENTORY_CRAFTING to 5,
+            ModuleType.CARRIED_SHULKER to 27, ModuleType.CARRIED_ENDER to 27)) {
+            assertTrue(native.variants.all { it.expectedSlotCount == count && it.slotOffsets.size == count &&
+                it.footprint is com.nullsora.latticeui.api.FootprintSpec.Fixed })
+            assertTrue(native.variants.all { variant -> variant.slotOffsets.all {
+                it.x >= 0 && it.y >= 0 && it.x + 18 <= variant.size.width && it.y + 18 <= variant.size.height
+            } })
+        }
+    }
+
+    @Test fun `current backpack pointer resolves the current real slot without a hover render and ignores a minimized or inactive slot`() {
         if (LoadingModList.get() == null) LoadingModList.of(emptyList(), emptyList(), emptyList(), emptyList(), emptyMap())
         SharedConstants.tryDetectVersion(); Bootstrap.bootStrap()
         val session = inventorySession()
@@ -60,9 +71,7 @@ class InventorySlotDisplayTest {
         active = false
         assertNull(display.activeSlotAt(slots, now.left + 1, now.top + 1))
         active = true
-        session.setMode(LayoutMode.EDIT)
-        assertTrue(session.hideModule(session.moduleViews.single { it.type == ModuleType.INVENTORY_HOTBAR }.instanceId))
-        session.setMode(LayoutMode.USE)
+        assertTrue(session.minimizeModule(session.moduleViews.single { it.type == ModuleType.INVENTORY_HOTBAR }.instanceId))
         assertNull(InventorySlotDisplay(session.visibleModuleViews).activeSlotAt(slots, now.left + 1, now.top + 1))
     }
 
@@ -414,7 +423,7 @@ class InventorySlotDisplayTest {
         assertEquals(0.5, display.rect(0)!!.top % 1.0)
         assertFalse(display.hits(0, bounds.left + 53.99, bounds.top + 18))
         session.setMode(LayoutMode.EDIT)
-        assertTrue(session.hideModule(crafting.instanceId))
+        assertTrue(session.minimizeModule(crafting.instanceId))
         assertTrue((0..4).all { InventorySlotDisplay(session.visibleModuleViews).rect(it) == null })
         assertTrue(session.restoreModule(crafting.instanceId))
         assertTrue(session.beginEditPreview(crafting.instanceId))
@@ -539,10 +548,10 @@ class InventorySlotDisplayTest {
                 it.rect == UiRect(rect.left - 1, rect.top - 1, 18.0, 18.0)
             })
         }
-        assertTrue(session.hideModule(armor.instanceId))
+        assertTrue(session.minimizeModule(armor.instanceId))
         assertNull(InventorySlotDisplay(session.visibleModuleViews).rect(5))
         assertEquals(display.rect(45), InventorySlotDisplay(session.visibleModuleViews).rect(45))
-        assertTrue(session.hideModule(session.moduleViews.single { it.type == ModuleType.INVENTORY_OFFHAND }.instanceId))
+        assertTrue(session.minimizeModule(session.moduleViews.single { it.type == ModuleType.INVENTORY_OFFHAND }.instanceId))
         assertNull(InventorySlotDisplay(session.visibleModuleViews).rect(45))
     }
 
@@ -570,10 +579,10 @@ class InventorySlotDisplayTest {
     }
 
     @Test
-    fun `hiding a module removes direct targets but retains the other module's half pixel hit bounds`() {
+    fun `minimizing a module removes direct targets but retains the other module's half pixel hit bounds`() {
         val session = inventorySession()
         session.setMode(LayoutMode.EDIT)
-        assertTrue(session.hideModule(session.moduleViews.first().instanceId))
+        assertTrue(session.minimizeModule(session.moduleViews.first().instanceId))
         val display = InventorySlotDisplay(session.visibleModuleViews)
         assertNull(display.rect(9))
         assertNull(display.rect(35))

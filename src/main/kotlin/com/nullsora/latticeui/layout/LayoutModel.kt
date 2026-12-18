@@ -104,6 +104,7 @@ data class ModuleView(
     /** Content dimensions only, never including the title. */
     val size: ModuleSize,
     val anchor: LayoutAnchor,
+    /** Not minimized; space conflicts may still prevent expansion. */
     val isVisible: Boolean,
     val isOffscreen: Boolean,
     val isTemporarilyCollapsed: Boolean,
@@ -118,7 +119,10 @@ data class ModuleView(
     val settings: ModuleSettings = type.definition.settings.defaults,
     val settingsRevision: Long = 0,
     val titleDisplay: ModuleTitleDisplay = type.defaultTitleDisplay,
+    /** Player-local taskbar order; zero for both expanded and temporarily collapsed instances. */
+    val minimizedOrder: Long = 0,
 ) {
+    val isMinimized: Boolean get() = !isVisible
     val contentBounds: UiRect? get() = displayBounds?.withoutTitle()
     val committedContentBounds: UiRect? get() = committedBounds?.withoutTitle()
 

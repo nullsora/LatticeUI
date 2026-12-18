@@ -19,21 +19,30 @@ import org.junit.jupiter.api.Test
 
 class ModuleDrawingPlanTest {
     @Test
-    fun `control blank background and painted decoration use the same surface query as ordinary modules`() {
-        val session = LayoutSession().also { it.resize(801, 601) }
-        val controls = session.visibleModuleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }.displayBounds!!
+    fun `minimizing the last module removes its blank background and decoration from the inside surface`() {
+        val session = LayoutSession(availableTypes = listOf(ModuleType.PLAYER_PREVIEW)).also { it.resize(801, 601) }
+        val module = session.visibleModuleViews.single()
+        val bounds = requireNotNull(module.displayBounds)
         val plan = ModuleDrawingPlan.create(session.visibleModuleViews)
         val display = InventorySlotDisplay(session.visibleModuleViews)
-        val blankX = controls.left + controls.width / 2
-        val blankY = controls.top + controls.height / 2
+        val blankX = bounds.left + bounds.width / 2
+        val blankY = bounds.top + bounds.height / 2
         assertTrue(plan.containsSurface(blankX, blankY, includeDecoration = false))
         assertTrue(display.visibleSlotIndices.none { display.hits(it, blankX, blankY) })
-        val edgeX = controls.left - 4.5
-        val edgeY = controls.top + controls.height / 2
-        assertTrue(plan.controls.any { it.rect.contains(edgeX, edgeY) })
+        val edgeX = bounds.left - 4.5
+        val edgeY = bounds.top + bounds.height / 2
+        assertTrue(plan.background.any { it.rect.contains(edgeX, edgeY) })
         assertTrue(plan.containsSurface(edgeX, edgeY))
         assertFalse(plan.containsSurface(edgeX, edgeY, includeDecoration = false))
         assertTrue(display.visibleSlotIndices.none { display.hits(it, edgeX, edgeY) })
+        assertTrue(session.minimizeModule(module.instanceId))
+        val minimized = ModuleDrawingPlan.create(session.moduleViews)
+        assertTrue(minimized.committedQuads.isEmpty())
+        assertTrue(minimized.preview.isEmpty())
+        assertFalse(minimized.containsSurface(blankX, blankY))
+        assertFalse(minimized.containsSurface(edgeX, edgeY))
+        assertTrue(session.restoreModule(module.instanceId))
+        assertEquals(plan.committedQuads, ModuleDrawingPlan.create(session.visibleModuleViews).committedQuads)
     }
 
     @Test
@@ -102,16 +111,16 @@ class ModuleDrawingPlanTest {
     }
 
     @Test
-    fun diagonalFootprintClippingIgnoresHiddenAndCollapsedViewsAndRetainsCommittedDragAndPreviewSemantics() {
+    fun diagonalFootprintClippingIgnoresMinimizedAndCollapsedViewsAndRetainsCommittedDragAndPreviewSemantics() {
         val scene = alwaysTitleCornerScene(listOf(4, 0))
         val source = scene.modules.single { it.instanceId.endsWith("cell-0") }
         val target = scene.modules.single { it.instanceId.endsWith("cell-4") }
         val baseline = ModuleDrawingPlan.create(scene.modules)
-        for (absent in listOf(target.copy(displayBounds = null, isVisible = false),
+        for (absent in listOf(target.copy(displayBounds = null, isVisible = false, minimizedOrder = 1L),
             target.copy(displayBounds = null, isTemporarilyCollapsed = true))) {
             assertEquals(ModuleDrawingPlan.create(listOf(source)).committedQuads,
                 ModuleDrawingPlan.create(listOf(source, absent)).committedQuads,
-                "a hidden/collapsed footprint cannot erase corners")
+                "a minimized/collapsed footprint cannot erase corners")
         }
         val movingTarget = target.copy(isDragging = true, displayBounds = target.displayBounds!!.translated(300.0, 0.0))
         val targetDrag = ModuleDrawingPlan.create(listOf(source, movingTarget))
@@ -231,8 +240,6 @@ class ModuleDrawingPlanTest {
         // bake a global tint into cached tiles or create a second item-icon drawing pass.
         assertSame(plan, cache.forLayout(session.layoutMetrics.calculationCount, session.visibleModuleViews.reversed()))
         assertEquals(plan.committedQuads, ModuleDrawingPlan.create(session.visibleModuleViews.reversed()).committedQuads)
-        // The former upper-left drop intersects the required controls module. Use clear,
-        // grid-aligned space instead; this fixture is exercising tint, not rejecting a drop.
         val destination = requireNotNull(a.displayBounds).copy(left = 897.5, top = 720.5)
         assertTrue(session.visibleModuleViews.none { it.displayBounds?.intersects(destination) == true })
         session.setMode(LayoutMode.EDIT)
@@ -359,7 +366,7 @@ class ModuleDrawingPlanTest {
 
     @Test
     fun `raised pane keeps its entire perimeter over adjacent and underlying ordinary modules`() {
-        val source = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews.first()
+        val source = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews.single { it.type == ModuleType.PLAYER_PREVIEW }
         val body = UiRect(100.5, 100.5, 36.0, 36.0)
         val owner = source.copy(displayBounds = body.copy(height = 18.0))
         val attached = UiRect(body.right, body.top, 18.0, body.height)
@@ -636,11 +643,13 @@ class ModuleDrawingPlanTest {
         val committed = frame()
         assertNotSame(dragged, committed)
         assertTrue(committed.preview.isEmpty())
-        assertTrue(session.hideModule(offhand.instanceId))
-        val hidden = frame()
-        assertNotSame(committed, hidden)
+        assertTrue(session.minimizeModule(offhand.instanceId))
+        val minimized = frame()
+        assertNotSame(committed, minimized)
+        assertEquals(committed.slots.size - 1, minimized.slots.size)
         assertTrue(session.restoreModule(offhand.instanceId))
-        assertNotSame(hidden, frame())
+        assertNotSame(minimized, frame())
+        assertEquals(committed.committedQuads, frame().committedQuads)
         val crafting = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
         setVariantWithoutMovingSiblings(session, crafting.instanceId, "vertical")
         assertTrue(frame().arrows.single().rotated)

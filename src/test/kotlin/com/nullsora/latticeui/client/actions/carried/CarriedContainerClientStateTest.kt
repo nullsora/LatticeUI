@@ -183,10 +183,12 @@ class CarriedContainerClientStateTest {
         for (mode in listOf(GameType.CREATIVE, GameType.SPECTATOR)) readyFixture { host ->
             host.open()
             host.stock()
+            if (mode == GameType.SPECTATOR) assertTrue(host.layout.minimizeModule(host.tabs.groups.single().instanceId))
             val gameMode = requireNotNull(Minecraft.getInstance().gameMode)
             gameMode.setLocalMode(mode)
             NativeScreenLifecycle.gameModeChanged(host.connection)
             assertTrue(CarriedContainerClientState.readyTokens.isEmpty())
+            assertTrue(host.layout.minimizedModuleViews.isEmpty())
             assertTrue(NativeMenuAccess.externalSlots(host.menu).isEmpty())
             assertFalse(NativeMenuAccess.ownsInteractions(host.menu))
             assertTrue(host.wire.none { it is CarriedAccessModel.Close || it is CarriedAccessModel.CancelRestore })
@@ -195,6 +197,46 @@ class CarriedContainerClientStateTest {
             assertFalse(CarriedContainerClientState.ownsPage(host.grant))
             assertEquals(listOf(host.grant.source), host.persistence.presentations.single().sources)
         }
+    }
+
+    @Test
+    fun `a tentative manual Open cannot settle as an offscreen restore`() = readyFixture { host ->
+        host.open()
+        // Simulate an unexpected layout change despite the host's pending input barrier.
+        assertTrue(host.layout.minimizeModule(host.tabs.groups.single().instanceId))
+        host.stock()
+        assertEquals(1, host.failed)
+        assertEquals(0, host.resolved)
+        assertTrue(host.layout.minimizedModuleViews.isEmpty())
+        assertTrue(host.tabs.accesses.isEmpty())
+        assertFalse(CarriedContainerClientState.ownsPage(host.grant))
+        assertEquals(host.preference, host.persistence.recentlyClosed(host.type))
+    }
+
+    @Test
+    fun `minimized pages retain exact authorization but never participate before Ready or after revocation`() = readyFixture { host ->
+        host.open()
+        val id = host.tabs.groups.single().instanceId
+        fun scope() = host.tabs.eligibleTokens(true, CarriedContainerClientState::isReadyPage)
+        assertTrue(scope().isEmpty())
+        assertFalse(CarriedContainerClientState.isReadyPage(host.grant))
+        host.stock()
+        assertFalse(CarriedContainerClientState.isReadyPage(host.grant.copy()))
+        assertEquals(listOf(host.grant.token), scope())
+        assertTrue(host.layout.minimizeModule(id))
+        assertTrue(scope().isEmpty())
+        assertEquals(listOf(host.grant.token), CarriedContainerClientState.readyTokens(host.grant.containerId))
+        assertTrue(CarriedContainerClientState.isReadyPage(host.grant))
+        assertFalse(CarriedContainerClientState.mayActivateBatchGrant(host.grant.copy(token = 9876L, bankId = 2)))
+        assertTrue(host.layout.restoreModule(id))
+        assertEquals(listOf(host.grant.token), scope())
+        assertTrue(host.layout.minimizeModule(id))
+        assertTrue(host.wire.none { it is CarriedAccessModel.Close })
+        CarriedContainerClientState.accept(host.grant.copy(requestId = 0, status = 5), host.connection)
+        assertFalse(CarriedContainerClientState.isReadyPage(host.grant))
+        assertTrue(host.layout.minimizedModuleViews.isEmpty())
+        assertTrue(host.tabs.accesses.isEmpty())
+        assertTrue(CarriedContainerClientState.readyTokens.isEmpty())
     }
 
     @Test
@@ -477,7 +519,11 @@ class CarriedContainerClientStateTest {
                     assertTrue(persistence.rememberOpen(grant))
                 }
                 override fun resolvedRestore(restored: RestoredCarriedViews) = error("not a restore request")
-                override fun invalidated(grant: CarriedAccessModel.State) = error("preferred candidate must never enter the normal invalidation path")
+                override fun invalidated(grant: CarriedAccessModel.State) {
+                    check(resolved > 0) { "preferred candidate must never enter the normal invalidation path" }
+                    val id = requireNotNull(tabs.pageForSource(grant.source))
+                    assertTrue(transaction.retire(listOf(id), true, preserveDisplay = true) { _, _ -> false })
+                }
                 override fun lifecycleEnded(lifecycleLoss: Boolean) {
                     if (resolved == 0) assertTrue(tabs.groups.isEmpty(), "retire tentative candidates before capturing host display")
                     tabs.accesses.keys.forEach { tabs.remove(it, rememberPosition = false) }

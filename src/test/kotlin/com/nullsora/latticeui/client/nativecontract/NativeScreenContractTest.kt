@@ -139,7 +139,7 @@ class NativeScreenContractTest {
         assertTrue(guard.instructions.filterIsInstance<MethodInsnNode>().any { it.name == "call" && it.owner.endsWith("/Operation") })
     }
 
-    @Test fun `both hosts give temporary title capture priority over the native button fallback`() {
+    @Test fun `both hosts give shared pointer capture priority over native fallback`() {
         val prefix = "com/nullsora/latticeui/client/"
         val panel = prefix + "editing/ManagementPanel"
         fun previousCode(node: org.objectweb.asm.tree.AbstractInsnNode): org.objectweb.asm.tree.AbstractInsnNode {
@@ -147,6 +147,7 @@ class NativeScreenContractTest {
             while (previous.opcode < 0) previous = requireNotNull(previous.previous)
             return previous
         }
+        val route = prefix + "host/HostPointerRoute"
         for ((name, fallbackName, releaseName, captureName) in listOf(
             listOf("LatticeInventoryScreen", "mouseClickedContent", "mouseReleasedContent", "overlayCapturedButton"),
             listOf("SharedOverlayHost", "mousePressedAttached", "mouseReleasedAttached", "capturedButton"),
@@ -160,10 +161,10 @@ class NativeScreenContractTest {
                 "$name checks its existing native control capture before starting a title press")
             val fallback = host.methods.single { it.name == fallbackName }
             val press = if (name == "LatticeInventoryScreen") fallback else host.methods.single { method ->
-                method.instructions.filterIsInstance<MethodInsnNode>().any { it.owner == host.name && it.name == "pressTitle" }
+                method.instructions.filterIsInstance<MethodInsnNode>().any { it.owner == route && it.name == "press" }
             }
             val instructions = press.instructions.toArray().toList()
-            val priority = instructions.filterIsInstance<MethodInsnNode>().single { it.owner == host.name && it.name == title.name }
+            val priority = instructions.filterIsInstance<MethodInsnNode>().single { it.owner == route && it.name == "press" }
             val branch = instructions.drop(instructions.indexOf(priority) + 1).first { it.opcode >= 0 } as org.objectweb.asm.tree.JumpInsnNode
             assertEquals(Opcodes.IFEQ, branch.opcode, "$name only falls back when title capture returned false")
             val success = instructions.subList(instructions.indexOf(branch) + 1, instructions.indexOf(branch.label))
@@ -175,8 +176,8 @@ class NativeScreenContractTest {
                 .any { it.owner == host.name && it.name == fallback.name })
             val fallbackInstructions = if (press === fallback) afterTitle else fallback.instructions.toList()
             assertTrue(fallbackInstructions.filterIsInstance<MethodInsnNode>().any {
-                it.owner == "net/minecraft/client/gui/components/Button" && it.name == "mouseClicked"
-            }, "$name uses a real native Button callback after title routing declines")
+                it.owner == panel && it.name == "mouseClicked"
+            }, "$name offers the unclaimed click to management before the native screen")
             val release = host.methods.single { it.name == releaseName }.instructions.toArray().toList()
             val commonRelease = release.filterIsInstance<MethodInsnNode>().single { it.owner == panel && it.name == "mouseReleased" }
             val nativeCapture = release.filterIsInstance<org.objectweb.asm.tree.FieldInsnNode>().first { it.name == captureName }
@@ -278,12 +279,12 @@ class NativeScreenContractTest {
         }
     }
 
-    @Test fun `both real hosts register a gear but only the backpack menu offers guarded departure`() {
+    @Test fun `both real hosts anchor management to the taskbar but only the backpack menu offers guarded departure`() {
         val prefix = "com/nullsora/latticeui/client/"
         for ((name, rebuild) in listOf("LatticeInventoryScreen" to "rebuildInventoryWidgetsContent", "SharedOverlayHost" to "rebuildWidgetsContent")) {
             val host = readCompiledClass(prefix + "host/$name")
             assertTrue(host.methods.single { it.name == rebuild }.instructions.filterIsInstance<MethodInsnNode>().any {
-                it.owner == prefix + "rendering/ControlModuleGeometry" && it.name == "createButton"
+                it.owner == prefix + "host/HostTaskbar" && it.name == "getGear"
             })
             val all = host.methods.flatMap { it.instructions.filterIsInstance<MethodInsnNode>() }
             assertEquals(name == "LatticeInventoryScreen", all.any { it.owner == prefix + "session/VanillaInventoryNavigation" && it.name == "open" })
@@ -298,7 +299,9 @@ class NativeScreenContractTest {
         val open = inventory.methods.single { it.name == "openVanillaInventory" }.instructions.filterIsInstance<MethodInsnNode>()
         assertTrue(open.any { it.owner == prefix + "session/VanillaInventoryNavigation" && it.name == "open" })
         assertFalse(open.any { it.name == "setScreen" })
-        val toggle = inventory.methods.single { it.name == "toggleManagement" }.instructions.filterIsInstance<MethodInsnNode>()
+        val toggle = readCompiledClass(prefix + "host/HostTaskbar").methods.single { it.name == "press" }
+            .instructions.filterIsInstance<MethodInsnNode>()
+        assertTrue(toggle.any { it.owner == prefix + "editing/ManagementPanel" && it.name == "toggleOpen" })
         assertFalse(toggle.any { it.owner == prefix + "session/VanillaInventoryNavigation" })
 
         val events = readCompiledClass(prefix + "LatticeUIClientEvents")

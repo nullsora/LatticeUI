@@ -19,29 +19,33 @@ import com.nullsora.latticeui.client.support.readCompiledClass
 import org.objectweb.asm.tree.MethodInsnNode
 
 class ModuleDefaultsTest {
-    @Test fun `MD-R1 successful file backed reset keeps required controls reachable without another resize`() {
-        val registry = registry(); val control = ModuleType.INVENTORY_CONTROLS
-        config("""{"schema":1,"modules":{"${control.definition.id}":{"backpack":{"gridOffset":[4096,4096]}}}}""")
+    @Test fun `MD-R1 file backed reset can leave an empty layout without carrying over minimized windows`() {
+        val registry = registry()
+        val absent = ModuleType.entries.filter { !it.isCarried }.joinToString(",") {
+            """"${it.definition.id}":{"backpack":{"present":false}}"""
+        }
+        config("""{"schema":1,"modules":{$absent}}""")
         val warnings = mutableListOf<String>()
         val defaults = ModuleDefaultsStore(directory, warnings::add).load(registry)
-        assertTrue(warnings.isEmpty(), "4096 is a legal creation preference, not an invalid-config fallback")
+        assertTrue(warnings.isEmpty(), warnings.joinToString())
         val store = LayoutStore(directory.resolve("layouts"), registry = registry, defaults = defaults)
         val scope = LayoutScope("singleplayer", "MD-R1-reset")
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800,600); it.setMode(LayoutMode.EDIT) }
         try {
-            assertEquals(1, session.visibleModuleViews.count { it.type == control })
+            assertTrue(session.moduleViews.isEmpty())
+            val added = requireNotNull(session.addModule(ModuleType.INVENTORY_MAIN))
+            assertTrue(session.minimizeModule(added.instanceId))
             assertTrue(store.resetLayout(session), "actual reset candidate must commit through the file store")
-            val visible = session.visibleModuleViews.filter { it.type == control }
-            assertEquals(1, visible.size, "reset must recover the entry before publishing, without resize or reopen")
-            val bounds = requireNotNull(visible.single().displayBounds)
-            assertTrue(bounds.left >= 0 && bounds.top >= 0 && bounds.right <= 800 && bounds.bottom <= 600)
+            assertTrue(session.moduleViews.isEmpty())
+            assertTrue(session.minimizedModuleViews.isEmpty())
+            assertNotNull(session.addModule(ModuleType.INVENTORY_MAIN), "the empty layout remains editable without another resize")
             val beforeFailedReset = session.moduleViews
             Files.writeString(store.path(scope, LayoutKind.BACKPACK), "external reset conflict")
             assertFalse(store.resetLayout(session))
             assertEquals(beforeFailedReset, session.moduleViews, "failed persistence restores the checkpoint and original instance IDs")
             assertEquals("external reset conflict", Files.readString(store.path(scope, LayoutKind.BACKPACK)))
         } finally { session.close() }
-        val noSpace = LayoutSession(LayoutKind.BACKPACK, registry.types, defaults = defaults)
+        val noSpace = LayoutSession(LayoutKind.BACKPACK, registry.types)
         try {
             assertTrue(noSpace.resetToDefaultLayout())
             assertTrue(noSpace.visibleModuleViews.isEmpty(), "zero viewport is not required to make impossible space visible")
@@ -55,16 +59,16 @@ class ModuleDefaultsTest {
             Triple("scale", "2.5", "4.000000000000000000000000000001"))).mapIndexed { index, (field, original, literal) ->
             DynamicTest.dynamicTest("MD-R2 $field=$literal") {
                 val path = directory.resolve("numeric-$index"); Files.createDirectories(path)
-                val registry = registry(); val control = ModuleType.INVENTORY_CONTROLS
+                val registry = registry(); val equipment = ModuleType.INVENTORY_EQUIPMENT
                 val type = requireNotNull(registry.find(definition.id))
                 val invalid = entry.replace("\"$field\":$original", "\"$field\":$literal")
                 val valid = entry.replace("\"count\":7", "\"count\":7e0").replace("\"scale\":2.5", "\"scale\":25e-1")
-                val raw = """{"schema":1,"modules":{"example:panel":{"backpack":$invalid,"shared_overlay":$valid},"${control.definition.id}":{"backpack":{"variant":"compact"}}}}"""
+                val raw = """{"schema":1,"modules":{"example:panel":{"backpack":$invalid,"shared_overlay":$valid},"${equipment.definition.id}":{"backpack":{"variant":"square"}}}}"""
                 val file = path.resolve("module-defaults.json"); val bytes = raw.toByteArray(Charsets.UTF_8); Files.write(file, bytes)
                 val warnings = mutableListOf<String>()
                 val defaults = ModuleDefaultsStore(path, warnings::add).load(registry)
                 assertAll(
-                    { assertEquals("compact", defaults.forModule(control, LayoutKind.BACKPACK).variantId, "invalid numeric entry cannot erase a valid sibling") },
+                    { assertEquals("square", defaults.forModule(equipment, LayoutKind.BACKPACK).variantId, "invalid numeric entry cannot erase a valid sibling") },
                     { assertEquals(7, defaults.forModule(type, LayoutKind.SHARED_OVERLAY).settings[count], "finite integer exponent remains a JSON number") },
                     { assertEquals(2.5, defaults.forModule(type, LayoutKind.SHARED_OVERLAY).settings[scale], "finite decimal exponent remains numeric") },
                     { assertEquals(ModuleDefaults.author(type, LayoutKind.BACKPACK), defaults.forModule(type, LayoutKind.BACKPACK), "invalid or inexact integer must not round into valid preferences") },
@@ -107,12 +111,12 @@ class ModuleDefaultsTest {
     }
 
     @Test fun `duplicate module entry falls back only that module and preserves unrelated valid preferences`() {
-        val registry = registry(); val control = ModuleType.INVENTORY_CONTROLS
-        val variant = control.variants.last().stableId
-        config("""{"schema":1,"modules":{"example:panel":{"backpack":$entry},"example:panel":{"backpack":$entry},"${control.definition.id}":{"backpack":{"variant":"$variant"}}}}""")
+        val registry = registry(); val equipment = ModuleType.INVENTORY_EQUIPMENT
+        val variant = equipment.variants.last().stableId
+        config("""{"schema":1,"modules":{"example:panel":{"backpack":$entry},"example:panel":{"backpack":$entry},"${equipment.definition.id}":{"backpack":{"variant":"$variant"}}}}""")
         val warnings = mutableListOf<String>()
         val defaults = ModuleDefaultsStore(directory, warnings::add).load(registry)
-        assertEquals(variant, defaults.forModule(control, LayoutKind.BACKPACK).variantId)
+        assertEquals(variant, defaults.forModule(equipment, LayoutKind.BACKPACK).variantId)
         assertEquals(ModuleDefaults.author(requireNotNull(registry.find(definition.id)), LayoutKind.BACKPACK),
             defaults.forModule(requireNotNull(registry.find(definition.id)), LayoutKind.BACKPACK))
         assertTrue(warnings.isNotEmpty())
@@ -129,7 +133,7 @@ class ModuleDefaultsTest {
             DisplayVariant("fixed", "fixed", FootprintSpec.Fixed(ModuleGridSize(6,4)))), settings = SettingsSchema(1, listOf(caption, enabled, count, scale, style)))
     private fun registry() = ModuleRegistry.Builder().apply { register(definition) }.freeze()
     private fun config(text: String) { Files.createDirectories(directory); Files.writeString(directory.resolve("module-defaults.json"), text) }
-    private val entry = """{"variant":"small","size":[8,6],"anchor":"TOP_LEFT","gridOffset":[3,9],"present":true,"hidden":false,"order":8,"settings":{"caption":"file","enabled":true,"count":7,"scale":2.5,"style":"b"}}"""
+    private val entry = """{"variant":"small","size":[8,6],"anchor":"TOP_LEFT","gridOffset":[3,9],"present":true,"order":8,"settings":{"caption":"file","enabled":true,"count":7,"scale":2.5,"style":"b"}}"""
 
     @Test fun `real share import and explicit variant choice beat defaults while LOCAL DISPLAY stays out of exports`() {
         config("""{"schema":1,"modules":{"example:panel":{"backpack":$entry}}}""")
@@ -152,13 +156,14 @@ class ModuleDefaultsTest {
         source.close(); destination.close()
     }
 
-    @Test fun `layout kind visibility order and unavailable context remain separate creation preferences`() {
+    @Test fun `layout kind presence order and unavailable context remain separate creation preferences`() {
         val registry = registry(); val type = requireNotNull(registry.find(definition.id))
-        config("""{"schema":1,"modules":{"example:panel":{"backpack":${entry.replace("\"hidden\":false", "\"hidden\":true")},"shared_overlay":{"present":false,"anchor":"BOTTOM_RIGHT","gridOffset":[-12,-12]}}}}""")
+        config("""{"schema":1,"modules":{"example:panel":{"backpack":$entry,"shared_overlay":{"present":false,"anchor":"BOTTOM_RIGHT","gridOffset":[-12,-12]}}}}""")
         val defaults = ModuleDefaultsStore(directory).load(registry)
         val backpack = LayoutSession(LayoutKind.BACKPACK, registry.types, defaults = defaults).also { it.resize(1200,900) }
-        assertFalse(backpack.moduleViews.single { it.type == type }.isVisible)
-        assertEquals(ModuleType.INVENTORY_CONTROLS, backpack.moduleViews.first().type)
+        assertEquals(type, backpack.visibleModuleViews.last().type)
+        assertTrue(backpack.minimizedModuleViews.isEmpty())
+        assertEquals(ModuleType.INVENTORY_MAIN, backpack.moduleViews.first().type)
         val shared = LayoutSession(LayoutKind.SHARED_OVERLAY, registry.types, defaults = defaults).also { it.resize(1200,900); it.setMode(LayoutMode.EDIT) }
         assertTrue(shared.moduleViews.none { it.type == type })
         val added = requireNotNull(shared.addModule(type))
@@ -205,13 +210,13 @@ class ModuleDefaultsTest {
         session.close(); next.close()
     }
 
-    @Test fun `invalid per entry values duplicate fields fixed sizes and required controls fall back without overwriting files`() {
+    @Test fun `invalid values duplicate fields fixed sizes and obsolete hidden defaults fall back without overwriting files`() {
         val registry = registry()
         val type = requireNotNull(registry.find(definition.id))
         for ((index, bad) in listOf(entry.replace("\"small\"", "\"unknown\""), entry.replace("[8,6]", "[9,6]"),
             entry.replace("\"small\"", "\"fixed\""), entry.replace("\"count\":7", "\"count\":\"7\""),
             entry.replace("\"style\":\"b\"", "\"style\":\"not_a_choice\""), entry.dropLast(1) + ",\"present\":false}",
-            entry.dropLast(1) + ",\"authority\":true}").withIndex()) {
+            entry.dropLast(1) + ",\"authority\":true}", entry.dropLast(1) + ",\"hidden\":true}").withIndex()) {
             val path = directory.resolve("case-$index"); Files.createDirectories(path)
             val raw = """{"schema":1,"modules":{"example:panel":{"backpack":$bad}}}"""
             Files.writeString(path.resolve("module-defaults.json"), raw)
@@ -221,13 +226,6 @@ class ModuleDefaultsTest {
             assertTrue(warnings.isNotEmpty(), "invalid known entry must be located, not silently truncated")
             assertEquals(raw, Files.readString(path.resolve("module-defaults.json")))
         }
-        val control = ModuleType.INVENTORY_CONTROLS
-        config("""{"schema":1,"modules":{"${control.definition.id}":{"backpack":{"present":false,"hidden":true}}}}""")
-        val warnings = mutableListOf<String>()
-        val defaults = ModuleDefaultsStore(directory, warnings::add).load(registry)
-        assertTrue(defaults.forModule(control, LayoutKind.BACKPACK).present)
-        assertFalse(defaults.forModule(control, LayoutKind.BACKPACK).hidden)
-        assertTrue(warnings.isNotEmpty())
     }
 
     @Test fun `malformed and oversized files remain intact and an unsafe directory cannot publish a template`() {
@@ -264,18 +262,18 @@ class ModuleDefaultsTest {
     @Test fun `title defaults apply by context and unsupported modes reject the affected entry`() {
         val registry = registry()
         val offhand = ModuleType.INVENTORY_OFFHAND
-        val controls = ModuleType.INVENTORY_CONTROLS
+        val carried = ModuleType.CARRIED_SHULKER
         val alwaysOnly = requireNotNull(registry.find(definition.id))
         config("""{"schema":1,"modules":{
             "${offhand.definition.id}":{"backpack":{"titleDisplay":"always"}},
-            "${controls.definition.id}":{"shared_overlay":{"titleDisplay":"always"}},
+            "${carried.definition.id}":{"shared_overlay":{"titleDisplay":"on_hover"}},
             "${alwaysOnly.definition.id}":{"backpack":{"titleDisplay":"on_hover","order":1}}
         }}""")
         val warnings = mutableListOf<String>()
         val defaults = ModuleDefaultsStore(directory, warnings::add).load(registry)
         assertEquals(ModuleTitleDisplay.ALWAYS, defaults.forModule(offhand, LayoutKind.BACKPACK).titleDisplay)
-        assertEquals(ModuleTitleDisplay.ON_HOVER, defaults.forModule(controls, LayoutKind.BACKPACK).titleDisplay)
-        assertEquals(ModuleTitleDisplay.ALWAYS, defaults.forModule(controls, LayoutKind.SHARED_OVERLAY).titleDisplay)
+        assertEquals(ModuleTitleDisplay.ALWAYS, defaults.forModule(carried, LayoutKind.BACKPACK).titleDisplay)
+        assertEquals(ModuleTitleDisplay.ON_HOVER, defaults.forModule(carried, LayoutKind.SHARED_OVERLAY).titleDisplay)
         assertEquals(ModuleDefaults.author(alwaysOnly, LayoutKind.BACKPACK), defaults.forModule(alwaysOnly, LayoutKind.BACKPACK))
         assertTrue(warnings.any { "unsupported title display" in it })
         val layout = LayoutSession(availableTypes = listOf(offhand), defaults = defaults).also { it.resize(801, 601) }
@@ -295,7 +293,7 @@ class ModuleDefaultsTest {
         val scope = LayoutScope("singleplayer", "failed-reset")
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(1200,900); it.setMode(LayoutMode.EDIT) }
         val id = session.moduleViews.single { it.type.definition.id == definition.id }.instanceId
-        assertTrue(session.hideModule(id)); assertTrue(store.saveEdit(session))
+        assertTrue(session.minimizeModule(id)); assertTrue(store.saveEdit(session))
         val before = session.moduleViews
         Files.writeString(store.path(scope, LayoutKind.BACKPACK), "externally changed")
         assertFalse(store.resetLayout(session))
@@ -336,11 +334,32 @@ class ModuleDefaultsTest {
         assertTrue(Files.isRegularFile(file), "first startup writes the editable full template atomically")
         val text = Files.readString(file)
         assertTrue(text.contains(definition.id) && text.contains("shared_overlay") && text.contains("caption"))
+        assertFalse(text.contains("\"hidden\"") || text.contains("latticeui:inventory_controls"))
         for (kind in LayoutKind.entries) {
             val session = LayoutSession(kind, registry.types, defaults = defaults)
             assertTrue(session.moduleViews.none { it.type.isCarried })
-            assertTrue(session.moduleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }.isVisible)
+            assertTrue(session.minimizedModuleViews.isEmpty())
+            if (kind == LayoutKind.SHARED_OVERLAY) assertTrue(session.moduleViews.isEmpty())
             session.close()
         }
+    }
+
+    @Test fun `variant contexts are general declarations and every registered context needs an available variant`() {
+        val base = DisplayVariant("ordinary", "ordinary", FootprintSpec.Fixed(ModuleGridSize(2, 2)))
+        val restricted = base.copy(id = "arbitrary", contexts = setOf(LayoutKind.BACKPACK))
+        val builder = ModuleRegistry.Builder(includeBuiltIns = false)
+        val type = (builder.register(ModuleDefinition("test:contextual", "test", LayoutKind.entries.toSet(),
+            InstancePolicy.MULTIPLE, listOf(restricted, base), "arbitrary")) as ModuleRegistrationResult.Registered).type
+        assertEquals(listOf("arbitrary", "ordinary"), type.variantsFor(LayoutKind.BACKPACK).map { it.stableId })
+        assertEquals(listOf("ordinary"), type.variantsFor(LayoutKind.SHARED_OVERLAY).map { it.stableId })
+        val initial = ModuleDefaults(mapOf((type.definition.id to LayoutKind.SHARED_OVERLAY) to
+            ModuleDefaults.author(type, LayoutKind.BACKPACK).copy(present = true)))
+        val shared = LayoutSession(LayoutKind.SHARED_OVERLAY, listOf(type), defaults = initial).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
+        val id = requireNotNull(shared.addModule(type)).instanceId
+        assertEquals("ordinary", shared.moduleViews.single().variantId)
+        assertFalse(shared.setVariant(id, "arbitrary"))
+        assertEquals(ModuleRegistrationResult.Rejected(ModuleRegistrationFailure.INVALID_DEFINITION), builder.register(
+            ModuleDefinition("test:unusable", "test", LayoutKind.entries.toSet(), InstancePolicy.MULTIPLE, listOf(restricted))))
+        shared.close()
     }
 }

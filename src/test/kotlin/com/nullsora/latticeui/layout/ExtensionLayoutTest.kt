@@ -218,12 +218,12 @@ class ExtensionLayoutTest {
         val store = LayoutStore(directory, registry = registry)
         val scope = LayoutEnvironment.singleplayer(directory.resolve("world"))
         val dormant = (1..1023).joinToString(",") { index ->
-            """{"type":"missing:panel","instanceId":"dormant-$index","gridX":0,"gridY":0,"anchor":"CENTER","width":18,"height":18,"hidden":false}"""
+            """{"type":"missing:panel","instanceId":"dormant-$index","gridX":0,"gridY":0,"anchor":"CENTER","width":18,"height":18}"""
         }
         Files.writeString(store.path(scope, LayoutKind.BACKPACK), """{"version":1,"kind":"backpack","modules":[$dormant]}""")
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
         val module = requireNotNull(session.addModule(type))
-        assertTrue(session.hideModule(module.instanceId))
+        assertTrue(session.minimizeModule(module.instanceId))
         assertFalse(session.canAdd(type))
         assertNull(session.addModule(type))
         assertTrue(store.saveEdit(session), "an accepted edit must remain writer-valid at the global bound")
@@ -295,7 +295,7 @@ class ExtensionLayoutTest {
         assertFalse(type.isCarried)
         assertTrue(type.variants.all { it.expectedSlotCount == 0 && it.slotOffsets.isEmpty() })
         assertThrows(UnsupportedOperationException::class.java) { (type.variants as MutableList).clear() }
-        assertEquals(10, registry.types.size, "the frozen directory includes external providers, not just enum entries")
+        assertEquals(9, registry.types.size, "the frozen directory includes external providers, not just built-ins")
         val store = LayoutStore(directory, registry = registry)
         val scope = LayoutEnvironment.singleplayer(directory.resolve("world"))
         val backpack = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
@@ -303,12 +303,12 @@ class ExtensionLayoutTest {
         assertNull(backpack.addModule(type))
         val overlay = store.open(scope, LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
         val module = requireNotNull(overlay.addModule(type))
-        assertTrue(overlay.hideModule(module.instanceId))
-        assertFalse(overlay.canAdd(type), "hidden instances still count")
+        assertTrue(overlay.minimizeModule(module.instanceId))
+        assertFalse(overlay.canAdd(type), "minimized instances still count")
         assertNull(overlay.addModule(type))
+        assertTrue(overlay.restoreModule(module.instanceId))
         assertTrue(overlay.setVariant(module.instanceId, "wide"))
         assertFalse(overlay.resizeModule(module.instanceId, 27, 18))
-        assertTrue(overlay.restoreModule(module.instanceId))
         assertTrue(store.saveEdit(overlay))
         val reopened = LayoutStore(directory, registry = registry).open(scope, LayoutKind.SHARED_OVERLAY)
         assertEquals("wide", reopened.moduleViews.single { it.type === type }.variantId)
@@ -476,8 +476,14 @@ class ExtensionLayoutTest {
             val second = requireNotNull(session.addModule(type))
             val port = requireNotNull(store.settingsPort(session, first.instanceId))
             val snapshot = requireNotNull(port.snapshot())
+            val initialView = requireNotNull(session.visibleModuleView(first.instanceId))
             val before = session.layoutMetrics.calculationCount
             assertTrue(port.submit(snapshot.revision, 1, mapOf("query" to "raw @Example Text")) is SettingsCommitResult.Applied)
+            val updated = requireNotNull(session.visibleModuleView(first.instanceId))
+            assertEquals("raw @Example Text", updated.settings[query])
+            assertEquals(initialView.settingsRevision + 1, updated.settingsRevision)
+            assertEquals("", initialView.settings[query])
+            assertSame(updated, session.visibleModuleViews.first())
             assertEquals(before, session.layoutMetrics.calculationCount, "content settings do not recalculate geometry")
             assertEquals("", session.moduleViews.single { it.instanceId == second.instanceId }.settings[query])
             val reopened = LayoutStore(directory, registry = registry).open(scope, kind)

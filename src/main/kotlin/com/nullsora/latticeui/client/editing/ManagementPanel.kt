@@ -61,10 +61,12 @@ internal class ManagementPanel(
     addModule: (ModuleType) -> ModuleView? = { session.addModule(it) },
     planModuleAddition: (ModuleType) -> ModuleAddition = { session.planModuleAddition(it) },
     openVanillaInventory: (() -> Unit)? = null,
+    minimizeAllowed: () -> Boolean = { true },
+    minimizeModule: (String) -> Unit = {},
 ) {
     private val surface = ManagementSurface()
     val ui = LayoutUiSession(session, protection, protectionEditAllowed, protectionChanged, saveLayoutEdit, saveModuleAction,
-        endCarriedContainer, organizeCarriedTabs, closeModule)
+        endCarriedContainer, organizeCarriedTabs, closeModule, minimizeAllowed, minimizeModule)
     private val inPlace = InPlacePanel(ui, inputFont, requestRebuild, ::showDetachedSaveFailure)
     val tool get() = ui.tool
     val modulesEditable get() = ui.modulesEditable
@@ -118,25 +120,8 @@ internal class ManagementPanel(
     fun pressTitle(title: ModuleTitle, x: Double, y: Double, button: Int) =
         ui.pressTitle(title, x, y, button, carriedPageCount(title.instanceId))
 
-    /** Runtime fallback only; the collapsed control's saved anchor/offset are not relocated. */
-    fun sharedControlsBounds(): UiRect {
-        if (protection?.enabled == false) return UiRect(0.0, 0.0, 20.0, 20.0)
-        val controls = session.moduleViews.firstOrNull { it.type == ModuleType.INVENTORY_CONTROLS }
-        val size = controls?.size ?: ModuleType.INVENTORY_CONTROLS.defaultSize
-        return controls?.displayBounds ?: session.sharedFallbackControlBounds()
-            ?: UiRect(0.0, 0.0, size.width.toDouble(), size.height.toDouble())
-    }
-
-    /** GUI-only display projection; never changes a required control's saved placement. */
-    fun sharedDisplayModules(): List<ModuleView> {
-        if (protection?.enabled == false) return emptyList() // The surviving 20px gear is a native button, not a module variant.
-        val visible = session.visibleModuleViews
-        if (visible.any { it.type == ModuleType.INVENTORY_CONTROLS }) return visible
-        val controls = session.moduleViews.firstOrNull { it.type == ModuleType.INVENTORY_CONTROLS } ?: return visible
-        val bounds = sharedControlsBounds()
-        return visible + controls.copy(displayBounds = bounds, committedBounds = bounds, isVisible = true,
-            isOffscreen = false, isTemporarilyCollapsed = false, isDragging = false, isDragPreviewValid = true, dragPreviewOffset = null)
-    }
+    fun sharedDisplayModules(): List<ModuleView> =
+        if (protection?.enabled == false) emptyList() else session.visibleModuleViews
 
     fun toggleOpen() {
         cancelInput()
@@ -289,6 +274,14 @@ internal class ManagementPanel(
         return ui.release(button)
     }
 
+    /** An outside press dismisses only; the panel keeps the release even over the taskbar. */
+    fun dismissModulePanel(button: Int) {
+        inPlace.clear()
+        ui.dismissModuleProperties(button)
+        clearNativeInput()
+        requestRebuild()
+    }
+
     /** Hosts dispatch this before native widgets/slots; blank panel space is also an owner. */
     fun mouseClicked(mouseX: Double, mouseY: Double, button: Int): Boolean {
         validation()
@@ -298,12 +291,7 @@ internal class ManagementPanel(
             if (popupPointerBounds?.contains(mouseX, mouseY) == true || inPlacePointerBounds?.contains(mouseX, mouseY) == true) {
                 ui.capture(button)
                 inPlace.click(mouseX, mouseY, button)
-            } else {
-                inPlace.clear()
-                ui.dismissModuleProperties(button)
-                clearNativeInput()
-                requestRebuild()
-            }
+            } else dismissModulePanel(button)
             return true
         }
         if (popupPointerBounds != null) {
@@ -451,9 +439,7 @@ internal class ManagementPanel(
         retireWidgets()
         if (!isOpen) { inPlace.sync(screenWidth, screenHeight, null); return }
 
-        val committedControls = if (ui.draggingModule)
-            session.visibleModuleViews.firstOrNull { it.type == ModuleType.INVENTORY_CONTROLS }?.committedBounds else null
-        val panel = panelBounds(screenWidth, screenHeight, warningInset, committedControls ?: controls)
+        val panel = panelBounds(screenWidth, screenHeight, warningInset, controls)
         bounds = panel
         surface.prepare(contentBoundsFor(panel))
         inPlace.sync(screenWidth, screenHeight, panel)
@@ -608,23 +594,26 @@ internal class ManagementPanel(
     }
 
     private fun moduleNotice(module: ModuleView): Component? = when {
-        !module.isVisible -> Component.translatable("screen.latticeui.manage.state.hidden")
         module.isTemporarilyCollapsed && module.isOffscreen -> Component.translatable("screen.latticeui.manage.state.collapsed_out_of_bounds")
         module.isTemporarilyCollapsed -> Component.translatable("screen.latticeui.manage.state.collapsed_conflict")
         module.type.minSize == module.type.maxSize -> Component.translatable("screen.latticeui.manage.size_fixed")
         else -> null
     }
 
-    private fun panelBounds(screenWidth: Int, screenHeight: Int, warningInset: Int, controls: UiRect?): UiRect {
-        val leftSpace = controls?.let { (it.left.toInt() - PANEL_GAP - PANEL_MARGIN).coerceAtLeast(0) } ?: 0
-        val rightSpace = controls?.let { (screenWidth - it.right.toInt() - PANEL_GAP - PANEL_MARGIN).coerceAtLeast(0) } ?: 0
-        val placeLeft = controls != null && leftSpace > rightSpace
-        val panelWidth = (if (controls == null) screenWidth - PANEL_MARGIN * 2
-            else if (placeLeft) leftSpace else rightSpace).coerceAtMost(PANEL_WIDTH).coerceAtLeast(0)
-        val right = if (placeLeft) (controls.left.toInt() - PANEL_GAP).coerceAtLeast(0)
-            else if (controls != null) (controls.right.toInt() + PANEL_GAP + panelWidth).coerceAtMost(screenWidth)
-            else (screenWidth - PANEL_MARGIN).coerceAtLeast(0)
-        val bottom = (screenHeight - PANEL_MARGIN - warningInset).coerceAtLeast(0)
+    private fun panelBounds(screenWidth: Int, screenHeight: Int, warningInset: Int, gear: UiRect?): UiRect {
+        // The disabled overlay has only a top-left re-enable button. Otherwise open upwards
+        // from the taskbar, whether its height is already reserved or it floats over content.
+        val compact = gear?.takeIf { it.top == 0.0 && it.left == 0.0 }
+        val margin = (screenWidth - PANEL_MARGIN).coerceAtLeast(0)
+        val leftLimit = compact?.let { it.right.toInt() + PANEL_GAP } ?: PANEL_MARGIN
+        val panelWidth = (margin - leftLimit).coerceIn(0, PANEL_WIDTH)
+        val right = when {
+            compact != null -> (leftLimit + panelWidth).coerceAtMost(margin)
+            gear != null -> gear.right.toInt().coerceIn(panelWidth, margin)
+            else -> margin
+        }
+        val bottomLimit = if (gear != null && compact == null) minOf(screenHeight, gear.top.toInt()) else screenHeight
+        val bottom = (bottomLimit - PANEL_MARGIN - warningInset).coerceAtLeast(0)
         val top = PANEL_MARGIN.coerceAtMost(bottom)
         return UiRect((right - panelWidth).coerceAtLeast(0).toDouble(), top.toDouble(),
             panelWidth.toDouble(), (bottom - top).coerceAtLeast(0).toDouble())

@@ -233,7 +233,7 @@ class ScreenProtectionManagementTest {
         assertFalse(editor.settings.enabled)
         assertEquals(LayoutMode.USE, editor.layout.mode)
         assertFalse(editor.panel.isProtectionOpen)
-        assertEquals(UiRect(0.0, 0.0, 20.0, 20.0), editor.panel.sharedControlsBounds())
+        assertTrue(editor.panel.sharedDisplayModules().isEmpty())
         assertFalse(editor.buttons.any { it.message == Component.translatable("screen.latticeui.manage.add.open") })
         assertFalse(editor.panel.blocksInventoryInput(170.0, 144.0))
         editor.press("enable")

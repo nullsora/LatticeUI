@@ -39,54 +39,73 @@ internal class LayoutPresentationPersistence(
     private var recordResetRevision = session.restoreResetRevision
     var savedRevision = session.layoutRevision
         private set
-    private data class BaseState(val modules: List<SavedModule>, val pools: PositionPools)
-    private fun baseState() = BaseState(session.savedModules(), session.positionPools)
+    private data class BaseState(val modules: List<SavedModule>, val pools: PositionPools, val minimized: Map<String, Long>)
+    private fun baseState() = BaseState(session.savedModules(), session.positionPools,
+        session.minimizedModuleViews.filterNot { it.type.isCarried }.associate { it.instanceId to it.minimizedOrder })
     private var savedBase = baseState()
+    private var savedBaseRevision = session.layoutRevision
     private var savedResetRevision = session.restoreResetRevision
     private data class PendingState(val base: BaseState, val resetRevision: Long,
         val presentations: List<CarriedGroupPresentation>)
     private fun pendingState() = PendingState(baseState(), session.restoreResetRevision, presentations)
     private var failedPassiveState: PendingState? = null
 
+    /** Publish only the baselines covered by the successful write. A display-only edit must
+     * neither flush nor acknowledge an unrelated layout change (and vice versa). */
+    private fun commit(
+        base: BaseState? = null,
+        groups: List<CarriedGroupPresentation>? = null,
+        closed: Pair<ModuleType, ModulePresentation?>? = null,
+        replacement: Boolean = false,
+    ): Boolean {
+        val destination = store() ?: return false
+        if (base != null && base.minimized != savedBase.minimized && !destination.hasPlayerRecords(session)) return false
+        val saved = when {
+            replacement -> destination.commitReplacement(session, requireNotNull(groups))
+            closed != null -> destination.saveRecentlyClosed(session, closed.first, closed.second,
+                groups ?: destination.carriedContainerPresentations(session), commitLayout = base != null)
+            base != null -> destination.saveLayout(session, groups)
+            else -> destination.saveCarriedContainerPresentationsEdit(session, requireNotNull(groups))
+        }
+        if (!saved) return false
+        if (base != null) {
+            savedBase = base
+            savedBaseRevision = session.layoutRevision
+        }
+        if (groups != null) {
+            records = groups
+            savedPresentations = groups
+        }
+        if (replacement) savedResetRevision = session.restoreResetRevision
+        savedRevision = session.layoutRevision
+        failedPassiveState = null
+        return true
+    }
+
     /** Called inside LayoutSession.commitEdit, after candidate geometry has been validated. */
     fun saveTarget(id: String): Boolean {
-        val target = session.visibleModuleViews.firstOrNull { it.instanceId == id && !it.isTemporarilyCollapsed } ?: return false
-        val saved = if (!target.type.isCarried) store()?.saveEdit(session) == true else {
-            val group = tabs.group(id) ?: return false
-            if (group.pages.any { tabs.page(it)?.let(canSavePage) != true }) return false
-            val candidate = capture(group) ?: return false
-            saveRecordEdit(merge(listOf(candidate)))
-        }
-        if (saved) {
-            savedRevision = session.layoutRevision
-            if (!target.type.isCarried) savedBase = baseState()
-            failedPassiveState = null
-        }
-        return saved
+        val target = session.instanceById(id) ?: return false
+        if (!target.isMinimized && !session.isModuleExpanded(id)) return false
+        if (!target.type.isCarried) return commit(base = baseState())
+        val group = tabs.group(id) ?: return false
+        if (group.pages.any { tabs.page(it)?.let(canSavePage) != true }) return false
+        val candidate = capture(group) ?: return false
+        return commit(groups = merge(listOf(candidate)))
     }
 
     /** Save the candidate created by CarriedContainerTabs.commitMove; false rolls back live organization. */
     fun saveCarriedTabEdit(): Boolean {
         val changed = tabs.groups.filter { group -> group.pages.all { tabs.page(it)?.let(canSavePage) == true } }
             .mapNotNull(::capture)
-        if (!saveRecordEdit(merge(changed))) return false
-        savedRevision = session.layoutRevision
-        failedPassiveState = null
-        return true
-    }
-
-    private fun saveRecordEdit(candidate: List<CarriedGroupPresentation>): Boolean {
-        if (store()?.saveCarriedContainerPresentationsEdit(session, candidate) != true) return false
-        records = candidate
-        savedPresentations = candidate
-        return true
+        return commit(groups = merge(changed))
     }
 
     private fun capture(group: CarriedContainerTabs.Group): CarriedGroupPresentation? {
         val display = session.captureCarriedContainerPresentation(group.instanceId) ?: return null
         val sources = group.pages.map { tabs.page(it)?.source ?: return null }
         val selected = tabs.page(group.current)?.source ?: return null
-        return CarriedGroupPresentation(sources, selected, display).takeIf { it.validMembers() }
+        val order = session.instanceById(group.instanceId)?.minimizedOrder ?: return null
+        return CarriedGroupPresentation(sources, selected, display, order).takeIf { it.validMembers() }
     }
 
     fun recentlyClosed(type: ModuleType): ModulePresentation? = store()?.recentlyClosed(session, type)
@@ -97,14 +116,12 @@ internal class LayoutPresentationPersistence(
         val preference = destination.recentlyClosed(session, type)
         var added: ModuleView? = null
         val saved = session.commitEdit(persist = {
-            if (preference == null) destination.saveEdit(session)
-            else destination.saveRecentlyClosed(session, type, null, commitLayout = true)
+            commit(base = baseState(), closed = preference?.let { type to null })
         }) {
             added = session.addModule(type, preference)
             added != null
         }
         if (!saved) return null
-        baseSaved()
         return added
     }
 
@@ -112,46 +129,40 @@ internal class LayoutPresentationPersistence(
      * idle position or server restore intent. A rejected disk write cannot resurrect its pages. */
     fun closeModule(id: String, endCarried: (String) -> Unit): Boolean {
         if (session.isClosed) return false
-        val target = session.visibleModuleViews.firstOrNull { it.instanceId == id && !it.isTemporarilyCollapsed } ?: return false
-        if (target.type == ModuleType.INVENTORY_CONTROLS) return false
+        val target = session.instanceById(id) ?: return false
+        if (!target.isMinimized && !session.isModuleExpanded(id)) return false
         val display = session.captureModulePresentation(id) ?: return false
         if (!target.type.isCarried) {
-            val destination = store() ?: return false
-            val saved = session.commitEdit({
-                destination.saveRecentlyClosed(session, target.type, display, commitLayout = true)
+            return session.commitEdit({
+                commit(base = baseState(), closed = target.type to display)
             }) { session.closeModule(id) }
-            if (saved) baseSaved()
-            return saved
         }
         val group = tabs.group(id) ?: return false
         val sources = group.pages.map { tabs.page(it)?.source ?: return false }.toSet()
         endCarried(id)
-        if (tabs.group(id) != null || session.moduleViews.any { it.instanceId == id }) return false
+        if (tabs.group(id) != null || session.instanceById(id) != null) return false
         records = presentations.mapNotNull { it.retaining { source -> source !in sources } }
-        if (store()?.saveRecentlyClosed(session, target.type, display, records) != true) {
+        if (!commit(groups = records, closed = target.type to display)) {
             failedPassiveState = pendingState()
             return false
         }
-        savedPresentations = records
-        savedRevision = session.layoutRevision
-        failedPassiveState = null
         return true
-    }
-
-    private fun baseSaved() {
-        savedRevision = session.layoutRevision
-        savedBase = baseState()
-        failedPassiveState = null
     }
 
     /** Replace affected records, preserving dormant members not involved in this edit or Open. */
     private fun merge(updated: List<CarriedGroupPresentation>): List<CarriedGroupPresentation> {
         val bySource = updated.flatMap { group -> group.sources.map { it to group } }.toMap()
+        val claimedOrders = updated.mapTo(hashSetOf()) { it.minimizedOrder }
         val replacesEnder = updated.any { it.presentation.type == ModuleType.CARRIED_ENDER }
         return buildSet {
             for (old in presentations) {
-                if (!replacesEnder || old.presentation.type != ModuleType.CARRIED_ENDER)
-                    old.retaining { it !in bySource }?.let(::add)
+                if (!replacesEnder || old.presentation.type != ModuleType.CARRIED_ENDER) {
+                    old.retaining { it !in bySource }?.let { remaining ->
+                        // A partially reauthorized group owns its old order only once.
+                        add(if (remaining.minimizedOrder > 0 && remaining.minimizedOrder in claimedOrders)
+                            remaining.copy(minimizedOrder = 0) else remaining)
+                    }
+                }
                 old.sources.mapNotNullTo(this) { bySource[it] }
             }
             addAll(updated)
@@ -177,11 +188,7 @@ internal class LayoutPresentationPersistence(
         if (tabs.page(page) !== grant) return false
         val record = tabs.groupForPage(page)?.let(::capture) ?: return false
         val candidate = merge(listOf(record))
-        if (!destination.saveRecentlyClosed(session, type, null, candidate)) return false
-        records = candidate
-        savedPresentations = candidate
-        failedPassiveState = null
-        return true
+        return commit(groups = candidate, closed = type to null)
     }
 
     /** Only a settled, owned batch may prune the catalog. Never reconstruct it from unaccepted pages. */
@@ -195,12 +202,12 @@ internal class LayoutPresentationPersistence(
         records = emptyList()
     }
 
-    /** Structural actions use the validated pre-edit identity, including after removal/hiding. */
+    /** Structural actions use the validated pre-edit identity, including after removal/minimization. */
     fun saveModuleAction(target: ModuleView): Boolean {
         if (target.type.isCarried) return saveTarget(target.instanceId)
-        if (store()?.saveEdit(session) != true) return false
-        baseSaved()
-        return true
+        val current = session.instanceById(target.instanceId)
+        if (current != null && target.type != current.type) return false
+        return commit(base = baseState())
     }
 
     private fun synchronizeReset() {
@@ -224,12 +231,10 @@ internal class LayoutPresentationPersistence(
     private fun persistPresentations(): Boolean {
         val snapshot = presentations
         if (snapshot == savedPresentations) return true
-        if (store()?.saveCarriedContainerPresentationsEdit(session, snapshot) != true) {
+        if (!commit(groups = snapshot)) {
             failedPassiveState = pendingState()
             return false
         }
-        savedPresentations = snapshot
-        failedPassiveState = null
         return true
     }
 
@@ -245,6 +250,7 @@ internal class LayoutPresentationPersistence(
         savedPresentations = emptyList()
         savedRevision = session.layoutRevision
         savedBase = baseState()
+        savedBaseRevision = session.layoutRevision
         savedResetRevision = session.restoreResetRevision
         failedPassiveState = null
         replaceActivities()
@@ -258,58 +264,42 @@ internal class LayoutPresentationPersistence(
 
     /** Safe host tick or explicit event only, never widget rebuilding or rendering. A failed unchanged state is
      * not retried every tick; explicit property edits and exit remain independently retryable. */
-    fun savePending(): Boolean = persistPending(explicit = false)
+    fun savePending(): Boolean = persistPending(Boundary.TICK)
 
     /** The host has already revoked access. Report a failed write without rolling back live state;
      * a clean no-op is success, and a new explicit action may retry an earlier failed candidate. */
-    fun saveAfterCarriedAction(): Boolean = persistPending(explicit = true)
+    fun saveAfterCarriedAction(): Boolean = persistPending(Boundary.ACTION)
 
-    private fun persistPending(explicit: Boolean): Boolean {
-        if (session.hasInputConsumption) return false
-        synchronizeReset()
-        val pending = pendingState()
-        if (pending.base == savedBase && pending.resetRevision == savedResetRevision && pending.presentations == savedPresentations) return explicit
-        if (!explicit && pending == failedPassiveState) return false
-        val destination = store()
-        if (destination == null) {
-            failedPassiveState = pending
-            return false
-        }
-        val saved = if (pending.resetRevision != savedResetRevision) destination.commitReplacement(session, pending.presentations) else
-            persistPresentations() && (pending.base == savedBase || destination.saveEdit(session))
-        if (!saved) {
-            failedPassiveState = pending
-            return false
-        }
-        savedRevision = session.layoutRevision
-        savedBase = pending.base
-        savedResetRevision = pending.resetRevision
-        synchronizeReset()
-        savedPresentations = store()?.carriedContainerPresentations(session) ?: savedPresentations
-        failedPassiveState = null
-        return true
-    }
+    /** Exit always verifies the base and retries a failed candidate, without reviving retired access. */
+    fun saveOnExit(): Boolean = persistPending(Boundary.EXIT)
 
-    /** Best effort exit: failure never undoes committed live edits or blocks Screen removal. */
-    fun saveOnExit(): Boolean {
+    private enum class Boundary { TICK, ACTION, EXIT }
+
+    private fun persistPending(boundary: Boundary): Boolean {
+        if (boundary != Boundary.EXIT && session.hasInputConsumption) return false
         synchronizeReset()
+        val replacing = session.restoreResetRevision != savedResetRevision
+        val saveGroups = replacing || records != savedPresentations
+        // In the steady state a host tick needs no allocation or traversal of the base layout.
+        if (boundary == Boundary.TICK && !saveGroups && session.layoutRevision == savedBaseRevision) return false
         val pending = pendingState()
-        val destination = store()
-        if (destination == null) {
-            failedPassiveState = pending
-            return false
+        val saveBase = replacing || boundary == Boundary.EXIT || pending.base != savedBase
+        if (!saveBase) savedBaseRevision = session.layoutRevision
+        if (!saveBase && !saveGroups) return boundary != Boundary.TICK
+        if (boundary == Boundary.TICK && pending == failedPassiveState) return false
+        val saved = when {
+            replacing -> commit(pending.base, pending.presentations, replacement = true)
+            // An irrevocable retirement has independent cleanup and idle-position destinations.
+            // On exit try both even when one is unavailable. Base/taskbar changes stay joint in LayoutStore.
+            boundary == Boundary.EXIT -> {
+                val displaysSaved = !saveGroups || commit(groups = pending.presentations)
+                commit(base = pending.base) && displaysSaved
+            }
+            else -> commit(pending.base.takeIf { saveBase }, pending.presentations.takeIf { saveGroups })
         }
-        val replacing = pending.resetRevision != savedResetRevision
-        val displaysSaved = if (replacing) destination.commitReplacement(session, pending.presentations) else persistPresentations()
-        val baseSaved = if (replacing) displaysSaved else destination.saveEdit(session)
-        if (baseSaved) {
-            savedBase = baseState()
-            savedResetRevision = session.restoreResetRevision
-            savedRevision = session.layoutRevision
-            if (replacing) savedPresentations = pending.presentations
-        }
-        failedPassiveState = if (displaysSaved && baseSaved) null else pending
-        return displaysSaved && baseSaved
+        if (saved) return true
+        failedPassiveState = pending
+        return false
     }
 
     companion object {

@@ -51,7 +51,7 @@ class ManagementPanelTest {
         val label = Component.translatable("screen.latticeui.controls.show_vanilla_inventory")
         var opened = 0
         for (kind in LayoutKind.entries) {
-            val layout = LayoutSession(kind, listOf(ModuleType.INVENTORY_CONTROLS)).also { it.resize(800, 600) }
+            val layout = LayoutSession(kind, emptyList()).also { it.resize(800, 600) }
             lateinit var panel: ManagementPanel
             val buttons = mutableListOf<Button>()
             fun rebuild() {
@@ -212,7 +212,7 @@ class ManagementPanelTest {
         repeat(3) { panel.mouseScrolled(300.0, 90.0, -1.0); rebuild() }
         val before = buttons.filter { it.visible }.map { it.message to it.y }
         panel.toggleOpen()
-        val selected = layout.visibleModuleViews.first { it.type != ModuleType.INVENTORY_CONTROLS }
+        val selected = layout.visibleModuleViews.first()
         select(panel, layout, selected.instanceId, 400, 180)
         assertFalse(panel.isOpen)
         val targetId = requireNotNull(panel.gridReferenceInstanceId)
@@ -231,14 +231,14 @@ class ManagementPanelTest {
         val buttons = mutableListOf<Button>()
         fun rebuild() {
             buttons.clear()
-            panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
+            panel.rebuild(800, 600, controls = UiRect(782.0, 600.0, 18.0, 18.0)) { it.also(buttons::add) }
         }
         panel.toggleOpen(); rebuild()
         val add = buttons.single { it.message == Component.translatable("screen.latticeui.manage.add.open") }
         assertTrue(add.visible && add.active)
         click(panel, add)
         rebuild()
-        assertTrue(panel.capturePointerIfInside(100.0, 15.0, 0))
+        assertTrue(panel.capturePointerIfInside(700.0, 15.0, 0))
         val before = buttons.map { it.message }
         panel.toggleOpen()
         assertFalse(panel.blocksPointer(add.x + 1.0, add.y + 1.0), "hidden panel stops hit testing immediately")
@@ -301,7 +301,7 @@ class ManagementPanelTest {
             }
             press("screen.latticeui.manage.back")
         }
-        select(panel, layout, layout.visibleModuleViews.first { it.type != ModuleType.INVENTORY_CONTROLS }.instanceId, 400, 220)
+        select(panel, layout, layout.visibleModuleViews.first().instanceId, 400, 220)
         val id = requireNotNull(panel.gridReferenceInstanceId)
         assertTrue(layout.removeModule(id))
         panel.toggleOpen(); rebuild()
@@ -310,37 +310,30 @@ class ManagementPanelTest {
     }
 
     @Test
-    fun `public management stays reachable when its saved control conflicts with a host without rewriting the control`() {
-        val session = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
-        val before = session.moduleViews.single()
+    fun `public management stays reachable with no expanded modules and does not synthesize a module for the gear`() {
+        val session = LayoutSession(LayoutKind.SHARED_OVERLAY, listOf(EditingTestModule.type)).also { it.resize(800, 600) }
         val panel = ManagementPanel(session, {}, {})
-        assertEquals(before.displayBounds, panel.sharedControlsBounds())
-        session.setProtectedBounds(UiRect(0.0, 0.0, 176.0, 166.0))
-        val collapsed = session.moduleViews.single()
-        assertTrue(collapsed.isTemporarilyCollapsed)
-        assertEquals(UiRect(0.0, 0.0, 36.0, 36.0), panel.sharedControlsBounds())
+        assertTrue(session.moduleViews.isEmpty())
+        assertTrue(panel.sharedDisplayModules().isEmpty())
         panel.toggleOpen()
         val buttons = mutableListOf<Button>()
-        panel.rebuild(800, 600, controls = panel.sharedControlsBounds()) { it.also(buttons::add) }
-        assertTrue(panel.blocksPointer(100.0, 20.0))
+        panel.rebuild(800, 600, controls = UiRect(782.0, 600.0, 18.0, 18.0)) { it.also(buttons::add) }
+        assertTrue(panel.blocksPointer(700.0, 20.0))
+        assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.manage.add.open") && it.active })
         assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.reset") })
         assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.manage.close") })
-        assertEquals(before.gridOffset, session.moduleViews.single().gridOffset)
-        assertEquals(before.anchor, session.moduleViews.single().anchor)
-        session.setProtectedBounds(UiRect(312.0, 217.0, 176.0, 166.0))
-        assertEquals(before.displayBounds, panel.sharedControlsBounds())
-        assertEquals(before, session.moduleViews.single())
+        assertTrue(session.moduleViews.isEmpty())
     }
 
     @Test
     fun `public editing blocks inventory everywhere while use leaves unrelated native GUI and panel blank has one target`() {
-        val session = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
+        val session = EditingTestModule.layout(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
         val panel = ManagementPanel(session, {}, {})
         assertFalse(panel.blocksInventoryInput(400.0, 300.0))
         panel.toggleOpen()
-        panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it }
-        assertTrue(panel.blocksInventoryInput(100.0, 15.0)) // opaque panel, including blank header
-        assertTrue(panel.capturePointerIfInside(100.0, 15.0, 0))
+        panel.rebuild(800, 600, controls = UiRect(782.0, 600.0, 18.0, 18.0)) { it }
+        assertTrue(panel.blocksInventoryInput(700.0, 15.0)) // opaque panel, including blank header
+        assertTrue(panel.capturePointerIfInside(700.0, 15.0, 0))
         assertTrue(panel.hasPointerCapture)
         assertFalse(panel.capturePointerIfInside(400.0, 300.0, 0))
         panel.releasePointerCapture(0)
@@ -406,14 +399,14 @@ class ManagementPanelTest {
         panel.toggleOpen()
         fun rebuild() {
             buttons.clear()
-            panel.rebuild(900, 700, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
+            panel.rebuild(900, 700, controls = UiRect(882.0, 700.0, 18.0, 18.0)) { it.also(buttons::add) }
         }
         rebuild()
         assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.manage.remove") })
         select(panel, session, b.instanceId, 900, 700)
         fun remove() = click(panel, panel.inPlaceWidgets.filterIsInstance<Button>()
             .single { it.message == Component.translatable("screen.latticeui.manage.remove") })
-        assertFalse(panel.inPlaceWidgets.any { it.message == Component.translatable("screen.latticeui.manage.hide") })
+        assertTrue(panel.inPlaceWidgets.any { it.message == Component.translatable("screen.latticeui.manage.minimize") })
         remove()
         assertEquals(listOf(b.instanceId to false), actions)
         assertEquals(listOf(a.instanceId, ender.instanceId), session.moduleViews.map { it.instanceId })
@@ -430,15 +423,15 @@ class ManagementPanelTest {
         assertEquals(null, session.enderPosition)
         assertEquals(null, panel.gridReferenceInstanceId)
         select(panel, session, ender.instanceId, 900, 700)
-        assertFalse(panel.inPlaceWidgets.any { it.message == Component.translatable("screen.latticeui.manage.hide") })
+        assertTrue(panel.inPlaceWidgets.any { it.message == Component.translatable("screen.latticeui.manage.minimize") })
         remove()
         assertTrue(session.moduleViews.isEmpty())
         assertEquals(null, session.enderPosition)
         assertEquals(listOf(b.instanceId to false, a.instanceId to false, ender.instanceId to false), actions)
         assertTrue(titleCloses.isEmpty(), "property removal does not route through title close")
         panel.toggleOpen(); rebuild()
-        assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.manage.restore") ||
-            it.message == Component.translatable("screen.latticeui.manage.recover") }, "idle and ended access never become recovery entries")
+        assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.manage.recover") },
+            "idle and ended access never become recovery entries")
         }
     }
 
@@ -446,12 +439,12 @@ class ManagementPanelTest {
     fun `find again in use cannot move other modules when placement or saving fails`() {
         val kind = LayoutKind.BACKPACK
         val scope = LayoutEnvironment.singleplayer(root.resolve("recovery-world"))
-        val store = LayoutStore(root.resolve("recovery-layout"))
-        val session = store.open(scope, kind, listOf(ModuleType.INVENTORY_EQUIPMENT, ModuleType.INVENTORY_CONTROLS))
+        val store = EditingTestModule.store(root.resolve("recovery-layout"))
+        val session = store.open(scope, kind, listOf(ModuleType.INVENTORY_EQUIPMENT, EditingTestModule.type))
             .also { it.resize(800, 600) }
         val equipment = session.visibleModuleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
         val committed = requireNotNull(equipment.committedBounds)
-        val controls = session.visibleModuleViews.single { it.type == ModuleType.INVENTORY_CONTROLS }
+        val ordinary = session.visibleModuleViews.single { it.type == EditingTestModule.type }
         assertTrue(store.saveEdit(session))
         val bytes = Files.readString(store.path(scope, kind))
         val persistence = LayoutPresentationPersistence(session, { store }, CarriedContainerTabs(session))
@@ -471,10 +464,10 @@ class ManagementPanelTest {
             assertFalse(panel.modulePanelOpen)
         }
 
-        val controlBounds = requireNotNull(controls.committedBounds)
+        val occupied = requireNotNull(ordinary.committedBounds)
         session.setProtectedRegions(listOf(
-            UiRect(controlBounds.right, 0.0, 800.0 - controlBounds.right, 600.0),
-            UiRect(0.0, controlBounds.bottom, controlBounds.right, 600.0 - controlBounds.bottom),
+            UiRect(occupied.right, 0.0, 800.0 - occupied.right, 600.0),
+            UiRect(0.0, occupied.bottom, occupied.right, 600.0 - occupied.bottom),
         ))
         val blocked = session.moduleViews
         recover()
@@ -492,8 +485,8 @@ class ManagementPanelTest {
         assertEquals(2, saves)
         val placed = session.visibleModuleViews.single { it.instanceId == equipment.instanceId }
         assertFalse(requireNotNull(placed.committedBounds).intersects(committed))
-        assertEquals(controls, session.visibleModuleViews.single { it.instanceId == controls.instanceId })
-        val reopened = store.open(scope, kind, listOf(ModuleType.INVENTORY_EQUIPMENT, ModuleType.INVENTORY_CONTROLS))
+        assertEquals(ordinary, session.visibleModuleView(ordinary.instanceId))
+        val reopened = store.open(scope, kind, listOf(ModuleType.INVENTORY_EQUIPMENT, EditingTestModule.type))
             .also { it.resize(800, 600); it.setProtectedBounds(committed) }
         assertEquals(placed.gridOffset, reopened.visibleModuleViews.single { it.instanceId == equipment.instanceId }.gridOffset)
     }
@@ -506,7 +499,7 @@ class ManagementPanelTest {
         panel.toggleOpen()
         fun rebuild() {
             buttons.clear()
-            panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
+            panel.rebuild(800, 600, controls = UiRect(782.0, 600.0, 18.0, 18.0)) { it.also(buttons::add) }
         }
         rebuild()
         assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.manage.settings") })
@@ -539,7 +532,7 @@ class ManagementPanelTest {
         panel.toggleOpen()
         fun rebuild() {
             buttons.clear()
-            panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
+            panel.rebuild(800, 600, controls = UiRect(782.0, 600.0, 18.0, 18.0)) { it.also(buttons::add) }
         }
         rebuild()
         select(panel, session, session.moduleViews.single().instanceId)
@@ -553,13 +546,13 @@ class ManagementPanelTest {
             Component.translatable(variants.getValue("horizontal").titleTranslationKey)))
     }
     @Test
-    fun `management restores and adds directly in use while keeping the catalog and list navigation`() {
+    fun `management recovers and adds directly in use while keeping the catalog and list navigation`() {
         val store = LayoutStore(root.resolve("management-actions"))
         val scope = LayoutEnvironment.singleplayer(root.resolve("world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
-        session.moduleViews.filter { it.type != ModuleType.INVENTORY_CONTROLS }.forEach { assertTrue(session.hideModule(it.instanceId)) }
         val equipment = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
         assertTrue(session.removeModule(equipment.instanceId))
+        session.setProtectedRegions(session.visibleModuleViews.map { requireNotNull(it.committedBounds) })
         assertTrue(store.saveEdit(session))
         session.setMode(LayoutMode.USE)
         val persistence = LayoutPresentationPersistence(session, { store }, CarriedContainerTabs(session))
@@ -568,17 +561,17 @@ class ManagementPanelTest {
         panel.toggleOpen()
         fun rebuild() {
             buttons.clear()
-            panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
+            panel.rebuild(800, 600, controls = UiRect(782.0, 600.0, 18.0, 18.0)) { it.also(buttons::add) }
         }
         fun button(key: String) = buttons.single { it.message == Component.translatable(key) }
         rebuild()
         assertTrue(button("screen.latticeui.manage.next").active)
         assertFalse(buttons.any { it.message == Component.translatable(ModuleType.INVENTORY_MAIN.addTranslationKey) })
-        val idToRestore = session.moduleViews.first { !it.isVisible }.instanceId
-        click(panel, buttons.first { it.message == Component.translatable("screen.latticeui.manage.restore") })
-        assertTrue(session.moduleViews.single { it.instanceId == idToRestore }.isVisible)
+        val idToRecover = session.moduleViews.first { it.isTemporarilyCollapsed }.instanceId
+        click(panel, buttons.first { it.message == Component.translatable("screen.latticeui.manage.recover") })
+        assertTrue(session.isModuleExpanded(idToRecover))
         assertEquals(LayoutMode.USE, session.mode)
-        assertTrue(session.moduleViews.count { !it.isVisible } > 3)
+        assertTrue(session.moduleViews.count { it.isTemporarilyCollapsed } > 3)
         rebuild()
         click(panel, button("screen.latticeui.manage.next"))
         rebuild()
@@ -613,7 +606,7 @@ class ManagementPanelTest {
         assertFalse(button(ModuleType.INVENTORY_EQUIPMENT.addTranslationKey).active)
         assertEquals(LayoutMode.USE, session.mode)
         val reopened = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
-        assertTrue(reopened.moduleViews.single { it.instanceId == idToRestore }.isVisible)
+        assertTrue(reopened.isModuleExpanded(idToRecover))
         assertEquals(1, reopened.moduleViews.count { it.type == ModuleType.INVENTORY_EQUIPMENT })
         reopened.close()
     }
@@ -626,7 +619,7 @@ class ManagementPanelTest {
         panel.toggleOpen()
         fun rebuild() {
             buttons.clear()
-            panel.rebuild(175, 145, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
+            panel.rebuild(175, 145, controls = UiRect(157.0, 145.0, 18.0, 18.0)) { it.also(buttons::add) }
         }
         rebuild()
         click(panel, buttons.single { it.message == Component.translatable("screen.latticeui.manage.add.open") })
@@ -637,7 +630,7 @@ class ManagementPanelTest {
             assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.manage.back") })
             assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.reset") })
             assertTrue(panel.blocksPointer(100.0, 45.0))
-            assertFalse(panel.blocksPointer(18.0, 20.0))
+            assertFalse(panel.blocksPointer(160.0, 150.0))
             panel.mouseScrolled(100.0, 45.0, -1.0)
         }
         assertTrue(session.moduleTypes.all { Component.translatable(it.addTranslationKey) in seen })

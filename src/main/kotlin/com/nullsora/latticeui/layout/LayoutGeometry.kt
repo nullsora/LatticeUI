@@ -2,6 +2,7 @@ package com.nullsora.latticeui.layout
 
 import com.nullsora.latticeui.api.ModuleTitleDisplay
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 internal data class LayoutParticipant(
@@ -9,7 +10,7 @@ internal data class LayoutParticipant(
     val gridOffset: GridOffset,
     val size: ModuleSize,
     val anchor: LayoutAnchor,
-    val hidden: Boolean,
+    val minimized: Boolean,
     val titleDisplay: ModuleTitleDisplay,
 ) {
     val occupiedSize: ModuleSize get() = size.withTitle(titleDisplay)
@@ -226,7 +227,7 @@ internal object LayoutGeometry {
         val accepted = mutableListOf<ResolvedPlacement>()
         val collapsed = mutableSetOf<String>()
         participants.forEach { participant ->
-            if (!participant.hidden) {
+            if (!participant.minimized) {
                 val bounds = bounds(viewportWidth, viewportHeight, participant)
                 if (isFullyInViewport(bounds, viewportWidth, viewportHeight) &&
                     protectedRegions.none { it.intersects(bounds) } && accepted.none { it.bounds.intersects(bounds) }) {
@@ -267,6 +268,38 @@ internal object LayoutGeometry {
         .map(ResolvedPlacement::instanceId)
         .filter { it != excludedInstanceId }
         .all(prospectiveResolution::isAccepted)
+
+    /** A saved offset can be arbitrarily far offscreen after a resize. Search only the finite
+     * in-viewport grid, ranked by squared distance to that offset, then top to bottom, left to right.
+     * A previously absent participant cannot change resolution if it misses all expanded blockers. */
+    fun nearestFreeOffset(
+        viewportWidth: Int,
+        viewportHeight: Int,
+        target: LayoutParticipant,
+        blockers: List<ResolvedPlacement>,
+        protectedRegions: List<UiRect>,
+    ): GridOffset? {
+        val origin = bounds(viewportWidth, viewportHeight, GridOffset(0, 0), target.occupiedSize, target.anchor)
+        val columns = ceil(-origin.left / GRID_SIZE).toInt()..floor((viewportWidth - origin.right) / GRID_SIZE).toInt()
+        val rows = ceil(-origin.top / GRID_SIZE).toInt()..floor((viewportHeight - origin.bottom) / GRID_SIZE).toInt()
+        if (columns.isEmpty() || rows.isEmpty()) return null
+        val saved = target.gridOffset
+        var best: GridOffset? = null
+        var bestDistance = Long.MAX_VALUE
+        for (y in rows) {
+            // Omit the constant saved.x² + saved.y² to avoid overflow at extreme saved offsets.
+            val vertical = y * (y - 2L * saved.y)
+            for (x in columns) {
+                val distance = vertical + x * (x - 2L * saved.x)
+                if (distance >= bestDistance) continue
+                val rect = origin.translated(x * GRID_SIZE, y * GRID_SIZE)
+                if (protectedRegions.any(rect::intersects) || blockers.any { rect.intersects(it.bounds) }) continue
+                bestDistance = distance
+                best = GridOffset(x, y)
+            }
+        }
+        return best
+    }
 
     fun candidateOffsets(viewportWidth: Int, viewportHeight: Int): Sequence<GridOffset> = sequence {
         val maximumRadius = maxOf(

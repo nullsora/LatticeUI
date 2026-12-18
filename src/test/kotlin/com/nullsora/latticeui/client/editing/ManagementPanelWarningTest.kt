@@ -47,19 +47,23 @@ class ManagementPanelWarningTest {
     }
 
     @Test
-    fun `panel opens beside its moved controls with reset and close in its footer`() {
+    fun `panel opens above the gear in fixed and floating mode and beside the disabled overlay entry`() {
         val session = LayoutSession().also { it.resize(800, 600) }
         val buttons = mutableListOf<Button>()
         val panel = ManagementPanel(session, {}, {})
         panel.toggleOpen()
-        val controls = UiRect(385.0, 90.0, 36.0, 63.0)
-        panel.rebuild(800, 600, controls = controls) { it.also(buttons::add) }
-        assertTrue(panel.blocksPointer(370.0, 120.0))
-        assertFalse(panel.blocksPointer(395.0, 120.0))
-        assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.reset") && it.active })
-        assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.manage.close") })
+        val gear = UiRect(782.0, 582.0, 18.0, 18.0)
+        for (height in listOf(582, 600)) {
+            buttons.clear()
+            panel.rebuild(800, height, controls = gear) { it.also(buttons::add) }
+            assertTrue(panel.blocksPointer(790.0, 570.0))
+            assertFalse(panel.blocksPointer(790.0, 585.0))
+            assertEquals(574.0, panel.pointerBounds?.bottom)
+            assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.reset") && it.active })
+            assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.manage.close") })
+        }
         buttons.clear()
-        panel.rebuild(800, 600, controls = UiRect(8.0, 8.0, 36.0, 63.0)) { it.also(buttons::add) }
+        panel.rebuild(800, 600, controls = UiRect(0.0, 0.0, 18.0, 18.0)) { it.also(buttons::add) }
         assertFalse(panel.blocksPointer(16.0, 20.0))
         assertTrue(panel.blocksPointer(60.0, 20.0))
         assertEquals(1, buttons.count { it.message == Component.translatable("screen.latticeui.reset") && it.active })
@@ -68,31 +72,29 @@ class ManagementPanelWarningTest {
     @Test
     fun `reset works in use mode only after a second press within the confirmation window`() {
         val session = LayoutSession().also { it.resize(800, 600) }
-        session.setMode(LayoutMode.EDIT)
-        assertTrue(session.hideModule(session.moduleViews.first { it.type == ModuleType.INVENTORY_MAIN }.instanceId))
-        session.setMode(LayoutMode.USE)
+        assertTrue(session.minimizeModule(session.moduleViews.first { it.type == ModuleType.INVENTORY_MAIN }.instanceId))
         var time = 1000L
         val buttons = mutableListOf<Button>()
         val panel = ManagementPanel(session, {}, {}, nowMillis = { time })
         panel.toggleOpen()
         fun rebuild() {
             buttons.clear()
-            panel.rebuild(800, 600, controls = UiRect(9.0, 9.0, 36.0, 63.0)) { it.also(buttons::add) }
+            panel.rebuild(800, 600, controls = UiRect(782.0, 600.0, 18.0, 18.0)) { it.also(buttons::add) }
         }
         fun reset(key: String) = buttons.single { it.message == Component.translatable(key) }
         rebuild()
         click(panel, reset("screen.latticeui.reset"))
-        assertEquals(6, session.visibleModuleViews.size)
+        assertEquals(5, session.visibleModuleViews.size)
         rebuild()
         assertTrue(reset("screen.latticeui.reset.confirm").active)
         time += 5001
         panel.updateConfirmation() // Idle screen visually disarms without another click or rebuild.
         assertTrue(reset("screen.latticeui.reset").active)
         click(panel, reset("screen.latticeui.reset")) // Expired: this is a new first press.
-        assertEquals(6, session.visibleModuleViews.size)
+        assertEquals(5, session.visibleModuleViews.size)
         rebuild()
         click(panel, reset("screen.latticeui.reset.confirm"))
-        assertEquals(7, session.visibleModuleViews.size)
+        assertEquals(6, session.visibleModuleViews.size)
         assertEquals(LayoutMode.USE, session.mode)
         rebuild()
         assertTrue(reset("screen.latticeui.reset").active)

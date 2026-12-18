@@ -6,6 +6,7 @@ import com.nullsora.latticeui.layout.LayoutAnchor
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.MAX_LAYOUT_MODULES
 import com.nullsora.latticeui.layout.ModulePresentation
+import com.nullsora.latticeui.layout.ModuleInstance
 import com.nullsora.latticeui.layout.ModuleSize
 import com.nullsora.latticeui.layout.DisplayPreference
 import com.nullsora.latticeui.layout.PositionPools
@@ -89,6 +90,11 @@ class LayoutStore(
                 decode(bytes, loaded.kind, effective).modules.single()
             } catch (_: Exception) { null } // Invalid recovery stays dormant; never substitute defaults.
         }
+        // Rehydrating a dormant definition creates a new runtime object, not a new saved instance.
+        if (changed) loaded.instances = loaded.instances.mapValues { (id, previous) ->
+            val current = session.instanceById(id)
+            if (previous == null || current == null) current else previous
+        }
         loaded.availableTypes = effective
         return changed
     }
@@ -113,7 +119,7 @@ class LayoutStore(
         if (preference == null) closed.remove(type.stableId)
         else closed[type.stableId] = preference.preference()
         return savePresentations(session, records, acceptUnchanged = true, recentlyClosed = closed,
-            clearUnavailableGroups = false, commitBase = commitLayout)
+            clearUnavailableGroups = false, base = if (commitLayout) baseCandidate(session) else null)
     }
 
     /** Only committed display preferences; this API cannot create a module or grant access. */
@@ -126,19 +132,20 @@ class LayoutStore(
         acceptUnchanged: Boolean,
         recentlyClosed: Map<String, DisplayPreference> = presentations[session]?.recentlyClosed.orEmpty(),
         clearUnavailableGroups: Boolean = records.isEmpty(),
-        commitBase: Boolean = false,
-        clearDormantGroups: Boolean = commitBase && clearUnavailableGroups,
+        base: BaseCandidate? = null,
+        clearDormantGroups: Boolean = false,
     ): Boolean {
         val loaded = presentations[session] ?: return false
+        val minimized = base?.minimized ?: loaded.minimized
         val clearingUnavailable = clearUnavailableGroups && loaded.hasUnavailableAddresses
         val dormant = if (clearDormantGroups) emptyList() else loaded.dormantGroups
         val unchanged = records == loaded.baseline && recentlyClosed == loaded.recentlyClosed && !clearingUnavailable &&
-            dormant == loaded.dormantGroups
+            dormant == loaded.dormantGroups && minimized == loaded.minimized && !loaded.stale
         if (!loaded.writable || !acceptUnchanged && unchanged) return false
         var temporary: Path? = null
         var committed = false
         try {
-            val document = encodePresentations(records, recentlyClosed, loaded.kind)
+            val document = encodePresentations(records, recentlyClosed, minimized, loaded.kind)
             // A change to closed preferences alone must not drop temporarily unknown restore addresses.
             if (records == loaded.baseline && dormant == loaded.dormantGroups && loaded.hasUnavailableAddresses && !clearingUnavailable) {
                 document.add("groups", JsonParser.parseString(loaded.source!!.toString(Charsets.UTF_8)).asJsonObject.getAsJsonArray("groups"))
@@ -147,7 +154,8 @@ class LayoutStore(
             }
             val bytes = gson.toJson(document).toByteArray(Charsets.UTF_8)
             val validated = decodePresentations(bytes, loaded.kind)
-            require(validated.groups == records && validated.recentlyClosed == recentlyClosed) { "Invalid presentation records" }
+            require(validated.groups == records && validated.recentlyClosed == recentlyClosed &&
+                validated.minimized == minimized) { "Invalid presentation records" }
             require(safeTransferPath(loaded.file)) { "Unsafe presentation path" }
             Files.createDirectories(directory)
             require(safeTransferPath(loaded.file)) { "Unsafe presentation path" }
@@ -165,7 +173,7 @@ class LayoutStore(
                     require(current == null || Files.isWritable(loaded.file)) { "Read-only presentation file" }
                     // Reset/import is also a disk clear, not just an empty in-memory projection.
                     if (acceptUnchanged && unchanged && current != null) {
-                        if (commitBase && !save(session, force = true)) return false
+                        if (base != null && !save(session, base)) return false
                         loaded.warning = null
                         committed = true
                         return true
@@ -173,7 +181,7 @@ class LayoutStore(
                     temporary = Files.createTempFile(directory, ".latticeui-presentation-", ".tmp")
                     Files.write(temporary, bytes)
                     // A rejected base save must not erase or replace local preferences.
-                    val rollback = if (commitBase && current != null)
+                    val rollback = if (base != null && current != null)
                         Files.createTempFile(directory, ".latticeui-presentation-rollback-", ".tmp") else null
                     var presentationWritten = false
                     var layoutSaved = false
@@ -181,13 +189,16 @@ class LayoutStore(
                         if (rollback != null) Files.write(rollback, current!!)
                         replace(temporary!!, loaded.file)
                         presentationWritten = true
-                        layoutSaved = !commitBase || save(session, force = true)
+                        layoutSaved = base == null || save(session, base)
                         if (!layoutSaved) return false
                         loaded.source = bytes
                         loaded.baseline = validated.groups
+                        loaded.minimized = validated.minimized
+                        loaded.stale = false
                         loaded.recentlyClosed = validated.recentlyClosed
                         loaded.hasUnavailableAddresses = validated.hasUnavailableAddresses
                         loaded.dormantGroups = validated.dormantGroups
+                        session.reserveMinimizedOrder(validated.lastGroupOrder)
                         loaded.warning = null
                         committed = true
                     } finally {
@@ -342,9 +353,11 @@ class LayoutStore(
     /** Joint file transaction: locks, backups, conflict checks, atomic replace and recovery
      * remain together, independently of who owns the active editing session. */
     internal fun commitReplacement(session: LayoutSession, records: List<CarriedGroupPresentation> = emptyList()): Boolean {
-        val loaded = presentations[session] ?: return save(session, force = true)
+        if (session !in opened) return false
+        val base = baseCandidate(session, replacing = true)
+        val loaded = presentations[session] ?: return save(session, base)
         if (!savePresentations(session, records, acceptUnchanged = true, recentlyClosed = emptyMap(),
-                clearUnavailableGroups = true, commitBase = true))
+                clearUnavailableGroups = true, base = base, clearDormantGroups = true))
             return false
         loaded.resetRevision = session.restoreResetRevision
         return true
@@ -370,12 +383,14 @@ class LayoutStore(
         var warning: LayoutWarning? = null
         var archivePrimary = false
         var source: ByteArray? = null
+        var keys = emptyMap<String, UUID>()
         if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
             try {
                 source = readBounded(file)
                 val layout = decode(source, kind, effectiveTypes)
                 session.loadSaved(layout.modules, layout.nextInstanceNumber)
                 session.loadPositionPools(layout.pools)
+                keys = layout.keys
             } catch (exception: UnsupportedLayoutException) {
                 writable = false
                 warning = LayoutWarning.READ_ONLY
@@ -395,6 +410,7 @@ class LayoutStore(
                         val recovered = decode(readBounded(backup), kind, effectiveTypes)
                         session.loadSaved(recovered.modules, recovered.nextInstanceNumber)
                         session.loadPositionPools(recovered.pools)
+                        keys = recovered.keys
                         warning = if (writable) LayoutWarning.RECOVERED_BACKUP else LayoutWarning.READ_ONLY_BACKUP
                     } catch (backupException: Exception) {
                         logger.warn("LatticeUI backup {} is unavailable; editing defaults instead", backup, backupException)
@@ -403,8 +419,10 @@ class LayoutStore(
                 logger.warn("LatticeUI layout {} cannot be loaded; original preserved", file, exception)
             }
         }
-        opened[session] = OpenedLayout(file, kind, effectiveTypes, session.savedModules(), session.nextSavedInstanceNumber, source,
-            writable, archivePrimary, warning, session.positionPools)
+        val modules = session.savedModules()
+        val types = modules.associate { it.instanceId to it.typeId }
+        opened[session] = OpenedLayout(file, kind, effectiveTypes, modules, session.nextSavedInstanceNumber, source,
+            writable, archivePrimary, warning, session.positionPools, keys, keys.keys.associateWith(session::instanceById))
         if (playerId != null) {
             val presentationFile = presentationPath(scope, playerId, kind)
             val loaded = OpenedPresentations(presentationFile, kind)
@@ -418,6 +436,12 @@ class LayoutStore(
                     loaded.baseline = decoded.groups
                     loaded.recentlyClosed = decoded.recentlyClosed
                     loaded.hasUnavailableAddresses = decoded.hasUnavailableAddresses
+                    // A source catalog can be restored much later than the ordinary modules.
+                    session.reserveMinimizedOrder(decoded.lastGroupOrder)
+                    loaded.minimized = decoded.minimized.filter { (id, record) ->
+                        record.key == keys[id] && record.type == types[id] && session.applyMinimized(id, record.order)
+                    }
+                    loaded.stale = loaded.minimized.size != decoded.minimized.size
                     // Read-only is a write restriction, not proof that a close preference is absent.
                     loaded.writable = try { Files.isWritable(presentationFile) } catch (_: SecurityException) { false }
                     if (!loaded.writable) loaded.warning = LayoutWarning.READ_ONLY
@@ -443,10 +467,20 @@ class LayoutStore(
     private fun encodePresentations(
         records: List<CarriedGroupPresentation>,
         recentlyClosed: Map<String, DisplayPreference>,
+        minimized: Map<String, MinimizedModule>,
         kind: LayoutKind,
     ): JsonObject = JsonObject().apply {
         addProperty("version", PRESENTATION_VERSION)
         addProperty("kind", kind.fileId)
+        add("minimized", JsonObject().apply {
+            minimized.forEach { (id, record) ->
+                add(id, JsonObject().apply {
+                    addProperty("type", record.type)
+                    addProperty("key", record.key.toString())
+                    addProperty("order", record.order)
+                })
+            }
+        })
         add("groups", JsonArray().also { array -> records.forEach { record ->
             array.add(JsonObject().apply {
                 add("sources", JsonArray().apply { record.sources.forEach { add(encodeSourceAddress(it)) } })
@@ -459,6 +493,7 @@ class LayoutStore(
                 addProperty("titleDisplay", record.presentation.titleDisplay.id)
                 addProperty("width", record.presentation.size.width)
                 addProperty("height", record.presentation.size.height)
+                addProperty("minimizedOrder", record.minimizedOrder)
             })
         } })
         add("recentlyClosed", JsonArray().also { array -> recentlyClosed.forEach { (typeId, record) ->
@@ -490,17 +525,37 @@ class LayoutStore(
         val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
         require(nestingWithinLimit(text))
         val root = JsonParser.parseString(text).asJsonObject
-        require(root.keySet() == setOf("version", "kind", "groups", "recentlyClosed"))
+        require(root.keySet() == setOf("version", "kind", "groups", "recentlyClosed", "minimized"))
         require(root.int("version") == PRESENTATION_VERSION && root.string("kind") == kind.fileId)
+        val orders = hashSetOf<Long>()
+        fun JsonObject.order(field: String, minimum: Long): Long {
+            val number = getAsJsonPrimitive(field)
+            require(number.isNumber && number.asString.matches(INTEGER))
+            val order = number.asString.toLong()
+            require(order in minimum until Long.MAX_VALUE && (order == 0L || orders.add(order)))
+            return order
+        }
+        val minimizedEntries = root.getAsJsonObject("minimized")
+        require(minimizedEntries.size() <= MAX_MODULES)
+        val minimized = minimizedEntries.entrySet().associate { (id, element) ->
+            val record = element.asJsonObject
+            require(id.matches(INSTANCE_ID) && record.keySet() == setOf("type", "key", "order"))
+            val typeId = record.string("type")
+            require(typeId.matches(TYPE_ID) && registry.types.none { it.stableId == typeId && it.isCarried })
+            id to MinimizedModule(typeId, UUID.fromString(record.string("key")), record.order("order", 1L))
+        }
         val entries = root.getAsJsonArray("groups")
         require(entries.size() <= MAX_PRESENTATION_GROUPS)
         val seenSources = mutableSetOf<SourceAddress>()
         val singletonTypes = mutableSetOf<ModuleType>()
         val dormantGroups = mutableListOf<DormantPresentationGroup>()
         var hasUnavailableAddresses = false
+        var lastGroupOrder = 0L
         val groups = entries.mapNotNull { element ->
             val record = element.asJsonObject
             require(record.keySet() == GROUP_FIELDS)
+            val order = record.order("minimizedOrder", 0L)
+            lastGroupOrder = maxOf(lastGroupOrder, order)
             val members = record.getAsJsonArray("sources")
             require(members.size() in 1..MAX_CARRIED_TAB_PAGES)
             val sources = members.map { decodeSourceAddress(it.asJsonObject) }
@@ -524,7 +579,7 @@ class LayoutStore(
             require(type.isCarried && type.supports(kind, variant, size))
             require(type.supports(titleDisplay))
             val group = CarriedGroupPresentation(sources, selected,
-                CarriedContainerPresentation(type, position, variant, titleDisplay, size))
+                CarriedContainerPresentation(type, position, variant, titleDisplay, size), order)
             require(group.validShape())
             // A well-formed address can still be unavailable. Keep the other pages and
             // their order without inferring a new binding for the missing address.
@@ -543,11 +598,11 @@ class LayoutStore(
                 val record = element.asJsonObject
                 require(record.keySet() == CLOSED_FIELDS)
                 val typeId = record.string("type")
-                require(typeId.matches(TYPE_ID) && typeId != ModuleType.INVENTORY_CONTROLS.stableId)
+                require(typeId.matches(TYPE_ID))
                 require(put(typeId, record.displayPreference()) == null)
             }
         }
-        return DecodedPresentations(groups, recentlyClosed, hasUnavailableAddresses, dormantGroups)
+        return DecodedPresentations(groups, recentlyClosed, hasUnavailableAddresses, dormantGroups, minimized, lastGroupOrder)
     }
 
     /** An uninstalled module or location provider cannot place pages, but unrelated edits must
@@ -566,6 +621,8 @@ class LayoutStore(
             val encoded = entry.record.deepCopy().apply {
                 add("sources", JsonArray().apply { members.forEach { add(encodeSourceAddress(it)) } })
                 add("selectedSource", encodeSourceAddress(selected))
+                // Splitting off dormant pages must not duplicate the live group's taskbar order.
+                if (activeIndex < 0 && subset != null) addProperty("minimizedOrder", 0L)
             }
             if (activeIndex < 0) output.add(encoded) else output.set(activeIndex, encoded)
             claimed.addAll(unavailable)
@@ -602,38 +659,73 @@ class LayoutStore(
     fun saveIfChanged(session: LayoutSession): Boolean {
         val loaded = presentations[session]
         return if (loaded != null && loaded.resetRevision != session.restoreResetRevision) commitReplacement(session)
-        else save(session, force = false)
+        else saveLayout(session, acceptUnchanged = false)
     }
 
-    /**
-     * For [LayoutSession.commitEdit]: true means saved or already saved, verified under the file
-     * lock. Unlike close-save, this never clears or writes carried-container presentations.
-     */
-    fun saveEdit(session: LayoutSession): Boolean = save(session, force = true, acceptUnchanged = true)
+    /** Verify even unchanged explicit edits. Ordinary geometry edits need no player-file IO,
+     * but a taskbar change must commit its instance keys and any new position together. */
+    fun saveEdit(session: LayoutSession): Boolean = saveLayout(session)
+
+    internal fun saveLayout(session: LayoutSession, records: List<CarriedGroupPresentation>? = null,
+        acceptUnchanged: Boolean = true): Boolean {
+        if (session !in opened) return false
+        val base = baseCandidate(session)
+        val loaded = presentations[session]
+        if (loaded == null) return records == null && (acceptUnchanged || !base.unchanged) && save(session, base)
+        if (records != null || loaded.minimized != base.minimized || loaded.stale) {
+            return savePresentations(session, records ?: loaded.baseline, acceptUnchanged = true,
+                clearUnavailableGroups = records?.isEmpty() == true, base = base)
+        }
+        return (acceptUnchanged || !base.unchanged) && save(session, base)
+    }
 
     internal fun tracks(session: LayoutSession) = session in opened
+    internal fun hasPlayerRecords(session: LayoutSession) = session in presentations
     internal fun writable(session: LayoutSession) = opened[session]?.writable == true
 
     /** Candidate bytes only. This never mutates or publishes the live instance's settings. */
     internal fun saveSettings(session: LayoutSession, id: String, candidate: ModuleSettings): Boolean =
-        save(session, force = true, acceptUnchanged = true, settingsOverride = id to candidate)
+        session in opened && save(session, baseCandidate(session, settingsOverride = id to candidate))
 
-    private fun save(session: LayoutSession, force: Boolean, acceptUnchanged: Boolean = false,
-        settingsOverride: Pair<String, ModuleSettings>? = null): Boolean {
-        val openedLayout = opened[session] ?: return false
+    /** A textual ID can be reused by an import or an exhausted instance allocator. Local keys
+     * identify the lifetime, not the label, and only advance after the base file is replaced. */
+    private fun baseCandidate(session: LayoutSession, replacing: Boolean = false,
+        settingsOverride: Pair<String, ModuleSettings>? = null): BaseCandidate {
+        val openedLayout = opened.getValue(session)
         val modules = session.savedModules().map { record ->
             if (record.instanceId == settingsOverride?.first) record.copy(settings = settingsOverride.second) else record
         }
+        val instances = modules.associate { it.instanceId to session.instanceById(it.instanceId) }
+        val keys = instances.mapValues { (id, instance) ->
+            openedLayout.keys[id]?.takeIf { !replacing && instance === openedLayout.instances[id] } ?: UUID.randomUUID()
+        }
+        val dormant = if (instances.containsValue(null)) session.checkpoint().dormantMinimizedOrders else emptyMap()
+        val minimized = buildMap {
+            for (module in modules) {
+                val id = module.instanceId
+                val order = instances[id]?.minimizedOrder ?: dormant[id] ?: continue
+                if (order > 0) put(id, MinimizedModule(module.typeId, keys.getValue(id), order))
+            }
+        }
         val pools = session.positionPools
-        val unchanged = modules == openedLayout.baseline && session.nextSavedInstanceNumber == openedLayout.baselineNextNumber &&
+        val unchanged = !replacing && (openedLayout.keys.isEmpty() || keys == openedLayout.keys) &&
+            modules == openedLayout.baseline && session.nextSavedInstanceNumber == openedLayout.baselineNextNumber &&
             pools == openedLayout.baselinePools
-        if (!openedLayout.writable || (!force && unchanged)) return false
+        return BaseCandidate(modules, pools, instances, keys, minimized, unchanged)
+    }
+
+    private fun save(session: LayoutSession, base: BaseCandidate): Boolean {
+        val openedLayout = opened[session] ?: return false
+        if (!openedLayout.writable) return false
+        val modules = base.modules
+        val pools = base.pools
         val file = openedLayout.file
         var temporary: Path? = null
         var committed = false
         try {
             Files.createDirectories(directory)
-            val bytes = gson.toJson(encode(modules, openedLayout.kind, session.nextSavedInstanceNumber, pools)).toByteArray(Charsets.UTF_8)
+            val bytes = gson.toJson(encode(modules, openedLayout.kind, session.nextSavedInstanceNumber, pools,
+                keys = base.keys)).toByteArray(Charsets.UTF_8)
             require(bytes.size <= MAX_FILE_BYTES) { "Layout output exceeds file limit" }
             decode(bytes, openedLayout.kind, openedLayout.availableTypes, session.dormantModuleTypeIds.keys)
 
@@ -651,7 +743,7 @@ class LayoutStore(
                         return false
                     }
                     require(current == null || Files.isWritable(file)) { "Read-only layout file" }
-                    if (acceptUnchanged && unchanged && current != null && !openedLayout.archivePrimary) {
+                    if (base.unchanged && base.keys == openedLayout.keys && current != null && !openedLayout.archivePrimary) {
                         openedLayout.warning = null
                         return true
                     }
@@ -680,6 +772,8 @@ class LayoutStore(
                     openedLayout.baseline = modules
                     openedLayout.baselineNextNumber = session.nextSavedInstanceNumber
                     openedLayout.baselinePools = pools
+                    openedLayout.keys = base.keys
+                    openedLayout.instances = base.instances
                     openedLayout.archivePrimary = false
                     openedLayout.warning = null
                     return true
@@ -738,6 +832,7 @@ class LayoutStore(
         modules: List<SavedModule>, kind: LayoutKind, nextInstanceNumber: Int,
         pools: PositionPools? = null,
         sharing: Boolean = false,
+        keys: Map<String, UUID> = emptyMap(),
     ): JsonObject = JsonObject().apply {
         addProperty("version", VERSION)
         addProperty("kind", kind.fileId)
@@ -752,7 +847,6 @@ class LayoutStore(
                 addProperty("anchor", module.anchor.name)
                 addProperty("width", module.size.width)
                 addProperty("height", module.size.height)
-                addProperty("hidden", module.hidden)
                 module.variantId?.let { addProperty("variant", it) }
                 module.titleDisplay?.let { addProperty("titleDisplay", it.id) }
                 module.settings?.takeIf { it.schema.keys.isNotEmpty() || it.schema.version != 1 }?.let { settings ->
@@ -771,6 +865,9 @@ class LayoutStore(
             })
         }
         add("modules", array)
+        if (!sharing && keys.isNotEmpty()) add("instanceKeys", JsonObject().apply {
+            keys.forEach { (id, key) -> addProperty(id, key.toString()) }
+        })
         // Only the local file includes location history; transfer files never carry it.
         if (pools != null) add("carriedPositions", JsonObject().apply {
             pools.forEach { (typeId, entries) ->
@@ -807,7 +904,6 @@ class LayoutStore(
             val offset = GridOffset(raw.int("gridX"), raw.int("gridY"))
             require(offset.x in -MAX_OFFSET..MAX_OFFSET && offset.y in -MAX_OFFSET..MAX_OFFSET) { "Invalid grid offset" }
             val anchor = LayoutAnchor.valueOf(raw.string("anchor"))
-            val hidden = raw.boolean("hidden")
             val type = availableTypes.firstOrNull { it.stableId == typeId && id !in dormantInstanceIds }
             // Unavailable definitions are opaque. Preserve their local JSON or skip them on
             // transfer; only modules we can instantiate may constrain a variant's representation.
@@ -824,7 +920,7 @@ class LayoutStore(
                 }
                 require(!type.singleton || singletonTypes.add(typeId)) { "Duplicate singleton module" }
             }
-            SavedModule(typeId, id, offset, anchor, size, hidden, variantId,
+            SavedModule(typeId, id, offset, anchor, size, variantId = variantId,
                 original = if (type == null) raw.deepCopy() else null,
                 settings = type?.let { decodeSettings(raw, it.definition.settings) }, titleDisplay = titleDisplay)
         }
@@ -844,7 +940,12 @@ class LayoutStore(
                 record.displayPreference().also { require(seen.add(it.position)) { "Duplicate position preference" } }
             }
         }.orEmpty()
-        return LoadedLayout(modules, nextNumber, pools)
+        val keys = root.getAsJsonObject("instanceKeys")?.let { raw ->
+            require(raw.size() <= MAX_MODULES)
+            raw.keySet().filter { it in ids }.associateWith { UUID.fromString(raw.string(it)) }
+                .also { require(it.values.distinct().size == it.size) }
+        }.orEmpty()
+        return LoadedLayout(modules, nextNumber, pools, keys)
     }
 
     /** Transfer files have no extension fields; local save files retain their older dormant raw records. */
@@ -944,12 +1045,6 @@ class LayoutStore(
         return asString.toIntOrNull() ?: error("Out of range $field")
     }
 
-    private fun JsonObject.boolean(field: String): Boolean {
-        val value = get(field) as? JsonPrimitive ?: error("Missing $field")
-        require(value.isBoolean) { "Invalid $field" }
-        return value.asBoolean
-    }
-
     private fun replace(source: Path, destination: Path) {
         try {
             Files.move(source, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
@@ -972,6 +1067,15 @@ class LayoutStore(
         var archivePrimary: Boolean,
         var warning: LayoutWarning?,
         var baselinePools: PositionPools,
+        var keys: Map<String, UUID>,
+        var instances: Map<String, ModuleInstance?>,
+    )
+
+    private data class MinimizedModule(val type: String, val key: UUID, val order: Long)
+
+    private data class BaseCandidate(
+        val modules: List<SavedModule>, val pools: PositionPools, val instances: Map<String, ModuleInstance?>,
+        val keys: Map<String, UUID>, val minimized: Map<String, MinimizedModule>, val unchanged: Boolean,
     )
 
     private data class OpenedPresentations(
@@ -985,28 +1089,31 @@ class LayoutStore(
         var writable: Boolean = true,
         var warning: LayoutWarning? = null,
         var resetRevision: Long = 0L,
+        var minimized: Map<String, MinimizedModule> = emptyMap(),
+        var stale: Boolean = false,
     )
 
     private data class DecodedPresentations(val groups: List<CarriedGroupPresentation>,
         val recentlyClosed: Map<String, DisplayPreference>, val hasUnavailableAddresses: Boolean,
-        val dormantGroups: List<DormantPresentationGroup>)
+        val dormantGroups: List<DormantPresentationGroup>,
+        val minimized: Map<String, MinimizedModule>, val lastGroupOrder: Long)
 
     private data class DormantPresentationGroup(val record: JsonObject, val sources: List<SourceAddress>,
         val selected: SourceAddress, val projected: CarriedGroupPresentation? = null)
 
     private data class LoadedLayout(
-        val modules: List<SavedModule>, val nextInstanceNumber: Int?, val pools: PositionPools,
+        val modules: List<SavedModule>, val nextInstanceNumber: Int?, val pools: PositionPools, val keys: Map<String, UUID>,
     )
 
     private class UnsupportedLayoutException : IllegalArgumentException("Unsupported version or layout kind")
 
     private companion object {
         const val VERSION = 1
-        const val PRESENTATION_VERSION = 5
+        const val PRESENTATION_VERSION = 6
         const val MAX_PRESENTATION_GROUPS = 128
         const val MAX_MODULES = MAX_LAYOUT_MODULES
         const val MAX_FILE_BYTES = 4L * 1024 * 1024
-        const val MAX_PRESENTATION_BYTES = 64 * 1024
+        const val MAX_PRESENTATION_BYTES = 512 * 1024
         const val MAX_DEPTH = 64
         const val MAX_FILENAME_LENGTH = 255
         const val MAX_EXPORT_COLLISIONS = 10_000
@@ -1017,9 +1124,9 @@ class LayoutStore(
         val INSTANCE_ID = Regex("[A-Za-z0-9_.:-]{1,128}")
         val TRANSFER_ROOT_FIELDS = setOf("version", "kind", "nextInstanceNumber", "modules")
         val PREFERENCE_FIELDS = setOf("anchor", "gridX", "gridY", "width", "height", "variant", "titleDisplay")
-        val TRANSFER_MODULE_FIELDS = setOf("type", "instanceId", "gridX", "gridY", "anchor", "width", "height", "hidden", "variant", "titleDisplay", "schemaVersion", "settings")
+        val TRANSFER_MODULE_FIELDS = setOf("type", "instanceId", "gridX", "gridY", "anchor", "width", "height", "variant", "titleDisplay", "schemaVersion", "settings")
         val CLOSED_FIELDS = PREFERENCE_FIELDS + "type"
-        val GROUP_FIELDS = CLOSED_FIELDS + setOf("sources", "selectedSource")
+        val GROUP_FIELDS = CLOSED_FIELDS + setOf("sources", "selectedSource", "minimizedOrder")
         val EXPORT_TIMESTAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd_HH-mm-ss-SSS")
     }
 }
