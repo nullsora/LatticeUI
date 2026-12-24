@@ -13,7 +13,7 @@ This development build targets **Minecraft 1.21.1 · NeoForge 21.1.264 · Java 2
 Place both files in your instance's `mods/` directory. For multiplayer, install the same versions on the server.
 
 - Kotlin for Forge: `kotlinforforge-5.12.0-all.jar`
-- LatticeUI: `latticeui-1.0.0.jar`
+- LatticeUI: `latticeui-0.1.0-beta.1.jar`
 
 The base mod works on its own. For JEI, Curios, Sophisticated Backpacks, or Beyond Dimensions support, add **LatticeUI Compat** and the mods you want to use.
 
@@ -76,7 +76,7 @@ Start with the [public API](src/main/kotlin/com/nullsora/latticeui/api/). Regist
 Use JDK 21 and run the Gradle Wrapper from the repository root. In PowerShell, replace `sh ./gradlew` with `.\gradlew.bat`.
 
 ```sh
-sh ./gradlew build       # Create build/libs/latticeui-1.0.0.jar
+sh ./gradlew build       # Create build/libs/latticeui-0.1.0-beta.1.jar
 sh ./gradlew runClient   # Launch the development client
 sh ./gradlew quickCheck  # Run JUnit and verify the results
 sh ./gradlew fullCheck   # Also run server GameTests and check the release JAR

@@ -13,7 +13,7 @@ LatticeUI 为生存背包和容器界面分别保存布局。打开箱子、熔�
 将以下文件放入游戏实例的 `mods/` 目录。多人游戏还需在服务端安装相同版本。
 
 - Kotlin for Forge：`kotlinforforge-5.12.0-all.jar`
-- LatticeUI：`latticeui-1.0.0.jar`
+- LatticeUI：`latticeui-0.1.0-beta.1.jar`
 
 本体可以独立使用。要在布局里加入 JEI、Curios、精妙背包或超越维度，请另装 **LatticeUI Compat** 和对应模组。
 
@@ -76,7 +76,7 @@ LatticeUI 为生存背包和容器界面分别保存布局。打开箱子、熔�
 使用 JDK 21，在仓库根目录执行以下 PowerShell 命令。macOS / Linux 将 `.\gradlew.bat` 换成 `sh ./gradlew`。
 
 ```powershell
-.\gradlew.bat build       # 生成 build/libs/latticeui-1.0.0.jar
+.\gradlew.bat build       # 生成 build/libs/latticeui-0.1.0-beta.1.jar
 .\gradlew.bat runClient   # 启动开发客户端
 .\gradlew.bat quickCheck  # 运行 JUnit 并检查测试结果
 .\gradlew.bat fullCheck   # 另运行服务端 GameTest，检查发布包内容
