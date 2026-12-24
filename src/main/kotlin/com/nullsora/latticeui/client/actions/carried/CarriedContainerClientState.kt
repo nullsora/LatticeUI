@@ -82,6 +82,18 @@ object CarriedContainerClientState {
     val awaitingRestore: Boolean get() = requests.pending?.kind == Kind.SAVED
     val maySendVanillaClick: Boolean get() = active.isEmpty() && !awaitingClose && !awaitingOpen && !awaitingRestore
 
+    /** awaitingOpen includes the catalog request itself. Only its sent, pre-reply interval
+     * permits presentation-only focus; never relax the request barrier for inventory input. */
+    internal fun awaitingSavedCatalog(view: CarriedHostView, id: Long): Boolean {
+        val request = requests.lookup(id, Kind.SAVED) ?: return false
+        val original = request.owner ?: return false
+        return requests.pending === request && request.sent && !request.cancelled &&
+            owner === original && original.view === view && original.live() && view.mayAccept(id, true) &&
+            pendingReady == null && !awaitingClose && !cancellationPending(original) &&
+            requests.requests.none { it !== request && relevant(it.owner) } &&
+            !view.interactions.busy && !view.interactions.waitingStock
+    }
+
     internal fun attach(view: CarriedHostView) {
         if (owner?.view === view) return
         owner?.let { endOwner(it, lifecycle = !it.environmentValid()) }

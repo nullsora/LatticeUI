@@ -1,5 +1,20 @@
 package com.nullsora.latticeui.client.actions
 import com.nullsora.latticeui.api.client.commands.CommandSubmission
+import com.nullsora.latticeui.api.client.recipe.ClientRecipeFillAction
+import com.nullsora.latticeui.api.client.recipe.ClientRecipeFillPrompt
+import com.nullsora.latticeui.api.client.recipe.RecipeFillOverlay
+import com.nullsora.latticeui.api.commands.recipe.*
+import com.nullsora.latticeui.client.session.RecipeWindowTarget
+import com.nullsora.latticeui.client.support.withNativeWidgetAudio
+import com.nullsora.latticeui.layout.LayoutSession
+import com.nullsora.latticeui.shared.catalog.ModuleType
+import net.minecraft.client.Minecraft
+import net.minecraft.client.gui.GuiGraphics
+import net.minecraft.client.gui.screens.Screen
+import net.minecraft.network.chat.Component
+import net.minecraft.resources.ResourceLocation
+import org.lwjgl.glfw.GLFW
+import java.util.UUID
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -20,6 +35,141 @@ import com.nullsora.latticeui.api.LayoutKind
 
 /** Real shared FIFO, not a replacement inventory/gesture algorithm. */
 class HostActionQueueTest {
+    @Test
+    fun `a dismissed or replaced fill prompt loses focus but still settles stock and delivers its report`() = withNativeWidgetAudio {
+        val client = Minecraft.getInstance()
+        val previous = client.screen
+        val host = object : Screen(Component.empty()) {}
+        val prompt = object : ClientRecipeFillPrompt {
+            override var closed = false
+            override fun tick(screen: Screen, ready: Boolean) = Unit
+            override fun render(screen: Screen, graphics: GuiGraphics, mouseX: Int, mouseY: Int) = Unit
+            override fun press(screen: Screen, mouseX: Double, mouseY: Double) = Unit
+        }
+        var live = true
+        fun attach() = RecipeFillOverlay.attach(prompt) { live && client.screen === host }
+        val commands = RecipeFillCommands.INVENTORY
+        val query = RecipeFillQuery(ResourceLocation.parse("fixture:recipe"), RecipeFillAmount.SINGLE,
+            RecipeFillScope(emptyList(), emptyList()))
+        val report = RecipeFillReport(RecipeFillStatus.COMPLETE, 1, 1, 1)
+        val preview = RecipeFillPreview(report, UUID(0, 1))
+        fun submit(expectFocus: Boolean, beforeReceipt: () -> Unit) {
+            live = true
+            prompt.closed = false
+            attach()
+            val actions = HostActionSession({ 1 }, {}, {})
+            actions.fifo.bind(7)
+            actions.receiveStock(HostActionQueue.Receipt(7, 0, 0, 1, 0)) {}
+            val port = actions.port(commands.moduleType, { true }, { CommandAvailability.Available })
+            val events = mutableListOf<String>()
+            val action = ClientRecipeFillAction(commands, query, port, { events += "focus" }) { true }
+            var result: CommandFinal<RecipeFillReport>? = null
+            assertTrue(action.fill(preview) { result = it; events += "result" } is CommandSubmission.Queued)
+            beforeReceipt()
+            assertTrue(actions.receiveSemantic(HostActionQueue.Receipt(7, 1, 1, 1, 0),
+                CommandFinal.Completed(commands.fill.reply.encode(report))) { if (it) events += "stock" })
+            assertEquals(CommandFinal.Completed(report), result)
+            assertEquals(if (expectFocus) listOf("stock", "focus", "result") else listOf("stock", "result"), events)
+            assertFalse(actions.fifo.busy)
+        }
+        try {
+            client.screen = host
+            submit(true) {}
+            submit(false) { assertTrue(RecipeFillOverlay.key(host, GLFW.GLFW_KEY_ESCAPE)) }
+            submit(false) { attach() } // Even the same prompt object now belongs to a different installation.
+            assertTrue(RecipeFillOverlay.blocks(host))
+            submit(false) { prompt.closed = true }
+            submit(false) { live = false }
+        } finally {
+            prompt.closed = true
+            RecipeFillOverlay.blocks(host)
+            client.screen = previous
+        }
+    }
+
+    @Test
+    fun `only a current successful fill activates its covered window after stock and below pins`() {
+        val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_HOTBAR,
+            ModuleType.INVENTORY_CRAFTING)).also { it.resize(900, 720) }
+        val (main, bar, crafting) = layout.moduleViews.map { it.instanceId }
+        assertTrue(layout.restoreModuleAt(crafting, 90.0, 90.0))
+        assertTrue(layout.restoreModuleAt(main, 90.0, 90.0))
+        assertTrue(layout.setWindowPinned(main, true))
+        assertTrue(layout.activateWindow(bar))
+        val commands = RecipeFillCommands.INVENTORY
+        val target = requireNotNull(RecipeWindowTarget.capture(layout, commands.moduleType))
+        val actions = HostActionSession({ 1 }, {}, {})
+        actions.fifo.bind(7)
+        actions.receiveStock(HostActionQueue.Receipt(7, 0, 0, 1, 0)) {}
+        val port = actions.port(commands.moduleType, { target.current(layout) }, { CommandAvailability.Available })
+        val query = RecipeFillQuery(ResourceLocation.parse("fixture:recipe"), RecipeFillAmount.SINGLE,
+            RecipeFillScope(emptyList(), emptyList()))
+        val action = ClientRecipeFillAction(commands, query, port, { result ->
+            target.settle(layout, actions.deliveringCurrentReceipt, result)
+        }) { true }
+        val report = RecipeFillReport(RecipeFillStatus.COMPLETE, 1, 1, 1)
+        val preview = RecipeFillPreview(report, UUID(0, 1))
+        var sequence = 0L
+        fun receive(payload: CommandFinal<ByteArray>, state: Int = 1, status: Int = 0) {
+            sequence++
+            val receipt = HostActionQueue.Receipt(7, sequence, sequence, state, status)
+            assertFalse(actions.receiveSemantic(receipt.copy(sequence = sequence + 1), payload) { error("stale") })
+            assertTrue(actions.receiveSemantic(receipt, payload) { assertEquals(bar, layout.activeWindowId) })
+            assertFalse(actions.deliveringCurrentReceipt)
+        }
+        assertTrue(action.preview {} is CommandSubmission.Queued)
+        receive(CommandFinal.Completed(commands.preview.reply.encode(preview)))
+        assertEquals(bar, layout.activeWindowId)
+        val complete = CommandFinal.Completed(commands.fill.reply.encode(report))
+        assertTrue(action.fill(preview) {} is CommandSubmission.Queued)
+        receive(complete, state = 2)
+        assertEquals(bar, layout.activeWindowId)
+        assertTrue(action.fill(preview) {} is CommandSubmission.Queued)
+        receive(complete, status = 1)
+        assertEquals(bar, layout.activeWindowId)
+        assertTrue(action.fill(preview) {} is CommandSubmission.Queued)
+        receive(CommandFinal.Rejected(CommandRejection.REFRESH_REQUIRED))
+        assertEquals(bar, layout.activeWindowId)
+        for (status in RecipeFillStatus.entries) {
+            assertTrue(layout.activateWindow(bar))
+            assertTrue(action.fill(preview) {} is CommandSubmission.Queued)
+            receive(CommandFinal.Completed(commands.fill.reply.encode(report.copy(status = status))))
+            val applied = status == RecipeFillStatus.COMPLETE || status == RecipeFillStatus.PARTIAL
+            assertEquals(if (applied) crafting else bar, layout.activeWindowId)
+            assertEquals(main, layout.windowAt(91.0, 91.0)?.instanceId)
+        }
+    }
+
+    @Test
+    fun `hidden minimized and replaced recipe windows cannot receive a late completion`() {
+        val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_MAIN, ModuleType.INVENTORY_CRAFTING))
+            .also { it.resize(900, 720) }
+        val (main, crafting) = layout.moduleViews.map { it.instanceId }
+        fun capture() = RecipeWindowTarget.capture(layout, RecipeFillCommands.INVENTORY.moduleType)
+        val success = CommandFinal.Completed(RecipeFillReport(RecipeFillStatus.COMPLETE, 1, 1, 1))
+        val first = requireNotNull(capture())
+        layout.toggleWindowsHidden()
+        assertTrue(capture() == null)
+        first.settle(layout, true, success)
+        assertTrue(layout.windowsHidden)
+        layout.toggleWindowsHidden()
+        assertTrue(layout.activateWindow(main))
+        first.settle(layout, true, success)
+        assertEquals(main, layout.activeWindowId)
+        val second = requireNotNull(capture())
+        assertTrue(layout.minimizeModule(crafting))
+        assertTrue(capture() == null)
+        assertTrue(layout.restoreModule(crafting))
+        assertTrue(layout.activateWindow(main))
+        second.settle(layout, true, success)
+        assertEquals(main, layout.activeWindowId)
+        val third = requireNotNull(capture())
+        layout.loadSaved(layout.savedModules())
+        assertTrue(layout.activateWindow(main))
+        third.settle(layout, true, success)
+        assertEquals(main, layout.activeWindowId)
+    }
+
     @Test
     fun `inventory expansion promotes the in-flight host without replaying or resetting input sequence`() {
         val commands = mutableListOf<HostActionQueue.Command<String>>()

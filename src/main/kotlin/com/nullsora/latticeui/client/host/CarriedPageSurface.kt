@@ -15,10 +15,12 @@ import com.nullsora.latticeui.client.rendering.ModuleFrameExtension
 import com.nullsora.latticeui.client.rendering.NativeUiPath
 import com.nullsora.latticeui.client.rendering.TextureQuad
 import com.nullsora.latticeui.client.rendering.UiLayers
+import com.nullsora.latticeui.client.rendering.WindowComposition
 import com.nullsora.latticeui.client.session.CarriedContainerTabs
 import com.nullsora.latticeui.client.session.CarriedGrid
 import com.nullsora.latticeui.client.session.CarriedUpgradeRail
 import com.nullsora.latticeui.client.session.CarriedPageId
+import com.nullsora.latticeui.client.theme.UiColors
 import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.UiRect
@@ -87,8 +89,9 @@ internal class CarriedPageSurface(
 
     private val bindings = mutableMapOf<CarriedPageId, Binding>()
     private var surfaces = emptyList<Surface>()
-    private var waiting = emptyList<UiRect>()
+    private var waiting = emptyMap<String, UiRect>()
     private var items = emptyMap<ClientDynamicSlot, UiRect>()
+    private var owners = emptyMap<ClientDynamicSlot, String>()
     private var activeItems = emptySet<ClientDynamicSlot>()
     private var raised: Raised? = null
         set(value) {
@@ -102,11 +105,25 @@ internal class CarriedPageSurface(
     fun retirePress(): Int? = capture?.mouseButton.also { capture = null; raised = null }
     fun slots(): Set<ClientDynamicSlot> = raised?.let { items.keys + it.items.keys } ?: items.keys
     fun rect(slot: ClientDynamicSlot): UiRect? = items[slot] ?: raised?.items?.get(slot)
+    fun windowOf(slot: ClientDynamicSlot): String? = owners[slot] ?: raised?.takeIf { slot in it.items }?.expansion?.instance
+    fun slotAt(x: Double, y: Double): ClientDynamicSlot? {
+        if (!enabled() || layout.mode != LayoutMode.USE) return null
+        if (hoverOwnsPointer(x, y)) return hoverSlotAt(x, y)
+        if (pointerOwner(x, y) != UiSurface.MODULE) return null
+        return surfaceAt(x, y)?.patches?.firstOrNull { it.slot.isActive && it.item.contains(x, y) }?.slot
+    }
+    private fun surfaceAt(x: Double, y: Double): Surface? {
+        val id = layout.windowAt(x, y)?.instanceId ?: return null
+        return surfaces.firstOrNull { it.instance == id && it.area.contains(x, y) }
+    }
     val hoverSurface get() = raised?.hit
     val frameExtension get() = raised?.frame
     fun isHoverSlot(slot: Slot) = slot is ClientDynamicSlot && raised?.items?.containsKey(slot) == true
-    fun hoverSlotAt(x: Double, y: Double) = raised?.patches?.firstOrNull { it.slot.isActive && it.item.contains(x, y) }?.slot
+    fun hoverSlotAt(x: Double, y: Double) = if (hoverOwnsPointer(x, y))
+        raised?.patches?.firstOrNull { it.slot.isActive && it.item.contains(x, y) }?.slot else null
     fun hoverOwnsPointer(x: Double, y: Double) = hoverSurface?.bounds?.contains(x, y) == true &&
+        enabled() && layout.mode == LayoutMode.USE &&
+        frameExtension?.let { WindowComposition.exposed(layout.visibleModuleViews, it.instanceId, x, y) } == true &&
         pointerOwner(x, y) == UiSurface.MODULE_HOVER
     fun dragging(button: Int) = capture?.mouseButton == button
 
@@ -168,8 +185,9 @@ internal class CarriedPageSurface(
         if (!enabled()) {
             raised = null
             surfaces = emptyList()
-            waiting = emptyList()
+            waiting = emptyMap()
             items = emptyMap()
+            owners = emptyMap()
             activeItems = emptySet()
             return
         }
@@ -208,11 +226,12 @@ internal class CarriedPageSurface(
             else Raised(pane.expansion, current.binding)
         }
         items = surfaces.flatMap(Surface::patches).associate { it.slot to it.item }
+        owners = buildMap { surfaces.forEach { surface -> surface.patches.forEach { put(it.slot, surface.instance) } } }
         activeItems = items.keys.filterTo(hashSetOf()) { it.isActive }
         val presenting = surfaces.mapTo(hashSetOf(), Surface::instance)
         waiting = layout.visibleModuleViews.filter { it.instanceId !in presenting &&
             tabs.group(it.instanceId)?.current?.let(tabs::page)?.kind == CarriedKind.EXTENSION }
-            .mapNotNull { it.contentBounds }
+            .mapNotNull { view -> view.contentBounds?.let { view.instanceId to it } }.toMap()
     }
 
     /** Only the side pane is raised. The underlying storage window and its slot coordinates stay fixed. */
@@ -227,9 +246,10 @@ internal class CarriedPageSurface(
         if (gesture || hasCapture) return
         val old = raised
         val retained = old?.let { pane -> surfaces.firstOrNull { it.id == pane.expansion.id }?.takeIf {
-            pane.hit.bounds.contains(x, y) || title(it.instance)?.contains(x, y) == true
+            hoverOwnsPointer(x, y) || title(it.instance)?.contains(x, y) == true &&
+                pointerOwner(x, y) in setOf(UiSurface.MODULE_TITLE, UiSurface.HOVER_TITLE)
         } }
-        val surface = retained ?: surfaces.firstOrNull { it.area.contains(x, y) }
+        val surface = retained ?: surfaceAt(x, y)
             ?.takeIf { pointerOwner(x, y) == UiSurface.MODULE }
         val rail = surface?.let { CarriedUpgradeRail.fit(it.area, it.binding.upgrades.size, viewport, obstacles, it.moduleTop) }
         if (surface == null || rail == null) { raised = null; return }
@@ -238,6 +258,7 @@ internal class CarriedPageSurface(
     }
 
     fun wheel(x: Double, y: Double, amount: Double): Boolean {
+        if (!enabled() || layout.mode != LayoutMode.USE) return false
         val pane = raised
         if (pane != null && hoverOwnsPointer(x, y)) {
             val offset = pane.expansion
@@ -252,8 +273,8 @@ internal class CarriedPageSurface(
             }
             return true
         }
-        if (layout.mode != LayoutMode.USE || pointerOwner(x, y) != UiSurface.MODULE) return false
-        val surface = surfaces.firstOrNull { it.storage.contains(x, y) || it.track.contains(x, y) } ?: return false
+        if (pointerOwner(x, y) != UiSurface.MODULE) return false
+        val surface = surfaceAt(x, y)?.takeIf { it.storage.contains(x, y) || it.track.contains(x, y) } ?: return false
         if (capture == null && tabs.page(surface.id)?.let(valid) == true &&
             tabs.scroll(surface.instance, amount, busy())) refreshProjection()
         return true
@@ -267,12 +288,10 @@ internal class CarriedPageSurface(
             return Hit(pane.expansion.id, pane.binding, button.bounds, button.action, tabs.revision, layout.layoutRevision)
         }
         if (pointerOwner(x, y) != UiSurface.MODULE) return null
-        for (surface in surfaces) {
-            if (surface.track.contains(x, y)) return Hit(surface.id, surface.binding, surface.track, null, tabs.revision, layout.layoutRevision)
-            val button = surface.buttons.firstOrNull { it.bounds.contains(x, y) } ?: continue
-            return Hit(surface.id, surface.binding, button.bounds, button.action, tabs.revision, layout.layoutRevision)
-        }
-        return null
+        val surface = surfaceAt(x, y) ?: return null
+        if (surface.track.contains(x, y)) return Hit(surface.id, surface.binding, surface.track, null, tabs.revision, layout.layoutRevision)
+        val button = surface.buttons.firstOrNull { it.bounds.contains(x, y) } ?: return null
+        return Hit(surface.id, surface.binding, button.bounds, button.action, tabs.revision, layout.layoutRevision)
     }
 
     fun press(x: Double, y: Double, button: Int): Boolean {
@@ -319,28 +338,36 @@ internal class CarriedPageSurface(
 
     fun tooltip(x: Double, y: Double): Component? = hit(x, y)?.action?.label
 
-    fun render(gui: GuiGraphics, font: Font, x: Double, y: Double) {
+    fun render(gui: GuiGraphics, font: Font, x: Double, y: Double, onlyWindow: String? = null) {
         if (surfaces.isEmpty() && waiting.isEmpty()) return
         val hover = hit(x, y)
         UiLayers.render(gui, UiSurface.MODULE, NativeUiPath.NONE) {
-            for (bounds in waiting) {
+            for ((instance, bounds) in waiting) {
+                if (onlyWindow != null && instance != onlyWindow) continue
                 val available = bounds.width - CarriedGrid.TRACK - 6
                 if (available <= 0) continue
-                val text = Component.translatable("screen.latticeui.carried_container.unavailable")
-                gui.drawString(font, font.plainSubstrByWidth(text.string, available.toInt()),
-                    (bounds.left + 3).toInt(), (bounds.top + 4).toInt(), -1, false)
+                UiColors.fontText?.let { color ->
+                    val text = Component.translatable("screen.latticeui.carried_container.unavailable")
+                    gui.drawString(font, font.plainSubstrByWidth(text.string, available.toInt()),
+                        (bounds.left + 3).toInt(), (bounds.top + 4).toInt(), color, false)
+                }
                 paint(gui, UiRect(bounds.right - CarriedGrid.TRACK, bounds.top,
-                    CarriedGrid.TRACK.toDouble(), bounds.height), 0xA0202020.toInt())
+                    CarriedGrid.TRACK.toDouble(), bounds.height), UiColors.panel)
             }
             for (surface in surfaces) {
+                if (onlyWindow != null && surface.instance != onlyWindow) continue
                 val skin = surface.binding.view.skin
                 blit(gui, surface.area, skin.panel)
                 LatticeModuleRenderer.renderSlotSheet(gui, surface.cells)
-                paint(gui, surface.track, 0xFF373737.toInt())
+                paint(gui, surface.track, UiColors.panel)
                 gui.flush()
-                blit(gui, surface.thumb, if (surface.maxRow == 0) skin.slot else skin.button)
+                paint(gui, surface.thumb, when {
+                    surface.maxRow == 0 -> UiColors.disabled
+                    hover?.id == surface.id && hover.bounds == surface.track -> UiColors.hover
+                    else -> UiColors.control
+                })
                 surface.buttons.forEach { button ->
-                    blit(gui, button.bounds, if (hover?.bounds == button.bounds) skin.hoveredButton else skin.button)
+                    blit(gui, button.bounds, if (hover?.id == surface.id && hover.bounds == button.bounds) skin.hoveredButton else skin.button)
                     blit(gui, button.bounds, button.action.icon)
                 }
             }

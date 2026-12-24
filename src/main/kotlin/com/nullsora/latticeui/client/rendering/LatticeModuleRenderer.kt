@@ -1,5 +1,6 @@
 package com.nullsora.latticeui.client.rendering
 import com.nullsora.latticeui.shared.geometry.UiSurface
+import com.nullsora.latticeui.client.theme.UiColors
 
 import com.mojang.blaze3d.systems.RenderSystem
 import com.nullsora.latticeui.layout.GRID_SIZE
@@ -32,12 +33,13 @@ internal object LatticeModuleRenderer {
     }
 
     fun renderHoverFrame(guiGraphics: GuiGraphics, viewportWidth: Int, viewportHeight: Int, frame: ModuleHoverFrame,
-                         slotBackgrounds: List<UiRect>) {
+                         slotBackgrounds: List<UiRect>, titles: ModuleTitlePresentation? = null) {
         if (frame.quads.isEmpty()) return
         withViewportScissor(guiGraphics, viewportWidth, viewportHeight) {
             UiLayers.render(guiGraphics, UiSurface.MODULE_HOVER, NativeUiPath.NONE) {
                 // One atlas batch across the join, with the original fractional cell coordinates.
-                drawQuads(guiGraphics, listOf(frame.withSlotBackgrounds(slotBackgrounds)), emptyMap())
+                val quads = frame.withSlotBackgrounds(slotBackgrounds)
+                drawQuads(guiGraphics, listOf(titles?.stockQuads(frame.bounds, quads) ?: quads), emptyMap())
             }
         }
     }
@@ -93,17 +95,17 @@ internal object LatticeModuleRenderer {
         for (column in firstColumn..lastColumn) {
             val lineX = guide.originX + column * GRID_SIZE
             if (lineX >= 0.0 && lineX <= viewportWidth) {
-                renderTranslatedFill(guiGraphics, lineX, 0.0, 0, 0, 1, viewportHeight, GRID_LINE_COLOR)
+                renderTranslatedFill(guiGraphics, lineX, 0.0, 0, 0, 1, viewportHeight, gridColor(44))
             }
         }
         for (row in firstRow..lastRow) {
             val lineY = guide.originY + row * GRID_SIZE
             if (lineY >= 0.0 && lineY <= viewportHeight) {
-                renderTranslatedFill(guiGraphics, 0.0, lineY, 0, 0, viewportWidth, 1, GRID_LINE_COLOR)
+                renderTranslatedFill(guiGraphics, 0.0, lineY, 0, 0, viewportWidth, 1, gridColor(44))
             }
         }
-        renderTranslatedFill(guiGraphics, guide.anchorX, 0.0, -1, 0, 1, viewportHeight, GRID_ANCHOR_COLOR)
-        renderTranslatedFill(guiGraphics, 0.0, guide.anchorY, 0, -1, viewportWidth, 1, GRID_ANCHOR_COLOR)
+        renderTranslatedFill(guiGraphics, guide.anchorX, 0.0, -1, 0, 1, viewportHeight, gridColor(112))
+        renderTranslatedFill(guiGraphics, 0.0, guide.anchorY, 0, -1, viewportWidth, 1, gridColor(112))
     }
 
     private fun renderTranslatedOutline(guiGraphics: GuiGraphics, bounds: UiRect, color: Int) {
@@ -156,8 +158,8 @@ internal object LatticeModuleRenderer {
 
     private fun moduleOutlineColor(module: ModuleView): Int = when {
         module.isDragging && !module.isDragPreviewValid -> DRAG_INVALID_OUTLINE
-        module.isDragging -> DRAG_VALID_OUTLINE
-        else -> MODULE_OUTLINE
+        module.isDragging -> UiColors.outline
+        else -> UiColors.border
     }
 
     private inline fun withViewportScissor(
@@ -215,9 +217,9 @@ internal object LatticeModuleRenderer {
             .setTransparencyState(RenderStateShard.TRANSLUCENT_TRANSPARENCY)
             .setDepthTestState(RenderStateShard.LEQUAL_DEPTH_TEST)
             .createCompositeState(false))
-    private val MODULE_OUTLINE = 0xFF8AA4C8.toInt()
-    private val DRAG_VALID_OUTLINE = 0xFF75D88A.toInt()
     private val DRAG_INVALID_OUTLINE = 0xFFFF6B6B.toInt()
-    private val GRID_LINE_COLOR = 0x2C8AA4C8
-    private val GRID_ANCHOR_COLOR = 0x708AA4C8
+    private fun gridColor(opacity: Int): Int {
+        val accent = UiColors.accent
+        return (accent and 0xFFFFFF) or (((accent ushr 24) * opacity / 255) shl 24)
+    }
 }

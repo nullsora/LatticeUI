@@ -2,6 +2,7 @@ package com.nullsora.latticeui.client.rendering
 
 import com.nullsora.latticeui.api.ModuleTitleDisplay
 import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
+import com.nullsora.latticeui.client.theme.UiColors
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.AbstractButton
 import net.minecraft.client.gui.navigation.CommonInputs
@@ -35,9 +36,13 @@ internal class ModuleTitleSwitch(
         val top = y + (height - TRACK_HEIGHT) / 2
         val enabled = hoverEnabled
         val knob = if (enabled) left + TRACK_WIDTH - TRACK_HEIGHT + 2 else left + 2
-        gui.fill(left, top, left + TRACK_WIDTH, top + TRACK_HEIGHT, if (enabled) ON else OFF)
-        gui.renderOutline(left, top, TRACK_WIDTH, TRACK_HEIGHT, if (isHoveredOrFocused) HIGHLIGHT else BORDER)
-        gui.fill(knob, top + 2, knob + TRACK_HEIGHT - 4, top + TRACK_HEIGHT - 2, KNOB)
+        gui.fill(left, top, left + TRACK_WIDTH, top + TRACK_HEIGHT, when {
+            !active -> UiColors.disabled
+            enabled -> UiColors.active
+            else -> UiColors.control
+        })
+        gui.renderOutline(left, top, TRACK_WIDTH, TRACK_HEIGHT, if (isHoveredOrFocused) UiColors.outline else UiColors.border)
+        gui.fill(knob, top + 2, knob + TRACK_HEIGHT - 4, top + TRACK_HEIGHT - 2, if (active) UiColors.text else UiColors.muted)
     }
 
     override fun createNarrationMessage(): MutableComponent =
@@ -51,10 +56,5 @@ internal class ModuleTitleSwitch(
 
         private const val TRACK_WIDTH = 28
         private const val TRACK_HEIGHT = 12
-        private val ON = 0xFF2F684C.toInt()
-        private val OFF = 0xFF333D50.toInt()
-        private val BORDER = 0xFF7D93B5.toInt()
-        private val HIGHLIGHT = 0xFFB4C7E8.toInt()
-        private val KNOB = 0xFFF2F5FF.toInt()
     }
 }

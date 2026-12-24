@@ -16,4 +16,7 @@ internal data class SavedModule(
     val original: JsonObject? = null,
     val settings: ModuleSettings? = null,
     val titleDisplay: ModuleTitleDisplay? = null,
+    /** Shared starting state, never overwritten by personal changes. */
+    val initialStack: Int? = null,
+    val alwaysOnTop: Boolean = false,
 )

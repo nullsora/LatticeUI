@@ -146,7 +146,7 @@ class CarriedPageInputTest {
                 val titles = ModuleTitlePresentation()
                 var withdrawals = 0
                 fun owner(x: Double, y: Double) = UiSurfaceOrder.pointerOwner(x, y, buildList {
-                    add(UiSurfaceHit(UiSurface.MODULE, view.displayBounds!!))
+                    session.windowAt(x, y)?.displayBounds?.let { add(UiSurfaceHit(UiSurface.MODULE, it)) }
                     host.pageSurface.hoverSurface?.let(::add)
                     addAll(titles.hits)
                 })
@@ -267,6 +267,36 @@ class CarriedPageInputTest {
                 assertTrue(surface.press(track, area.bottom - 1, 0))
                 assertTrue(release(track, area.bottom - 1))
                 assertEquals(3, tabs.viewport(id)!!.row)
+                // The two projections share coordinates, never a real Slot, button or scroll position.
+                val behind = requireNotNull(surface.slotAt(area.left + 9, area.top + 9))
+                val second = session.activateCarriedContainer(session.planCarriedContainerOpen(type = view.type)!!)!!
+                assertTrue(session.restoreModuleAt(second.instanceId, view.displayBounds!!.left, view.displayBounds!!.top))
+                val secondPage = tabs.activate(second.instanceId, CarriedAccessModel.State(2, 2, CarriedLocations.playerMain(1), 0,
+                    CarriedKind.EXTENSION, descriptor = descriptor))!!
+                mirror.applyCarried(mapOf(id.token to stock.copy(generation = 2), secondPage.token to stock), ItemStack.EMPTY)
+                surface.reconcile(mirror, { _, reason -> error(reason.name) }, { _, _ -> error("unexpected relocation") })
+                val front = requireNotNull(surface.slotAt(area.left + 9, area.top + 9))
+                assertNotSame(behind, front)
+                assertEquals(second.instanceId, surface.windowOf(front))
+                assertEquals(view.instanceId, surface.windowOf(behind))
+                assertTrue(surface.wheel(area.left + 9, area.top + 9, -1.0))
+                assertEquals(1, tabs.viewport(secondPage)!!.row)
+                assertEquals(3, tabs.viewport(id)!!.row)
+                assertTrue(surface.press(x, y, 0))
+                assertTrue(session.activateWindow(view.instanceId))
+                assertTrue(release(x, y), "the covered button must retire its own release")
+                assertEquals(listOf("toggle"), submitted)
+                assertSame(behind, surface.slotAt(area.left + 9, area.top + 9))
+                assertTrue(session.setWindowPinned(second.instanceId, true))
+                assertTrue(session.activateWindow(view.instanceId))
+                val pinned = requireNotNull(surface.slotAt(area.left + 9, area.top + 9))
+                assertEquals(second.instanceId, surface.windowOf(pinned))
+                session.toggleWindowsHidden()
+                assertNull(surface.slotAt(area.left + 9, area.top + 9))
+                assertNull(surface.tooltip(x, y))
+                assertFalse(surface.wheel(area.left + 9, area.top + 9, -1.0))
+                session.toggleWindowsHidden()
+                assertSame(pinned, surface.slotAt(area.left + 9, area.top + 9))
                 assertTrue(surface.press(x, y, 0))
                 host.controls.retireForHostClose()
                 assertFalse(surface.hasCapture)

@@ -7,6 +7,7 @@ import com.nullsora.latticeui.api.client.inventory.ModuleSlotControl
 import com.nullsora.latticeui.client.rendering.NativeUiPath
 import com.nullsora.latticeui.client.rendering.LatticeModuleRenderer
 import com.nullsora.latticeui.client.rendering.ModuleHoverFrame
+import com.nullsora.latticeui.client.rendering.ModuleTitlePresentation
 import com.nullsora.latticeui.client.rendering.UiLayers
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.layout.UiRect
@@ -22,12 +23,12 @@ import kotlin.math.ceil
 import kotlin.math.floor
 
 /** Independent native pose/scissor stacks; all shared native GPU state is restored in finally. */
-internal class GuiModuleRenderTarget(private val host: GuiGraphics) : ModuleRenderTarget {
+internal class GuiModuleRenderTarget(private val host: GuiGraphics, private val titles: ModuleTitlePresentation? = null) : ModuleRenderTarget {
     override fun content(bounds: UiRect, draw: (() -> GuiGraphics) -> Unit) = scoped(bounds, bounds, UiSurface.MODULE, draw)
     override fun inventoryHover(bounds: UiRect, anchor: UiRect, surface: UiSurface, draw: (() -> GuiGraphics) -> Unit) =
         scoped(bounds, anchor, surface, draw)
     override fun inventoryFrame(frame: ModuleHoverFrame, viewport: UiRect, slotBackgrounds: List<UiRect>) =
-        LatticeModuleRenderer.renderHoverFrame(host, viewport.width.toInt(), viewport.height.toInt(), frame, slotBackgrounds)
+        LatticeModuleRenderer.renderHoverFrame(host, viewport.width.toInt(), viewport.height.toInt(), frame, slotBackgrounds, titles)
     override fun inventorySlotBackgrounds(graphics: () -> GuiGraphics, cells: List<UiRect>) {
         if (cells.isNotEmpty()) LatticeModuleRenderer.renderInventorySlotBackgrounds(graphics(), cells)
     }

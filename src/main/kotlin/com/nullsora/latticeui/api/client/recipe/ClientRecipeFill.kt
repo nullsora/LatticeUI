@@ -19,6 +19,7 @@ import com.nullsora.latticeui.client.host.SharedOverlayHost
 import com.nullsora.latticeui.client.rendering.NativeUiPath
 import com.nullsora.latticeui.client.rendering.UiLayers
 import com.nullsora.latticeui.client.session.NativeScreenLifecycle
+import com.nullsora.latticeui.client.session.RecipeWindowTarget
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphics
@@ -61,9 +62,14 @@ object ClientRecipeFill {
         fun usable(): Boolean = client.isSameThread && ClientHostPresentation.activeKind(screen) == view.layoutKind && environment() &&
             view.recipeTargetVisible(commands.moduleType) && view.maySubmitCommand() && stillSelected()
         if (view.layoutKind !in commands.preview.hosts || !usable()) return null
+        val target = RecipeWindowTarget.capture(view.recipeLayout, commands.moduleType) ?: return null
         val captured = scope()
-        val port = CarriedContainerClientState.commandPort(view, commands.moduleType, ::usable)
-        return ClientRecipeFillAction(commands, RecipeFillQuery(recipe, amount, captured), port) {
+        val port = CarriedContainerClientState.commandPort(view, commands.moduleType) {
+            usable() && target.current(view.recipeLayout)
+        }
+        return ClientRecipeFillAction(commands, RecipeFillQuery(recipe, amount, captured), port, { result ->
+            target.settle(view.recipeLayout, view.interactions.deliveringCurrentReceipt, result)
+        }) {
             // Changing selected donors invalidates a future submission, not a receipt already in flight.
             client.isSameThread && scope() == captured
         }
@@ -87,10 +93,20 @@ internal object RecipeFillOverlay {
 
     fun attach(prompt: ClientRecipeFillPrompt, live: () -> Boolean) { active = Active(prompt, live) }
 
-    private fun current(screen: Screen?): ClientRecipeFillPrompt? {
+    private fun currentEntry(): Active? {
         val entry = active ?: return null
-        if (entry.prompt.closed || !entry.live()) { active = null; return null }
-        return entry.prompt.takeIf { screen === Minecraft.getInstance().screen }
+        val valid = !entry.prompt.closed && entry.live()
+        if (active !== entry) return null
+        if (!valid) active = null
+        return active
+    }
+
+    private fun current(screen: Screen?): ClientRecipeFillPrompt? =
+        currentEntry()?.prompt?.takeIf { screen === Minecraft.getInstance().screen }
+
+    fun captureFocusGuard(): () -> Boolean {
+        val entry = currentEntry() ?: return { true }
+        return { active === entry && currentEntry() === entry }
     }
 
     @JvmStatic fun tick() {
@@ -124,8 +140,12 @@ class ClientRecipeFillAction internal constructor(
     private val commands: RecipeFillCommands,
     private val query: RecipeFillQuery,
     private val port: HostCommandPort,
+    private val settleFocus: (CommandFinal<RecipeFillReport>) -> Unit,
     private val sameScope: () -> Boolean,
 ) {
+    // Dismissing or replacing the prompt revokes focus, not the command or its receipt.
+    private val mayFocus = RecipeFillOverlay.captureFocusGuard()
+
     fun availability(): CommandAvailability {
         if (!sameScope()) return CommandAvailability.Unavailable(CommandRejection.REFRESH_REQUIRED)
         val preview = port.availability(commands.preview)
@@ -140,6 +160,9 @@ class ClientRecipeFillAction internal constructor(
     fun fill(preview: RecipeFillPreview, result: (CommandFinal<RecipeFillReport>) -> Unit): CommandSubmission {
         if (!sameScope()) return CommandSubmission.LocalRejected(CommandRejection.REFRESH_REQUIRED)
         val ticket = preview.ticket ?: return CommandSubmission.LocalRejected(CommandRejection.INVALID_PARAMETERS)
-        return port.submit(commands.fill, RecipeFillRequest(query, ticket), result)
+        return port.submit(commands.fill, RecipeFillRequest(query, ticket)) { final ->
+            if (mayFocus()) settleFocus(final)
+            result(final)
+        }
     }
 }

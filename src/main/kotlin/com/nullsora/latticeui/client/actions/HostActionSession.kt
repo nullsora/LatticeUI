@@ -37,6 +37,10 @@ internal class HostActionSession(
     private var active: HostActionQueue.Command<HostAction>? = null
     val semanticInFlight get() = active?.intent as? HostAction.Semantic
     val activeSequence get() = active?.sequence
+    /** Only true during delivery after qualified stock. An obsolete native correction can
+     * acknowledge the FIFO, but must not move focus, even if it carried a successful report. */
+    var deliveringCurrentReceipt = false
+        private set
     val fifo = HostActionQueue(nativeState, { command -> active = command; send(command) }) {
         active = null
         cancelSemantics(CommandRejection.REFRESH_REQUIRED)
@@ -61,7 +65,12 @@ internal class HostActionSession(
                         apply: (Boolean) -> Unit): Boolean {
         val action = semanticInFlight ?: return false
         if (receipt.sequence != activeSequence || promote && !action.promotesInventory) return false
-        return fifo.receive(receipt, promote) { active = null; apply(it); action.complete(result) }
+        return fifo.receive(receipt, promote) { current ->
+            active = null
+            apply(current)
+            deliveringCurrentReceipt = current && receipt.status == 0 && !fifo.isClosed
+            try { action.complete(result) } finally { deliveringCurrentReceipt = false }
+        }
     }
 
     fun expandInventory(moduleType: String, expanded: Boolean, live: () -> Boolean, settled: (CommandFinal<ByteArray>) -> Unit) {

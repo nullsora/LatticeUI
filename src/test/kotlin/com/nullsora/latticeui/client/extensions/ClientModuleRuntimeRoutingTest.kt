@@ -60,6 +60,7 @@ import net.minecraft.world.item.ItemStack
 import net.neoforged.fml.loading.LoadingModList
 import com.nullsora.latticeui.client.rendering.ModuleHoverFrame
 import com.nullsora.latticeui.client.rendering.UiLayers
+import com.nullsora.latticeui.client.rendering.WindowComposition
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.shared.geometry.UiSurfaceHit
 import com.nullsora.latticeui.api.LayoutKind
@@ -85,6 +86,91 @@ import java.nio.file.Files
 /** Agreed seam: real layout editing/storage and the production runtime, not a woven Screen. */
 class ClientModuleRuntimeRoutingTest {
     @TempDir lateinit var directory: Path
+
+    @Test
+    fun `composed instances keep one tooltip per frame and only the exposed instance receives input`() {
+        val ticks = mutableListOf<String>()
+        val draws = mutableListOf<Pair<String, Boolean>>()
+        val widgetHovers = mutableListOf<String>()
+        val events = mutableListOf<Pair<String, ModuleInput>>()
+        var hints = 0
+        val target = object : ModuleRenderTarget {
+            override fun content(bounds: UiRect, draw: (() -> GuiGraphics) -> Unit) { draw { error("no GPU") } }
+            override fun tooltip(draw: (() -> GuiGraphics) -> Unit) { hints++ }
+        }
+        openInputRuntime { context ->
+            object : ClientModule {
+                override fun tick(state: ModuleClientSnapshot) { ticks += context.instanceId }
+                override fun render(frame: ModuleRenderFrame) {
+                    draws += context.instanceId to frame.hovered
+                    if (frame.mouseX >= 0 && frame.mouseX < frame.state.width &&
+                        frame.mouseY >= 0 && frame.mouseY < frame.state.height) widgetHovers += context.instanceId
+                    frame.tooltip { error("headless target") }
+                }
+                override fun input(event: ModuleInput): ModuleInputReply {
+                    events += context.instanceId to event
+                    return if (event is ModuleInput.PointerPressed)
+                        ModuleInputReply(focus = ModuleFocusRequest.KEYBOARD, capturePointer = true)
+                    else ModuleInputReply()
+                }
+            }
+        }.use { (runtime, session, back) ->
+            val first = requireNotNull(session.visibleModuleView(back))
+            val bounds = requireNotNull(first.displayBounds)
+            val x = bounds.left + 2
+            val y = requireNotNull(first.contentBounds).top + 2
+            session.setMode(LayoutMode.EDIT)
+            val front = requireNotNull(session.addModule(first.type)).instanceId
+            assertTrue(session.beginEditPreview(front))
+            assertTrue(session.commitEditPreview(bounds.left + 9, bounds.top))
+            session.setMode(LayoutMode.USE)
+            ClientModuleDispatcher.tick(listOf(runtime))
+            fun compose(mouseX: Double) {
+                runtime.beginFrame()
+                draws.clear()
+                widgetHovers.clear()
+                WindowComposition.compose(session.visibleModuleViews, {}) { view ->
+                    runtime.render(target, mouseX, y, 0f, onlyWindow = view.instanceId)
+                }
+            }
+            compose(x)
+            assertEquals(listOf(back to true, front to false), draws)
+            runtime.renderTooltips()
+            runtime.renderTooltips()
+            assertEquals(1, hints, "a later window must neither reset nor duplicate the first window's hint")
+            compose(x + 9)
+            assertEquals(listOf(back to false, front to true), draws)
+            assertEquals(listOf(front), widgetHovers)
+            assertTrue(session.activateWindow(back))
+            runtime.renderTooltips()
+            assertEquals(1, hints, "the queued owner was covered before the tooltip stage")
+            assertTrue(session.activateWindow(front))
+
+            assertTrue(runtime.mousePressed(x, y, 0))
+            assertTrue(runtime.mouseReleased(x, y, 0))
+            events.clear()
+            assertTrue(runtime.keyPressed(82, 19, 0, x + 9, y))
+            assertEquals(front to ModuleInput.KeyPressed(82, 19, 0, ModulePointer(2.0, 2.0)), events.single())
+            assertTrue(runtime.keyReleased(82, 19, 0))
+            assertTrue(runtime.mouseScrolled(x + 9, y, 0.0, -1.0))
+            assertEquals(front to ModuleInput.Scrolled(2.0, 2.0, 0.0, -1.0, 0), events.last())
+            assertTrue(runtime.mousePressed(x, y, 0))
+            assertTrue(runtime.mouseReleased(x + 9, y, 0))
+            assertFalse(events.any { it.second is ModuleInput.PointerReleased }, "no click through the front window")
+            assertTrue(runtime.mousePressed(x + 9, y, 0))
+            assertTrue(runtime.mouseReleased(x + 9, y, 0))
+            assertEquals(listOf(back, front), events.filter { it.second is ModuleInput.PointerPressed }.map { it.first })
+
+            session.setMode(LayoutMode.EDIT)
+            assertTrue(session.beginEditPreview(front))
+            assertTrue(session.commitEditPreview(bounds.left, bounds.top))
+            session.setMode(LayoutMode.USE)
+            ClientModuleDispatcher.tick(listOf(runtime))
+            compose(x)
+            assertEquals(listOf(back to false, front to true), draws)
+            assertEquals(listOf(back, front, back, front), ticks, "full coverage must not suspend either instance")
+        }
+    }
 
     @Test
     fun `temporary edit keeps the content and real slot display but cancels input authority`() {
@@ -282,6 +368,118 @@ class ClientModuleRuntimeRoutingTest {
             ModuleInventoryStatus.READY else ModuleInventoryStatus.WAITING
         override fun geometryChanged() {}
     }
+
+    @TestFactory
+    fun `a raised inventory belongs to its window for painting and hits but never clips collection`(): List<DynamicTest> =
+        LayoutKind.entries.map { kind -> DynamicTest.dynamicTest(kind.name) {
+            val inventory = InventoryHostFixture()
+            val back = "examplemod:strip"
+            val front = "examplemod:stock"
+            val registry = ModuleRegistry.Builder(includeBuiltIns = false).apply {
+                for (id in listOf(back, front)) {
+                    val size = ModuleGridSize(4, if (id == back) 2 else 4)
+                    register(ModuleDefinition(id, id, setOf(kind), InstancePolicy.SINGLE,
+                        listOf(DisplayVariant("stock", id, FootprintSpec.Fixed(size))),
+                        supportsHoverTitle = true, defaultTitleDisplay = ModuleTitleDisplay.ON_HOVER))
+                }
+            }.freeze()
+            val contexts = mutableMapOf<String, ModuleClientContext>()
+            val paint = mutableListOf<String>()
+            val clients = ClientModuleRegistry.Builder(registry).apply {
+                for (id in listOf(back, front)) register(id, ClientModuleFactory { context ->
+                    contexts[id] = context
+                    object : ClientModule {
+                        override fun render(frame: ModuleRenderFrame) { paint += id }
+                    }
+                }, inventory = true)
+            }.freeze()
+            val session = LayoutSession(kind, registry)
+            try {
+                session.resize(801, 601)
+                session.setMode(LayoutMode.EDIT)
+                val strip = requireNotNull(session.addModule(requireNotNull(registry.find(back))))
+                val bounds = requireNotNull(strip.contentBounds)
+                val top = requireNotNull(session.addModule(requireNotNull(registry.find(front))))
+                assertTrue(session.beginEditPreview(top.instanceId))
+                assertTrue(session.commitEditPreview(bounds.left + 9, bounds.top))
+                session.setMode(LayoutMode.USE)
+                val x = bounds.left + 11
+                val y = bounds.top + 2
+                var host = ModuleInventoryHoverHost(UiRect(0.0, 0.0, 801.0, 601.0), emptyList(), x, y, false)
+                lateinit var runtime: ClientModuleRuntime
+                val content = ClientModuleHostContent(session, kind, registry, clients, null, { _, _ -> error("no commands") },
+                    { true }, { true }, { true }, { false }, { px, py ->
+                        if (runtime.hoverSurface()?.bounds?.contains(px, py) == true &&
+                            WindowComposition.exposed(session.visibleModuleViews, strip.instanceId, px, py)) UiSurface.MODULE_HOVER
+                        else session.windowAt(px, py)?.let { UiSurface.MODULE }
+                    }, pointerModifiers = { 0 }, inventoryHost = inventory, hoverHost = { host })
+                content.use {
+                    runtime = content.runtime
+                    ClientModuleDispatcher.tick(listOf(runtime))
+                    val stock = DynamicSlotStock("cell", ItemStack.EMPTY, 1, true, true, false, 0)
+                    inventory.offer(DynamicSlotGroupStock(back, 4, listOf(stock, stock.copy(key = "extra", cellGroup = 1))))
+                    inventory.offer(DynamicSlotGroupStock(front, 5, listOf(stock)))
+                    runtime.inventoryChanged()
+                    val a = requireNotNull(contexts.getValue(back).inventory)
+                    val b = requireNotNull(contexts.getValue(front).inventory)
+                    fun cell(id: String) = ModuleSlotPlacement("cell", 1, 1,
+                        control = ModuleSlotControl(null, -1, Component.literal(id)))
+                    assertTrue(a.place(4, listOf(cell(back))))
+                    assertTrue(b.place(5, listOf(cell(front))))
+                    val target = object : ModuleRenderTarget {
+                        override fun content(bounds: UiRect, draw: (() -> GuiGraphics) -> Unit) { draw { error("no GPU") } }
+                        override fun inventoryHover(bounds: UiRect, anchor: UiRect, surface: UiSurface,
+                                                    draw: (() -> GuiGraphics) -> Unit) { draw { error("no GPU") } }
+                        override fun inventorySlotControl(graphics: () -> GuiGraphics, x: Int, y: Int, control: ModuleSlotControl) {
+                            paint += "control:${control.tooltip.string}"
+                        }
+                        override fun tooltip(draw: (() -> GuiGraphics) -> Unit) = Unit
+                    }
+                    fun compose() {
+                        runtime.beginFrame()
+                        paint.clear()
+                        WindowComposition.compose(session.visibleModuleViews, {}) { window ->
+                            val id = window.instanceId
+                            content.render(target, host.mouseX, host.mouseY, 0f, onlyWindow = id)
+                            runtime.renderBaseSlotControls(target, host.mouseX, host.mouseY, onlyWindow = id)
+                            if (runtime.raisedModule() == id) {
+                                runtime.renderInventoryHover(target, ModuleInventoryHoverPart.BACKGROUND, host.mouseX, host.mouseY, 0f)
+                                runtime.renderInventoryHover(target, ModuleInventoryHoverPart.CONTROLS, host.mouseX, host.mouseY, 0f)
+                            }
+                        }
+                    }
+                    compose()
+                    val expected = listOf(back, "control:$back", front, "control:$front")
+                    assertEquals(expected, paint)
+                    assertEquals(front, runtime.inventorySlotAt(x, y)?.target?.moduleType)
+                    assertEquals(back, runtime.inventorySlotAt(x - 9, y)?.target?.moduleType)
+                    assertFalse(runtime.isSlotControlAt(x, y), "the covered control cannot steal the front slot")
+                    assertNull(a.hoveredSlotKey())
+                    assertEquals("cell", b.hoveredSlotKey())
+                    assertNull(a.hoverArea(ModuleInventoryAxis.HORIZONTAL, 1, false))
+                    host = host.copy(mouseX = x - 9)
+                    val pane = requireNotNull(a.hoverArea(ModuleInventoryAxis.HORIZONTAL, 1, false))
+                    assertTrue(pane.forward)
+                    assertTrue(a.place(4, listOf(cell(back), ModuleSlotPlacement("extra", 1, 19)), pane))
+                    compose()
+                    assertEquals(expected, paint, "raised strip and controls draw only once, before the front content")
+                    assertEquals("extra", runtime.hoverSlotAt(x - 9, y + 18)?.target?.key)
+                    assertNull(runtime.inventorySlotAt(x, y + 18), "front blank space hides the overflow")
+                    assertFalse(runtime.hoverOwnsPointer(x, y + 18))
+                    assertEquals(front, runtime.inventorySlotAt(x, y)?.target?.moduleType)
+                    host = host.copy(mouseX = x, mouseY = y + 18)
+                    assertNull(a.hoverArea(ModuleInventoryAxis.HORIZONTAL, 1, false), "a covered overflow cannot hold itself open")
+                    assertEquals(3, runtime.inventoryCollectionScope().sumOf { it.keys.size })
+                    assertTrue(session.activateWindow(strip.instanceId))
+                    assertEquals("extra", a.hoveredSlotKey())
+                    assertTrue(runtime.isSlotControlAt(x, y))
+                    assertNull(b.hoveredSlotKey())
+                    assertEquals(3, runtime.inventoryCollectionScope().sumOf { it.keys.size })
+                    compose()
+                    assertEquals(listOf(front, "control:$front", back, "control:$back"), paint)
+                }
+            } finally { session.close() }
+        } }
 
     @Test
     fun `slot controls own only a matched empty-handed left press on the current cell`() {

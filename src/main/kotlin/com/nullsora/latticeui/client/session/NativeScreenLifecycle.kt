@@ -14,6 +14,7 @@ import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen
 import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen
 import net.minecraft.client.gui.screens.inventory.InventoryScreen
+import net.minecraft.client.gui.screens.inventory.MenuAccess
 import net.minecraft.network.Connection
 import net.minecraft.network.chat.Component
 import net.minecraft.world.entity.player.Player
@@ -80,6 +81,9 @@ internal object NativeScreenLifecycle {
             CarriedContainerClientState.resetForLifecycle()
         lifecycle.removing(screen, next, terminal, remove)
     }
+    fun isMenuDestination(screen: Screen, menu: AbstractContainerMenu): Boolean =
+        (lifecycle.removalDestination(screen) as? MenuAccess<*>)?.menu === menu
+
     @JvmStatic fun preservesMenuOnRemoval(screen: Screen, menu: AbstractContainerMenu, player: Player): Boolean {
         val next = lifecycle.removalDestination(screen) ?: return false
         if ((screen as? AbstractContainerScreen<*>)?.menu !== menu) return false

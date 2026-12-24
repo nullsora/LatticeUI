@@ -25,14 +25,12 @@ internal data class GeometryResolution(
     val accepted: List<ResolvedPlacement>,
     val collapsedInstanceIds: Set<String>,
 ) {
-    fun isAccepted(instanceId: String): Boolean = accepted.any { it.instanceId == instanceId }
-
     companion object {
         fun empty(): GeometryResolution = GeometryResolution(emptyList(), emptySet())
     }
 }
 
-/** Shared anchor, grid, viewport, and stable-collapse calculations for a layout session. */
+/** Only the viewport limits a window. Other rectangles guide automatic placement, never resolution. */
 internal object LayoutGeometry {
     fun bounds(viewportWidth: Int, viewportHeight: Int, participant: LayoutParticipant): UiRect =
         bounds(viewportWidth, viewportHeight, participant.gridOffset, participant.occupiedSize, participant.anchor)
@@ -79,8 +77,7 @@ internal object LayoutGeometry {
             bounds.right <= viewportWidth &&
             bounds.bottom <= viewportHeight
 
-    /** Find the best new footprint without displacing an expanded module or crossing protection.
-     * New instances resolve last, so passing these blockers also guarantees stable resolution. */
+    /** Automatic placement only. Remembered positions bypass the search, including native avoidance. */
     fun findModuleAddition(
         viewportWidth: Int,
         viewportHeight: Int,
@@ -88,16 +85,70 @@ internal object LayoutGeometry {
         minimum: ModuleSize,
         step: ModuleSize = ModuleSize(GRID_SIZE.toInt(), GRID_SIZE.toInt()),
         blockers: List<UiRect>,
+        protectedRegions: List<UiRect> = emptyList(),
     ): ModulePresentation? {
         val (anchor, initialOffset) = initial.position
-        fun fits(offset: GridOffset, size: ModuleSize): Boolean {
+        val titleHeight = initial.titleDisplay.occupancyHeight()
+        if (minimum.width > viewportWidth || minimum.height + titleHeight > viewportHeight) return null
+        val maximum = ModuleSize(
+            fitAxis(viewportWidth, initial.size.width, minimum.width, step.width),
+            fitAxis(viewportHeight - titleHeight, initial.size.height, minimum.height, step.height),
+        )
+        fun fits(offset: GridOffset, size: ModuleSize, avoid: List<UiRect>): Boolean {
             val rect = bounds(viewportWidth, viewportHeight, offset, size.withTitle(initial.titleDisplay), anchor)
-            return isFullyInViewport(rect, viewportWidth, viewportHeight) && blockers.none(rect::intersects)
+            return isFullyInViewport(rect, viewportWidth, viewportHeight) && avoid.none(rect::intersects)
         }
-        if (fits(initialOffset, initial.size)) return initial
+        fun place(avoid: List<UiRect>, cascade: Boolean): ModulePresentation? {
+            val size = if (avoid.isEmpty() || fits(initialOffset, maximum, avoid)) maximum else
+                largestFreeSize(viewportWidth, viewportHeight, initial, minimum, maximum, step, avoid) ?: return null
+            val occupied = size.withTitle(initial.titleDisplay)
+            val stacked = if (cascade) blockers.asReversed().firstNotNullOfOrNull { previous ->
+                gridOffsetForTopLeft(viewportWidth, viewportHeight, previous.left + 2 * GRID_SIZE,
+                    previous.top + 2 * GRID_SIZE, occupied, anchor).takeIf { fits(it, size, avoid) }
+            } else null
+            val offset = stacked ?: initialOffset.takeIf { fits(it, size, avoid) }
+                ?: candidateOffsets(viewportWidth, viewportHeight).firstOrNull { fits(it, size, avoid) } ?: return null
+            return initial.copy(position = CarriedContainerPosition(anchor, offset), size = size)
+        }
+        return place(blockers + protectedRegions, cascade = false)
+            ?: place(protectedRegions, cascade = true)
+            ?: place(emptyList(), cascade = true)
+    }
 
+    private fun fitAxis(room: Int, requested: Int, min: Int, increment: Int): Int {
+        val limit = minOf(room, requested)
+        return if (limit < min) 0 else min + (limit - min) / increment * increment
+    }
+
+    private fun largestFreeSize(
+        viewportWidth: Int, viewportHeight: Int, initial: ModulePresentation, minimum: ModuleSize,
+        maximum: ModuleSize, step: ModuleSize, blockers: List<UiRect>,
+    ): ModuleSize? {
+        // A tight odd span can have a different center phase. Only the largest fitting size on
+        // that axis can need it, so search that one extra row/column separately when resizable.
+        val anchor = initial.position.anchor
+        val widths = if (minimum.width != maximum.width &&
+            tightCenter(viewportWidth, maximum.width, anchor.horizontalFactor)) listOf(maximum.width, minimum.width)
+            else listOf(minimum.width)
+        val heights = if (minimum.height != maximum.height &&
+            tightCenter(viewportHeight, maximum.height + initial.titleDisplay.occupancyHeight(), anchor.verticalFactor))
+            listOf(maximum.height, minimum.height) else listOf(minimum.height)
+        var best: ModuleSize? = null
+        for (width in widths) for (height in heights) {
+            val candidate = freeSizeOnGrid(viewportWidth, viewportHeight, initial, ModuleSize(width, height),
+                step, blockers) ?: continue
+            if (candidate == maximum) return candidate
+            if (best == null || closerFootprint(initial.size, candidate, best)) best = candidate
+        }
+        return best
+    }
+
+    private fun freeSizeOnGrid(
+        viewportWidth: Int, viewportHeight: Int, initial: ModulePresentation, minimum: ModuleSize,
+        step: ModuleSize, blockers: List<UiRect>,
+    ): ModuleSize? {
         val minOccupancy = minimum.withTitle(initial.titleDisplay)
-        val phase = bounds(viewportWidth, viewportHeight, GridOffset(0, 0), minOccupancy, anchor)
+        val phase = bounds(viewportWidth, viewportHeight, GridOffset(0, 0), minOccupancy, initial.position.anchor)
         val grid = GRID_SIZE.toInt()
         val horizontal = GridAxis(phase.left, viewportWidth)
         val vertical = GridAxis(phase.top, viewportHeight)
@@ -105,7 +156,6 @@ internal object LayoutGeometry {
         val columns = horizontal.tracks
         val rows = vertical.tracks
 
-        // Every supported size uses the same grid phase (including right/bottom anchors).
         // Inner grid lines are separate tracks: a rectangle can touch an obstacle at its outer
         // edge, but cannot cross one whose positive width/height rounded down to a line.
         val freeHeight = IntArray(columns)
@@ -116,10 +166,6 @@ internal object LayoutGeometry {
             if (x.isEmpty() || y.isEmpty()) null else GridBlock(x, y)
         }
         val stack = IntArray(columns)
-        fun fitAxis(room: Int, requested: Int, min: Int, increment: Int): Int {
-            val limit = minOf(room, requested)
-            return if (limit < min) 0 else min + (limit - min) / increment * increment
-        }
         var best: ModuleSize? = null
         for (y in 0 until rows) {
             occupiedDelta.fill(0)
@@ -156,11 +202,7 @@ internal object LayoutGeometry {
             }
             if (best == initial.size) break
         }
-        val size = best ?: return null
-        // Size wins before location; then retain the configured position / stable grid order.
-        val offset = initialOffset.takeIf { fits(it, size) }
-            ?: candidateOffsets(viewportWidth, viewportHeight).firstOrNull { fits(it, size) } ?: return null
-        return initial.copy(position = CarriedContainerPosition(anchor, offset), size = size)
+        return best
     }
 
     private data class GridBlock(val columns: IntRange, val rows: IntRange)
@@ -209,96 +251,42 @@ internal object LayoutGeometry {
         viewportWidth: Int,
         viewportHeight: Int,
         candidate: LayoutParticipant,
-        blockers: List<ResolvedPlacement>,
-        protectedRegions: List<UiRect> = emptyList(),
-    ): Boolean {
-        val candidateBounds = bounds(viewportWidth, viewportHeight, candidate)
-        return isFullyInViewport(candidateBounds, viewportWidth, viewportHeight) &&
-            protectedRegions.none { it.intersects(candidateBounds) } &&
-            blockers.none { candidateBounds.intersects(it.bounds) }
-    }
+    ): Boolean = isFullyInViewport(bounds(viewportWidth, viewportHeight, candidate), viewportWidth, viewportHeight)
 
     fun resolve(
         viewportWidth: Int,
         viewportHeight: Int,
         participants: List<LayoutParticipant>,
-        protectedRegions: List<UiRect> = emptyList(),
     ): GeometryResolution {
         val accepted = mutableListOf<ResolvedPlacement>()
         val collapsed = mutableSetOf<String>()
         participants.forEach { participant ->
             if (!participant.minimized) {
-                val bounds = bounds(viewportWidth, viewportHeight, participant)
-                if (isFullyInViewport(bounds, viewportWidth, viewportHeight) &&
-                    protectedRegions.none { it.intersects(bounds) } && accepted.none { it.bounds.intersects(bounds) }) {
-                    accepted += ResolvedPlacement(participant.instanceId, bounds)
-                } else {
+                val offset = nearestFreeOffset(viewportWidth, viewportHeight, participant)
+                if (offset == null) {
                     collapsed += participant.instanceId
+                } else {
+                    accepted += ResolvedPlacement(participant.instanceId,
+                        bounds(viewportWidth, viewportHeight, offset, participant.occupiedSize, participant.anchor))
                 }
             }
         }
         return GeometryResolution(accepted, collapsed)
     }
 
-    fun isStablePlacement(
-        viewportWidth: Int,
-        viewportHeight: Int,
-        candidate: LayoutParticipant,
-        blockers: List<ResolvedPlacement>,
-        currentResolution: GeometryResolution,
-        prospectiveParticipants: List<LayoutParticipant>,
-        requireCandidateAccepted: Boolean,
-        protectedRegions: List<UiRect> = emptyList(),
-    ): Boolean {
-        if (!isPlacementValid(viewportWidth, viewportHeight, candidate, blockers, protectedRegions)) {
-            return false
-        }
-
-        val prospective = resolve(viewportWidth, viewportHeight, prospectiveParticipants, protectedRegions)
-        return preservesAccepted(currentResolution, prospective) &&
-            (!requireCandidateAccepted || prospective.isAccepted(candidate.instanceId))
-    }
-
-    fun preservesAccepted(
-        currentResolution: GeometryResolution,
-        prospectiveResolution: GeometryResolution,
-        excludedInstanceId: String? = null,
-    ): Boolean = currentResolution.accepted
-        .asSequence()
-        .map(ResolvedPlacement::instanceId)
-        .filter { it != excludedInstanceId }
-        .all(prospectiveResolution::isAccepted)
-
-    /** A saved offset can be arbitrarily far offscreen after a resize. Search only the finite
-     * in-viewport grid, ranked by squared distance to that offset, then top to bottom, left to right.
-     * A previously absent participant cannot change resolution if it misses all expanded blockers. */
+    /** Clamp in grid units, not pixels. Never write this temporary offset back to the instance. */
     fun nearestFreeOffset(
         viewportWidth: Int,
         viewportHeight: Int,
         target: LayoutParticipant,
-        blockers: List<ResolvedPlacement>,
-        protectedRegions: List<UiRect>,
     ): GridOffset? {
         val origin = bounds(viewportWidth, viewportHeight, GridOffset(0, 0), target.occupiedSize, target.anchor)
         val columns = ceil(-origin.left / GRID_SIZE).toInt()..floor((viewportWidth - origin.right) / GRID_SIZE).toInt()
         val rows = ceil(-origin.top / GRID_SIZE).toInt()..floor((viewportHeight - origin.bottom) / GRID_SIZE).toInt()
         if (columns.isEmpty() || rows.isEmpty()) return null
         val saved = target.gridOffset
-        var best: GridOffset? = null
-        var bestDistance = Long.MAX_VALUE
-        for (y in rows) {
-            // Omit the constant saved.x² + saved.y² to avoid overflow at extreme saved offsets.
-            val vertical = y * (y - 2L * saved.y)
-            for (x in columns) {
-                val distance = vertical + x * (x - 2L * saved.x)
-                if (distance >= bestDistance) continue
-                val rect = origin.translated(x * GRID_SIZE, y * GRID_SIZE)
-                if (protectedRegions.any(rect::intersects) || blockers.any { rect.intersects(it.bounds) }) continue
-                bestDistance = distance
-                best = GridOffset(x, y)
-            }
-        }
-        return best
+        return if (saved.x in columns && saved.y in rows) saved
+            else GridOffset(saved.x.coerceIn(columns), saved.y.coerceIn(rows))
     }
 
     fun candidateOffsets(viewportWidth: Int, viewportHeight: Int): Sequence<GridOffset> = sequence {
@@ -311,13 +299,23 @@ internal object LayoutGeometry {
         }
     }
 
-    // Left/center screen anchors attach the module's left/top edge; right/bottom attach its far edge.
-    // Thus odd and even grid spans share the same origin phase at any one screen anchor.
+    // With less than one cell to spare an odd span can straddle the center but cannot start on
+    // its normal grid (e.g. a permanent title makes a 54px window exactly 63px high). Shift the
+    // phase by half a cell only in this case. Snapping, previews and resolution share this origin.
+    private fun tightCenter(extent: Int, span: Int, factor: Double): Boolean =
+        factor == 0.5 && span / GRID_SIZE.toInt() % 2 == 1 && extent - span in 0 until GRID_SIZE.toInt()
+
+    private fun origin(extent: Int, span: Int, factor: Double): Double = when {
+        factor == 1.0 -> extent.toDouble() - span
+        tightCenter(extent, span, factor) -> (extent - GRID_SIZE) / 2
+        else -> extent * factor
+    }
+
     private fun anchorOriginX(viewportWidth: Int, size: ModuleSize, anchor: LayoutAnchor): Double =
-        viewportWidth * anchor.horizontalFactor - (if (anchor.horizontalFactor == 1.0) size.width.toDouble() else 0.0)
+        origin(viewportWidth, size.width, anchor.horizontalFactor)
 
     private fun anchorOriginY(viewportHeight: Int, size: ModuleSize, anchor: LayoutAnchor): Double =
-        viewportHeight * anchor.verticalFactor - (if (anchor.verticalFactor == 1.0) size.height.toDouble() else 0.0)
+        origin(viewportHeight, size.height, anchor.verticalFactor)
 
     private fun candidatesAtRadius(radius: Int): List<GridOffset> {
         if (radius == 0) {

@@ -16,7 +16,6 @@ import net.minecraft.network.chat.Component
 import com.nullsora.latticeui.api.client.commands.HostCommandPort
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.layout.*
-import net.minecraft.client.gui.GuiGraphics
 
 /** Shared player-side extension input gates. Each host still owns its native fallback. */
 internal class ClientModuleHostContent(
@@ -117,9 +116,9 @@ internal class ClientModuleHostContent(
     /** A real host boundary, even when a top-left module's local bounds will not change. */
     fun geometryChanged() = runtime.cancelInput(ModuleInvalidation.GEOMETRY_CHANGED)
     fun suspend() = runtime.suspendContents()
-    internal fun render(target: ModuleRenderTarget, x: Double, y: Double, partialTick: Float) {
+    internal fun render(target: ModuleRenderTarget, x: Double, y: Double, partialTick: Float, onlyWindow: String? = null) {
         if (blocked()) runtime.cancelInput()
-        if (enabled()) runtime.render(target, x, y, partialTick) else runtime.suspendContents()
+        if (enabled()) runtime.render(target, x, y, partialTick, onlyWindow) else runtime.suspendContents()
     }
     override fun close() = content.close()
 }

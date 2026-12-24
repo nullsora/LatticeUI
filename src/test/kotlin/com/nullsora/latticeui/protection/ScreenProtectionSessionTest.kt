@@ -32,7 +32,7 @@ class ScreenProtectionSessionTest {
     private val body = UiRect(300.0, 200.0, 176.0, 166.0)
 
     @Test
-    fun `layout persistence and sharing retain saved positions but never reset or transfer screen protection settings`() {
+    fun `layout reset and sharing do not change the per-screen switch or share placement hints`() {
         val layouts = EditingTestModule.store(directory.resolve("layouts"))
         val protections = ScreenProtectionStore(directory.resolve("layouts"))
         val world = scope()
@@ -45,9 +45,9 @@ class ScreenProtectionSessionTest {
         val layoutFile = layouts.path(world, LayoutKind.SHARED_OVERLAY)
         val layoutBytes = Files.readAllBytes(layoutFile)
         val settings = protections.open(world, key).also { it.updateGeometry(body, emptyMap()) }
-        assertNotNull(settings.add(UiRect(-201.0, -191.0, 36.0, 63.0)))
+        settings.updateGeometry(savedBounds, emptyMap())
         layout.setProtectedRegions(settings.effectiveRegions)
-        assertTrue(layout.moduleViews.single().isTemporarilyCollapsed)
+        assertEquals(savedBounds, layout.moduleViews.single().displayBounds)
         assertFalse(layouts.saveIfChanged(layout))
         settings.updateGeometry(body.translated(100.0, 50.0), mapOf("recipe_book" to UiRect(9.0, 200.0, 150.0, 166.0)))
         layout.setProtectedRegions(settings.effectiveRegions)
@@ -70,20 +70,10 @@ class ScreenProtectionSessionTest {
         assertTrue(policyBytes.contentEquals(Files.readAllBytes(policyFile)))
         val reopenedPolicy = protections.open(world, key).also { it.updateGeometry(body, emptyMap()) }
         assertFalse(reopenedPolicy.enabled)
-        assertEquals(UiRect(-201.0, -191.0, 36.0, 63.0), reopenedPolicy.regions.single { it.source == ScreenProtectionSource.MANUAL }.relativeBounds)
         val reopenedLayout = EditingTestModule.store(directory.resolve("layouts")).open(world, LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
         reopenedLayout.setProtectedRegions(reopenedPolicy.effectiveRegions)
         assertEquals(savedBounds, reopenedLayout.moduleViews.single().displayBounds)
-
-        val recipientWorld = scope("recipient")
-        val recipientPolicy = protections.open(recipientWorld, key).also { it.updateGeometry(body, emptyMap()) }
-        assertTrue(recipientPolicy.remove("body"))
-        val recipientBytes = Files.readAllBytes(protections.path(recipientWorld, key))
-        val recipient = layouts.open(recipientWorld, LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
-        assertEquals(LayoutTransferResult.Imported(1, 0, emptyList<String>()), layouts.importLayout(recipient, exported.path.fileName.toString()))
-        assertEquals(savedBounds, recipient.moduleViews.single().displayBounds)
-        assertTrue(recipientBytes.contentEquals(Files.readAllBytes(protections.path(recipientWorld, key))))
-        assertTrue(protections.open(recipientWorld, key).also { it.updateGeometry(body, emptyMap()) }.regions.single().deleted)
+        assertTrue(protections.open(scope("recipient"), key).enabled)
     }
 
     @Test
@@ -108,7 +98,6 @@ class ScreenProtectionSessionTest {
         assertFalse(unbound.writable)
         assertEquals(ScreenProtectionWarning.NO_SCOPE, unbound.warning)
         assertFalse(unbound.setEnabled(false))
-        assertNull(unbound.add(UiRect(0.0, 0.0, 10.0, 10.0)))
         assertEquals(listOf(body), unbound.effectiveRegions)
         val layout = EditingTestModule.layout(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
         layout.setProtectedRegions(unbound.effectiveRegions)
@@ -133,7 +122,7 @@ class ScreenProtectionSessionTest {
         Files.createDirectories(store.path(scope(), key).parent)
         val file = store.path(scope(), key)
         val userFile = target.resolve("user.json")
-        Files.writeString(userFile, """{"version":1,"enabled":false,"regions":[]}""")
+        Files.writeString(userFile, """{"version":2,"enabled":false}""")
         val original = Files.readAllBytes(userFile)
         Files.createSymbolicLink(file, userFile)
         val unsafe = store.open(scope(), key).also { it.updateGeometry(body, emptyMap()) }
@@ -156,58 +145,25 @@ class ScreenProtectionSessionTest {
     }
 
     @Test
-    fun `invalid edits and geometry are rejected before changing saved protection and bounded capacity is explicit`() {
-        val store = ScreenProtectionStore(directory.resolve("protection"))
-        val settings = store.open(scope(), key)
-        settings.updateGeometry(body, emptyMap())
-        val id = requireNotNull(settings.add(UiRect(-291.0, -191.0, 36.0, 63.0)))
-        val original = Files.readAllBytes(store.path(scope(), key))
-        for (invalid in listOf(UiRect(Double.NaN, 0.0, 1.0, 1.0), UiRect(0.0, 0.0, 0.0, 1.0),
-            UiRect(-1_000_001.0, 0.0, 1.0, 1.0), UiRect(0.0, 0.0, 4097.0, 1.0))) {
-            assertNull(settings.add(invalid))
-            assertFalse(settings.update(id, invalid))
-            assertEquals(ScreenProtectionWarning.INVALID_EDIT, settings.warning)
-            assertTrue(settings.writable)
-            assertThrows(IllegalArgumentException::class.java) { settings.updateGeometry(invalid, emptyMap()) }
-            assertThrows(IllegalArgumentException::class.java) { settings.updateGeometry(body, mapOf("recipe_book" to invalid)) }
-            assertEquals(listOf(body, UiRect(9.0, 9.0, 36.0, 63.0)), settings.effectiveRegions)
-            assertTrue(original.contentEquals(Files.readAllBytes(store.path(scope(), key))))
-        }
-        assertThrows(IllegalArgumentException::class.java) { settings.updateGeometry(body, mapOf("manual:collision" to body)) }
-        for (index in 1..127) assertNotNull(settings.add(UiRect(index.toDouble(), 0.0, 1.0, 1.0)))
-        val atCapacity = Files.readAllBytes(store.path(scope(), key))
-        assertNull(settings.add(UiRect(0.0, 0.0, 1.0, 1.0)))
-        assertEquals(ScreenProtectionWarning.INVALID_EDIT, settings.warning)
-        assertTrue(atCapacity.contentEquals(Files.readAllBytes(store.path(scope(), key))))
-        val reopened = store.open(scope(), key).also { it.updateGeometry(body, emptyMap()) }
-        assertEquals(128, reopened.regions.count { it.source == ScreenProtectionSource.MANUAL })
-        val layout = EditingTestModule.layout(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
-        layout.setProtectedRegions(reopened.effectiveRegions)
-        assertTrue(layout.moduleViews.single().isTemporarilyCollapsed)
-        assertTrue(settings.remove(id))
-        assertNotNull(settings.add(UiRect(0.0, 0.0, 1.0, 1.0)))
-        assertNull(settings.warning)
-    }
-
-    @Test
     fun `external edits and unsafe files or locks reject actions without changing live settings or user files`() {
         val store = ScreenProtectionStore(directory.resolve("protection"))
         val settings = store.open(scope(), key)
         settings.updateGeometry(body, emptyMap())
-        val id = requireNotNull(settings.add(UiRect(-291.0, -191.0, 36.0, 63.0)))
+        assertTrue(settings.setEnabled(false))
+        assertTrue(settings.setEnabled(true))
         val file = store.path(scope(), key)
         val saved = Files.readAllBytes(file)
-        val external = """{"version":1,"enabled":false,"regions":[]}""".toByteArray()
+        val external = """{"version":2,"enabled":false}""".toByteArray()
         Files.write(file, external)
         assertFalse(settings.setEnabled(false))
         assertEquals(ScreenProtectionWarning.EXTERNAL_CHANGE, settings.warning)
         assertFalse(settings.writable)
         assertTrue(settings.enabled)
-        assertTrue(settings.regions.any { it.id == id })
+        assertEquals(listOf(body), settings.effectiveRegions)
         assertTrue(external.contentEquals(Files.readAllBytes(file)))
         val layout = EditingTestModule.layout(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
         layout.setProtectedRegions(settings.effectiveRegions)
-        assertTrue(layout.moduleViews.single().isTemporarilyCollapsed)
+        assertFalse(layout.moduleViews.single().isTemporarilyCollapsed)
 
         Files.write(file, saved)
         val lock = file.resolveSibling("${file.fileName}.lock")
@@ -247,21 +203,14 @@ class ScreenProtectionSessionTest {
         val store = ScreenProtectionStore(directory.resolve("protection"))
         val file = store.path(scope(), key)
         Files.createDirectories(file.parent)
-        val valid = """{"version":1,"enabled":true,"regions":[]}"""
-        val manual = """{"id":"manual:test","source":"MANUAL","bounds":{"left":-1,"top":2,"width":3,"height":4}}"""
+        val valid = """{"version":2,"enabled":true}"""
         val invalid = listOf(
-            valid.replace("\"version\":1", "\"version\":2"),
+            valid.replace("\"version\":2", "\"version\":1"),
             valid.replace("true", "\"true\""),
-            valid.replace("[]", "[$manual,$manual]"),
-            valid.replace("[]", "[${manual.replace("\"width\":3", "\"width\":0")}]"),
-            valid.replace("[]", "[${manual.replace("\"left\":-1", "\"left\":1000001")}]"),
-            valid.replace("[]", "[${manual.replace("\"height\":4", "\"height\":4097")}]"),
-            valid.replace("[]", "[${manual.replace("\"top\":2", "\"top\":1e999")}]"),
-            valid.replace("[]", "[${manual.replace("\"top\":2", "\"top\":\"2\"")}]"),
-            valid.replace("[]", (0..128).joinToString(",", "[", "]") { manual.replace("manual:test", "manual:$it") }),
+            valid.replace("true", "true,\"regions\":[]"),
             valid.replace("\"enabled\":true", "\"enabled\":true,\"enabled\":false"),
             valid.replace("\"enabled\":true", "\"enabled\":true,\"inventory\":[]"),
-            valid.replace("[]", "[".repeat(100) + "]".repeat(100)),
+            valid.replace("true", "[".repeat(100) + "]".repeat(100)),
             valid + " garbage",
             "x".repeat(65 * 1024),
         ).map { it.toByteArray(Charsets.UTF_8) } + listOf(byteArrayOf(0xC3.toByte(), 0x28))
@@ -277,86 +226,51 @@ class ScreenProtectionSessionTest {
             layout.setProtectedRegions(settings.effectiveRegions)
             assertFalse(layout.moduleViews.single().isTemporarilyCollapsed)
             assertFalse(settings.setEnabled(false))
-            assertNull(settings.add(UiRect(0.0, 0.0, 10.0, 10.0)))
-            assertFalse(settings.restoreDefaults())
             assertTrue(original.contentEquals(Files.readAllBytes(file)))
         }
     }
 
     @Test
-    fun `automatic regions can be overridden or deleted and defaults follow geometry without ghost recipe protection`() {
-        val store = ScreenProtectionStore(directory.resolve("protection"))
+    fun `only visible automatic body book and tabs are suggested without storing geometry`() {
+        val store = ScreenProtectionStore(directory)
         val settings = store.open(scope(), key)
-        val recipe = UiRect(9.0, 9.0, 150.0, 166.0)
-        settings.updateGeometry(body, mapOf("recipe_book" to recipe))
-        val layout = EditingTestModule.layout(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
-        layout.setProtectedRegions(settings.effectiveRegions)
-        assertTrue(layout.moduleViews.single().isTemporarilyCollapsed)
-        assertTrue(settings.update("recipe_book", UiRect(-250.0, -150.0, 20.0, 20.0)))
-        assertTrue(settings.remove("body"))
-        val bytes = Files.readAllBytes(store.path(scope(), key))
-        val reopened = store.open(scope(), key)
-        reopened.updateGeometry(body, mapOf("recipe_book" to recipe))
-        assertTrue(reopened.regions.single { it.id == "body" }.deleted)
-        assertTrue(reopened.regions.single { it.id == "recipe_book" }.modified)
-        assertEquals(listOf(UiRect(50.0, 50.0, 20.0, 20.0)), reopened.effectiveRegions)
-        layout.setProtectedRegions(reopened.effectiveRegions)
-        assertFalse(layout.moduleViews.single().isTemporarilyCollapsed)
-        reopened.updateGeometry(body.translated(100.0, 50.0), emptyMap())
-        assertTrue(reopened.effectiveRegions.isEmpty(), "closed recipe book does not leave its override active")
-        assertFalse(reopened.regions.single { it.id == "recipe_book" }.active)
-        reopened.updateGeometry(body.translated(100.0, 50.0), mapOf("recipe_book" to recipe))
-        assertEquals(listOf(UiRect(150.0, 100.0, 20.0, 20.0)), reopened.effectiveRegions)
-        assertTrue(bytes.contentEquals(Files.readAllBytes(store.path(scope(), key))), "geometry must never save")
-        assertTrue(reopened.remove("recipe_book"))
-        assertTrue(store.open(scope(), key).also { it.updateGeometry(body, mapOf("recipe_book" to recipe)) }
-            .effectiveRegions.isEmpty())
-        val manual = requireNotNull(reopened.add(UiRect(-100.0, 0.0, 20.0, 20.0)))
-        assertTrue(reopened.update(manual, UiRect(-101.0, -2.0, 22.0, 21.0)))
-        assertTrue(reopened.remove(manual))
-        assertTrue(reopened.restoreDefaults())
-        val defaults = store.open(scope(), key)
-        defaults.updateGeometry(body, mapOf("recipe_book" to recipe))
-        assertEquals(listOf(recipe, body), defaults.effectiveRegions)
-        val savedDefaults = Files.readAllBytes(store.path(scope(), key))
-        defaults.updateGeometry(body.translated(5.0, 7.0), mapOf("recipe_book" to recipe.translated(5.0, 7.0)))
-        assertEquals(listOf(recipe.translated(5.0, 7.0), body.translated(5.0, 7.0)), defaults.effectiveRegions)
-        assertTrue(savedDefaults.contentEquals(Files.readAllBytes(store.path(scope(), key))))
+        val book = UiRect(140.0, 200.0, 150.0, 166.0)
+        val tab = UiRect(112.0, 210.0, 28.0, 32.0)
+        val visible = linkedMapOf("body" to body, "recipe_book" to book, "recipe_tabs:2" to tab)
+        settings.updateGeometry(body, visible)
+        visible.clear()
+        assertEquals(listOf(body, book, tab), settings.effectiveRegions)
+        assertThrows(IllegalArgumentException::class.java) {
+            settings.updateGeometry(body, mapOf("recipe_book" to book.copy(width = Double.NaN)))
+        }
+        assertEquals(listOf(body, book, tab), settings.effectiveRegions)
+        val shifted = body.translated(-80.0, 0.0)
+        settings.updateGeometry(shifted, emptyMap())
+        assertEquals(listOf(shifted), settings.effectiveRegions)
+        assertFalse(Files.exists(store.path(scope(), key)))
     }
 
     @Test
-    fun `manual relative protection and disabled setting save immediately and reopen only for the same scope and class pair`() {
-        val store = ScreenProtectionStore(directory.resolve("protection"))
+    fun `only enabled is persisted per environment and exact screen menu pair`() {
+        val store = ScreenProtectionStore(directory)
         val settings = store.open(scope(), key)
         settings.updateGeometry(body, emptyMap())
-        assertTrue(settings.enabled)
-        assertTrue(settings.writable)
-        assertNull(settings.warning)
-        assertFalse(Files.exists(store.path(scope(), key)), "runtime defaults do not create files")
-        val id = requireNotNull(settings.add(UiRect(-291.0, -191.0, 36.0, 63.0)))
-        val layout = EditingTestModule.layout(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
-        layout.setProtectedRegions(settings.effectiveRegions)
-        assertTrue(layout.moduleViews.single().isTemporarilyCollapsed)
-        assertEquals(GridOffset(1, 1), layout.moduleViews.single().gridOffset)
-        assertEquals(0L, layout.layoutRevision)
-        val reloaded = ScreenProtectionStore(directory.resolve("protection")).open(scope(), key)
-        reloaded.updateGeometry(body.translated(100.0, 50.0), emptyMap())
-        val manual = reloaded.regions.single { it.id == id }
-        assertEquals(ScreenProtectionSource.MANUAL, manual.source)
-        assertEquals(UiRect(-291.0, -191.0, 36.0, 63.0), manual.relativeBounds)
-        assertEquals(UiRect(109.0, 59.0, 36.0, 63.0), manual.bounds)
-        layout.setProtectedRegions(reloaded.effectiveRegions)
-        assertFalse(layout.moduleViews.single().isTemporarilyCollapsed)
-        assertTrue(reloaded.setEnabled(false))
-        val disabled = store.open(scope(), key)
-        disabled.updateGeometry(body, emptyMap())
-        assertFalse(disabled.enabled)
-        assertTrue(disabled.effectiveRegions.isEmpty())
-        assertEquals(2, disabled.regions.size, "disable retains both automatic and manual settings")
+        assertTrue(settings.setEnabled(false))
+        assertTrue(settings.effectiveRegions.isEmpty())
+        val record = JsonParser.parseString(Files.readString(store.path(scope(), key))).asJsonObject
+        assertEquals(setOf("version", "enabled"), record.keySet())
+        assertFalse(record.get("enabled").asBoolean)
         assertTrue(store.open(scope("other"), key).enabled)
+        assertTrue(store.open(LayoutEnvironment.multiplayer("example.org"), key).enabled)
         assertTrue(store.open(scope(), key.copy(menuClass = "example.OtherMenu")).enabled)
         assertTrue(store.open(scope(), key.copy(screenClass = "example.OtherScreen")).enabled)
-        assertTrue(disabled.setEnabled(true))
-        assertTrue(layout.moduleViews.none { it.type.isCarried }, "settings cannot restore inventory access")
+        val reopened = store.open(scope(), key)
+        assertFalse(reopened.enabled)
+        assertNull(reopened.warning)
+        reopened.updateGeometry(body, emptyMap())
+        assertTrue(reopened.effectiveRegions.isEmpty())
+        assertTrue(reopened.setEnabled(true))
+        assertEquals(listOf(body), reopened.effectiveRegions)
+        assertTrue(store.open(scope(), key).enabled)
     }
 }

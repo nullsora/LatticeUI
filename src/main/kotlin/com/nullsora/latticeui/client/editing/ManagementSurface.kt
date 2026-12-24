@@ -1,8 +1,9 @@
 package com.nullsora.latticeui.client.editing
 
-import com.nullsora.latticeui.layout.ModuleView
+import com.nullsora.latticeui.client.theme.UiColors
 import com.nullsora.latticeui.layout.UiRect
 import kotlin.math.roundToInt
+import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.Button
@@ -15,6 +16,23 @@ internal const val PANEL_GAP = 3
 internal const val PANEL_CONTROL_HEIGHT = 20
 internal const val PANEL_NOTICE_HEIGHT = 20
 
+/** Keep native activation, narration, focus and scrolling labels, replacing only our button skin. */
+internal class PanelButton(builder: Button.Builder) : Button(builder) {
+    var pressed = false
+    override fun renderWidget(gui: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
+        val fill = when {
+            !active -> UiColors.disabled
+            pressed && isHovered -> UiColors.pressed
+            isHoveredOrFocused -> UiColors.hover
+            else -> UiColors.control
+        }
+        gui.fill(x, y, x + width, y + height, fill)
+        gui.renderOutline(x, y, width, height, if (active && isHoveredOrFocused) UiColors.outline else UiColors.border)
+        val color = (if (active) UiColors.fontText else UiColors.fontMuted) ?: return
+        renderString(gui, Minecraft.getInstance().font, color)
+    }
+}
+
 /** Only the two panel views use this surface: clipped content, scrolling and native widget registration. */
 internal class ManagementSurface {
     private var viewport = UiRect(0.0, 0.0, 0.0, 0.0)
@@ -22,10 +40,9 @@ internal class ManagementSurface {
     private var scroll = 0
     private var addWidget: ((Button) -> Button)? = null
     private val widgets = mutableListOf<Button>()
-    private val navigationWidgets = mutableSetOf<Button>()
     private val fixedWidgets = mutableSetOf<Button>()
     private val releaseWidgets = mutableSetOf<Button>()
-    private var pressedReleaseWidget: Button? = null
+    private var pressedWidget: Button? = null
     private var headerHeight = 0
 
     val left: Int get() = viewport.left.toInt()
@@ -37,7 +54,6 @@ internal class ManagementSurface {
     fun clearWidgets() {
         widgets.forEach { it.visible = false; it.setFocused(false); it.setTooltip(null) }
         widgets.clear()
-        navigationWidgets.clear()
         fixedWidgets.clear()
         releaseWidgets.clear()
         cancelPress()
@@ -66,26 +82,28 @@ internal class ManagementSurface {
     fun click(x: Double, y: Double, button: Int): Boolean {
         if (!contains(x, y)) return false
         val target = widgets.asReversed().firstOrNull { it.visible && it.active && it.isMouseOver(x, y) } ?: return false
-        if (button == GLFW_MOUSE_BUTTON_LEFT && target in releaseWidgets) {
-            pressedReleaseWidget = target
-            return true
+        if (button == GLFW_MOUSE_BUTTON_LEFT) {
+            pressedWidget = target
+            (target as? PanelButton)?.pressed = true
+            if (target in releaseWidgets) return true
         }
         return target.mouseClicked(x, y, button)
     }
 
     fun takeRelease(x: Double, y: Double, button: Int): Button? {
         if (button != GLFW_MOUSE_BUTTON_LEFT) return null
-        val target = pressedReleaseWidget
+        val target = pressedWidget
         cancelPress()
-        return target?.takeIf { contains(x, y) && it.isMouseOver(x, y) }
+        return target?.takeIf { it in releaseWidgets && contains(x, y) && it.isMouseOver(x, y) }
     }
 
-    fun cancelPress() { pressedReleaseWidget = null }
+    fun cancelPress() {
+        (pressedWidget as? PanelButton)?.pressed = false
+        pressedWidget = null
+    }
 
     fun focusedReleaseAction(focus: GuiEventListener?): Button? =
         (focus as? Button)?.takeIf { it in releaseWidgets && it.isFocused && it.visible && it.active }
-
-    fun confirmsDraftAt(x: Double, y: Double): Boolean = navigationWidgets.none { it.visible && it.active && it.isMouseOver(x, y) }
 
     fun scrollBy(delta: Double): Boolean {
         val step = if (delta > 0) -23 else 23
@@ -101,7 +119,6 @@ internal class ManagementSurface {
         width: Int,
         message: Component,
         tooltip: Tooltip? = null,
-        confirmDraft: Boolean = true,
         fixed: Boolean = false,
         activateOnRelease: Boolean = false,
         onPress: () -> Unit,
@@ -110,14 +127,13 @@ internal class ManagementSurface {
         val builder = Button.builder(message) { onPress() }.bounds(left, top, width.coerceAtLeast(1), PANEL_CONTROL_HEIGHT)
         builder.tooltip(tooltip)
         val register = checkNotNull(addWidget) { "ManagementSurface must be bound before adding widgets" }
-        val widget = register(builder.build())
+        val widget = register(PanelButton(builder))
         // AbstractWidget checks visible in click, hover, and focus navigation. Scissor alone
         // only affects rendering; a partially clipped button must not still activate by keyboard.
         widget.visible = viewport.width > 0 && viewport.height > 0 &&
             left >= viewport.left && top >= viewport.top + (if (fixed) 0 else headerHeight) &&
             left + widget.width <= viewport.right && top + PANEL_CONTROL_HEIGHT <= (if (fixed) viewport.top + headerHeight else viewport.bottom)
         widgets += widget
-        if (!confirmDraft) navigationWidgets += widget
         if (fixed) fixedWidgets += widget
         if (activateOnRelease) releaseWidgets += widget
         return widget
@@ -164,7 +180,6 @@ internal interface ManagementContent {
     val height: Int
     val noticeTop: Int
     val headerHeight: Int get() = 0
-    val selectedModule: ModuleView? get() = null
     fun prepare()
     fun build()
     fun render(gui: GuiGraphics, font: Font)

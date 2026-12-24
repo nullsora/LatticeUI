@@ -1,6 +1,7 @@
 package com.nullsora.latticeui.client.editing
 
 import com.nullsora.latticeui.client.rendering.ClientText
+import com.nullsora.latticeui.client.theme.UiColors
 import com.nullsora.latticeui.layout.ModuleView
 import com.nullsora.latticeui.protection.ScreenProtectionSession
 import net.minecraft.client.gui.Font
@@ -16,7 +17,7 @@ internal class ManagementListContent(
     private val openAdd: () -> Unit,
     private val openTransfer: () -> Unit,
     private val requestRebuild: () -> Unit,
-    private val openProtection: (() -> Unit)? = null,
+    private val openPalette: () -> Unit,
     private val protection: ScreenProtectionSession? = null,
     private val setProtectionEnabled: (Boolean) -> Unit = {},
     private val textHeight: (Component, Int) -> Int = { _, _ -> PANEL_NOTICE_HEIGHT },
@@ -55,11 +56,7 @@ internal class ManagementListContent(
         page = page.coerceIn(0, pageCount - 1)
         entries = all.drop(page * PAGE_SIZE).take(PAGE_SIZE)
 
-        val headerRows = when {
-            openProtection != null -> 3
-            openVanillaInventory != null -> 2
-            else -> 1
-        }
+        val headerRows = 2 + (if (openVanillaInventory != null) 1 else 0) + (if (protection != null) 1 else 0)
         explanationTop = (PANEL_CONTROL_HEIGHT + PANEL_GAP) * headerRows
         val entryTop = explanationTop + explanationHeight
         val noticeTop = entryTop + entries.size * ENTRY_HEIGHT + PANEL_GAP
@@ -75,21 +72,24 @@ internal class ManagementListContent(
             }.active = protection.writable
             return
         }
-        surface.button(surface.left, 0, surface.width, Component.translatable("screen.latticeui.manage.add.open"), confirmDraft = false) {
+        surface.button(surface.left, 0, surface.width, Component.translatable("screen.latticeui.manage.add.open")) {
             openAdd()
         }.active = session.moduleTypes.isNotEmpty() || hasRegisteredTypes()
         openVanillaInventory?.let { open ->
             surface.button(surface.left, PANEL_CONTROL_HEIGHT + PANEL_GAP, surface.width,
                 Component.translatable("screen.latticeui.controls.show_vanilla_inventory"),
-                confirmDraft = false, activateOnRelease = true, onPress = open)
+                activateOnRelease = true, onPress = open)
         }
-        openProtection?.let { open ->
-            surface.button(surface.left, PANEL_CONTROL_HEIGHT + PANEL_GAP, surface.width,
-                Component.translatable("screen.latticeui.protection.open"), confirmDraft = false) { open() }
-        }
+        val paletteTop = (if (openVanillaInventory != null) 2 else 1) * (PANEL_CONTROL_HEIGHT + PANEL_GAP)
+        // Like the taskbar gear, keep a native hint to find the editor even with invisible labels.
+        val paletteLabel = Component.translatable("latticeui.palette.title")
+        surface.button(surface.left, paletteTop, surface.width, paletteLabel, Tooltip.create(paletteLabel), onPress = openPalette)
         protection?.let { settings ->
-            surface.button(surface.left, 2 * (PANEL_CONTROL_HEIGHT + PANEL_GAP), surface.width,
-                Component.translatable("screen.latticeui.protection.disable")) { setProtectionEnabled(false) }.active = settings.writable
+            surface.button(surface.left, paletteTop + PANEL_CONTROL_HEIGHT + PANEL_GAP, surface.width,
+                Component.translatable("screen.latticeui.protection.disable"),
+                Tooltip.create(Component.translatable("screen.latticeui.protection.scope_short"))) {
+                setProtectionEnabled(false)
+            }.active = settings.writable
         }
         entries.forEachIndexed { index, module ->
             addEntry(module, layout.entryTop + index * ENTRY_HEIGHT)
@@ -112,7 +112,7 @@ internal class ManagementListContent(
             }.active = page + 1 < pageCount
         }
         surface.button(surface.left, transferTop, surface.width,
-            Component.translatable("screen.latticeui.transfer.open"), confirmDraft = false) {
+            Component.translatable("screen.latticeui.transfer.open")) {
             openTransfer()
         }
     }
@@ -120,7 +120,7 @@ internal class ManagementListContent(
     private fun addEntry(module: ModuleView, relativeTop: Int) {
         val action = ModuleAction.RECOVER
         surface.button(surface.right - actionWidth, relativeTop, actionWidth, Component.translatable(action.translationKey),
-            Tooltip.create(entryName(module).append("\n").append(status(module)))) {
+            Tooltip.create(entryName(module).append("\n").append(Component.translatable("screen.latticeui.manage.status.collapsed_out_of_bounds")))) {
             val result = ui.performModuleAction(module.instanceId, action)
             showNotice(when (result) {
                 EditResult.SAVED -> null
@@ -139,29 +139,26 @@ internal class ManagementListContent(
 
     override fun render(gui: GuiGraphics, font: Font) {
         protectionExplanation?.let { message ->
+            val color = if (protection?.warning != null) 0xFFFF7777.toInt() else UiColors.fontMuted ?: return@let
             if (surface.width > 0) font.split(message, surface.width).forEachIndexed { index, line ->
-                gui.drawString(font, line, surface.left, surface.y(explanationTop) + index * 9,
-                    if (protection?.warning != null) 0xFFFF7777.toInt() else STATUS_COLOR)
+                gui.drawString(font, line, surface.left, surface.y(explanationTop) + index * 9, color)
             }
         }
         if (protection?.enabled == false) return
+        val textColor = UiColors.fontText ?: return
         entries.forEachIndexed { index, module ->
             val rowTop = surface.y(layout.entryTop + index * ENTRY_HEIGHT)
             val number = Component.literal("#${module.instanceNumber}")
             val numberWidth = font.width(number)
             val numberLeft = surface.right - actionWidth - PANEL_GAP - numberWidth
             ClientText.draw(gui, font, Component.translatable(module.type.titleTranslationKey), surface.left, rowTop + 6,
-                numberLeft - surface.left - PANEL_GAP, TEXT_COLOR)
-            ClientText.draw(gui, font, number, numberLeft, rowTop + 6, numberWidth, TEXT_COLOR)
+                numberLeft - surface.left - PANEL_GAP, textColor)
+            ClientText.draw(gui, font, number, numberLeft, rowTop + 6, numberWidth, textColor)
         }
         if (pageCount > 1) ClientText.centered(gui, font, Component.literal("${page + 1}/$pageCount"),
             (surface.left + surface.right) / 2, surface.y(layout.pageTop) + 6,
-            surface.width - PAGE_BUTTON_WIDTH * 2 - PANEL_GAP * 2, STATUS_COLOR)
+            surface.width - PAGE_BUTTON_WIDTH * 2 - PANEL_GAP * 2, UiColors.fontMuted)
     }
-
-    private fun status(module: ModuleView): Component = Component.translatable(
-        if (module.isOffscreen) "screen.latticeui.manage.status.collapsed_out_of_bounds"
-        else "screen.latticeui.manage.status.collapsed_conflict")
 
     private data class Layout(
         val entryTop: Int,
@@ -175,7 +172,5 @@ internal class ManagementListContent(
         const val ENTRY_HEIGHT = PANEL_CONTROL_HEIGHT + PANEL_GAP
         const val ACTION_WIDTH = 56
         const val PAGE_BUTTON_WIDTH = 46
-        val TEXT_COLOR = 0xFFFFFFFF.toInt()
-        val STATUS_COLOR = 0xFFB9C8DD.toInt()
     }
 }

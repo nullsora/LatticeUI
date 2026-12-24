@@ -9,6 +9,7 @@ internal data class DragPreview(
 internal data class ResolvedModule(
     val instance: ModuleInstance,
     val bounds: UiRect,
+    val committedBounds: UiRect,
     val isDragging: Boolean,
     val isDragPreviewValid: Boolean,
     val dragPreviewOffset: GridOffset?,
@@ -22,6 +23,7 @@ internal class LayoutResolutionCache(private val measurement: LayoutMeasurementP
     private var instancesById: Map<String, ModuleInstance> = emptyMap()
     private var resolvedById: Map<String, ResolvedModule> = emptyMap()
     private var minimized: List<ModuleInstance> = emptyList()
+    private var taskbar: List<ModuleInstance> = emptyList()
     private val views = mutableMapOf<String, ModuleView>()
     private var calculationCount = 0L
     private var totalNanos: Long? = null
@@ -38,7 +40,7 @@ internal class LayoutResolutionCache(private val measurement: LayoutMeasurementP
         viewportHeight: Int,
         instances: List<ModuleInstance>,
         dragPreview: DragPreview?,
-        protectedRegions: List<UiRect> = emptyList(),
+        windows: Map<String, WindowOrder>,
     ) {
         val clock = measurement.clock()
         val startedAt = clock?.invoke()
@@ -50,7 +52,6 @@ internal class LayoutResolutionCache(private val measurement: LayoutMeasurementP
             viewportWidth,
             viewportHeight,
             instances.map { it.toLayoutParticipant() },
-            protectedRegions,
         )
         resolvedModules = committedResolution.accepted.mapNotNull { placement ->
             val instance = instancesById[placement.instanceId] ?: return@mapNotNull null
@@ -58,6 +59,7 @@ internal class LayoutResolutionCache(private val measurement: LayoutMeasurementP
             ResolvedModule(
                 instance = instance,
                 bounds = preview?.let { boundsFor(instance, it.gridOffset) } ?: placement.bounds,
+                committedBounds = placement.bounds,
                 isDragging = preview != null,
                 isDragPreviewValid = preview?.isValid ?: true,
                 dragPreviewOffset = preview?.gridOffset,
@@ -70,12 +72,31 @@ internal class LayoutResolutionCache(private val measurement: LayoutMeasurementP
         instances.forEachIndexed { index, instance ->
             views[instance.instanceId] = toView(instance, index + 1)
         }
+        reorder(windows)
         lastNanos = if (clock != null && startedAt != null) (clock() - startedAt).coerceAtLeast(0) else null
         lastNanos?.let { totalNanos = (totalNanos ?: 0L) + it }
         calculationCount += 1
     }
 
     fun instanceById(id: String): ModuleInstance? = instancesById[id]
+
+    /** Reorder only the projections; geometry, management numbers and visibility lifetimes stay put. */
+    fun reorder(windows: Map<String, WindowOrder>) {
+        resolvedModules = resolvedById.values.sortedWith(compareBy(
+            { windows.getValue(it.instance.instanceId).alwaysOnTop },
+            { windows.getValue(it.instance.instanceId).stack },
+        ))
+        taskbar = instancesById.values.filter { it.isMinimized || isExpanded(it.instanceId) }
+            .sortedBy { windows.getValue(it.instanceId).taskbar }
+        for ((id, view) in views) {
+            val pinned = windows.getValue(id).alwaysOnTop
+            if (pinned != view.alwaysOnTop) views[id] = view.copy(alwaysOnTop = pinned)
+        }
+    }
+
+    fun taskbarModuleViews(): List<ModuleView> = taskbar.map(::viewFor)
+
+    fun frontWindowId(): String? = resolvedModules.lastOrNull()?.instance?.instanceId
 
     fun moduleViews(): List<ModuleView> = instancesById.values.map(::viewFor)
 
@@ -131,7 +152,7 @@ internal class LayoutResolutionCache(private val measurement: LayoutMeasurementP
             isDragPreviewValid = resolved?.isDragPreviewValid ?: true,
             dragPreviewOffset = resolved?.dragPreviewOffset,
             variantId = instance.variantId,
-            committedBounds = if (resolved != null) savedBounds else null,
+            committedBounds = resolved?.committedBounds,
             settings = instance.settings,
             settingsRevision = instance.settingsRevision,
             titleDisplay = instance.titleDisplay,

@@ -42,6 +42,152 @@ class LayoutPersistenceTest {
         types: List<ModuleType> = inventoryTypes): LayoutSession = open(scope, kind, types)
 
     @Test
+    fun `stack hits taskbar and temporary hiding are independent and failed edits restore all three`() {
+        val layout = LayoutSession(availableTypes = inventoryTypes).also { it.resize(900, 600) }
+        val (main, hotbar) = layout.moduleViews.map { it.instanceId }
+        val original = listOf(main, hotbar)
+        layout.setProtectedBounds(UiRect(0.0, 0.0, 900.0, 600.0))
+        for (id in original) assertTrue(layout.restoreModuleAt(id, 90.0, 90.0))
+        val before = layout.layoutMetrics
+        assertEquals(hotbar, layout.windowAt(96.0, 96.0)?.instanceId)
+        assertTrue(layout.activateWindow(main))
+        assertEquals(main, layout.windowAt(96.0, 96.0)?.instanceId)
+        assertTrue(layout.toggleWindowPin(hotbar))
+        assertTrue(layout.activateWindow(main))
+        assertEquals(main, layout.activeWindowId)
+        assertEquals(hotbar, layout.windowAt(96.0, 96.0)?.instanceId)
+        assertEquals(original, layout.visibleModuleViews.map { it.instanceId })
+        assertTrue(layout.moveTaskbarEntry(hotbar, 0))
+        assertEquals(original.reversed(), layout.taskbarModuleViews.map { it.instanceId })
+        assertEquals(before, layout.layoutMetrics, "ordering is not a geometry edit")
+        assertTrue(layout.minimizeModule(hotbar))
+        layout.toggleWindowsHidden()
+        assertTrue(layout.visibleModuleViews.isEmpty())
+        assertNull(layout.windowAt(96.0, 96.0))
+        assertNull(layout.activeWindowId)
+        assertFalse(layout.isModuleExpanded(main))
+        val hidden = layout.taskbarModuleViews
+        assertEquals(original.reversed(), hidden.map { it.instanceId })
+        assertEquals(listOf(true, false), hidden.map { it.isMinimized })
+        assertFalse(layout.commitEdit({ false }) {
+            layout.restoreModule(hotbar) && layout.toggleWindowPin(hotbar) && layout.moveTaskbarEntry(main, 0)
+        })
+        assertTrue(layout.windowsHidden)
+        assertEquals(hidden, layout.taskbarModuleViews)
+        layout.toggleWindowsHidden()
+        assertEquals(main, layout.activeWindowId)
+        layout.toggleWindowsHidden()
+        assertTrue(layout.activateWindow(hotbar))
+        assertFalse(layout.windowsHidden)
+        assertEquals(hotbar, layout.activeWindowId)
+        assertEquals(original, layout.visibleModuleViews.map { it.instanceId })
+        assertTrue(layout.visibleModuleViews.last().alwaysOnTop)
+        layout.resize(170, 30)
+        assertEquals(listOf(hotbar), layout.taskbarModuleViews.map { it.instanceId })
+    }
+
+    @Test
+    fun `late grants use saved ranks across both layers and cannot take focus or resurrect hidden sources`() {
+        val world = scope("late-grants")
+        val player = UUID(0, 87)
+        val types = inventoryTypes + ModuleType.CARRIED_SHULKER
+        val store = LayoutStore(directory)
+        val layout = store.open(world, LayoutKind.BACKPACK, types, player).also { it.resize(900, 600) }
+        val tabs = CarriedContainerTabs(layout)
+        val persistence = LayoutPresentationPersistence(layout, { store }, tabs)
+        val (main, hotbar) = layout.moduleViews.map { it.instanceId }
+        val grants = (0..1).map { State(1, 20L + it, playerMain(5 + it), 0, bankId = it, epoch = 1) }
+        val (first, second) = grants.map { grant ->
+            val view = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(true))))
+            requireNotNull(tabs.activate(view.instanceId, grant))
+            assertTrue(persistence.rememberOpen(grant))
+            view.instanceId
+        }
+        val path = store.presentationPath(world, player)
+        val before = Files.readString(path)
+        assertTrue(layout.setWindowPinned(first, true))
+        assertTrue(layout.moveTaskbarEntry(first, 0))
+        assertTrue(layout.activateWindow(hotbar))
+        assertEquals(before, Files.readString(path), "input alone never writes files")
+        assertEquals(listOf(20L, 21L), tabs.eligibleTokens(true))
+        layout.toggleWindowsHidden()
+        assertTrue(tabs.eligibleTokens(true).isEmpty())
+        assertTrue(tabs.currentAccesses.isEmpty())
+        assertEquals(2, tabs.accesses.size)
+        assertTrue(layout.collapsedCarriedContainerIds.isEmpty())
+        assertTrue(layout.captureCarriedContainerPresentation(second) != null)
+        // Normal GUI retirement precedes the final save in both hosts.
+        for (grant in grants) {
+            assertTrue(persistence.presentation(grant.source) != null)
+            requireNotNull(tabs.remove(requireNotNull(tabs.pageForSource(grant.source))))
+        }
+        layout.close()
+        assertTrue(persistence.saveOnExit())
+        val reload = LayoutStore(directory)
+        val fresh = reload.open(world, LayoutKind.BACKPACK, types, player).also { it.resize(900, 600) }
+        val groups = CarriedContainerTabs(fresh)
+        val records = reload.carriedContainerPresentations(fresh)
+        fun restore(index: Int): String {
+            val grant = grants[index].copy(epoch = 2)
+            assertEquals(listOf(grant), groups.restore(records, listOf(CarriedContainerTabs.Page(grant, null))) {
+                error("overlap does not prevent restoration")
+            })
+            return requireNotNull(groups.groupForPage(requireNotNull(groups.pageForSource(grant.source)))).instanceId
+        }
+        assertFalse(fresh.windowsHidden)
+        val later = restore(1)
+        assertTrue(fresh.activateWindow(main))
+        val earlier = restore(0)
+        assertEquals(main, fresh.activeWindowId)
+        assertEquals(listOf(later, hotbar, main, earlier), fresh.visibleModuleViews.map { it.instanceId })
+        assertEquals(listOf(earlier, main, hotbar, later), fresh.taskbarModuleViews.map { it.instanceId })
+        assertTrue(fresh.visibleModuleViews.last().alwaysOnTop)
+        fresh.toggleWindowsHidden()
+        requireNotNull(groups.remove(requireNotNull(groups.pageForSource(grants.first().source))))
+        fresh.toggleWindowsHidden()
+        assertNull(fresh.visibleModuleView(earlier))
+        assertEquals(listOf(21L), groups.eligibleTokens(true))
+    }
+
+    @Test
+    fun `player orders stay private while export sets a new shared starting stack and pins only`() {
+        val store = LayoutStore(directory)
+        val world = scope("shared-window-order")
+        val player = UUID(0, 91)
+        val types = inventoryTypes + ModuleType.INVENTORY_OFFHAND
+        fun open(id: UUID) = store.open(world, LayoutKind.BACKPACK, types, id).also { it.resize(900, 600) }
+        val layout = open(player)
+        val (main, hotbar, offhand) = layout.moduleViews.map { it.instanceId }
+        val original = listOf(main, hotbar, offhand)
+        assertTrue(layout.setWindowPinned(hotbar, true))
+        assertTrue(layout.activateWindow(main))
+        assertTrue(layout.moveTaskbarEntry(offhand, 0))
+        assertTrue(layout.minimizeModule(offhand))
+        layout.toggleWindowsHidden()
+        assertTrue(store.saveIfChanged(layout))
+        val own = open(player)
+        assertEquals(listOf(offhand, main, hotbar), own.taskbarModuleViews.map { it.instanceId })
+        assertTrue(own.taskbarModuleViews.first().isMinimized)
+        assertTrue(own.visibleModuleViews.last().alwaysOnTop)
+        val other = open(UUID(0, 92))
+        assertEquals(original, other.visibleModuleViews.map { it.instanceId })
+        assertTrue(other.moduleViews.none { it.alwaysOnTop || it.isMinimized })
+        val file = (store.exportLayout(layout) as LayoutTransferResult.Exported).path
+        val text = Files.readString(file)
+        assertTrue("alwaysOnTop" in text && "initialStack" in text)
+        for (privateField in listOf("taskbar", "minimized", "groups", "windowsHidden", "instanceKeys"))
+            assertFalse(privateField in text)
+        assertTrue(store.importLayout(other, file.fileName.toString()) is LayoutTransferResult.Imported)
+        val imported = open(player)
+        assertEquals(original, imported.taskbarModuleViews.map { it.instanceId })
+        assertEquals(listOf(offhand, main, hotbar), imported.visibleModuleViews.map { it.instanceId })
+        assertTrue(imported.visibleModuleViews.last().alwaysOnTop)
+        val persistence = LayoutPresentationPersistence(imported, { store }, CarriedContainerTabs(imported))
+        assertTrue(persistence.closeModule(hotbar) { error("not carried") })
+        assertFalse(requireNotNull(persistence.addModule(ModuleType.INVENTORY_HOTBAR)).alwaysOnTop)
+    }
+
+    @Test
     fun `taskbar order spans delayed carried groups and local instances but never the base layout`() {
         val world = scope("ordered")
         val player = UUID(0, 70)
@@ -701,7 +847,7 @@ class LayoutPersistenceTest {
         }
         assertTrue(store.saveCarriedContainerPresentations(session, records))
         val json = JsonParser.parseString(Files.readString(store.presentationPath(world, player))).asJsonObject
-        assertEquals(6, json.get("version").asInt)
+        assertEquals(7, json.get("version").asInt)
         val group = json.getAsJsonArray("groups")[1].asJsonObject
         assertEquals("always", group.get("titleDisplay").asString)
         assertEquals(JsonParser.parseString("""{"domain":"latticeui:player_main","position":34,"qualifier":""}"""),

@@ -213,13 +213,43 @@ class NativeScreenContractTest {
     @Test fun `both hosts use the shared title and raised inventory submission order`() {
         val prefix = "com/nullsora/latticeui/client/"
         val presentation = prefix + "rendering/ModuleTitlePresentation"
-        val titlePass = readCompiledClass(presentation).methods.single { it.name == "render" }
+        val composition = prefix + "rendering/WindowComposition"
+        val renderer = prefix + "rendering/LatticeModuleRenderer"
+        val shared = readCompiledClass(presentation).methods
+        val passes = shared.single { it.name == "renderWindows" }.instructions.filterIsInstance<MethodInsnNode>()
+        assertEquals(listOf("getLiftAfter", "draw", "subList", "draw", "renderFloating", "subList", "draw"),
+            passes.filter {
+                it.owner == prefix + "rendering/ModuleTitle" && it.name == "getLiftAfter" ||
+                    it.owner == composition && it.name == "draw" ||
+                    it.owner == "java/util/List" && it.name == "subList" ||
+                    it.owner == presentation && it.name == "renderFloating"
+            }.map { it.name }, "Draw the ordinary stack or insert the floating pass between the two window slices")
+        val titlePass = shared.single { it.name == "render" && it.desc.endsWith("Ljava/lang/String;)V") }
             .instructions.filterIsInstance<MethodInsnNode>()
-        val trim = titlePass.indexOfFirst { it.owner == prefix + "rendering/LatticeModuleRenderer" && it.name == "renderTitleTrim" }
-        assertTrue(trim >= 0, "Title-only hover must paint the perimeter without a raised inventory")
-        for ((host, method) in listOf("LatticeInventoryScreen" to "renderLabels", "SharedOverlayHost" to "renderForeground")) {
-            val render = readCompiledClass(prefix + "host/$host").methods.single { it.name == method }
-            assertTrue(render.instructions.filterIsInstance<MethodInsnNode>().any { it.owner == presentation && it.name == "render" })
+        assertTrue(titlePass.any { it.owner == renderer && it.name == "renderTitleTrim" },
+            "Title-only hover must paint the perimeter without a raised inventory")
+        val floating = shared.single { it.name == "renderFloating" }.instructions.filterIsInstance<MethodInsnNode>()
+        val trim = floating.indexOfFirst { it.owner == renderer && it.name == "renderTitleTrim" }
+        assertTrue(trim >= 0 && trim < floating.indexOfFirst { it.owner == presentation && it.name == "drawTitle" },
+            "The floating title must follow its deferred perimeter")
+        for ((host, method) in listOf("LatticeInventoryScreen" to "renderWindows", "SharedOverlayHost" to "renderForeground")) {
+            val methods = readCompiledClass(prefix + "host/$host").methods
+            val calls = methods.single { it.name == method }.instructions.filterIsInstance<MethodInsnNode>()
+            val compose = calls.single { it.owner == presentation && it.name == "renderWindows" }
+            for (control in listOf("renderInPlace", "render")) {
+                val panel = calls.indexOfFirst {
+                    it.owner == prefix + "editing/ManagementPanel" && it.name.removeSuffix("\$default") == control
+                }
+                assertTrue(calls.indexOf(compose) < panel, "$host composes windows before $control")
+            }
+            assertFalse(calls.any { it.owner == composition && it.name == "draw" ||
+                it.owner == presentation && it.name == "renderFloating" }, "$host must not bypass shared composition")
+            val window = methods.map { it.instructions.filterIsInstance<MethodInsnNode>() }.single { body ->
+                body.any { it.owner == presentation && it.name == "render" && it.desc.endsWith("Ljava/lang/String;)V") }
+            }
+            val content = window.indexOfFirst { it.owner == renderer && it.name == "renderContent" }
+            assertTrue(content >= 0 && content < window.indexOfFirst { it.owner == presentation && it.name == "render" },
+                "$host submits the title after its own window content")
         }
     }
 

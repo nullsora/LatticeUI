@@ -1,6 +1,7 @@
 package com.nullsora.latticeui.client.editing
 
 import com.nullsora.latticeui.client.rendering.ClientText
+import com.nullsora.latticeui.client.theme.UiColors
 import com.nullsora.latticeui.client.storage.layout.LayoutTransferFailure
 import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
 import java.nio.file.Path
@@ -133,17 +134,18 @@ internal class ManagementTransferContent(
     }
 
     override fun render(gui: GuiGraphics, font: Font) {
+        val muted = UiColors.fontMuted ?: return
         ClientText.wrapped(gui, font, Component.translatable("screen.latticeui.transfer.path_hint"),
-            surface.left, surface.y(HINT_TOP), surface.width, STATUS_COLOR)
+            surface.left, surface.y(HINT_TOP), surface.width, muted)
         lastExportFileName?.let { fileName ->
-            ClientText.draw(gui, font, Component.literal(fileName), surface.left, surface.y(EXPORT_NAME_TOP), surface.width, PATH_COLOR)
+            ClientText.draw(gui, font, Component.literal(fileName), surface.left, surface.y(EXPORT_NAME_TOP), surface.width, UiColors.fontText)
         }
         ClientText.draw(gui, font, Component.translatable("screen.latticeui.transfer.files", files.size, page + 1, pageCount),
-            surface.left, surface.y(FILE_LABEL_TOP), surface.width, STATUS_COLOR)
+            surface.left, surface.y(FILE_LABEL_TOP), surface.width, muted)
         if (ignoredTypes.isNotEmpty()) {
             ClientText.wrapped(gui, font,
                 Component.translatable("screen.latticeui.transfer.ignored_types", ignoredTypePreview()),
-                surface.left, surface.y(noticeTop - 24), surface.width, STATUS_COLOR)
+                surface.left, surface.y(noticeTop - 24), surface.width, muted)
         }
     }
 
@@ -179,7 +181,5 @@ internal class ManagementTransferContent(
         const val EXPORT_NAME_TOP = HINT_TOP + 20
         const val FILE_LABEL_TOP = EXPORT_NAME_TOP + 14
         const val FILE_TOP = FILE_LABEL_TOP + 13
-        val STATUS_COLOR = 0xFFB9C8DD.toInt()
-        val PATH_COLOR = 0xFFFFFFFF.toInt()
     }
 }

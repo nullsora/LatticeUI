@@ -16,7 +16,6 @@ import com.nullsora.latticeui.client.storage.protection.ScreenProtectionStore
 import com.nullsora.latticeui.protection.ScreenProtectionKey
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.shared.geometry.UiSurfaceHit
-import net.minecraft.client.gui.components.Button
 import com.nullsora.latticeui.layout.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.DynamicTest
@@ -28,7 +27,7 @@ import java.nio.file.Path
 class ClientHostGeometryTest {
     @TempDir lateinit var root: Path
 
-    @Test fun `protection property and management surfaces keep external publication and their real pointer ordering`() {
+    @Test fun `native placement hints do not own input or exclusions and management remains independent`() {
         val scope = LayoutEnvironment.multiplayer("protection-areas.example")
         val body = UiRect(400.0, 300.0, 100.0, 100.0)
         val protection = ScreenProtectionStore(root.resolve("protection")).open(scope, ScreenProtectionKey("test.Screen", "test.Menu"))
@@ -39,32 +38,39 @@ class ClientHostGeometryTest {
         val screen = Any()
         val directory = HostGeometryDirectory { screen }
         HostAreaPublication(directory.attach(screen) { true }, UiPerformanceMeasurement()).use { publication ->
+            val bar = UiRect(0.0, 682.0, 1000.0, 18.0)
             fun publish() = publication.publish(1000, 700, panel.sharedDisplayModules(), panel.externalOccupiedBounds,
-                UiRect(0.0, 682.0, 1000.0, 18.0), protection.enabled, protection.effectiveRegions)
+                bar, protection.enabled)
             try {
                 panel.syncGeometry(1000, 700)
-                panel.openProtection(); panel.toggleOpen()
-                val target = requireNotNull(protection.regions.single().bounds)
-                assertTrue(panel.mouseClicked(target.left + 4, target.top + 4, 0))
-                assertTrue(panel.mouseReleased(target.left + 4, target.top + 4, 0))
-                panel.rebuild(1000, 700) { it }
-                val properties = requireNotNull(panel.inPlacePointerBounds)
+                val x = body.left + 24
+                val y = body.top + 24
+                assertNull(UiSurfaceOrder.pointerOwner(x, y, panel.surfaceHits))
+                assertFalse(panel.blocksInventoryInput(x, y))
+                assertFalse(panel.mouseClicked(x, y, 0))
+                val window = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(true))))
+                assertTrue(layout.restoreModuleAt(window.instanceId, body.left, body.top))
+                val bounds = requireNotNull(layout.visibleModuleView(window.instanceId)?.displayBounds)
+                assertEquals(window.instanceId, layout.windowAt(x, y)?.instanceId)
+                assertEquals(UiSurface.MODULE, UiSurfaceOrder.pointerOwner(x, y,
+                    listOf(UiSurfaceHit(UiSurface.MODULE, bounds)) + panel.surfaceHits))
                 publish()
-                assertTrue(directory.snapshot(screen).contains(HostGuiRect(properties.left, properties.top, properties.width, properties.height)))
-                val hits = listOf(UiSurfaceHit(UiSurface.PROTECTION, target)) + panel.surfaceHits
-                assertEquals(UiSurface.PROTECTION, UiSurfaceOrder.pointerOwner(target.left + 4, target.top + 4, hits))
-                assertEquals(UiSurface.IN_PLACE, UiSurfaceOrder.pointerOwner(properties.left + 2, properties.top + 2, hits))
-                assertTrue(panel.blocksInventoryInput(properties.left + 2, properties.top + 2))
+                assertTrue(directory.snapshot(screen).contains(HostGuiRect(bounds.left, bounds.top, bounds.width, bounds.height)))
+                layout.toggleWindowsHidden()
+                publish()
+                assertNull(layout.windowAt(x, y))
+                assertEquals(listOf(HostGuiRect(bar.left, bar.top, bar.width, bar.height)), directory.snapshot(screen))
                 panel.toggleOpen(); panel.rebuild(1000, 700) { it }; publish()
                 val management = requireNotNull(panel.pointerBounds)
-                assertTrue(directory.snapshot(screen).contains(HostGuiRect(management.left, management.top, management.width, management.height)))
+                assertTrue(directory.snapshot(screen).any { management.left + 2 in it.x..it.x + it.width &&
+                    management.top + 2 in it.y..it.y + it.height })
                 assertEquals(UiSurface.MANAGEMENT, UiSurfaceOrder.pointerOwner(management.left + 2, management.top + 2, panel.surfaceHits))
-                assertEquals(listOf(body), protection.effectiveRegions, "External panel filtering cannot mutate the protected native region")
+                assertEquals(listOf(body), protection.effectiveRegions, "Publication cannot mutate placement hints")
             } finally { panel.close(); layout.close() }
         }
     }
 
-    @TestFactory fun `existing host publishes exact committed drawing geometry and transient UI through a passive identity qualified accessor`() =
+    @TestFactory fun `existing host publishes exact committed occupancy through a passive identity qualified accessor`() =
         LayoutKind.entries.map { kind -> DynamicTest.dynamicTest(kind.name) {
             val definitions = ModuleRegistry.Builder(includeBuiltIns = false).apply {
                 register(ModuleDefinition("test:areas", "test.areas", LayoutKind.entries.toSet(), InstancePolicy.MULTIPLE,
@@ -88,11 +94,8 @@ class ClientHostGeometryTest {
                 publish()
                 val bounds = requireNotNull(session.visibleModuleViews.single { it.instanceId == module.instanceId }.displayBounds)
                 val areas = directory.snapshot(screen)
-                assertTrue(covers(areas, bounds.left - 8, bounds.top + 1), "Published areas include the actual painted 9px module border, not only its footprint")
-                assertFalse(covers(areas, bounds.left - 10, bounds.top + 1), "No arbitrary oversized outset may reserve unpainted gaps")
-                val plan = ModuleDrawingPlan.create(session.visibleModuleViews)
-                for (y in (bounds.top.toInt() - 10)..(bounds.bottom.toInt() + 10)) for (x in (bounds.left.toInt() - 10)..(bounds.right.toInt() + 10))
-                    assertEquals(plan.containsSurface(x + .25, y + .25), covers(areas, x + .25, y + .25), "Projection must match the drawing plan's clipped edges/corners")
+                assertEquals(listOf(HostGuiRect(bounds.left, bounds.top, bounds.width, bounds.height)), areas)
+                assertFalse(covers(areas, bounds.left - 1, bounds.top + 1), "Decoration cannot fill an unoccupied gap")
                 val calculations = session.layoutMetrics.calculationCount
                 repeat(5) { assertSame(areas, directory.snapshot(screen)) }
                 assertEquals(calculations, session.layoutMetrics.calculationCount)

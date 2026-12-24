@@ -69,10 +69,22 @@ class VariantLayoutTest {
         val loaded = store.open(scope, kind).also { it.resize(900, 600); it.setMode(LayoutMode.EDIT) }
         assertEquals(keepsWidth.size, loaded.moduleViews.single().size)
         assertEquals(initialSize, requireNotNull(loaded.addModule(type)).size, "the next add still uses the configured size")
+
+        val centered = ModuleDefaults(mapOf((definition.id to kind) to initial.copy(anchor = LayoutAnchor.CENTER)))
+        val tight = LayoutSession(kind, registry.types, defaults = centered).also { it.resize(181, 154) }
+        tight.setProtectedBounds(UiRect(108.5, 0.0, 72.5, 154.0))
+        val tall = requireNotNull(tight.addModule(type))
+        assertEquals(ModuleSize(108, 144), tall.size, "the 153px occupied height fits with half a pixel on either side")
+        assertEquals(UiRect(0.5, 0.5, 108.0, 153.0), tall.displayBounds)
+        assertTrue(tight.closeModule(tall.instanceId))
+        tight.setProtectedBounds(UiRect(0.0, 0.0, 181.0, 9.0))
+        val shorter = requireNotNull(tight.addModule(type))
+        assertEquals(ModuleSize(162, 126), shorter.size)
+        assertEquals(14.0, shorter.displayBounds!!.top, "smaller stepped sizes must use the ordinary center grid")
     }
 
     @Test
-    fun `a protected line on the grid may be touched but not crossed when fitting a new footprint`() {
+    fun `automatic placement can touch an advisory line when fitting a new footprint`() {
         val registry = ModuleRegistry.Builder(includeBuiltIns = false).apply {
             register(ModuleDefinition("examplemod:fit_line", "examplemod.fit_line", setOf(LayoutKind.SHARED_OVERLAY), InstancePolicy.MULTIPLE,
                 listOf(DisplayVariant("default", "examplemod.default", FootprintSpec.Resizable(
@@ -108,7 +120,7 @@ class VariantLayoutTest {
     }
 
     @Test
-    fun `manual add tries committed preferred presentation exactly then relocates it before falling back`() {
+    fun `manual add honors overlapping preferred presentations and falls back only for oversize windows`() {
         val kind = LayoutKind.SHARED_OVERLAY
         val definition = ModuleDefinition("examplemod:preferred", "examplemod.preferred", setOf(kind), InstancePolicy.MULTIPLE,
             listOf(DisplayVariant("small", "examplemod.small", FootprintSpec.Fixed(ModuleGridSize(2, 2))),
@@ -123,11 +135,11 @@ class VariantLayoutTest {
         assertTrue(layout.moduleViews.isEmpty())
         val exact = requireNotNull(layout.addModule(type, preferred))
         assertEquals(preferred, layout.captureModulePresentation(exact.instanceId))
-        val moved = requireNotNull(layout.addModule(type, preferred))
-        val actual = requireNotNull(layout.captureModulePresentation(moved.instanceId))
-        assertNotEquals(preferred.position, actual.position)
-        assertEquals(preferred.copy(position = actual.position), actual)
-        assertEquals(exact, layout.visibleModuleViews.first())
+        layout.setProtectedBounds(exact.displayBounds)
+        val overlapping = requireNotNull(layout.addModule(type, preferred))
+        assertEquals(preferred, layout.captureModulePresentation(overlapping.instanceId))
+        assertEquals(exact.displayBounds, overlapping.displayBounds)
+        assertEquals(exact, layout.visibleModuleView(exact.instanceId))
 
         val narrow = LayoutSession(kind, registry).also { it.resize(27, 63) }
         val fallback = requireNotNull(narrow.addModule(type, preferred))
@@ -135,6 +147,8 @@ class VariantLayoutTest {
         assertEquals(ModuleTitleDisplay.ON_HOVER, fallback.titleDisplay)
         assertEquals(LayoutMode.USE, narrow.mode)
         narrow.setProtectedBounds(UiRect(0.0, 0.0, 27.0, 63.0))
+        assertNotNull(narrow.addModule(type, preferred))
+        narrow.resize(17, 63)
         val before = narrow.savedModules()
         val revision = narrow.layoutRevision
         assertNull(narrow.addModule(type, preferred))
@@ -261,7 +275,7 @@ class VariantLayoutTest {
     }
 
     @Test
-    fun `variant switches reject collisions protected regions and viewport overflow in place and failed saves restore live values`() {
+    fun `variant switches can overlap windows and native UI but viewport overflow and failed saves restore live values`() {
         val builder = ModuleRegistry.Builder(includeBuiltIns = false)
         assertTrue(builder.register(ModuleDefinition("examplemod:atomic", "examplemod.atomic", LayoutKind.entries.toSet(), InstancePolicy.MULTIPLE,
             listOf(DisplayVariant("small", "examplemod.small", FootprintSpec.Fixed(ModuleGridSize(2, 2))),
@@ -279,26 +293,19 @@ class VariantLayoutTest {
         assertTrue(session.mouseReleased(bounds.left + 28, bounds.top + 1, 0))
         assertTrue(store.saveEdit(session))
         val file = store.path(scope, LayoutKind.BACKPACK)
-        var before = session.moduleViews
-        var bytes = Files.readAllBytes(file)
-        assertFalse(session.commitEdit(persist = { store.saveEdit(session) }) { session.setVariant(first.instanceId, "large") })
-        assertEquals(before, session.moduleViews)
-        assertArrayEquals(bytes, Files.readAllBytes(file))
-        assertTrue(session.minimizeModule(second.instanceId))
+        val neighbor = session.visibleModuleView(second.instanceId)!!
         session.setProtectedRegions(listOf(UiRect(bounds.left + 27, bounds.top, 18.0, 18.0)))
-        before = session.moduleViews
-        assertFalse(session.setVariant(first.instanceId, "large"))
-        assertEquals(before, session.moduleViews)
-        session.setProtectedRegions(emptyList())
         assertTrue(session.commitEdit(persist = { store.saveEdit(session) }) { session.setVariant(first.instanceId, "large") })
         val large = session.moduleViews.single { it.instanceId == first.instanceId }
+        assertTrue(large.displayBounds!!.intersects(neighbor.displayBounds!!))
+        assertEquals(neighbor, session.visibleModuleView(second.instanceId))
         assertEquals(ModuleSize(54, 54), large.size)
         assertEquals(first.gridOffset, large.gridOffset)
         assertEquals(first.anchor, large.anchor)
         assertEquals(bounds.left, large.displayBounds!!.left)
         assertEquals(bounds.top, large.displayBounds.top)
-        before = session.moduleViews
-        bytes = Files.readAllBytes(file)
+        val before = session.moduleViews
+        val bytes = Files.readAllBytes(file)
         val port = requireNotNull(store.settingsPort(session, first.instanceId))
         FileChannel.open(file.resolveSibling("${file.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->
             channel.lock().use {

@@ -1,5 +1,6 @@
 package com.nullsora.latticeui.client.editing
 
+import com.nullsora.latticeui.client.theme.UiColors
 import com.nullsora.latticeui.layout.UiRect
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
@@ -51,7 +52,9 @@ internal class InPlaceDropdown(
         }
         override fun updateWidgetNarration(output: NarrationElementOutput) = defaultButtonNarrationText(output)
         protected fun drawText(gui: GuiGraphics, font: Font) {
-            if (textWidth > 0) gui.drawString(font, Language.getInstance().getVisualOrder(displayText), textLeft, y + (height - 8) / 2, -1)
+            val color = UiColors.fontText ?: return
+            if (textWidth > 0)
+                gui.drawString(font, Language.getInstance().getVisualOrder(displayText), textLeft, y + (height - 8) / 2, color)
         }
     }
 
@@ -63,14 +66,14 @@ internal class InPlaceDropdown(
         }
         override fun renderWidget(gui: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
             val font = font() ?: return
-            gui.fill(x, y, x + width, y + height, BACKGROUND)
-            gui.renderOutline(x, y, width, height, if (isFocused || isHovered) HIGHLIGHT_BORDER else BORDER)
+            gui.fill(x, y, x + width, y + height, if (open) UiColors.active else if (isHovered) UiColors.hover else UiColors.control)
+            gui.renderOutline(x, y, width, height, if (isHoveredOrFocused) UiColors.outline else UiColors.border)
             drawText(gui, font)
             val arrow = x + width - 9
-            gui.fill(x + width - 17, y + 3, x + width - 16, y + height - 3, BORDER)
+            gui.fill(x + width - 17, y + 3, x + width - 16, y + height - 3, UiColors.border)
             for (line in 0..2) {
                 val dy = if (open) 2 - line else line
-                gui.fill(arrow - 3 + line, y + 8 + dy, arrow + 4 - line, y + 9 + dy, -1)
+                gui.fill(arrow - 3 + line, y + 8 + dy, arrow + 4 - line, y + 9 + dy, UiColors.text)
             }
         }
     }
@@ -88,9 +91,9 @@ internal class InPlaceDropdown(
         }
         override fun renderWidget(gui: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
             val font = font() ?: return
-            if (candidate || isHovered) gui.fill(x, y, x + width, y + height, if (isHovered) HOVER else CANDIDATE)
+            if (candidate || isHovered) gui.fill(x, y, x + width, y + height, if (isHovered) UiColors.hover else UiColors.active)
             // The committed value has its own persistent marker, independent of the candidate fill.
-            if (selected) gui.fill(x + 3, y + 4, x + 5, y + height - 4, HIGHLIGHT_BORDER)
+            if (selected) gui.fill(x + 3, y + 4, x + 5, y + height - 4, UiColors.accent)
             drawText(gui, font)
         }
     }
@@ -218,8 +221,8 @@ internal class InPlaceDropdown(
         layoutPopup()
         refreshItemLabels()
         val rect = popupBounds ?: return
-        gui.fill(rect.left.toInt(), rect.top.toInt(), rect.right.toInt(), rect.bottom.toInt(), BACKGROUND)
-        gui.renderOutline(rect.left.toInt(), rect.top.toInt(), rect.width.toInt(), rect.height.toInt(), BORDER)
+        gui.fill(rect.left.toInt(), rect.top.toInt(), rect.right.toInt(), rect.bottom.toInt(), UiColors.panel)
+        gui.renderOutline(rect.left.toInt(), rect.top.toInt(), rect.width.toInt(), rect.height.toInt(), UiColors.border)
         gui.enableScissor(rect.left.toInt() + 1, rect.top.toInt() + 1, rect.right.toInt() - 1, rect.bottom.toInt() - 1)
         try {
             items.forEach { it.render(gui, mouseX, mouseY, partialTick) }
@@ -227,8 +230,8 @@ internal class InPlaceDropdown(
                 val track = rect.height.toInt() - 2
                 val thumb = (track * rows / options.size).coerceAtLeast(3).coerceAtMost(track)
                 val top = rect.top.toInt() + 1 + (track - thumb) * scroll / (options.size - rows)
-                gui.fill(rect.right.toInt() - 5, rect.top.toInt() + 1, rect.right.toInt() - 2, rect.bottom.toInt() - 1, CANDIDATE)
-                gui.fill(rect.right.toInt() - 5, top, rect.right.toInt() - 2, top + thumb, BORDER)
+                gui.fill(rect.right.toInt() - 5, rect.top.toInt() + 1, rect.right.toInt() - 2, rect.bottom.toInt() - 1, UiColors.control)
+                gui.fill(rect.right.toInt() - 5, top, rect.right.toInt() - 2, top + thumb, UiColors.accent)
             }
         } finally { gui.disableScissor() }
     }
@@ -236,10 +239,5 @@ internal class InPlaceDropdown(
     private companion object {
         const val ROW_HEIGHT = 16
         const val MAX_ROWS = 6
-        val BACKGROUND = 0xFF141B2A.toInt()
-        val BORDER = 0xFF7D93B5.toInt()
-        val HIGHLIGHT_BORDER = 0xFFB4C7E8.toInt()
-        val CANDIDATE = 0xFF293A55.toInt()
-        val HOVER = 0xFF354D70.toInt()
     }
 }

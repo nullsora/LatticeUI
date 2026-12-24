@@ -198,19 +198,20 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
         } finally { gui.pose().popPose(); }
     }
 
-    @Override public void latticeui$renderExternalSlots(GuiGraphics gui, int x, int y, float partialTick, boolean hover) {
+    @Override public void latticeui$renderExternalSlots(GuiGraphics gui, int x, int y, float partialTick, List<Slot> slots) {
         var overlay = SharedOverlayHost.find(this);
         if (overlay == null) return;
-        for (var slot : overlay.externalSlots()) {
-            if (!slot.isActive() || overlay.isHoverSlot(slot) != hover) continue;
+        boolean hit = false;
+        for (var slot : slots) {
+            if (!slot.isActive()) continue;
             overlay.renderSlot(gui, slot, () -> renderSlot(gui, slot));
             if (overlay.slotHit(slot, x, y)) {
+                hit = true;
                 hoveredSlot = slot;
                 overlay.renderSlotHighlight(gui, slot, () -> renderSlotHighlight(gui, slot, x, y, partialTick));
             }
         }
-        if (hoveredSlot != null && overlay.isBankSlot(hoveredSlot) && overlay.isHoverSlot(hoveredSlot) == hover
-                && !overlay.suppressSlotTooltip()) renderTooltip(gui, x, y);
+        if (hit && !overlay.suppressSlotTooltip()) renderTooltip(gui, x, y);
     }
 
     @Inject(method = "findSlot", at = @At("HEAD"), cancellable = true)
@@ -223,7 +224,7 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
         var overlay = SharedOverlayHost.find(this);
         if (overlay != null) {
             var slot = overlay.externalSlotAt(x, y);
-            if (slot != null || overlay.hoverOwnsPointer(x, y)) cir.setReturnValue(slot);
+            if (slot != null || overlay.moduleOwnsPointer(x, y)) cir.setReturnValue(slot);
         }
     }
 
@@ -380,7 +381,10 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
     private void latticeui$renderWithOverlay(SharedOverlayHost overlay, GuiGraphics gui, int x, int y, float partialTick, Operation<Void> original) {
         overlay.nativeSurfaceRendered();
         if (!overlay.beginRender(partialTick)) { original.call(gui, x, y, partialTick); return; }
-        try { original.call(gui, x, y, partialTick); }
+        // Keep the real pointer for the host's own hit tests and sole Post cursor. Native
+        // renderables must not acquire hover/highlight through a transparent window.
+        boolean covered = overlay.blocksNativeTooltip();
+        try { original.call(gui, covered ? -10000 : x, covered ? -10000 : y, partialTick); }
         finally { overlay.endRender(); }
     }
 
@@ -419,10 +423,10 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
         var inventory = (Object)this instanceof LatticeInventoryScreen host ? host : null;
         var overlay = inventory != null ? null : SharedOverlayHost.find((Screen)(Object)this);
         if (inventory == null && overlay == null) return original.call(x, y, button);
-        boolean hover = inventory != null ? inventory.hoverOwnsPointer(x, y) : overlay.hoverOwnsPointer(x, y);
+        boolean hover = inventory != null ? inventory.hoverOwnsPointer(x, y) : overlay.moduleOwnsPointer(x, y);
         Slot eventTarget = inventory != null ? inventory.eventSlotAt(x, y, hoveredSlot) : overlay.eventSlotAt(x, y, hoveredSlot);
         BooleanSupplier nativePress = () -> {
-            // A queued press on retired hover stock must not click through to the
+            // A queued press on retired window stock must not click through to the
             // lower slot (or outside-drop) when its native callback finally runs.
             if (hover && (eventTarget == null || (inventory != null
                     ? inventory.eventSlotAt(x, y, null) : overlay.eventSlotAt(x, y, null)) != eventTarget)) {
@@ -435,7 +439,7 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
     }
 
     // AbstractContainerScreen calls Screen's child widgets before resolving its native Slot.
-    // A visible bank owns that target even after the user removes the body's protection.
+    // A visible bank owns that target even when it overlaps the native body.
     @WrapOperation(method = "mouseClicked", at = @At(value = "INVOKE",
         target = "Lnet/minecraft/client/gui/screens/Screen;mouseClicked(DDI)Z"), require = 1, allow = 1)
     // MixinExtras requires the target-class receiver for this INVOKESPECIAL super call.
@@ -448,6 +452,17 @@ public abstract class CarriedScreenIntegrationMixin extends Screen implements Ca
         var overlay = SharedOverlayHost.find((Screen)(Object)this);
         return overlay == null ? original.call(screen, x, y, button)
             : overlay.nativeWidgetClick(x, y, () -> original.call(screen, x, y, button));
+    }
+
+    // NeoForge also dispatches Screen.mouseReleased before finishing the native slot
+    // gesture. Do not release a covered child, but do settle quick craft and touchscreen.
+    @WrapOperation(method = "mouseReleased", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/gui/screens/Screen;mouseReleased(DDI)Z"), require = 1, allow = 1)
+    private boolean latticeui$nativeWidgetRelease(AbstractContainerScreen<?> screen, double x, double y, int button, Operation<Boolean> original) {
+        var overlay = SharedOverlayHost.find((Screen)(Object)this);
+        if (overlay == null || !overlay.moduleOwnsPointer(x, y)) return original.call(screen, x, y, button);
+        setDragging(false);
+        return false;
     }
 
     @Unique

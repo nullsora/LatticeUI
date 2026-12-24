@@ -107,7 +107,6 @@ class SharedOverlayHostRoutingTest {
     fun `visible surface backgrounds own covered pointers while hidden surfaces tooltip and cursor cannot intercept`() {
         val hits = listOf(
             UiSurfaceHit(UiSurface.MODULE, UiRect(0.0, 0.0, 80.0, 80.0)),
-            UiSurfaceHit(UiSurface.PROTECTION, UiRect(0.0, 0.0, 80.0, 80.0)),
             UiSurfaceHit(UiSurface.CONTROLS, UiRect(0.0, 0.0, 36.0, 63.0)),
             UiSurfaceHit(UiSurface.MANAGEMENT, UiRect(10.0, 10.0, 60.0, 60.0)),
             UiSurfaceHit(UiSurface.BANNER, UiRect(0.0, 60.0, 80.0, 10.0)),
@@ -117,14 +116,12 @@ class SharedOverlayHostRoutingTest {
         )
         assertEquals(UiSurface.MANAGEMENT, UiSurfaceOrder.pointerOwner(20.0, 20.0, hits), "management background covers controls and edit labels")
         assertEquals(UiSurface.BANNER, UiSurfaceOrder.pointerOwner(20.0, 65.0, hits))
-        assertEquals(UiSurface.PROTECTION, UiSurfaceOrder.pointerOwner(5.0, 5.0, hits), "active L20 protection is above L10 controls")
-        assertEquals(UiSurface.PROTECTION, UiSurfaceOrder.pointerOwner(75.0, 75.0, hits))
+        assertEquals(UiSurface.CONTROLS, UiSurfaceOrder.pointerOwner(5.0, 5.0, hits))
+        assertEquals(UiSurface.MODULE, UiSurfaceOrder.pointerOwner(75.0, 75.0, hits), "empty window pixels still own the native pointer")
         assertNull(UiSurfaceOrder.pointerOwner(90.0, 90.0, hits))
-        assertEquals(UiSurface.PROTECTION, UiSurfaceOrder.pointerOwner(20.0, 20.0, hits.map {
+        assertEquals(UiSurface.CONTROLS, UiSurfaceOrder.pointerOwner(20.0, 20.0, hits.map {
             if (it.surface == UiSurface.MANAGEMENT) it.copy(visible = false) else it
-        }), "a collapsed management page exposes the active protection surface")
-        assertEquals(UiSurface.CONTROLS, UiSurfaceOrder.pointerOwner(5.0, 5.0, hits.filter { it.surface != UiSurface.PROTECTION }),
-            "without an overlying protection tool, the entire entry background owns input")
+        }), "a collapsed management page exposes the window, not a protection tool")
     }
 
     @Test

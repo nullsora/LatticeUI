@@ -7,13 +7,143 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.objectweb.asm.Handle
 import org.objectweb.asm.Opcodes
+import org.objectweb.asm.Type
 import org.objectweb.asm.tree.AnnotationNode
 import org.objectweb.asm.tree.FieldInsnNode
 import org.objectweb.asm.tree.InvokeDynamicInsnNode
+import org.objectweb.asm.tree.JumpInsnNode
 import org.objectweb.asm.tree.MethodInsnNode
 
 /** Necessary CLIENT-only injection evidence; does not execute a woven Screen or native gesture. */
 class NativeCarriedInputContractTest {
+    @Test
+    fun `front slot bypasses vanilla pre-super actions exactly once and exposed buttons fall through`() {
+        val config = requireNotNull(javaClass.classLoader.getResourceAsStream("latticeui.mixins.json")).reader().use {
+            com.google.gson.JsonParser.parseReader(it).asJsonObject
+        }
+        val screens = "net/minecraft/client/gui/screens/inventory/"
+        val parent = screens + "AbstractContainerScreen"
+        val host = "com/nullsora/latticeui/client/host/SharedOverlayHost"
+        fun AnnotationNode.settings() = values.chunked(2).associate { it[0] as String to it[1] }
+        for ((screen, latch) in mapOf("EnchantmentScreen" to null, "StonecutterScreen" to "scrolling",
+            "LoomScreen" to "scrolling", "MerchantScreen" to "isDragging")) {
+            val name = "SharedOverlay${screen}Mixin"
+            assertEquals(1, config.getAsJsonArray("client").count { it.asString == name })
+            assertFalse(config.getAsJsonArray("mixins").any { it.asString == name })
+            val native = readCompiledClass(screens + screen)
+            val mixin = readCompiledClass("com/nullsora/latticeui/mixin/$name")
+            val targets = mixin.invisibleAnnotations.single { it.desc == "Lorg/spongepowered/asm/mixin/Mixin;" }.settings()["value"]
+            assertEquals(listOf(Type.getObjectType(native.name)), targets)
+            assertEquals(parent, native.superName)
+            assertEquals(parent, mixin.superName)
+            val click = native.methods.single { it.name + it.desc == "mouseClicked(DDI)Z" }
+            val code = click.instructions.filter { it.opcode >= 0 }
+            val original = code.filterIsInstance<MethodInsnNode>().single { it.owner == parent && it.name == "mouseClicked" }
+            assertEquals(Opcodes.INVOKESPECIAL, original.opcode)
+            val hook = mixin.methods.single { it.name == "latticeui\$slotPress" }
+            assertEquals("(DDILorg/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable;)V", hook.desc)
+            val inject = hook.visibleAnnotations.single { it.desc.endsWith("/Inject;") }.settings()
+            assertEquals(listOf(click.name + click.desc), inject["method"])
+            assertEquals(true, inject["cancellable"])
+            assertEquals(1, inject["require"])
+            assertEquals(1, inject["allow"])
+            val at = ((inject["at"] as List<*>).single() as AnnotationNode).settings()
+            if (latch == null) assertEquals("HEAD", at["value"]) else {
+                val writes = code.filterIsInstance<FieldInsnNode>().filter { it.opcode == Opcodes.PUTFIELD && it.name == latch }
+                assertEquals(2, writes.size)
+                assertEquals(listOf(Opcodes.ALOAD, Opcodes.ICONST_0, Opcodes.PUTFIELD), code.take(3).map { it.opcode })
+                assertEquals(writes.first(), code[2], "$screen must clear the previous scrollbar drag before the bypass")
+                assertEquals("FIELD", at["value"])
+                assertEquals("L${native.name};$latch:Z", at["target"])
+                assertEquals(Opcodes.PUTFIELD, at["opcode"])
+                assertEquals(0, at["ordinal"])
+                assertEquals("AFTER", (at["shift"] as Array<*>).last())
+                assertTrue(code.indexOf(writes.last()) < code.indexOf(original))
+                val drag = native.methods.single { it.name + it.desc == "mouseDragged(DDIDD)Z" }.instructions
+                assertTrue(drag.filterIsInstance<FieldInsnNode>().any { it.opcode == Opcodes.GETFIELD && it.name == latch })
+                assertTrue(drag.filterIsInstance<MethodInsnNode>().any { it.owner == parent && it.name == "mouseDragged" })
+            }
+            if (screen != "MerchantScreen") for (action in listOf("clickMenuButton", "handleInventoryButtonClick")) {
+                assertTrue(code.indexOfFirst { it is MethodInsnNode && it.name == action } in 3 until code.indexOf(original))
+            }
+            val body = hook.instructions.toList()
+            val calls = body.filterIsInstance<MethodInsnNode>()
+            val hit = calls.single { it.owner == host && it.name == "bankSlotAt" }
+            val enter = calls.single { it.name == "mouseClicked" }
+            val cancel = calls.single { it.name == "setReturnValue" }
+            assertEquals(parent, enter.owner)
+            assertEquals(original.desc, enter.desc)
+            assertEquals(Opcodes.INVOKESPECIAL, enter.opcode, "virtual dispatch would re-enter $screen")
+            assertTrue(body.indexOf(hit) < body.indexOf(enter) && body.indexOf(enter) < body.indexOf(cancel))
+            val miss = hit.next as JumpInsnNode
+            assertEquals(Opcodes.IFEQ, miss.opcode)
+            assertTrue(body.indexOf(miss.label) > body.indexOf(cancel), "an exposed native button must not be cancelled")
+            assertFalse(native.methods.any { it.name + it.desc == "mouseReleased(DDI)Z" }, "$screen must inherit native release")
+        }
+    }
+
+    @Test
+    fun `native scrollable screens stay behind the wheel guard and loom blank releases stay inside`() {
+        val screens = "net/minecraft/client/gui/screens/inventory/"
+        for (name in listOf("LoomScreen", "StonecutterScreen", "MerchantScreen")) {
+            assertTrue(readCompiledClass(screens + name).methods.any { it.name + it.desc == "mouseScrolled(DDDD)Z" })
+        }
+        val client = "com/nullsora/latticeui/client/"
+        val wheel = readCompiledClass(client + "LatticeUIClientEvents").methods.single { it.name == "sharedScroll" }
+            .instructions.filterIsInstance<MethodInsnNode>()
+        val route = wheel.single { it.owner == client + "host/SharedOverlayHost" && it.name == "mouseScrolled" }
+        assertTrue(wheel.dropWhile { it !== route }.any { it.name == "setCanceled" })
+        val host = readCompiledClass(client + "host/SharedOverlayHost")
+        assertTrue(host.methods.single { it.name == "mouseScrolledAttached" }.instructions.filterIsInstance<MethodInsnNode>()
+            .any { it.name == "moduleOwnsPointer" })
+        val loom = readCompiledClass(screens + "LoomScreen")
+        val outside = loom.methods.single { it.name + it.desc == "hasClickedOutside(DDIII)Z" }
+        val guard = readCompiledClass("com/nullsora/latticeui/mixin/SharedOverlayLoomScreenMixin").methods.single { it.name == "latticeui\$inside" }
+        val inject = guard.visibleAnnotations.single { it.desc.endsWith("/Inject;") }.values.chunked(2).associate { it[0] to it[1] }
+        assertEquals(listOf(outside.name + outside.desc), inject["method"])
+        assertEquals(true, inject["cancellable"])
+        assertTrue(guard.instructions.filterIsInstance<MethodInsnNode>().map { it.name }.containsAll(listOf("moduleAt", "setReturnValue")))
+    }
+
+    @Test
+    fun `shared windows suppress both native child phases but keep the real slot gesture`() {
+        val native = readCompiledClass("net/minecraft/client/gui/screens/inventory/AbstractContainerScreen")
+        val adapter = readCompiledClass("com/nullsora/latticeui/mixin/CarriedScreenIntegrationMixin")
+        for ((entry, hook) in listOf("mouseClicked" to "nativeWidgets", "mouseReleased" to "nativeWidgetRelease")) {
+            val nativeCalls = native.methods.single { it.name == entry && it.desc == "(DDI)Z" }
+                .instructions.filterIsInstance<MethodInsnNode>()
+            val child = nativeCalls.single { it.name == entry && it.owner == "net/minecraft/client/gui/screens/Screen" }
+            assertEquals(Opcodes.INVOKESPECIAL, child.opcode)
+            assertTrue(nativeCalls.indexOf(child) < nativeCalls.indexOfFirst { it.name == "findSlot" })
+            val wrapper = adapter.methods.single { it.name == "latticeui\$$hook" }
+            val settings = wrapper.visibleAnnotations.single { it.desc.endsWith("/WrapOperation;") }
+                .values.chunked(2).associate { it[0] as String to it[1] }
+            val at = (settings["at"] as List<*>).single() as AnnotationNode
+            assertEquals("L${child.owner};${child.name}${child.desc}", at.values.chunked(2).single { it[0] == "target" }[1])
+            assertTrue(wrapper.instructions.filterIsInstance<MethodInsnNode>().any {
+                it.owner.endsWith("/SharedOverlayHost") && it.name in setOf("moduleOwnsPointer", "nativeWidgetClick")
+            })
+        }
+        val hit = adapter.methods.single { it.name == "latticeui\$externalHit" }
+            .instructions.filterIsInstance<MethodInsnNode>().filter { it.owner.endsWith("/SharedOverlayHost") }
+        assertTrue(hit.map { it.name }.containsAll(listOf("externalSlotAt", "moduleOwnsPointer")),
+            "an empty window pixel is a terminal null hit, not permission to try the original Screen")
+    }
+
+    @Test
+    fun `both adapters prioritize the modal palette then the taskbar gesture before tabs`() {
+        val route = readCompiledClass("com/nullsora/latticeui/client/host/HostPointerRoute")
+        for (method in listOf("press", "drag", "release")) {
+            val calls = route.methods.single { it.name == method }.instructions.filterIsInstance<MethodInsnNode>()
+            val modal = calls.indexOfFirst { it.owner.endsWith("/ManagementPanel") && it.name == "getPaletteOpen" }
+            val bar = calls.indexOfFirst { it.owner.endsWith("/HostTaskbar") && it.name == method }
+            assertTrue(modal in 0 until bar)
+            if (method != "press") assertTrue(bar < calls.indexOfFirst {
+                it.owner.endsWith("/CarriedTabControls") && it.name == method
+            })
+        }
+    }
+
     @Test
     fun `touchscreen continuation is pinned between native initial pickups and cursor dependent return`() {
         val node = readCompiledClass("com/nullsora/latticeui/mixin/CarriedScreenIntegrationMixin")

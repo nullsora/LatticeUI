@@ -68,6 +68,7 @@ internal class ClientHostInteraction(
     private var event: CarriedInputFrame? = null
     val waitingStock get() = fifo.waitingStock || promotingInventory
     val busy get() = fifo.busy
+    val deliveringCurrentReceipt get() = actions.deliveringCurrentReceipt
 
     val moduleInventory: ClientModuleInventoryHost = object : ClientModuleInventoryHost {
         override fun synchronize(expanded: Map<String, Any>) {

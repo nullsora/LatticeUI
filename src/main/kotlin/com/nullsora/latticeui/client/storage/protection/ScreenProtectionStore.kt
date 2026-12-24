@@ -1,17 +1,10 @@
 package com.nullsora.latticeui.client.storage.protection
-import com.nullsora.latticeui.layout.UiRect
-import com.nullsora.latticeui.protection.ScreenProtectionData
-import com.nullsora.latticeui.protection.ScreenProtectionEdit
+
 import com.nullsora.latticeui.protection.ScreenProtectionKey
-import com.nullsora.latticeui.protection.ScreenProtectionLimits
 import com.nullsora.latticeui.protection.ScreenProtectionSession
-import com.nullsora.latticeui.protection.ScreenProtectionSource
 import com.nullsora.latticeui.protection.ScreenProtectionWarning
 import com.nullsora.latticeui.shared.layout.LayoutScope
 
-import com.google.gson.GsonBuilder
-import com.google.gson.JsonArray
-import com.google.gson.JsonObject
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import java.io.ByteArrayOutputStream
@@ -28,20 +21,18 @@ import java.security.MessageDigest
 
 /** Independent sidecar: not part of layout sharing, layout reset, or restoration display caches. */
 class ScreenProtectionStore(private val directory: Path) {
-    private val gson = GsonBuilder().setPrettyPrinting().create()
-
     fun path(scope: LayoutScope, key: ScreenProtectionKey): Path {
         val identity = listOf(scope.type, scope.identity, key.screenClass, key.menuClass)
             .joinToString("") { "${it.length}:$it" }
         val hash = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
-        return directory.resolve("protection-$hash.json")
+        return directory.resolve("overlay-$hash.json")
     }
 
     fun open(scope: LayoutScope?, key: ScreenProtectionKey): ScreenProtectionSession {
         val file = scope?.let { path(it, key) }
         var warning: ScreenProtectionWarning? = if (file == null) ScreenProtectionWarning.NO_SCOPE else null
-        var data = ScreenProtectionData()
+        var enabled = true
         val binding = file?.let { Binding(it) }
         if (file != null) {
             try {
@@ -49,7 +40,7 @@ class ScreenProtectionStore(private val directory: Path) {
                 if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
                     binding!!.source = read(file)
                     try {
-                        data = decode(binding.source!!)
+                        enabled = decode(binding.source!!)
                     } catch (_: Exception) {
                         warning = ScreenProtectionWarning.INVALID_DATA
                     }
@@ -62,12 +53,12 @@ class ScreenProtectionStore(private val directory: Path) {
                 warning = ScreenProtectionWarning.READ_ONLY
             }
         }
-        return ScreenProtectionSession(data, warning == null, warning) { next ->
+        return ScreenProtectionSession(enabled, warning) { next ->
             save(binding!!, next)
         }
     }
 
-    private fun save(binding: Binding, data: ScreenProtectionData): ScreenProtectionWarning? {
+    private fun save(binding: Binding, enabled: Boolean): ScreenProtectionWarning? {
         val file = binding.file
         val lock = lockPath(file)
         var temporary: Path? = null
@@ -77,8 +68,7 @@ class ScreenProtectionStore(private val directory: Path) {
                 return ScreenProtectionWarning.READ_ONLY
             }
             Files.createDirectories(directory)
-            val bytes = gson.toJson(encode(data)).toByteArray(Charsets.UTF_8)
-            decode(bytes) // Writer output must meet the same limits and schema as reader input.
+            val bytes = """{"version":2,"enabled":$enabled}""".toByteArray(Charsets.UTF_8)
             require(safeFile(file) && safeFile(lock))
             FileChannel.open(lock, setOf(StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)).use { channel ->
                 // Never truncate a regular lock file or wait forever on another client's lock.
@@ -134,25 +124,6 @@ class ScreenProtectionStore(private val directory: Path) {
 
     private class Binding(val file: Path, var source: ByteArray? = null)
 
-    private fun encode(data: ScreenProtectionData): JsonObject = JsonObject().apply {
-        addProperty("version", 1)
-        addProperty("enabled", data.enabled)
-        add("regions", JsonArray().also { entries -> data.edits.forEach { (id, edit) ->
-            entries.add(JsonObject().apply {
-                addProperty("id", id)
-                addProperty("source", edit.source.name)
-                edit.bounds?.let { bounds ->
-                    add("bounds", JsonObject().apply {
-                        addProperty("left", bounds.left)
-                        addProperty("top", bounds.top)
-                        addProperty("width", bounds.width)
-                        addProperty("height", bounds.height)
-                    })
-                }
-            })
-        } })
-    }
-
     private fun read(file: Path): ByteArray {
         require(safeFile(file) && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS))
         Files.newByteChannel(file, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)).use { channel ->
@@ -170,76 +141,29 @@ class ScreenProtectionStore(private val directory: Path) {
     }
 
     /** Fixed-schema streaming decode: no recursive DOM allocation, duplicate keys, or coercions. */
-    private fun decode(bytes: ByteArray): ScreenProtectionData {
+    private fun decode(bytes: ByteArray): Boolean {
         require(bytes.size <= MAX_FILE_BYTES)
         val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
         JsonReader(StringReader(text)).use { reader ->
             val fields = mutableSetOf<String>()
             var enabled = true
-            val edits = linkedMapOf<String, ScreenProtectionEdit>()
             reader.beginObject()
             while (reader.hasNext()) {
                 val field = reader.nextName()
                 require(fields.add(field))
                 when (field) {
-                    "version" -> { require(reader.peek() == JsonToken.NUMBER && reader.nextString() == "1") }
+                    "version" -> { require(reader.peek() == JsonToken.NUMBER && reader.nextString() == "2") }
                     "enabled" -> { require(reader.peek() == JsonToken.BOOLEAN); enabled = reader.nextBoolean() }
-                    "regions" -> {
-                        reader.beginArray()
-                        while (reader.hasNext()) {
-                            require(edits.size < ScreenProtectionLimits.MAX_REGIONS)
-                            var id: String? = null
-                            var source: ScreenProtectionSource? = null
-                            var bounds: UiRect? = null
-                            val regionFields = mutableSetOf<String>()
-                            reader.beginObject()
-                            while (reader.hasNext()) {
-                                val name = reader.nextName()
-                                require(regionFields.add(name))
-                                when (name) {
-                                    "id" -> { require(reader.peek() == JsonToken.STRING); id = reader.nextString() }
-                                    "source" -> {
-                                        require(reader.peek() == JsonToken.STRING)
-                                        source = ScreenProtectionSource.valueOf(reader.nextString())
-                                    }
-                                    "bounds" -> bounds = readRect(reader)
-                                    else -> error("Unknown protection region field")
-                                }
-                            }
-                            reader.endObject()
-                            require(id != null && source != null && ScreenProtectionLimits.validId(id))
-                            require((source == ScreenProtectionSource.MANUAL) == id.startsWith("manual:"))
-                            require(source != ScreenProtectionSource.MANUAL || bounds != null)
-                            require(!edits.containsKey(id))
-                            edits[id] = ScreenProtectionEdit(source, bounds)
-                        }
-                        reader.endArray()
-                    }
                     else -> error("Unknown protection field")
                 }
             }
             reader.endObject()
-            require(fields == setOf("version", "enabled", "regions") && reader.peek() == JsonToken.END_DOCUMENT)
-            return ScreenProtectionData(enabled, edits)
+            require(fields == setOf("version", "enabled") && reader.peek() == JsonToken.END_DOCUMENT)
+            return enabled
         }
-    }
-
-    private fun readRect(reader: JsonReader): UiRect {
-        val values = mutableMapOf<String, Double>()
-        reader.beginObject()
-        while (reader.hasNext()) {
-            val field = reader.nextName()
-            require(field in setOf("left", "top", "width", "height") && field !in values)
-            require(reader.peek() == JsonToken.NUMBER)
-            values[field] = reader.nextString().toDouble()
-        }
-        reader.endObject()
-        require(values.keys == setOf("left", "top", "width", "height"))
-        return UiRect(values.getValue("left"), values.getValue("top"), values.getValue("width"), values.getValue("height"))
-            .also { require(ScreenProtectionLimits.validRect(it)) }
     }
 
     private companion object {
-        const val MAX_FILE_BYTES = 64 * 1024
+        const val MAX_FILE_BYTES = 1024
     }
 }

@@ -55,7 +55,7 @@ class LayoutSessionTest {
     }
 
     @Test
-    fun `manual restore previews the actual footprint and revalidates protection before commit`() {
+    fun `manual restore previews the actual footprint and ignores native advice even when it changes`() {
         val type = ModuleType.INVENTORY_OFFHAND
         val layout = LayoutSession(availableTypes = listOf(type)).also { it.resize(180, 90) }
         for (anchor in listOf(LayoutAnchor.TOP_LEFT, LayoutAnchor.BOTTOM_RIGHT)) {
@@ -68,13 +68,12 @@ class LayoutSessionTest {
             assertEquals(preview to true, layout.restorePreview("item", 20.0, 19.0))
             assertTrue(layout.minimizedModuleViews.single().isMinimized)
             layout.setProtectedBounds(preview)
-            assertFalse(layout.restoreModuleAt("item", 20.0, 19.0))
-            assertEquals(preview to false, layout.restorePreview("item", 20.0, 19.0))
+            assertFalse(layout.restoreModuleAt("item", -20.0, 19.0))
+            assertEquals(preview to true, layout.restorePreview("item", 20.0, 19.0))
             assertEquals(4L, layout.minimizedModuleViews.single().minimizedOrder)
-            layout.setProtectedBounds(null)
             assertTrue(layout.restoreModuleAt("item", 20.0, 19.0))
             assertEquals(preview, layout.visibleModuleView("item")?.displayBounds)
-            assertNull(layout.restorePreview("item", 20.0, 19.0))
+            assertEquals(preview to true, layout.restorePreview("item", 20.0, 19.0))
         }
     }
 
@@ -99,7 +98,7 @@ class LayoutSessionTest {
     }
 
     @Test
-    fun `restore searches around saved position not anchor and never displaces a later occupant`() {
+    fun `restore honors saved position over native advice and never overwrites a temporary move`() {
         val type = ModuleType.INVENTORY_OFFHAND
         val layout = LayoutSession(availableTypes = listOf(type)).also { it.resize(360, 180) }
         val saved = SavedModule(type.stableId, "item", GridOffset(22, 8), LayoutAnchor.TOP_LEFT,
@@ -108,15 +107,17 @@ class LayoutSessionTest {
         assertTrue(layout.minimizeModule("item"))
         layout.setProtectedBounds(UiRect(198.0, 72.0, 18.0, 18.0))
         assertTrue(layout.restoreModule("item"))
-        assertEquals(GridOffset(22, 6), layout.savedModules().single().offset)
+        assertEquals(saved.offset, layout.savedModules().single().offset)
+        assertEquals(UiRect(198.0, 72.0, 18.0, 18.0), layout.visibleModuleViews.single().displayBounds)
         layout.loadSaved(listOf(saved.copy(offset = GridOffset(10000, 10000))))
         assertTrue(layout.applyMinimized("item", 1))
         assertTrue(layout.restoreModule("item"))
-        assertEquals(GridOffset(38, 18), layout.savedModules().single().offset)
+        assertEquals(GridOffset(10000, 10000), layout.savedModules().single().offset)
+        assertEquals(UiRect(342.0, 162.0, 18.0, 18.0), layout.visibleModuleViews.single().committedBounds)
     }
 
     @Test
-    fun `adding restoring and anchor snapping use every protected rectangle without filling the gap`() {
+    fun `automatic additions prefer a half pixel gap but native advice never blocks snapping restoration or fallback`() {
         val layout = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_OFFHAND)).also { it.resize(181, 91) }
         layout.setMode(LayoutMode.EDIT)
         assertTrue(layout.removeModule(layout.moduleViews.single().instanceId))
@@ -126,21 +127,21 @@ class LayoutSessionTest {
         assertTrue(layout.canAdd(ModuleType.INVENTORY_OFFHAND))
         val added = requireNotNull(layout.addModule(ModuleType.INVENTORY_OFFHAND))
         assertEquals(UiRect(90.5, 45.5, 18.0, 18.0), added.displayBounds)
-        assertFalse(layout.setAnchor(added.instanceId, LayoutAnchor.TOP_LEFT), "half pixel snapping cannot cross the left protection edge")
-        assertEquals(added, layout.moduleViews.single())
+        assertTrue(layout.setAnchor(added.instanceId, LayoutAnchor.TOP_LEFT))
+        val snapped = UiRect(90.0, 45.0, 18.0, 18.0)
+        assertEquals(snapped, layout.moduleViews.single().displayBounds)
         assertTrue(layout.minimizeModule(added.instanceId))
         layout.setProtectedRegions(listOf(left, right, added.displayBounds!!))
         assertTrue(layout.restoreModule(added.instanceId))
-        assertEquals(UiRect(90.5, 27.5, 18.0, 18.0), layout.moduleViews.single().displayBounds)
+        assertEquals(snapped, layout.moduleViews.single().displayBounds)
         assertTrue(layout.removeModule(added.instanceId))
         layout.setProtectedRegions(listOf(left, right, UiRect(90.5, 0.0, 18.0, 91.0)))
-        assertFalse(layout.canAdd(ModuleType.INVENTORY_OFFHAND))
-        assertNull(layout.addModule(ModuleType.INVENTORY_OFFHAND))
-        assertTrue(layout.moduleViews.isEmpty())
+        assertTrue(layout.canAdd(ModuleType.INVENTORY_OFFHAND))
+        assertNotNull(layout.addModule(ModuleType.INVENTORY_OFFHAND))
     }
 
     @Test
-    fun `unchanged runtime protection refresh preserves an edit drag but a changed collection cancels it`() {
+    fun `a changed native suggestion does not cancel the current edit gesture`() {
         val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(800, 600) }
         val display = CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
             CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(1, 1)), "default")
@@ -155,13 +156,14 @@ class LayoutSessionTest {
         assertTrue(layout.hasInputCapture)
         assertEquals(GridOffset(2, 1), layout.moduleViews.single().dragPreviewOffset)
         layout.setProtectedRegions(regions + UiRect(18.0, 9.0, 36.0, 36.0))
-        assertFalse(layout.hasInputCapture)
+        assertTrue(layout.hasInputCapture)
+        layout.cancelInput()
         assertEquals(GridOffset(1, 1), layout.moduleViews.single().gridOffset)
         assertEquals(revision, layout.layoutRevision)
     }
 
     @Test
-    fun `independent protected regions reject each conflict but leave their gap usable without saved drift`() {
+    fun `independent suggestions leave their gap usable without displacing saved windows or blocking a drag`() {
         val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(900, 594) }
         val display = CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
             CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(1, 1)), "default")
@@ -170,7 +172,7 @@ class LayoutSessionTest {
         val revision = layout.layoutRevision
         layout.setProtectedRegions(regions)
         regions.clear()
-        assertTrue(layout.moduleViews.single().isTemporarilyCollapsed)
+        assertFalse(layout.moduleViews.single().isTemporarilyCollapsed)
         assertEquals(original.gridOffset, layout.moduleViews.single().gridOffset)
         assertEquals(revision, layout.layoutRevision)
         val plan = requireNotNull(layout.planCarriedContainerOpen(false))
@@ -179,26 +181,21 @@ class LayoutSessionTest {
         layout.setMode(LayoutMode.EDIT)
         assertTrue(layout.mouseClicked(451.0, 298.0, 0))
         assertTrue(layout.mouseDragged(442.0, 298.0, 0))
-        assertFalse(layout.moduleViews.last().isDragPreviewValid)
+        assertTrue(layout.moduleViews.last().isDragPreviewValid)
         assertTrue(layout.mouseReleased(442.0, 298.0, 0))
-        assertEquals(carried.gridOffset, layout.moduleViews.last().gridOffset)
-        assertTrue(layout.mouseClicked(451.0, 298.0, 0))
-        assertTrue(layout.mouseDragged(460.0, 298.0, 0))
-        assertFalse(layout.moduleViews.last().isDragPreviewValid)
+        val moved = requireNotNull(carried.displayBounds).translated(-9.0, 0.0)
+        assertEquals(moved, layout.moduleViews.last().displayBounds)
         val committedRevision = layout.layoutRevision
         layout.setProtectedRegions(listOf(UiRect(0.0, 0.0, 900.0, 594.0)))
-        assertFalse(layout.hasInputConsumption)
-        assertFalse(layout.mouseReleased(460.0, 298.0, 0))
         assertEquals(committedRevision, layout.layoutRevision)
-        assertEquals(carried.gridOffset, layout.moduleViews.last().gridOffset)
         layout.setProtectedRegions(emptyList())
-        assertEquals(carried.displayBounds, layout.moduleViews.last().displayBounds)
+        assertEquals(moved, layout.moduleViews.last().displayBounds)
         assertEquals(original.displayBounds, layout.moduleViews.first().displayBounds)
         for (invalid in listOf(UiRect(Double.NaN, 0.0, 1.0, 1.0), UiRect(0.0, 0.0, 0.0, 1.0),
             UiRect(0.0, 0.0, Double.POSITIVE_INFINITY, 1.0))) {
             assertThrows(IllegalArgumentException::class.java) { layout.setProtectedRegions(listOf(invalid)) }
         }
-        assertEquals(carried.displayBounds, layout.moduleViews.last().displayBounds)
+        assertEquals(moved, layout.moduleViews.last().displayBounds)
     }
 
     @Test
@@ -273,7 +270,7 @@ class LayoutSessionTest {
     }
 
     @Test
-    fun `management adds restores and recovers in use with a single rollback boundary`() {
+    fun `management adds and restores in use with a single rollback boundary and no spurious collapse`() {
         val type = ModuleType.INVENTORY_OFFHAND
         val layout = LayoutSession(availableTypes = listOf(type)).also { it.resize(801, 601) }
         val old = layout.visibleModuleViews.single()
@@ -289,9 +286,9 @@ class LayoutSessionTest {
         layout.setMode(LayoutMode.USE)
         assertTrue(layout.commitEdit(persist = { true }) { layout.restoreModule(added.instanceId) })
         layout.setProtectedBounds(added.displayBounds)
-        assertTrue(layout.moduleViews.single().isTemporarilyCollapsed)
-        assertTrue(layout.commitEdit(persist = { true }) { layout.recoverModule(added.instanceId) })
-        assertFalse(requireNotNull(layout.visibleModuleViews.single().displayBounds).intersects(requireNotNull(added.displayBounds)))
+        assertFalse(layout.moduleViews.single().isTemporarilyCollapsed)
+        assertFalse(layout.recoverModule(added.instanceId))
+        assertEquals(added.displayBounds, layout.visibleModuleViews.single().displayBounds)
         assertEquals(LayoutMode.USE, layout.mode)
     }
 
@@ -409,14 +406,14 @@ class LayoutSessionTest {
         val revision = layout.layoutRevision
         assertTrue(layout.mouseClicked(original.left + 1, original.top + 1, 0))
         assertTrue(layout.mouseDragged(original.left + 10, original.top + 1, 0))
-        val preview = layout.visibleModuleViews.first()
+        val preview = requireNotNull(layout.visibleModuleView(initial.instanceId))
         assertEquals(original, preview.committedBounds)
         assertEquals(original.translated(9.0, 0.0), preview.displayBounds)
         assertTrue(preview.isDragging)
-        assertEquals(other.displayBounds, layout.visibleModuleViews.last().displayBounds)
+        assertEquals(other.displayBounds, layout.visibleModuleView(other.instanceId)?.displayBounds)
         assertEquals(revision, layout.layoutRevision)
         assertTrue(layout.mouseReleased(original.left + 10, original.top + 1, 0))
-        val committed = layout.visibleModuleViews.first()
+        val committed = requireNotNull(layout.visibleModuleView(initial.instanceId))
         assertEquals(preview.displayBounds, committed.committedBounds)
         assertEquals(committed.committedBounds, committed.displayBounds)
         assertFalse(committed.isDragging)
@@ -433,10 +430,9 @@ class LayoutSessionTest {
         assertTrue(layout.moveEditPreview(bounds.left + 9, bounds.top))
         assertTrue(layout.moduleViews.first().isDragPreviewValid)
         assertNotEquals(bounds, layout.moduleViews.first().displayBounds)
-        val hotbar = layout.moduleViews.last().displayBounds!!
-        assertTrue(layout.moveEditPreview(hotbar.left, hotbar.top))
+        assertTrue(layout.moveEditPreview(-18.0, bounds.top))
         assertFalse(layout.moduleViews.first().isDragPreviewValid)
-        assertFalse(layout.commitEditPreview(hotbar.left, hotbar.top))
+        assertFalse(layout.commitEditPreview(-18.0, bounds.top))
         assertFalse(layout.hasInputCapture)
         assertEquals(main.gridOffset, layout.moduleViews.first().gridOffset)
         assertEquals(bounds, layout.moduleViews.first().displayBounds)
@@ -545,58 +541,51 @@ class LayoutSessionTest {
     }
 
     @Test
-    fun `overlay native bounds reject stale activation and illegal drag without changing saved placement`() {
+    fun `overlay native advice only guides new locations and cannot void an earlier preflight or prevent complete overlap`() {
         val overlay = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(900, 594) }
         val stalePlan = requireNotNull(overlay.planCarriedContainerOpen(true))
         val nativeBounds = UiRect(405.0, 252.0, 180.0, 180.0)
         overlay.setProtectedRegions(listOf(UiRect(0.0, 0.0, 1.0, 1.0), nativeBounds))
-        assertNull(overlay.activateCarriedContainer(stalePlan))
+        val first = requireNotNull(overlay.activateCarriedContainer(stalePlan))
+        assertTrue(first.displayBounds!!.intersects(nativeBounds))
         val active = requireNotNull(overlay.activateCarriedContainer(requireNotNull(overlay.planCarriedContainerOpen(true))))
         val bounds = active.displayBounds!!
         assertFalse(bounds.intersects(nativeBounds))
         overlay.setMode(LayoutMode.EDIT)
         assertTrue(overlay.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
         assertTrue(overlay.mouseDragged(451.0, 298.0, 0))
-        val invalid = overlay.moduleViews.single { it.instanceId == active.instanceId }
-        assertFalse(invalid.isDragPreviewValid)
-        assertEquals(active.gridOffset, invalid.gridOffset)
+        val preview = overlay.moduleViews.single { it.instanceId == active.instanceId }
+        assertTrue(preview.isDragPreviewValid)
+        assertEquals(bounds, preview.committedBounds)
+        assertEquals(first.displayBounds, preview.displayBounds)
         assertTrue(overlay.mouseReleased(451.0, 298.0, 0))
         val restored = overlay.moduleViews.single { it.instanceId == active.instanceId }
-        assertEquals(active.gridOffset, restored.gridOffset)
-        assertEquals(bounds, restored.displayBounds)
+        assertEquals(first.gridOffset, restored.gridOffset)
+        assertEquals(first.displayBounds, restored.displayBounds)
         overlay.setMode(LayoutMode.USE)
-        assertFalse(overlay.hasVisibleModuleAt(451.0, 298.0))
-
-        overlay.setProtectedBounds(bounds)
-        val collapsed = overlay.moduleViews.single { it.instanceId == active.instanceId }
-        assertTrue(collapsed.isTemporarilyCollapsed)
-        assertEquals(active.gridOffset, collapsed.gridOffset)
-        assertEquals(listOf(active.instanceId), overlay.collapsedCarriedContainerIds)
-        assertFalse(overlay.hasVisibleModuleAt(bounds.left + 1, bounds.top + 1))
+        assertTrue(overlay.hasVisibleModuleAt(451.0, 298.0))
+        assertTrue(overlay.minimizeModule(active.instanceId))
+        assertTrue(overlay.restoreModule(active.instanceId))
+        assertTrue(overlay.collapsedCarriedContainerIds.isEmpty())
         overlay.setProtectedBounds(null)
-        assertEquals(bounds, overlay.moduleViews.single { it.instanceId == active.instanceId }.displayBounds)
+        assertEquals(listOf(first.displayBounds, first.displayBounds), overlay.visibleModuleViews.map { it.displayBounds })
     }
 
     @Test
-    fun `overlay anchor and title conflicts reject in place while explicit recovery may relocate`() {
+    fun `overlay anchor and permanent title can cross suggested edges without losing rollback`() {
         val overlay = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(901, 595) }
         val active = requireNotNull(overlay.activateCarriedContainer(requireNotNull(overlay.planCarriedContainerOpen(false))))
         assertEquals(UiRect(450.5, 297.5, 162.0, 54.0), active.displayBounds)
         val nativeBounds = UiRect(450.0, 296.0, 180.0, 1.4)
         overlay.setProtectedRegions(listOf(UiRect(0.0, 0.0, 1.0, 1.0), nativeBounds))
         overlay.setMode(LayoutMode.EDIT)
-        assertFalse(overlay.setAnchor(active.instanceId, LayoutAnchor.TOP_LEFT), "rounding up cannot expand into the native GUI")
-        assertEquals(active, overlay.moduleViews.single { it.instanceId == active.instanceId })
+        assertTrue(overlay.setAnchor(active.instanceId, LayoutAnchor.TOP_LEFT))
+        assertTrue(overlay.visibleModuleViews.single().displayBounds!!.intersects(nativeBounds))
+        assertTrue(overlay.setAnchor(active.instanceId, LayoutAnchor.CENTER))
 
         val growthBlocker = UiRect(450.0, 288.0, 180.0, 9.0)
         overlay.setProtectedRegions(listOf(UiRect(0.0, 0.0, 1.0, 1.0), growthBlocker))
         val before = overlay.moduleViews
-        val revision = overlay.layoutRevision
-        assertFalse(overlay.setTitleDisplay(active.instanceId, ModuleTitleDisplay.ALWAYS))
-        assertEquals(before, overlay.moduleViews)
-        assertEquals(revision, overlay.layoutRevision)
-
-        overlay.setProtectedRegions(emptyList())
         assertFalse(overlay.commitEdit(persist = { false }) {
             overlay.setTitleDisplay(active.instanceId, ModuleTitleDisplay.ALWAYS)
         })
@@ -612,14 +601,49 @@ class LayoutSessionTest {
         assertEquals(ModuleSize(162, 54), titled.size)
 
         overlay.setProtectedBounds(UiRect(0.0, 0.0, 901.0, 595.0))
-        assertFalse(overlay.setAnchor(active.instanceId, LayoutAnchor.BOTTOM_RIGHT))
+        assertTrue(overlay.setAnchor(active.instanceId, LayoutAnchor.BOTTOM_RIGHT))
         assertFalse(overlay.recoverModule(active.instanceId))
-        assertEquals(titled.gridOffset, overlay.moduleViews.single { it.instanceId == active.instanceId }.gridOffset)
-        overlay.setProtectedBounds(titled.displayBounds)
-        assertTrue(overlay.recoverModule(active.instanceId))
-        val recovered = overlay.moduleViews.single { it.instanceId == active.instanceId }
-        assertFalse(recovered.displayBounds!!.intersects(requireNotNull(titled.displayBounds)))
-        assertEquals(ModuleTitleDisplay.ALWAYS, recovered.titleDisplay)
+        assertEquals(ModuleTitleDisplay.ALWAYS, overlay.visibleModuleViews.single().titleDisplay)
+    }
+
+    @Test
+    fun `a full overlay cascades by one slot before occupying native UI and never evicts a peer`() {
+        val layout = LayoutSession(LayoutKind.SHARED_OVERLAY).also { it.resize(252, 90) }
+        val display = CarriedContainerPresentation(ModuleType.CARRIED_SHULKER,
+            CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(0, 0)), "default",
+            titleDisplay = ModuleTitleDisplay.ON_HOVER)
+        val first = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerRestore(display))))
+        val native = UiRect(198.0, 0.0, 54.0, 90.0)
+        layout.setProtectedRegions(listOf(native))
+        fun open() = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(false))))
+        val origin = requireNotNull(first.displayBounds)
+        assertEquals(origin.translated(18.0, 18.0), open().displayBounds)
+        assertEquals(origin.translated(36.0, 36.0), open().displayBounds)
+        assertFalse(requireNotNull(open().displayBounds).intersects(native))
+        layout.setProtectedBounds(UiRect(0.0, 0.0, 252.0, 90.0))
+        assertTrue(LayoutGeometry.isFullyInViewport(requireNotNull(open().displayBounds), 252, 90))
+        assertEquals(5, layout.visibleModuleViews.size)
+        assertEquals(origin, layout.visibleModuleView(first.instanceId)?.displayBounds)
+        assertTrue(layout.collapsedCarriedContainerIds.isEmpty())
+    }
+
+    @Test
+    fun `a tight odd grid span fits down to the title pixel and every anchor round trips the displayed offset`() {
+        for (anchor in LayoutAnchor.entries) for (height in 62..73) {
+            val target = LayoutParticipant("odd", GridOffset(Int.MIN_VALUE, Int.MAX_VALUE), ModuleSize(153, 54),
+                anchor, false, ModuleTitleDisplay.ALWAYS)
+            val resolution = LayoutGeometry.resolve(154, height, listOf(target))
+            if (height < 63) {
+                assertEquals(setOf("odd"), resolution.collapsedInstanceIds)
+                continue
+            }
+            val rect = resolution.accepted.single().bounds
+            assertTrue(LayoutGeometry.isFullyInViewport(rect, 154, height), "$anchor at $height")
+            val offset = LayoutGeometry.gridOffsetForTopLeft(154, height, rect.left, rect.top, target.occupiedSize, anchor)
+            assertEquals(rect, LayoutGeometry.bounds(154, height, target.copy(gridOffset = offset)))
+            assertTrue(LayoutGeometry.isPlacementValid(154, height, target.copy(gridOffset = offset)))
+            assertFalse(LayoutGeometry.isPlacementValid(154, height, target))
+        }
     }
 
     @Test
@@ -673,15 +697,27 @@ class LayoutSessionTest {
     }
 
     @Test
-    fun `collapsed modules keep committed positions and reappear on viewport expansion`() {
+    fun `resize moves windows back on the grid without changing the saved layout and collapses only oversize windows`() {
         val layout = session()
-        val original = layout.moduleViews.map { it.gridOffset }
-        layout.resize(180, 100)
-        assertTrue(layout.moduleViews.any { it.isTemporarilyCollapsed })
-        assertEquals(original, layout.moduleViews.map { it.gridOffset })
+        val original = layout.savedModules()
+        val bounds = layout.moduleViews.map { it.displayBounds }
+        val revision = layout.layoutRevision
+        layout.resize(163, 55)
+        val (main, hotbar) = layout.moduleViews
+        assertEquals(UiRect(0.5, 0.5, 162.0, 54.0), main.displayBounds)
+        assertEquals(UiRect(0.5, 36.5, 162.0, 18.0), hotbar.displayBounds)
+        assertEquals(hotbar.displayBounds, hotbar.committedBounds)
+        assertFalse(hotbar.isOffscreen)
+        assertTrue(layout.visibleModuleViews.none { it.isTemporarilyCollapsed })
+        assertEquals(original, layout.savedModules())
+        layout.resize(163, 53)
+        assertTrue(layout.moduleViews.first().isTemporarilyCollapsed)
+        assertEquals(hotbar.instanceId, layout.visibleModuleViews.single().instanceId)
+        assertEquals(original, layout.savedModules())
         layout.resize(800, 600)
-        assertEquals(2, layout.visibleModuleViews.size)
-        assertEquals(original, layout.moduleViews.map { it.gridOffset })
+        assertEquals(bounds, layout.moduleViews.map { it.displayBounds })
+        assertEquals(original, layout.savedModules())
+        assertEquals(revision, layout.layoutRevision)
     }
 
     @Test

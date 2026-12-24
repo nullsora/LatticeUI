@@ -1,6 +1,5 @@
 package com.nullsora.latticeui.client.host
 
-import com.nullsora.latticeui.api.ModuleTitleDisplay
 import com.nullsora.latticeui.api.carried.CarriedLocationProviders
 import com.nullsora.latticeui.client.LatticeUIClientConfig
 import com.nullsora.latticeui.client.interaction.CarriedTabControls
@@ -8,10 +7,10 @@ import com.nullsora.latticeui.client.interaction.CarriedTabControls.Destination
 import com.nullsora.latticeui.client.session.CarriedContainerTabs
 import com.nullsora.latticeui.client.session.CarriedPageId
 import com.nullsora.latticeui.client.session.LayoutPresentationPersistence
-import com.nullsora.latticeui.client.rendering.CarriedTabRow
 import com.nullsora.latticeui.client.rendering.ModuleTitle
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.LayoutMode
+import com.nullsora.latticeui.layout.ModuleView
 import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel.State
 import com.nullsora.latticeui.shared.carried.CarriedKind
@@ -54,6 +53,11 @@ internal class CarriedTabHost(
     val controls = CarriedTabControls(
         ::snapshot, pointerOwner, ::select, ::closePage, ::preview, ::commit, focus, keyboardAvailable,
         canOrganize, organizingChanged, ::retirePagePress,
+        windowAt = { x, y -> layout.windowAt(x, y)?.instanceId },
+        activateWindow = { id ->
+            enabled() && !busy() && layout.activeWindowId != id && layout.isModuleExpanded(id) &&
+                validGroup(id) && layout.activateWindow(id)
+        },
     )
     val pageSurface = CarriedPageSurface(layout, groups, enabled, { busy() || controls.hasPointerCapture || controls.popupBounds != null },
         valid, pointerOwner, selected, onPagePress, onHoverWithdrawn)
@@ -61,7 +65,16 @@ internal class CarriedTabHost(
     val organizing: Boolean get() = controls.organizing
     val capturedGroupId: String? get() = controls.capturedGroupId
 
-    fun taskbarStack(id: String): ItemStack? = groups.group(id)?.current?.let(groups::sourceAppearance)
+    fun taskbarStack(id: String): ItemStack? =
+        groups.group(id)?.current?.let(groups::sourceAppearance)?.takeUnless { it.isEmpty }
+
+    /** The bound source survives minimization and peek, unlike the visible tab row. */
+    fun taskbarTooltip(view: ModuleView): List<Component> {
+        val title = taskbarStack(view.instanceId)?.hoverName ?: Component.translatable(view.type.titleTranslationKey)
+        val count = groups.group(view.instanceId)?.pages?.size ?: 0
+        return if (count > 1) listOf(title, Component.translatable("screen.latticeui.taskbar.container_count", count))
+            else listOf(title)
+    }
 
     /** A minimized source consumes its shortcut even if the window cannot be restored. */
     fun restoreMinimizedSource(address: SourceAddress, notice: (String) -> Unit = {}): Boolean {
@@ -173,10 +186,8 @@ internal class CarriedTabHost(
                     else stack?.hoverName ?: Component.translatable(view.type.titleTranslationKey)
                 CarriedTabControls.Page(id, name, sourceName(state.source), icon = stack)
             }
-            val projectedTitle = if (view.titleDisplay == ModuleTitleDisplay.ON_HOVER)
-                layout.carriedTitledBounds(group.instanceId)?.copy(height = CarriedTabRow.HEIGHT) else null
             CarriedTabControls.Group(group.instanceId, bounds, variant, view.titleDisplay, pages, group.current,
-                title(group.instanceId), content, projectedTitle)
+                title(group.instanceId), content)
         }
         return CarriedTabControls.Snapshot(presented, viewport(), available && editing(), !available || busy(), inputRevision(),
             retainPressDuringPaint = available && retainPressDuringPaint())

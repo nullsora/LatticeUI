@@ -1,5 +1,4 @@
 package com.nullsora.latticeui.client.rendering
-import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
 import com.nullsora.latticeui.client.interaction.*
 
 import com.nullsora.latticeui.client.host.NativeProtectionRegions.sharedOverlayProtectedRegions
@@ -13,9 +12,6 @@ import com.nullsora.latticeui.api.ModuleTitleDisplay
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.ModuleSize
 import com.nullsora.latticeui.shared.catalog.ModuleType
-import com.nullsora.latticeui.shared.layout.LayoutScope
-import com.nullsora.latticeui.protection.ScreenProtectionKey
-import com.nullsora.latticeui.client.storage.protection.ScreenProtectionStore
 import com.nullsora.latticeui.layout.UiRect
 import net.minecraft.SharedConstants
 import net.minecraft.server.Bootstrap
@@ -35,10 +31,51 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.io.TempDir
-import java.nio.file.Path
 
 class InventorySlotDisplayTest {
+    @Test fun `half an inventory cell remains usable but a front blank blocks the rest and underlying hover stock`() {
+        val windows = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
+        val back = windows.single { it.type == ModuleType.INVENTORY_MAIN }
+        val origin = requireNotNull(back.contentBounds)
+        val front = windows.single { it.type == ModuleType.PLAYER_PREVIEW }
+            .copy(displayBounds = UiRect(origin.left + 9, origin.top, 72.0, 72.0))
+        val stack = listOf(back, front)
+        val slots = InventorySlotDisplay(stack)
+        val x = origin.left + 9
+        val y = origin.top + 1
+        assertEquals(back.instanceId, slots.owner(9))
+        assertTrue(slots.hits(9, x - 0.01, y))
+        assertFalse(slots.hits(9, x, y))
+        assertFalse(WindowComposition.exposed(stack, back.instanceId, x, y))
+        assertTrue(WindowComposition.exposed(stack, back.instanceId, x - 0.01, y))
+        assertTrue(WindowComposition.exposed(stack.reversed(), back.instanceId, x, y))
+        assertFalse(WindowComposition.exposed(listOf(front), back.instanceId, x, y))
+        assertTrue(slots.hits(9, x, y, back.instanceId), "activation changes the winner without remapping addresses")
+    }
+
+    @Test fun `live window preview moves native stock and cancel restores it without publishing the preview`() {
+        val session = inventorySession()
+        val main = session.visibleModuleViews.single { it.type == ModuleType.INVENTORY_MAIN }
+        val before = InventorySlotDisplay(session.visibleModuleViews)
+        val start = requireNotNull(main.displayBounds)
+        session.setMode(LayoutMode.EDIT)
+        assertTrue(session.beginEditPreview(main.instanceId))
+        assertTrue(session.moveEditPreview(start.left + 9, start.top + 18))
+        val preview = session.visibleModuleViews
+        assertEquals(start, preview.single { it.instanceId == main.instanceId }.committedBounds)
+        assertEquals(requireNotNull(before.rect(9)).translated(9.0, 18.0), InventorySlotDisplay(preview).rect(9))
+        session.cancelInput()
+        session.setMode(LayoutMode.USE)
+        assertEquals(before.rect(9), InventorySlotDisplay(session.visibleModuleViews).rect(9))
+        val cache = ModuleDrawingPlanCache()
+        fun plan() = cache.forLayout(session.layoutMetrics.calculationCount, session.visibleModuleViews)
+        assertTrue(plan().containsSurface(start.left, start.top))
+        session.toggleWindowsHidden()
+        assertFalse(plan().containsSurface(start.left, start.top))
+        session.toggleWindowsHidden()
+        assertTrue(plan().containsSurface(start.left, start.top))
+    }
+
     @Test fun `every native slot variant declares its complete fixed set of in-bounds cells`() {
         for ((native, count) in mapOf(ModuleType.INVENTORY_EQUIPMENT to 4, ModuleType.INVENTORY_CRAFTING to 5,
             ModuleType.CARRIED_SHULKER to 27, ModuleType.CARRIED_ENDER to 27)) {
@@ -105,22 +142,17 @@ class InventorySlotDisplayTest {
         assertTrue(plan.containsSurface(x, y))
         assertFalse(session.hasVisibleModuleAt(x, y))
         assertTrue(display.visibleSlotIndices.none { display.hits(it, x, y) })
-        // Both native parent arrangements: furnace has no book child, crafting has the
-        // non-hoverable book child. Execute the same production ownership query as the host.
-        for (children in listOf(emptyList(), listOf(book))) {
-            assertFalse(plan.ownsPointer(x, y, nativeRegions.values) { children.any { it.isMouseOver(x, y) } },
-                "decorative-only overlap must not consume the recipe tab's press")
-        }
+        assertNull(session.windowAt(x, y), "decorative-only overlap must not consume the recipe tab's press")
         val paddingX = 210.25
         assertFalse(tab.isMouseOver(paddingX, y), "the known paint reservation includes non-clickable tab padding")
-        assertFalse(plan.ownsPointer(paddingX, y, nativeRegions.values) { false })
+        assertNull(session.windowAt(paddingX, y))
         assertTrue(plan.containsSurface(paddingX, y), "yielding a padded native region must still prevent outside-drop")
 
         tab.visible = false
         val hiddenTab = sharedOverlayProtectedRegions(body, bookBounds, listOf(null))
         session.setProtectedRegions(hiddenTab.values.toList())
         assertFalse(tab.isMouseOver(x, y))
-        assertTrue(ModuleDrawingPlan.create(session.visibleModuleViews).ownsPointer(x, y, hiddenTab.values) { false })
+        assertNull(session.windowAt(x, y))
 
         tab.visible = true
         tab.setPosition(301, 220)
@@ -128,28 +160,21 @@ class InventorySlotDisplayTest {
             listOf(tabBounds.translated(90.0, 0.0)))
         session.setProtectedRegions(moved.values.toList())
         assertFalse(tab.isMouseOver(x, y))
-        assertTrue(ModuleDrawingPlan.create(session.visibleModuleViews).ownsPointer(x, y, moved.values) { false },
-            "native geometry changes cannot leave the previous tab target behind")
+        assertNull(session.windowAt(x, y), "native geometry cannot make a decorative edge interactive")
 
         val closedBook = sharedOverlayProtectedRegions(UiRect(312.0, 217.0, 176.0, 166.0), null, listOf(tabBounds))
         session.setProtectedRegions(closedBook.values.toList())
         assertEquals(setOf("body"), closedBook.keys, "hidden book ignores even stale tab snapshots")
-        assertTrue(ModuleDrawingPlan.create(session.visibleModuleViews).ownsPointer(x, y, closedBook.values) { false })
+        assertNull(session.windowAt(x, y))
     }
 
     @Test
-    fun `deleted protection does not erase native book targets while actual module footprints and slots remain exclusive`(@TempDir root: Path) {
+    fun `book hints do not clip manually positioned windows and their decoration never owns a native target`() {
         val body = UiRect(309.0, 97.0, 176.0, 166.0)
         val book = UiRect(160.0, 97.0, 147.0, 166.0)
         val nativeRegions = sharedOverlayProtectedRegions(body, book, listOf(UiRect(128.0, 98.0, 37.0, 31.0)))
-        val protection = ScreenProtectionStore(root).open(LayoutEnvironment.multiplayer("issue18-priority.example"),
-            ScreenProtectionKey("net.minecraft.client.gui.screens.inventory.CraftingScreen", "net.minecraft.world.inventory.CraftingMenu"))
-        protection.updateGeometry(body, nativeRegions)
-        assertTrue(protection.remove("recipe_book"))
-        assertTrue(protection.remove("recipe_tabs:0"))
-        assertEquals(listOf(body), protection.effectiveRegions)
         val session = LayoutSession(LayoutKind.SHARED_OVERLAY, availableTypes = listOf(ModuleType.CARRIED_SHULKER))
-            .also { it.resize(640, 360); it.setProtectedRegions(protection.effectiveRegions) }
+            .also { it.resize(640, 360); it.setProtectedRegions(nativeRegions.values.toList()) }
         val module = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
         session.setMode(LayoutMode.EDIT)
         placeVariantTestModule(session, module.instanceId, 104.0, 99.0)
@@ -159,17 +184,16 @@ class InventorySlotDisplayTest {
         val filter = StateSwitchingButton(270, 109, 26, 16, false)
         assertTrue(filter.isMouseOver(271.0, 115.0), "real native filter-button geometry from RecipeBookComponent.initVisuals")
         assertTrue(plan.containsSurface(271.0, 115.0))
-        assertFalse(plan.ownsPointer(271.0, 115.0, nativeRegions.values) { false },
-            "the internal book target is not a direct Screen child and survives edited protection")
+        assertNull(session.windowAt(271.0, 115.0), "the internal book target is outside the actual window")
         assertTrue(display.visibleSlotIndices.none { display.hits(it, 271.0, 115.0) })
-        assertTrue(plan.ownsPointer(200.0, 115.0, nativeRegions.values) { error("a footprint never queries targets underneath it") })
+        assertEquals(module.instanceId, session.windowAt(200.0, 115.0)?.instanceId)
         assertEquals(1, display.visibleSlotIndices.count { display.hits(it, 200.0, 115.0) })
 
         val nativeWidget = StateSwitchingButton(95, 110, 10, 10, false)
-        assertFalse(plan.ownsPointer(100.0, 115.0, nativeRegions.values) { nativeWidget.isMouseOver(100.0, 115.0) },
-            "real original child widgets outside known book regions keep priority too")
+        assertTrue(nativeWidget.isMouseOver(100.0, 115.0))
+        assertNull(session.windowAt(100.0, 115.0))
         nativeWidget.visible = false
-        assertTrue(plan.ownsPointer(100.0, 115.0, nativeRegions.values) { nativeWidget.isMouseOver(100.0, 115.0) })
+        assertNull(session.windowAt(100.0, 115.0))
         assertTrue(plan.containsSurface(100.0, 115.0))
     }
 
@@ -189,11 +213,10 @@ class InventorySlotDisplayTest {
             session.setMode(LayoutMode.USE)
             val plan = ModuleDrawingPlan.create(session.visibleModuleViews)
             val y = book.top + 0.5
-            assertFalse(plan.ownsPointer(book.right - 0.01, y, regions.values) { false })
-            assertTrue(plan.ownsPointer(book.right, y, regions.values) { false }, "book right is half-open, not a merged body reservation")
-            assertTrue(plan.ownsPointer(body.left - 0.01, y, regions.values) { false }, "the native gap stays free")
-            assertFalse(plan.ownsPointer(body.left, y, regions.values) { false })
-            assertTrue(plan.ownsPointer(book.right - 0.01, book.top - 0.01, regions.values) { false })
+            for (x in listOf(book.right - 0.01, book.right, body.left - 0.01, body.left)) {
+                assertNull(session.windowAt(x, y))
+                assertTrue(plan.containsSurface(x, y), "the painted edge is independent of hints and gaps")
+            }
             assertTrue(plan.containsSurface(body.left, y), "inside-drop protection is independent of native target ownership")
             assertFalse(plan.containsSurface(body.left, if (odd) 219.5 else 99.0), "the bottom of the painted edge is half-open too")
         }
@@ -207,9 +230,7 @@ class InventorySlotDisplayTest {
         placeVariantTestModule(narrow, module.instanceId, 17.5, 147.5)
         narrow.setMode(LayoutMode.USE)
         val plan = ModuleDrawingPlan.create(narrow.visibleModuleViews)
-        assertFalse(plan.ownsPointer(150.0, 218.5, regions.values) { false })
-        assertFalse(plan.ownsPointer(90.0, 218.5, regions.values) { false })
-        assertTrue(plan.ownsPointer(50.0, 218.5, regions.values) { false })
+        for (x in listOf(150.0, 90.0, 50.0)) assertNull(narrow.windowAt(x, 218.5))
         assertTrue(plan.containsSurface(90.0, 218.5), "even non-clickable tab paint padding cannot become outside-drop")
     }
 
@@ -292,6 +313,8 @@ class InventorySlotDisplayTest {
             assertTrue(points.all { (x, y) -> frame().containsSurface(x, y) })
             if (collapse) {
                 session.setProtectedRegions(listOf(bounds))
+                assertTrue(session.isModuleExpanded(module.instanceId), "avoidance hints cannot collapse a window")
+                session.resize(100, 100)
                 assertEquals(listOf(module.instanceId), session.collapsedCarriedContainerIds)
             } else assertTrue(session.endCarriedContainer(module.instanceId))
             val display = InventorySlotDisplay(session.visibleModuleViews, mapOf(module.instanceId to 46))
@@ -299,6 +322,7 @@ class InventorySlotDisplayTest {
             assertTrue(display.visibleSlotIndices.isEmpty())
             if (collapse) {
                 assertTrue(session.endCarriedContainer(module.instanceId)) // Existing host withdrawal, not authorization restoration.
+                session.resize(801, 601)
                 session.setProtectedRegions(emptyList())
                 assertTrue(points.none { (x, y) -> frame().containsSurface(x, y) })
             }

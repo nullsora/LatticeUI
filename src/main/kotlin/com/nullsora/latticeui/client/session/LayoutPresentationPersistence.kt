@@ -13,6 +13,7 @@ import com.nullsora.latticeui.client.storage.layout.LayoutStore
 import com.nullsora.latticeui.client.storage.layout.LayoutTransferFailure
 import com.nullsora.latticeui.client.storage.layout.LayoutTransferResult
 import com.nullsora.latticeui.layout.SavedModule
+import com.nullsora.latticeui.layout.WindowOrder
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel
 import com.nullsora.latticeui.shared.carried.SourceAddress
 import java.util.UUID
@@ -34,21 +35,50 @@ internal class LayoutPresentationPersistence(
             return records
         }
     fun groupForSource(source: SourceAddress): CarriedGroupPresentation? = presentations.firstOrNull { source in it.sources }
-    fun presentation(source: SourceAddress): CarriedContainerPresentation? = groupForSource(source)?.presentation
+    fun presentation(source: SourceAddress): CarriedContainerPresentation? {
+        // Retirement asks for this display before removing the page binding. Exit may be
+        // deferred until after *all* bindings and their module instances have gone away.
+        stageWindowOrders()
+        return groupForSource(source)?.presentation
+    }
     private var savedPresentations = records
     private var recordResetRevision = session.restoreResetRevision
     var savedRevision = session.layoutRevision
         private set
-    private data class BaseState(val modules: List<SavedModule>, val pools: PositionPools, val minimized: Map<String, Long>)
-    private fun baseState() = BaseState(session.savedModules(), session.positionPools,
-        session.minimizedModuleViews.filterNot { it.type.isCarried }.associate { it.instanceId to it.minimizedOrder })
+    private data class BaseState(val modules: List<SavedModule>, val pools: PositionPools, val minimized: Map<String, Long>,
+        val windows: Map<String, WindowOrder>)
+    private fun baseState(): BaseState {
+        val modules = session.savedModules()
+        return BaseState(modules, session.positionPools,
+            session.minimizedModuleViews.filterNot { it.type.isCarried }.associate { it.instanceId to it.minimizedOrder },
+            modules.associate { it.instanceId to session.windowOrder(it.instanceId) })
+    }
     private var savedBase = baseState()
     private var savedBaseRevision = session.layoutRevision
+    private var stagedWindowRevision = session.windowRevision
+    private var savedWindowRevision = session.windowRevision
     private var savedResetRevision = session.restoreResetRevision
     private data class PendingState(val base: BaseState, val resetRevision: Long,
         val presentations: List<CarriedGroupPresentation>)
     private fun pendingState() = PendingState(baseState(), session.restoreResetRevision, presentations)
     private var failedPassiveState: PendingState? = null
+
+    /** Only update existing records. Neither a tentative Open nor an expired page can enter
+     * the catalog through activation. Geometry, tab selection and authorization are separate. */
+    private fun stageWindowOrders() {
+        if (stagedWindowRevision == session.windowRevision) return
+        records = presentations.map { record ->
+            val group = record.sources.firstNotNullOfOrNull { source ->
+                tabs.pageForSource(source)?.let(tabs::groupForPage)
+            } ?: return@map record
+            val instance = session.instanceById(group.instanceId) ?: return@map record
+            if (instance.type != record.presentation.type) return@map record
+            val order = session.windowOrder(group.instanceId)
+            if (record.presentation.window == order) record
+            else record.copy(presentation = record.presentation.copy(window = order))
+        }
+        stagedWindowRevision = session.windowRevision
+    }
 
     /** Publish only the baselines covered by the successful write. A display-only edit must
      * neither flush nor acknowledge an unrelated layout change (and vice versa). */
@@ -85,7 +115,7 @@ internal class LayoutPresentationPersistence(
     /** Called inside LayoutSession.commitEdit, after candidate geometry has been validated. */
     fun saveTarget(id: String): Boolean {
         val target = session.instanceById(id) ?: return false
-        if (!target.isMinimized && !session.isModuleExpanded(id)) return false
+        if (!session.isOpenWindow(id)) return false
         if (!target.type.isCarried) return commit(base = baseState())
         val group = tabs.group(id) ?: return false
         if (group.pages.any { tabs.page(it)?.let(canSavePage) != true }) return false
@@ -130,7 +160,7 @@ internal class LayoutPresentationPersistence(
     fun closeModule(id: String, endCarried: (String) -> Unit): Boolean {
         if (session.isClosed) return false
         val target = session.instanceById(id) ?: return false
-        if (!target.isMinimized && !session.isModuleExpanded(id)) return false
+        if (!session.isOpenWindow(id)) return false
         val display = session.captureModulePresentation(id) ?: return false
         if (!target.type.isCarried) {
             return session.commitEdit({
@@ -159,8 +189,11 @@ internal class LayoutPresentationPersistence(
                 if (!replacesEnder || old.presentation.type != ModuleType.CARRIED_ENDER) {
                     old.retaining { it !in bySource }?.let { remaining ->
                         // A partially reauthorized group owns its old order only once.
-                        add(if (remaining.minimizedOrder > 0 && remaining.minimizedOrder in claimedOrders)
-                            remaining.copy(minimizedOrder = 0) else remaining)
+                        val split = remaining !== old
+                        add(remaining.copy(
+                            minimizedOrder = if (remaining.minimizedOrder in claimedOrders) 0 else remaining.minimizedOrder,
+                            presentation = if (split) remaining.presentation.copy(window = null) else remaining.presentation,
+                        ))
                     }
                 }
                 old.sources.mapNotNullTo(this) { bySource[it] }
@@ -251,6 +284,8 @@ internal class LayoutPresentationPersistence(
         savedRevision = session.layoutRevision
         savedBase = baseState()
         savedBaseRevision = session.layoutRevision
+        savedWindowRevision = session.windowRevision
+        stagedWindowRevision = session.windowRevision
         savedResetRevision = session.restoreResetRevision
         failedPassiveState = null
         replaceActivities()
@@ -278,11 +313,14 @@ internal class LayoutPresentationPersistence(
     private fun persistPending(boundary: Boundary): Boolean {
         if (boundary != Boundary.EXIT && session.hasInputConsumption) return false
         synchronizeReset()
+        stageWindowOrders()
         val replacing = session.restoreResetRevision != savedResetRevision
         val saveGroups = replacing || records != savedPresentations
         // In the steady state a host tick needs no allocation or traversal of the base layout.
-        if (boundary == Boundary.TICK && !saveGroups && session.layoutRevision == savedBaseRevision) return false
+        if (boundary == Boundary.TICK && !saveGroups && session.layoutRevision == savedBaseRevision &&
+            session.windowRevision == savedWindowRevision) return false
         val pending = pendingState()
+        savedWindowRevision = session.windowRevision
         val saveBase = replacing || boundary == Boundary.EXIT || pending.base != savedBase
         if (!saveBase) savedBaseRevision = session.layoutRevision
         if (!saveBase && !saveGroups) return boundary != Boundary.TICK
@@ -291,7 +329,7 @@ internal class LayoutPresentationPersistence(
             replacing -> commit(pending.base, pending.presentations, replacement = true)
             // An irrevocable retirement has independent cleanup and idle-position destinations.
             // On exit try both even when one is unavailable. Base/taskbar changes stay joint in LayoutStore.
-            boundary == Boundary.EXIT -> {
+            boundary == Boundary.EXIT && pending.base.windows == savedBase.windows -> {
                 val displaysSaved = !saveGroups || commit(groups = pending.presentations)
                 commit(base = pending.base) && displaysSaved
             }

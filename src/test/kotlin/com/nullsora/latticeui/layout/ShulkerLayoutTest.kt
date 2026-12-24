@@ -32,10 +32,10 @@ class ShulkerLayoutTest {
             assertTrue(layout.shulkerPositions.isEmpty())
             val second = requireNotNull(layout.activateCarriedContainer(requireNotNull(layout.planCarriedContainerOpen(true))))
             assertEquals(first.displayBounds, second.displayBounds)
-            assertFalse(layout.restoreModule(first.instanceId))
-            assertEquals(second, layout.visibleModuleViews.single())
-            assertTrue(layout.minimizeModule(second.instanceId))
             assertTrue(layout.restoreModule(first.instanceId))
+            assertEquals(second, layout.visibleModuleView(second.instanceId))
+            assertEquals(first.displayBounds, layout.visibleModuleView(first.instanceId)?.displayBounds)
+            assertTrue(layout.minimizeModule(second.instanceId))
             assertEquals(first, layout.visibleModuleViews.single())
             assertTrue(layout.shulkerPositions.isEmpty())
 
@@ -76,7 +76,7 @@ class ShulkerLayoutTest {
     }
 
     @Test
-    fun `mixed batch restore rejects collision with an activated peer and viewport loss without disturbing other presentations`() = LayoutKind.entries.forEach { kind ->
+    fun `mixed batch restores overlapping and offscreen memories without disturbing peers`() = LayoutKind.entries.forEach { kind ->
         val types = listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)
         val old = LayoutSession(kind, types).also { it.resize(1800, 1200) }
         val presentations = (0 until 36).map { index ->
@@ -88,17 +88,14 @@ class ShulkerLayoutTest {
         presentations[1] = presentations[1].copy(position = presentations[0].position)
         presentations[2] = presentations[2].copy(position = CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(9999, 9999)))
         val fresh = LayoutSession(kind, types).also { it.resize(1800, 1200) }
-        presentations.forEachIndexed { index, presentation ->
-            val before = fresh.moduleViews
-            val placement = fresh.planCarriedContainerRestore(presentation)
-            if (index in 1..2) {
-                assertNull(placement)
-                assertEquals(before, fresh.moduleViews, "a rejected presentation must leave already activated peers unchanged")
-            } else assertNotNull(fresh.activateCarriedContainer(placement!!))
+        presentations.forEach { presentation ->
+            val placement = requireNotNull(fresh.planCarriedContainerRestore(presentation))
+            val activated = requireNotNull(fresh.activateCarriedContainer(placement))
+            assertTrue(LayoutGeometry.isFullyInViewport(activated.displayBounds!!, 1800, 1200))
+            assertEquals(presentation.position, fresh.captureCarriedContainerPresentation(activated.instanceId)?.position)
         }
-        val expected = presentations.filterIndexed { index, _ -> index !in 1..2 }
-        assertEquals(34, fresh.visibleModuleViews.size)
-        assertEquals(expected, fresh.visibleModuleViews.map { fresh.captureCarriedContainerPresentation(it.instanceId) })
+        assertEquals(36, fresh.visibleModuleViews.size)
+        assertEquals(presentations, fresh.visibleModuleViews.map { fresh.captureCarriedContainerPresentation(it.instanceId) })
         assertTrue(fresh.collapsedCarriedContainerIds.isEmpty())
         assertTrue(fresh.shulkerPositions.isEmpty())
         assertNull(fresh.enderPosition)
@@ -136,7 +133,7 @@ class ShulkerLayoutTest {
     }
 
     @Test
-    fun `restore placement rejects collisions and viewport loss without moving siblings or reusing the old session owner`() {
+    fun `restore accepts collisions and temporary moves but rejects oversize windows and old session owners`() {
         val types = listOf(ModuleType.CARRIED_SHULKER)
         val old = LayoutSession(availableTypes = types).also { it.resize(900, 600) }
         val oldPlacement = old.planCarriedContainerOpen(true)!!
@@ -147,15 +144,22 @@ class ShulkerLayoutTest {
         assertNull(fresh.activateCarriedContainer(oldPlacement), "ownership never crosses sessions")
         val planned = fresh.planCarriedContainerRestore(presentation)!!
         val blocker = fresh.activateCarriedContainer(fresh.planCarriedContainerOpen(false)!!)!!
-        val before = fresh.moduleViews
-        assertNull(fresh.planCarriedContainerRestore(presentation), "restore must not fall back to a different free position")
-        assertNull(fresh.activateCarriedContainer(planned), "activation must revalidate even a valid earlier preflight")
-        assertEquals(before, fresh.moduleViews)
+        assertEquals(presentation.position, fresh.planCarriedContainerRestore(presentation)?.position)
+        val overlapping = requireNotNull(fresh.activateCarriedContainer(planned))
+        assertEquals(activity.displayBounds, overlapping.displayBounds)
+        assertEquals(blocker.displayBounds, fresh.visibleModuleView(blocker.instanceId)?.displayBounds)
         assertTrue(fresh.shulkerPositions.isEmpty())
         fresh.endCarriedContainer(blocker.instanceId, false)
-        fresh.resize(162, 72)
-        assertNull(fresh.planCarriedContainerRestore(presentation), "offscreen restore must not relocate")
-        assertTrue(fresh.moduleViews.isEmpty())
+        fresh.endCarriedContainer(overlapping.instanceId, false)
+        fresh.resize(162, 63)
+        val temporary = fresh.activateCarriedContainer(fresh.planCarriedContainerRestore(presentation)!!)!!
+        assertEquals(UiRect(0.0, 0.0, 162.0, 63.0), temporary.displayBounds)
+        assertEquals(presentation.position, fresh.captureCarriedContainerPresentation(temporary.instanceId)?.position)
+        fresh.resize(900, 600)
+        assertEquals(activity.displayBounds, fresh.visibleModuleView(temporary.instanceId)?.displayBounds)
+        fresh.resize(162, 62)
+        assertNull(fresh.planCarriedContainerRestore(presentation))
+        assertTrue(fresh.visibleModuleViews.isEmpty())
         assertTrue(fresh.shulkerPositions.isEmpty())
         val large = LayoutSession(availableTypes = types).also { it.resize(900, 600) }
         val expanded = large.activateCarriedContainer(large.planCarriedContainerRestore(presentation)!!)!!
@@ -200,7 +204,7 @@ class ShulkerLayoutTest {
     }
 
     @Test
-    fun `public layout restores exact saved displays in fresh hosts but rejects stale placement protection and editing`() {
+    fun `public layout restores saved displays over native UI but rejects stale sessions and editing`() {
         val types = listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)
         val old = LayoutSession(LayoutKind.SHARED_OVERLAY, types).also { it.resize(900, 600) }
         val placement = old.planCarriedContainerOpen(false)!!
@@ -213,7 +217,7 @@ class ShulkerLayoutTest {
         assertEquals(saved, fresh.captureCarriedContainerPresentation(restored.instanceId))
         fresh.endCarriedContainer(restored.instanceId, false)
         fresh.setProtectedRegions(listOf(restored.displayBounds!!))
-        assertNull(fresh.planCarriedContainerRestore(saved))
+        assertEquals(saved.position, fresh.planCarriedContainerRestore(saved)?.position)
         fresh.setProtectedRegions(emptyList())
         fresh.setMode(LayoutMode.EDIT)
         assertNull(fresh.planCarriedContainerRestore(saved))
@@ -259,15 +263,22 @@ class ShulkerLayoutTest {
     }
 
     @Test
-    fun `no space refuses preflight and a stale confirmation cannot create an invisible module`() {
+    fun `the same footprint can host multiple groups but a stale confirmation cannot create an oversize window`() {
         val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER))
         session.resize(162, 72)
         val first = session.planCarriedContainerOpen(true)!!
         assertEquals(GridOffset(-9, -4), first.position.gridOffset)
         assertNotNull(session.activateCarriedContainer(first))
+        val next = requireNotNull(session.planCarriedContainerOpen(true))
+        assertNotNull(session.activateCarriedContainer(next))
+        assertEquals(2, session.visibleModuleViews.size)
+        session.resize(163, 64)
+        assertEquals(UiRect(0.5, 0.5, 162.0, 63.0), session.visibleModuleViews.first().committedBounds)
+        assertEquals(GridOffset(-9, -3), session.planCarriedContainerOpen(true)?.position?.gridOffset)
+        session.resize(162, 62)
         assertNull(session.planCarriedContainerOpen(true))
         assertNull(session.activateCarriedContainer(first))
-        assertEquals(1, session.moduleViews.size)
+        assertEquals(2, session.moduleViews.size)
     }
 
     @Test
@@ -286,7 +297,7 @@ class ShulkerLayoutTest {
         val active = requireNotNull(session.activateCarriedContainer(exact))
         assertEquals(preferred, session.captureModulePresentation(active.instanceId))
         val next = requireNotNull(session.planCarriedContainerOpen(type = type, preferred = preferred))
-        assertNotEquals(preferred.position, next.position)
+        assertEquals(preferred.position, next.position)
         assertEquals(preferred.position.anchor, next.position.anchor)
         assertEquals(preferred.titleDisplay, next.titleDisplay)
         assertEquals(active, session.visibleModuleViews.single())
@@ -302,7 +313,7 @@ class ShulkerLayoutTest {
     }
 
     @Test
-    fun `successful recent close placement prunes occupied history only when Ready commits`() {
+    fun `successful recent close placement consumes only the matching position when Ready commits`() {
         val type = ModuleType.CARRIED_SHULKER
         val session = LayoutSession(availableTypes = listOf(type)).also { it.resize(900, 600) }
         val blocker = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
@@ -317,7 +328,7 @@ class ShulkerLayoutTest {
         assertNotNull(session.activateCarriedContainer(plan) { commit = it })
         assertEquals(history.map { it.position }, session.shulkerPositions)
         commit()
-        assertEquals(listOf(free.position), session.shulkerPositions)
+        assertEquals(listOf(occupied.position, free.position), session.shulkerPositions)
     }
 
     @Test
@@ -415,7 +426,7 @@ class ShulkerLayoutTest {
     }
 
     @Test
-    fun `an offscreen candidate survives while an occupied candidate is evicted`() {
+    fun `an offscreen candidate survives and an occupied candidate can be reused exactly`() {
         val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(900, 600) }
         val old = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
         val other = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
@@ -431,7 +442,7 @@ class ShulkerLayoutTest {
         assertEquals(otherPosition, session.planCarriedContainerOpen(true)!!.position)
         val occupied = session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)!!
         assertEquals(otherPosition, CarriedContainerPosition(occupied.anchor, occupied.gridOffset))
-        // Editing the active module into the remaining empty preference makes that preference stale.
+        // An edit can cover an idle preference without invalidating it.
         session.setMode(LayoutMode.EDIT)
         val oldBounds = LayoutGeometry.bounds(900, 600, oldPosition.gridOffset, occupied.size.withTitle(occupied.titleDisplay), oldPosition.anchor)
         val from = occupied.displayBounds!!
@@ -439,6 +450,7 @@ class ShulkerLayoutTest {
         assertTrue(session.mouseReleased(oldBounds.left + 1, oldBounds.top + 1, 0))
         session.setMode(LayoutMode.USE)
         val next = requireNotNull(session.planCarriedContainerOpen(true))
+        assertEquals(oldPosition, next.position)
         assertEquals(listOf(oldPosition), session.shulkerPositions, "preflight does not publish a history change")
         assertNotNull(session.activateCarriedContainer(next))
         assertTrue(session.shulkerPositions.isEmpty())

@@ -3,6 +3,7 @@ package com.nullsora.latticeui.client.host;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.world.inventory.Slot;
+import java.util.List;
 
 /** Native Screen bridge for both carried hosts, deliberately outside the reserved Mixin package. */
 public interface CarriedScreenAccess {
@@ -15,6 +16,6 @@ public interface CarriedScreenAccess {
     void latticeui$addSharedWidget(AbstractWidget widget);
     void latticeui$removeSharedWidget(AbstractWidget widget);
     void latticeui$renderUiCursor(GuiGraphics gui, int x, int y);
-    void latticeui$renderExternalSlots(GuiGraphics gui, int x, int y, float partialTick, boolean hover);
+    void latticeui$renderExternalSlots(GuiGraphics gui, int x, int y, float partialTick, List<Slot> slots);
     void latticeui$sharedReleaseCursorSettled();
 }

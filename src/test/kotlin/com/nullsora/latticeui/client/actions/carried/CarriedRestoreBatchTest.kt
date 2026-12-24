@@ -55,7 +55,8 @@ class CarriedRestoreBatchTest {
     @Test fun `a verified catalog commits once and stock still gates either layout including no room`() {
         for (kind in LayoutKind.entries) for (fits in listOf(true, false)) {
             val f = Fixture(kind, "$fits")
-            if (!fits) f.layout.setProtectedBounds(UiRect(108.0, 108.0, 162.0, 63.0))
+            f.layout.setProtectedBounds(UiRect(108.0, 108.0, 162.0, 63.0))
+            if (!fits) f.layout.resize(161, 600)
             val wire = mutableListOf<BatchReady>()
             val inputs = mutableListOf<String>()
             val fifo = HostActionQueue<String>({ f.menu.stateId }, { inputs += it.intent }, {})
@@ -72,7 +73,8 @@ class CarriedRestoreBatchTest {
                     assertInstanceOf(CarriedRestoreBatch.Settlement.Placed::class.java, settled).let { placed ->
                         if (fits) {
                             val group = f.tabs.groups.single()
-                            assertEquals(f.record.presentation, f.layout.captureCarriedContainerPresentation(group.instanceId))
+                            assertEquals(f.record.presentation,
+                                f.layout.captureCarriedContainerPresentation(group.instanceId)?.copy(window = null))
                         } else assertTrue(f.tabs.groups.isEmpty())
                         f.persistence.finishRestore(placed.views.grants.map { it.source }.toSet())
                     }

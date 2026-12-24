@@ -1,5 +1,6 @@
 package com.nullsora.latticeui.client.host
 
+import com.mojang.datafixers.util.Either
 import com.nullsora.latticeui.api.LayoutKind
 import com.nullsora.latticeui.api.DisplayVariant
 import com.nullsora.latticeui.api.FootprintSpec
@@ -10,11 +11,14 @@ import com.nullsora.latticeui.api.ModuleRegistry
 import com.nullsora.latticeui.api.client.carried.ClientCarriedContainers
 import com.nullsora.latticeui.api.client.carried.ClientCarriedPresentation
 import com.nullsora.latticeui.client.editing.ManagementPanel
+import com.nullsora.latticeui.client.editing.LayoutUiSession
 import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
+import com.nullsora.latticeui.client.interaction.NativePointerPress
 import com.nullsora.latticeui.client.interaction.UiSurfaceOrder
 import com.nullsora.latticeui.client.rendering.InventorySlotDisplay
 import com.nullsora.latticeui.client.rendering.ModuleTitleBars
 import com.nullsora.latticeui.client.rendering.SharedOverlayRenderFrame
+import com.nullsora.latticeui.client.rendering.UiTooltipQueue
 import com.nullsora.latticeui.client.session.CarriedContainerTabs
 import com.nullsora.latticeui.client.session.CarriedPageId
 import com.nullsora.latticeui.client.session.CarriedPresentationTransaction
@@ -22,31 +26,43 @@ import com.nullsora.latticeui.client.session.CarriedPresentationTransaction.Open
 import com.nullsora.latticeui.client.session.LayoutPresentationPersistence
 import com.nullsora.latticeui.client.session.scope.LayoutEnvironment
 import com.nullsora.latticeui.client.storage.layout.LayoutStore
+import com.nullsora.latticeui.client.support.nativeTestFont
 import com.nullsora.latticeui.client.support.readCompiledClass
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel.State
+import com.nullsora.latticeui.shared.carried.CarriedKind
 import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain
 import com.nullsora.latticeui.shared.carried.CarriedLocations.playerChest
 import com.nullsora.latticeui.shared.carried.CarriedLocations.playerOffhand
 import com.nullsora.latticeui.shared.carried.SourceAddress
+import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.shared.geometry.UiSurfaceHit
-import net.minecraft.core.component.DataComponents
+import net.minecraft.ChatFormatting
+import net.minecraft.client.Minecraft
+import net.minecraft.client.gui.Font
+import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.player.LocalPlayer
+import net.minecraft.client.renderer.MultiBufferSource
+import net.minecraft.core.component.DataComponents
 import net.minecraft.network.chat.Component
+import net.minecraft.network.chat.FormattedText
 import net.minecraft.resources.ResourceLocation
+import net.minecraft.util.FormattedCharSequence
 import net.minecraft.world.entity.player.Inventory
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.inventory.Slot
+import net.minecraft.world.inventory.tooltip.TooltipComponent
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.DyeColor
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.joml.Vector3f
 import org.lwjgl.glfw.GLFW.*
 import org.objectweb.asm.tree.MethodInsnNode
 import java.nio.channels.FileChannel
@@ -58,6 +74,57 @@ import sun.misc.Unsafe
 /** Shared production host adapter and management/slot display seams, without a window or simulated stock. */
 class CarriedTabHostTest {
     @TempDir lateinit var root: Path
+
+    @Test fun `taskbar insets only the item and uses the bound ender name even at the button edges`() = withNativeWidgetAudio {
+        for (kind in LayoutKind.entries) {
+            val f = Fixture(kind)
+            val layout = f.layout
+            val missing = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true)!!)!!
+            assertNotNull(f.tabs.activate(missing.instanceId, State(1, 1, playerMain(9), 0, bankId = 0)))
+            val ender = layout.activateCarriedContainer(layout.planCarriedContainerOpen(true, ModuleType.CARRIED_ENDER)!!)!!
+            val name = Component.literal("Vault").withStyle(ChatFormatting.GOLD)
+            val stack = ItemStack(Items.ENDER_CHEST).apply { set(DataComponents.CUSTOM_NAME, name) }
+            assertNotNull(f.tabs.activate(ender.instanceId, State(2, 2, playerMain(10), 0, CarriedKind.ENDER, 1), stack))
+            val bar = HostTaskbar(layout, f.panel, f.host, f.persistence, { null }, { true },
+                { true }, { true }, {}, {}, { error("unexpected close") }, { error(it) })
+            bar.resize(1200, 818, true)
+            val x = f.iconX(ender.instanceId)
+            val gui = object : GuiGraphics(Minecraft.getInstance(), object : MultiBufferSource.BufferSource(null, linkedMapOf()) {}) {
+                val icons = mutableListOf<UiRect>()
+                val lines = mutableListOf<UiRect>()
+                var title: FormattedText? = null
+                override fun flush() = Unit
+                override fun drawString(font: Font, text: FormattedCharSequence, x: Int, y: Int, color: Int) = 0
+                override fun fill(minX: Int, minY: Int, maxX: Int, maxY: Int, color: Int) {
+                    assertEquals(1f, pose().last().pose().m00())
+                    if (minY == 817) lines += UiRect(minX.toDouble(), 817.0, (maxX - minX).toDouble(), (maxY - minY).toDouble())
+                }
+                override fun renderItem(stack: ItemStack, x: Int, y: Int) {
+                    val matrix = pose().last().pose()
+                    val origin = matrix.transformPosition(Vector3f(x.toFloat(), y.toFloat(), 0f))
+                    icons += UiRect(origin.x.toDouble(), origin.y.toDouble(), matrix.m00() * 16.0, matrix.m11() * 16.0)
+                }
+                override fun renderComponentTooltipFromElements(font: Font, elements: List<Either<FormattedText, TooltipComponent>>,
+                    x: Int, y: Int, stack: ItemStack) {
+                    assertSame(ItemStack.EMPTY, stack)
+                    title = elements.single().left().orElseThrow()
+                }
+            }
+            val font = nativeTestFont()
+            bar.render(gui, font, -1.0, -1.0)
+            assertEquals(UiRect(x - 7, 802.0, 14.0, 14.0), gui.icons.last())
+            assertEquals(UiRect(x - 6, 817.0, 12.0, 1.0), gui.lines.last())
+            assertEquals(HostTaskbar.Hint.Carried(listOf(name)), bar.tooltip(x - 9, 800.0))
+            assertTrue(bar.finishHover(gui, font, UiTooltipQueue(), x + 8.9, 817.9))
+            assertEquals(name, gui.title)
+            assertEquals(HostTaskbar.Hint.Carried(listOf(Component.translatable(missing.type.titleTranslationKey))),
+                bar.tooltip(f.iconX(missing.instanceId), 809.0))
+            layout.taskbarModuleViews.firstOrNull { !it.type.isCarried }?.let { ordinary ->
+                assertEquals(HostTaskbar.Hint.Label(Component.translatable(ordinary.type.titleTranslationKey)),
+                    bar.tooltip(f.iconX(ordinary.instanceId), 809.0))
+            }
+        }
+    }
 
     @Test fun `a source shortcut restores the original group and page atomically without ever toggling it`() = withNativeWidgetAudio {
         val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").let { it.isAccessible = true; it.get(null) as Unsafe }
@@ -86,8 +153,9 @@ class CarriedTabHostTest {
             val bar = HostTaskbar(layout, screen.panel, host, screen.persistence, { null }, { true },
                 { true }, { true }, {}, {}, { error("unexpected close") }, { error(it) })
             bar.resize(1200, 818, true)
-            val title = Component.translatable(layout.minimizedModuleViews.single().type.titleTranslationKey)
-            assertEquals(title, bar.tooltip(9.0, 809.0), "no window number or page count on a multi-page group")
+            val count = Component.translatable("screen.latticeui.taskbar.container_count", 2)
+            assertEquals(HostTaskbar.Hint.Carried(listOf(Items.SHULKER_BOX.defaultInstance.hoverName, count)),
+                bar.tooltip(screen.iconX(target), 809.0))
             assertEquals(first, tabs.group(target)?.current)
             assertEquals(Items.SHULKER_BOX, host.taskbarStack(target)?.item)
             assertTrue(host.firstSlots(46).isEmpty())
@@ -130,7 +198,7 @@ class CarriedTabHostTest {
             screen.invalid = null
 
             minimize()
-            assertEquals(title, bar.tooltip(9.0, 809.0))
+            assertEquals(HostTaskbar.Hint.Carried(listOf(blue.hoverName, count)), bar.tooltip(screen.iconX(target), 809.0))
             assertEquals(second, tabs.group(target)?.current)
             assertEquals(Items.BLUE_SHULKER_BOX, host.taskbarStack(target)?.item)
             assertTrue(shortcut(null))
@@ -326,6 +394,104 @@ class CarriedTabHostTest {
         }
     }
 
+    @Test fun `merging preserves the target window and splitting over its content creates an active pinned peer`() = withNativeWidgetAudio {
+        for (kind in LayoutKind.entries) {
+            val f = Fixture(kind)
+            val name = Component.literal("Tools").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD)
+            f.sources[playerMain(9)] = ItemStack(Items.RED_SHULKER_BOX).apply { set(DataComponents.CUSTOM_NAME, name) }
+            val (source, _, target) = f.openPair()
+            val bar = HostTaskbar(f.layout, f.panel, f.host, f.persistence, { null }, { true },
+                { true }, { true }, {}, {}, { error("unexpected close") }, { error(it) })
+            bar.resize(1200, 818, true)
+            fun hint(id: String) = bar.tooltip(f.iconX(id), 809.0)
+            val single = HostTaskbar.Hint.Carried(listOf(name))
+            val other = HostTaskbar.Hint.Carried(listOf(f.sources.getValue(playerMain(10)).hoverName))
+            assertEquals(single, hint(source))
+            assertEquals(other, hint(target))
+            assertTrue(f.layout.setWindowPinned(target, true))
+            val initial = f.icons()
+            val sourceBounds = f.bounds(source)
+            val before = requireNotNull(f.layout.visibleModuleView(target))
+            val bounds = f.bounds(target)
+            val controls = f.host.controls
+            val moving = f.tabs.group(source)!!.current
+            assertTrue(controls.press(sourceBounds.left + 12, sourceBounds.top + 4, 0))
+            assertTrue(controls.drag(bounds.left + 12, bounds.top + 4, 0))
+            assertNotNull(controls.dropPreview?.marker)
+            assertTrue(controls.release(bounds.left + 12, bounds.top + 4, 0))
+            assertEquals(target, f.layout.activeWindowId)
+            assertEquals(moving, f.tabs.group(target)?.current)
+            assertEquals(initial - source, f.icons())
+            val pair = HostTaskbar.Hint.Carried(listOf(name, Component.translatable("screen.latticeui.taskbar.container_count", 2)))
+            assertEquals(pair, hint(target))
+            f.layout.toggleWindowsHidden()
+            assertTrue(f.layout.visibleModuleViews.isEmpty())
+            assertEquals(pair, hint(target))
+            f.layout.toggleWindowsHidden()
+            val merged = requireNotNull(f.layout.visibleModuleView(target))
+            assertEquals(before.displayBounds, merged.displayBounds)
+            assertEquals(before.size, merged.size)
+            assertTrue(merged.alwaysOnTop)
+
+            assertTrue(controls.press(bounds.left + 12, bounds.top + 4, 0))
+            assertTrue(controls.drag(bounds.left + 30, bounds.top + 22, 0))
+            assertEquals(bounds.translated(18.0, 18.0), controls.dropPreview?.bounds)
+            assertTrue(controls.release(bounds.left + 30, bounds.top + 22, 0))
+            val detached = requireNotNull(f.tabs.groupForPage(moving)).instanceId
+            val split = requireNotNull(f.layout.visibleModuleView(detached))
+            assertEquals(detached, f.layout.activeWindowId)
+            assertEquals(detached, f.icons().last())
+            assertEquals(other, hint(target))
+            assertEquals(single, hint(detached))
+            assertTrue(split.alwaysOnTop)
+            assertEquals(before.size, split.size)
+            assertEquals(before.titleDisplay, split.titleDisplay)
+            assertEquals(before.variantId, split.variantId)
+            assertEquals(bounds, f.bounds(target))
+            assertEquals(2, f.tabs.accesses.size)
+        }
+    }
+
+    @Test fun `title pin and group grip use the idle window gate and a held stack never turns a move into a merge`() {
+        for (kind in LayoutKind.entries) {
+            val f = Fixture(kind)
+            val (source, _, target) = f.openPair()
+            val ui = LayoutUiSession(f.layout, editAllowed = { !f.holding && !f.busy },
+                minimizeAllowed = { !f.busy }, saveLayoutEdit = f.persistence::saveTarget)
+            ui.syncGeometry(1200, 800)
+            f.holding = true
+            val title = requireNotNull(f.title(source))
+            val pin = requireNotNull(title.pin)
+            val y = pin.top + 4
+            assertTrue(ui.pressTitle(title, pin.left + 2, y, 0, 1))
+            assertTrue(ui.mouseReleased(pin.right + 2, y, 0, title))
+            assertFalse(f.layout.visibleModuleView(source)!!.alwaysOnTop)
+            assertTrue(ui.pressTitle(title, pin.left + 2, y, 0, 1))
+            f.busy = true
+            assertTrue(ui.mouseReleased(pin.left + 2, y, 0, title))
+            assertFalse(f.layout.visibleModuleView(source)!!.alwaysOnTop)
+            f.busy = false
+            assertTrue(ui.pressTitle(title, pin.left + 2, y, 0, 1))
+            assertTrue(ui.mouseReleased(pin.left + 2, y, 0, title))
+            val pinned = requireNotNull(f.title(source))
+            assertTrue(pinned.alwaysOnTop)
+            val x = requireNotNull(pinned.grab).left + 3
+            val into = f.bounds(target)
+            val dx = into.left - f.bounds(source).left
+            val dy = into.top - f.bounds(source).top
+            assertTrue(ui.pressTitle(pinned, x, y, 0, 1))
+            assertTrue(ui.mouseDragged(x + dx, y + dy, 0))
+            assertTrue(ui.draggingModule)
+            assertEquals(into, f.bounds(source))
+            assertTrue(ui.mouseReleased(x + dx, y + dy, 0))
+            assertEquals(into, f.bounds(source))
+            assertEquals(2, f.tabs.groups.size)
+            assertTrue(f.holding)
+            assertTrue(requireNotNull(f.title(target)).hits().isEmpty())
+            assertFalse(f.host.controls.ownsRow(into.left + 3, into.top + 4))
+        }
+    }
+
     @Test fun `both layouts move the whole group from the empty tail without capturing tabs or page closes`() {
         for (kind in LayoutKind.entries) {
             val screen = Fixture(kind)
@@ -390,17 +556,88 @@ class CarriedTabHostTest {
         }
     }
 
+    @Test fun `a second button over host surfaces never takes the native release in either order`() = withNativeWidgetAudio {
+        for (kind in LayoutKind.entries) {
+            val f = Fixture(kind)
+            val (first, _, second) = f.openPair()
+            val bar = HostTaskbar(f.layout, f.panel, f.host, f.persistence, { null }, { true },
+                { true }, { true }, {}, {}, { error("unexpected close") }, { error(it) })
+            bar.resize(1200, 818, true)
+            f.panel.toggleOpen()
+            f.panel.rebuild(1200, 800) { it }
+            val blank = requireNotNull(f.panel.pointerBounds)
+            val title = requireNotNull(f.title(first)).bounds
+            val native = NativePointerPress()
+            val route = f.route(bar, native)
+            for ((x, y, button) in listOf(Triple(blank.left + 1, blank.top + 1, 1),
+                Triple(title.left + 2, title.top + 2, 2), Triple(f.iconX(first), 809.0, 1))) {
+                for (nativeFirst in listOf(true, false)) {
+                    ClientModuleInputRetirement.newMousePress(0)
+                    native.begin(0)
+                    ClientModuleInputRetirement.newMousePress(button)
+                    assertTrue(route.press(x, y, button))
+                    assertFalse(bar.modal || f.panel.hasPointerCapture)
+                    assertTrue(route.drag(x, y, button) { error("unexpected panel drag") })
+                    assertEquals(second, f.layout.activeWindowId)
+                    for (released in if (nativeFirst) listOf(0, button) else listOf(button, 0)) {
+                        val consumed = route.release(x, y, released) { error("unexpected panel release") }
+                        assertEquals(released == button, consumed)
+                        if (!consumed) {
+                            assertTrue(native.awaitingRelease(released))
+                            native.release(released).invoke()
+                        }
+                    }
+                    assertNull(native.button)
+                    assertFalse(ClientModuleInputRetirement.isRetiredMouse(button))
+                }
+            }
+            assertTrue(route.press(f.iconX(first), 809.0, 0))
+            assertTrue(route.release(f.iconX(first), 809.0, 0) { error("unexpected panel release") })
+            assertEquals(first, f.layout.activeWindowId)
+        }
+    }
+
+    @Test fun `catalog focus never unhides or drags and does not replay a release after the reply`() = withNativeWidgetAudio {
+        for (kind in LayoutKind.entries) {
+            val f = Fixture(kind)
+            val (first, _, second) = f.openPair()
+            var waiting = true
+            val bar = HostTaskbar(f.layout, f.panel, f.host, f.persistence, { null }, { true },
+                { !waiting }, { true }, { error("no input reset") }, { error("no rebuild") },
+                { error("no close") }, { error(it) }, awaitingCatalog = { waiting })
+            val route = f.route(bar)
+            bar.resize(1200, 818, true)
+            val icons = f.icons()
+            fun press() {
+                ClientModuleInputRetirement.newMousePress(0)
+                assertTrue(route.press(f.iconX(first), 809.0, 0))
+                assertFalse(bar.modal)
+            }
+            f.layout.toggleWindowsHidden()
+            press()
+            assertTrue(route.release(f.iconX(first), 809.0, 0) { error("unexpected panel release") })
+            assertTrue(f.layout.windowsHidden)
+            f.layout.toggleWindowsHidden()
+            press()
+            assertEquals(first, f.layout.activeWindowId)
+            waiting = false
+            assertTrue(route.drag(f.iconX(second), 809.0, 0) { error("unexpected panel drag") })
+            assertTrue(route.release(f.iconX(second), 809.0, 0) { error("unexpected panel release") })
+            assertEquals(first, f.layout.activeWindowId)
+            assertEquals(icons, f.icons())
+        }
+    }
+
     @Test fun `both hosts dismiss properties on the first bar press without acting on entries blank space or gear`() = withNativeWidgetAudio {
         for (kind in LayoutKind.entries) {
             val f = Fixture(kind)
             val (first, _, second) = f.openPair()
             val bar = HostTaskbar(f.layout, f.panel, f.host, f.persistence, { null }, { true },
                 { true }, { true }, {}, {}, { error("unexpected close") }, { error(it) })
-            val route = HostPointerRoute(bar, f.panel, f.host, { _, _, _ -> false }, { _, _, _ -> false },
-                { _, _, _ -> false })
+            val route = f.route(bar)
             bar.resize(1200, 818, true)
             bar.minimize(second)
-            for ((x, button) in listOf(9.0 to 0, 9.0 to 1, 600.0 to 0, 1191.0 to 0)) {
+            for ((x, button) in listOf(f.iconX(second) to 0, f.iconX(second) to 1, 9.0 to 0, 1185.0 to 0, 1198.0 to 0)) {
                 f.panel.syncGeometry(1200, 800)
                 val title = requireNotNull(f.title(first))
                 val b = f.bounds(first)
@@ -409,7 +646,7 @@ class CarriedTabHostTest {
                 assertTrue(f.panel.modulePanelOpen)
                 ClientModuleInputRetirement.newMousePress(button)
                 assertTrue(route.press(x, 809.0, button))
-                assertFalse(f.panel.modulePanelOpen || f.panel.isOpen || bar.modal)
+                assertFalse(f.panel.modulePanelOpen || f.panel.isOpen || bar.modal || f.layout.windowsHidden)
                 assertEquals(LayoutMode.USE, f.layout.mode)
                 assertEquals(second, f.layout.minimizedModuleViews.single().instanceId)
                 assertTrue(route.release(10.0, 20.0, button) { assertTrue(f.panel.mouseReleased(10.0, 20.0, button)) })
@@ -418,55 +655,194 @@ class CarriedTabHostTest {
         }
     }
 
-    @Test fun `both hosts can switch carried windows with a held stack and retire the release outside the bar`() = withNativeWidgetAudio {
+    @Test fun `both hosts switch and move carried windows with a held stack but refuse a held close`() = withNativeWidgetAudio {
         for (kind in LayoutKind.entries) {
             val f = Fixture(kind)
             val (first, _, second) = f.openPair()
             val notices = mutableListOf<String>()
             val bar = HostTaskbar(f.layout, f.panel, f.host, f.persistence, { null }, { true },
                 { !f.busy }, { !f.holding }, {}, {}, { error("unexpected close") }, notices::add)
-            val route = HostPointerRoute(bar, f.panel, f.host, { _, _, _ -> false }, { _, _, _ -> false },
-                { _, _, _ -> false })
+            val route = f.route(bar)
             bar.resize(1200, 818, true)
             fun click(x: Double, y: Double, button: Int = 0) {
                 ClientModuleInputRetirement.newMousePress(button)
                 assertTrue(route.press(x, y, button))
-                assertTrue(route.drag(10.0, 20.0, button) { error("not a panel drag") })
-                assertTrue(route.release(10.0, 20.0, button) { error("not a panel release") })
+                if (bar.capturing) {
+                    assertTrue(bar.release(x, y, button))
+                } else {
+                    assertTrue(route.drag(10.0, 20.0, button) { error("not a panel drag") })
+                    assertTrue(route.release(10.0, 20.0, button) { error("not a panel release") })
+                }
                 assertFalse(ClientModuleInputRetirement.isRetiredMouse(button))
             }
             try {
                 f.holding = true
+                val order = f.icons()
                 bar.minimize(second)
                 bar.minimize(first)
                 assertEquals(listOf(second, first), f.layout.minimizedModuleViews.map { it.instanceId })
                 assertTrue(f.host.collectionTokens().isEmpty())
-                click(500.0, 809.0)
-                f.busy = true
                 click(9.0, 809.0)
+                f.busy = true
+                click(f.iconX(second), 809.0)
                 assertEquals(2, f.layout.minimizedModuleViews.size)
                 f.busy = false
-                click(9.0, 809.0)
+                click(f.iconX(second), 809.0)
                 assertTrue(f.layout.isModuleExpanded(second))
                 assertFalse(f.layout.isModuleExpanded(first))
                 assertEquals(listOf(102L), f.host.collectionTokens())
-                click(9.0, 809.0, 1)
-                click(9.0, 770.0)
+                click(f.iconX(first), 809.0, 1)
+                click(f.iconX(first), 791.0)
                 assertEquals(listOf("screen.latticeui.taskbar.empty_hand"), notices)
-                f.holding = false
-                click(9.0, 809.0, 1)
-                click(9.0, 770.0)
+                click(f.iconX(first), 809.0, 1)
+                click(f.iconX(first), 773.0)
                 assertTrue(bar.modal)
+                assertNotNull(bar.placementGrid)
                 assertTrue(bar.key(GLFW_KEY_ESCAPE, 1))
                 assertTrue(ClientModuleInputRetirement.consumeKeyRelease(GLFW_KEY_ESCAPE, 1))
                 assertFalse(bar.modal)
                 assertEquals(first, f.layout.minimizedModuleViews.single().instanceId)
-                click(9.0, 809.0, 1)
-                click(9.0, 770.0)
+                click(f.iconX(first), 809.0, 1)
+                click(f.iconX(first), 773.0)
                 click(100.0, 100.0)
                 assertFalse(bar.modal)
                 assertTrue(f.layout.isModuleExpanded(first))
+                assertEquals(first, f.layout.activeWindowId)
                 assertEquals(listOf(101L, 102L), f.host.collectionTokens())
+                val original = f.bounds(first)
+                click(f.iconX(first), 809.0, 1)
+                click(f.iconX(first), 773.0)
+                assertNotNull(bar.placementGrid)
+                click(300.0, 100.0)
+                assertNotEquals(original, f.bounds(first))
+                click(f.iconX(second), 809.0)
+                assertEquals(second, f.layout.activeWindowId)
+                click(f.iconX(second), 809.0)
+                assertFalse(f.layout.isModuleExpanded(second))
+                assertEquals(order, f.icons())
+                assertTrue(f.holding)
+            } finally { ClientModuleInputRetirement.clear() }
+        }
+    }
+
+    @Test fun `pin and minimize menus and both show windows paths preserve independent icon order`() = withNativeWidgetAudio {
+        for (kind in LayoutKind.entries) {
+            val f = Fixture(kind)
+            val (first, _, second) = f.openPair()
+            val order = f.icons()
+            var refreshes = 0
+            val bar = HostTaskbar(f.layout, f.panel, f.host, f.persistence, { null }, { true },
+                { !f.busy }, { !f.holding }, {}, { refreshes++ }, { id ->
+                    f.persistence.closeModule(id) { error("expected an ordinary window") }
+                }, { error(it) })
+            bar.resize(1200, 818, true)
+            fun click(x: Double, y: Double = 809.0, button: Int = 0) {
+                ClientModuleInputRetirement.newMousePress(button)
+                assertTrue(bar.press(x, y, button))
+                assertTrue(bar.release(x, y, button) || ClientModuleInputRetirement.consumeMouseRelease(button))
+            }
+            fun menu(id: String, row: Int) {
+                click(f.iconX(id), button = 1)
+                assertTrue(bar.modal)
+                click(f.iconX(id), 737.0 + row * 18)
+            }
+            try {
+                menu(first, 0)
+                assertTrue(f.layout.visibleModuleView(first)!!.alwaysOnTop)
+                menu(second, 1)
+                assertFalse(f.layout.isModuleExpanded(second))
+                val before = f.layout.visibleModuleViews
+                val refreshed = refreshes
+                f.holding = true
+                click(1198.0)
+                assertTrue(f.layout.windowsHidden)
+                assertTrue(f.layout.visibleModuleViews.isEmpty())
+                assertEquals(order, f.icons())
+                assertTrue(f.host.collectionTokens().isEmpty())
+                click(1198.0)
+                assertEquals(before, f.layout.visibleModuleViews)
+                assertEquals(refreshed + 2, refreshes)
+                click(1198.0)
+                click(f.iconX(first))
+                assertFalse(f.layout.windowsHidden)
+                assertEquals(first, f.layout.activeWindowId)
+                assertFalse(f.layout.isModuleExpanded(second))
+                click(1198.0)
+                click(f.iconX(second))
+                assertEquals(second, f.layout.activeWindowId)
+                assertEquals(first, f.layout.visibleModuleViews.last().instanceId)
+                assertTrue(f.layout.minimizedModuleViews.isEmpty())
+                menu(first, 0)
+                assertFalse(f.layout.visibleModuleView(first)!!.alwaysOnTop)
+                menu(first, 1)
+                menu(first, 1)
+                assertEquals(first, f.layout.activeWindowId)
+                assertEquals(order, f.icons())
+                f.holding = false
+                f.layout.taskbarModuleViews.firstOrNull { !it.type.isCarried }?.let { ordinary ->
+                    menu(ordinary.instanceId, 3)
+                    assertEquals(order - ordinary.instanceId, f.icons())
+                }
+            } finally { ClientModuleInputRetirement.clear() }
+        }
+    }
+
+    @Test fun `icon drag commits once on drop without activation and stale captures never reach the underlying host`() = withNativeWidgetAudio {
+        for (kind in LayoutKind.entries) {
+            val f = Fixture(kind)
+            val (first, _, second) = f.openPair()
+            var enabled = true
+            val bar = HostTaskbar(f.layout, f.panel, f.host, f.persistence, { null }, { enabled },
+                { !f.busy }, { true }, {}, {}, { error("unexpected close") }, { error(it) })
+            bar.resize(1200, 818, true)
+            fun start() {
+                ClientModuleInputRetirement.newMousePress(0)
+                assertTrue(bar.press(f.iconX(first), 809.0, 0))
+                assertTrue(bar.capturing && bar.owns(1.0, 1.0))
+                assertFalse(ClientModuleInputRetirement.isRetiredMouse(0))
+            }
+            try {
+                val original = f.icons()
+                val active = f.layout.activeWindowId
+                start()
+                assertTrue(bar.drag(f.iconX(second), 809.0, 0))
+                assertEquals(original, f.icons())
+                assertTrue(bar.release(f.iconX(second), 809.0, 0))
+                assertFalse(bar.capturing)
+                val reordered = original.dropLast(2) + listOf(second, first)
+                assertEquals(reordered, f.icons())
+                assertEquals(active, f.layout.activeWindowId)
+                assertTrue(f.persistence.savePending())
+                val saved = f.persistence.presentations.associateBy { it.selectedSource }
+                assertTrue(saved.getValue(playerMain(10)).presentation.window!!.taskbar <
+                    saved.getValue(playerMain(9)).presentation.window!!.taskbar)
+
+                start()
+                assertTrue(bar.drag(15.0, 20.0, 0))
+                assertTrue(bar.release(15.0, 20.0, 0))
+                start()
+                assertTrue(bar.drag(f.iconX(second), 809.0, 0))
+                assertTrue(bar.key(GLFW_KEY_ESCAPE, 1))
+                assertTrue(ClientModuleInputRetirement.consumeKeyRelease(GLFW_KEY_ESCAPE, 1))
+                assertTrue(ClientModuleInputRetirement.consumeMouseRelease(0))
+                start()
+                f.busy = true
+                assertTrue(bar.release(f.iconX(first), 809.0, 0))
+                f.busy = false
+                start()
+                f.invalid = 101
+                assertTrue(bar.release(f.iconX(first), 809.0, 0))
+                f.invalid = null
+                start()
+                enabled = false
+                bar.resize(1200, 818, false)
+                assertFalse(bar.modal)
+                assertTrue(ClientModuleInputRetirement.consumeMouseRelease(0))
+                assertFalse(bar.owns(1198.0, 809.0))
+                assertEquals(bar.gear, bar.exclusion)
+                assertEquals(reordered, f.icons())
+                assertEquals(active, f.layout.activeWindowId)
+                assertTrue(f.layout.minimizedModuleViews.isEmpty())
             } finally { ClientModuleInputRetirement.clear() }
         }
     }
@@ -542,6 +918,13 @@ class CarriedTabHostTest {
         }
 
         fun bounds(id: String) = layout.visibleModuleViews.single { it.instanceId == id }.displayBounds!!
+        fun icons() = layout.taskbarModuleViews.map { it.instanceId }
+        fun iconX(id: String): Double {
+            val ids = icons()
+            val index = ids.indexOf(id)
+            require(index >= 0)
+            return 600.0 - 9 * ids.size + index * 18 + 9
+        }
 
         private fun titles() = ModuleTitleBars.project(layout.visibleModuleViews, UiRect(0.0, 0.0, 1200.0, 800.0),
             emptyList(), -1.0, -1.0, canHover = false).titles
@@ -551,6 +934,10 @@ class CarriedTabHostTest {
             layout.visibleModuleViews.mapNotNull { it.displayBounds?.let { bounds -> UiSurfaceHit(UiSurface.MODULE, bounds) } } +
                 titles().flatMap { it.hits() } +
                 panel.surfaceHits + listOfNotNull(host.controls.popupBounds?.let { UiSurfaceHit(UiSurface.POPUP, it) }))
+
+        fun route(bar: HostTaskbar, native: NativePointerPress = NativePointerPress()) =
+            HostPointerRoute(bar, panel, host, { _, _, _ -> false }, { _, _, _ -> false }, { _, _, _ -> false },
+                native, { native.button != null }) { x, y -> bar.owns(x, y) || owner(x, y) != null }
 
         fun openPair(): Triple<String, CarriedPageId, String> = withNativeWidgetAudio {
             fun open(token: Long, bank: Int): String {

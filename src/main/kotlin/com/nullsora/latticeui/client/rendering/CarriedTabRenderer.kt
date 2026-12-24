@@ -3,6 +3,7 @@ package com.nullsora.latticeui.client.rendering
 import com.mojang.datafixers.util.Either
 import com.nullsora.latticeui.LatticeUI
 import com.nullsora.latticeui.client.interaction.CarriedTabControls
+import com.nullsora.latticeui.client.theme.UiColors
 import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import net.minecraft.client.gui.Font
@@ -28,19 +29,22 @@ import kotlin.math.floor
 /** Draws the same screen-space cells that own input; no independently rounded native button geometry. */
 @EventBusSubscriber(modid = LatticeUI.MODID, value = [Dist.CLIENT], bus = EventBusSubscriber.Bus.MOD)
 internal object CarriedTabRenderer {
-    fun render(gui: GuiGraphics, font: Font, rows: List<CarriedTabControls.RowView>) {
+    fun render(gui: GuiGraphics, font: Font, rows: List<CarriedTabControls.RowView>, scissor: TitleScissor? = null) {
         val stages = rows.groupBy { requireNotNull(it.group.title).surface }
         for ((surface, stage) in stages.entries.sortedBy { it.key.z }) {
             UiLayers.render(gui, surface, NativeUiPath.NONE) {
                 stage.forEach { row ->
                     val title = requireNotNull(row.group.title)
-                    for (visible in title.visibleBounds) {
-                        val draw = {
-                            row.tabs.filter { it.cell.bounds.intersects(visible) }.forEach {
-                                drawTab(gui, font, it, surface)
-                            }
+                    fun draw(visible: UiRect, clips: TitleScissor?) {
+                        for (tab in row.tabs) {
+                            if (tab.cell.bounds.intersects(visible)) drawTab(gui, font, tab, surface, clips)
                         }
-                        if (visible == title.bounds) draw() else clippedTo(gui, visible, draw)
+                    }
+                    if (title.paintBounds.singleOrNull() == title.bounds) {
+                        draw(title.bounds, scissor)
+                    } else if (title.paintBounds.isNotEmpty()) {
+                        val clips = scissor ?: TitleScissor(gui)
+                        for (piece in title.paintBounds) clips.clip(piece) { draw(piece, clips) }
                     }
                 }
             }
@@ -50,15 +54,7 @@ internal object CarriedTabRenderer {
     fun renderPreview(gui: GuiGraphics, controls: CarriedTabControls) {
         val preview = controls.dropPreview ?: return
         UiLayers.render(gui, UiSurface.EDIT_OUTLINE, NativeUiPath.NONE) {
-            preview.titlePreview?.let { title ->
-                fill(gui, preview.bounds.copy(height = CarriedTabRow.HEIGHT), PREVIEW_TITLE)
-                title.row.cells.forEach { cell ->
-                    fill(gui, cell.bounds, if (cell.index == title.selectedIndex)
-                        PREVIEW_SELECTED else PREVIEW_TAB)
-                    fill(gui, cell.bounds.copy(top = cell.bounds.bottom - 1.0, height = 1.0), ACTIVE_LINE)
-                }
-            }
-            outline(gui, preview.bounds, PREVIEW_OUTLINE)
+            if (preview.marker == null) outline(gui, preview.bounds, PREVIEW_OUTLINE)
             preview.marker?.let { fill(gui, it, INSERT_MARKER) }
         }
     }
@@ -70,7 +66,7 @@ internal object CarriedTabRenderer {
             outline(gui, popup.bounds, ACTIVE_LINE)
             val header = popup.bounds.copy(left = popup.bounds.left + 4.0, top = popup.bounds.top + 3.0,
                 width = popup.bounds.width - 8.0, height = 9.0)
-            drawName(gui, font, popup.label, header, ACTIVE_TEXT)
+            drawName(gui, font, popup.label, header, UiColors.fontText)
             popup.rows.forEach { row ->
                 val hovered = row.bounds.contains(x, y)
                 if (row.enabled && (row.focused || hovered)) fill(gui, row.bounds, HOVER_TAB)
@@ -78,7 +74,7 @@ internal object CarriedTabRenderer {
                 if (row.focused) outline(gui, row.bounds, FOCUS_LINE)
                 val text = row.bounds.copy(left = row.bounds.left + 3.0, top = row.bounds.top + 2.0,
                     width = row.bounds.width - 8.0, height = 9.0)
-                drawName(gui, font, row.label, text, if (row.enabled) ACTIVE_TEXT else MUTED_TEXT)
+                drawName(gui, font, row.label, text, if (row.enabled) UiColors.fontText else UiColors.fontMuted)
             }
             if (popup.rows.isNotEmpty() && popup.rows.size < popup.totalRows) {
                 val top = popup.rows.first().bounds.top
@@ -112,13 +108,14 @@ internal object CarriedTabRenderer {
             Math.ceilDiv(super.getWidth(font) * (font.lineHeight - CLOSE_HINT_REDUCTION), font.lineHeight)
 
         override fun renderText(font: Font, x: Int, y: Int, matrix: Matrix4f, buffer: MultiBufferSource.BufferSource) {
+            val color = UiColors.fontMuted ?: return
             val scale = (font.lineHeight - CLOSE_HINT_REDUCTION).toFloat() / font.lineHeight
             val local = Matrix4f(matrix).translate(x.toFloat(), y.toFloat(), 0f).scale(scale, scale, 1f)
-            font.drawInBatch(text, 0f, 0f, CLOSE_HINT_COLOR, true, local, buffer, Font.DisplayMode.NORMAL, 0, LightTexture.FULL_BRIGHT)
+            font.drawInBatch(text, 0f, 0f, color, true, local, buffer, Font.DisplayMode.NORMAL, 0, LightTexture.FULL_BRIGHT)
         }
     }
 
-    private fun drawTab(gui: GuiGraphics, font: Font, tab: CarriedTabControls.TabView, surface: UiSurface) {
+    private fun drawTab(gui: GuiGraphics, font: Font, tab: CarriedTabControls.TabView, surface: UiSurface, scissor: TitleScissor?) {
         val cell = tab.cell
         fill(gui, cell.bounds, when {
             tab.selected -> SELECTED
@@ -133,17 +130,19 @@ internal object CarriedTabRenderer {
         val stack = tab.page.icon?.takeUnless { it.isEmpty }
         val layout = cell.label(tab.showClose, hasIcon = stack != null)
         val icon = layout.icon
-        if (stack != null && icon != null) drawItem(gui, stack, icon, surface)
+        if (stack != null && icon != null) drawItem(gui, stack, icon, surface, scissor)
         drawName(gui, font, tab.page.name, layout.text,
-            if (tab.selected || tab.hovered) ACTIVE_TEXT else INACTIVE_TEXT,
-            (layout.text.height / font.lineHeight).toFloat(), allowIconOnly = icon != null)
+            if (tab.selected || tab.hovered) UiColors.fontText else UiColors.fontMuted,
+            (layout.text.height / font.lineHeight).toFloat(), allowIconOnly = icon != null, scissor = scissor)
+        val closeColor = UiColors.fontText ?: return
         if (tab.showClose && cell.close.width >= font.width(CLOSE_TEXT)) {
             val x = cell.close.left + (cell.close.width - font.width(CLOSE_TEXT)) / 2.0
-            gui.drawString(font, CLOSE_TEXT, x.toFloat(), cell.close.top.toFloat(), if (tab.closeFocused) ACTIVE_TEXT else CLOSE_COLOR, false)
+            gui.drawString(font, CLOSE_TEXT, x.toFloat(), cell.close.top.toFloat(), closeColor, false)
         }
     }
 
-    private fun drawItem(gui: GuiGraphics, stack: ItemStack, bounds: UiRect, surface: UiSurface) = clippedTo(gui, bounds) {
+    private fun drawItem(gui: GuiGraphics, stack: ItemStack, bounds: UiRect, surface: UiSurface,
+        scissor: TitleScissor?) = clippedTo(gui, bounds, scissor) {
         val pose = gui.pose()
         pose.pushPose()
         try {
@@ -155,11 +154,12 @@ internal object CarriedTabRenderer {
         }
     }
 
-    private fun drawName(gui: GuiGraphics, font: Font, label: Component, text: UiRect, color: Int,
-        scale: Float = 1f, allowIconOnly: Boolean = false) {
+    private fun drawName(gui: GuiGraphics, font: Font, label: Component, text: UiRect, color: Int?,
+        scale: Float = 1f, allowIconOnly: Boolean = false, scissor: TitleScissor? = null) {
+        if (color == null) return
         val budget = floor(text.width / scale).toInt()
         val clipped = ModuleTitleBars.ellipsizedName(font, label, budget, allowIconOnly) ?: return
-        clippedTo(gui, text) {
+        clippedTo(gui, text, scissor) {
             val pose = gui.pose()
             pose.pushPose()
             try {
@@ -172,11 +172,16 @@ internal object CarriedTabRenderer {
         }
     }
 
-    private inline fun clippedTo(gui: GuiGraphics, bounds: UiRect, draw: () -> Unit) {
-        // Keep pending tab fills out of the new scissor, and flush the clipped draw before
-        // restoring the caller's scissor. Only the inset content region rounds to pixels.
+    private fun clippedTo(gui: GuiGraphics, bounds: UiRect, scissor: TitleScissor?, draw: () -> Unit) {
+        // Keep the existing outward inset rounding, but never replace a fractional title clip
+        // with GuiGraphics' whole-GUI-pixel scissor.
+        val left = floor(bounds.left)
+        val top = floor(bounds.top)
+        val right = ceil(bounds.right)
+        val bottom = ceil(bounds.bottom)
+        if (scissor != null) return scissor.clip(UiRect(left, top, right - left, bottom - top), draw)
         gui.flush()
-        gui.enableScissor(floor(bounds.left).toInt(), floor(bounds.top).toInt(), ceil(bounds.right).toInt(), ceil(bounds.bottom).toInt())
+        gui.enableScissor(left.toInt(), top.toInt(), right.toInt(), bottom.toInt())
         try { draw() }
         finally { try { gui.flush() } finally { gui.disableScissor() } }
     }
@@ -203,23 +208,15 @@ internal object CarriedTabRenderer {
         buffer.addVertex(matrix, x0, y1, 0.0f).setColor(color)
     }
 
-    private val SELECTED = 0xFF3B526A.toInt()
-    private val ACTIVE_LINE = 0xFF9DB8D4.toInt()
-    private val INACTIVE_LINE = 0xFF25303C.toInt()
-    private val FOCUS_LINE = 0xFFA4CDFF.toInt()
-    private val INACTIVE_TAB = 0xFF303942.toInt()
-    private val HOVER_TAB = 0xFF4E626F.toInt()
-    private const val ACTIVE_TEXT = -1
-    private val INACTIVE_TEXT = 0xFFD9E1EC.toInt()
-    private val MUTED_TEXT = 0xFF8A94A1.toInt()
-    private val CLOSE_COLOR = 0xFFFFD5D5.toInt()
-    private val PREVIEW_OUTLINE = 0xFF83E09B.toInt()
-    private val PREVIEW_TITLE = 0xAB26394B.toInt()
-    private val PREVIEW_TAB = 0xE92B3C49.toInt()
-    private val PREVIEW_SELECTED = 0xFF497863.toInt()
-    private val INSERT_MARKER = 0xFFB4FFC6.toInt()
-    private val POPUP = 0xFF232C36.toInt()
+    private val SELECTED get() = UiColors.active
+    private val ACTIVE_LINE get() = UiColors.accent
+    private val INACTIVE_LINE get() = UiColors.border
+    private val FOCUS_LINE get() = UiColors.outline
+    private val INACTIVE_TAB get() = UiColors.control
+    private val HOVER_TAB get() = UiColors.hover
+    private val PREVIEW_OUTLINE get() = UiColors.outline
+    private val INSERT_MARKER get() = UiColors.accent
+    private val POPUP get() = UiColors.panel
     private const val CLOSE_TEXT = "×"
     private const val CLOSE_HINT_REDUCTION = 4
-    private val CLOSE_HINT_COLOR = 0xFFAAAAAA.toInt()
 }

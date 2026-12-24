@@ -75,6 +75,9 @@ data class ModuleSize(
     val height: Int,
 )
 
+/** Independent ranks: activation must never reorder the taskbar. Gaps reserve late restores. */
+data class WindowOrder(val stack: Long, val taskbar: Long, val alwaysOnTop: Boolean = false)
+
 internal fun ModuleTitleDisplay.occupancyHeight(): Int = if (this == ModuleTitleDisplay.ALWAYS) MODULE_TITLE_HEIGHT else 0
 
 internal fun ModuleSize.withTitle(titleDisplay: ModuleTitleDisplay): ModuleSize =
@@ -119,8 +122,9 @@ data class ModuleView(
     val settings: ModuleSettings = type.definition.settings.defaults,
     val settingsRevision: Long = 0,
     val titleDisplay: ModuleTitleDisplay = type.defaultTitleDisplay,
-    /** Player-local taskbar order; zero for both expanded and temporarily collapsed instances. */
+    /** Local minimization sequence, independent of taskbar position. */
     val minimizedOrder: Long = 0,
+    val alwaysOnTop: Boolean = false,
 ) {
     val isMinimized: Boolean get() = !isVisible
     val contentBounds: UiRect? get() = displayBounds?.withoutTitle()

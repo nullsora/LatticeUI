@@ -133,10 +133,10 @@ internal class ManagementAddContent(
     override fun build() {
         rows.clear()
         if (paged) {
-            surface.button(surface.left, 0, PAGER_WIDTH, Component.literal("‹"), confirmDraft = false, fixed = true) {
+            surface.button(surface.left, 0, PAGER_WIDTH, Component.literal("‹"), fixed = true) {
                 tabPage--; requestRebuild()
             }.active = tabPage > 0
-            surface.button(surface.right - PAGER_WIDTH, 0, PAGER_WIDTH, Component.literal("›"), confirmDraft = false, fixed = true) {
+            surface.button(surface.right - PAGER_WIDTH, 0, PAGER_WIDTH, Component.literal("›"), fixed = true) {
                 tabPage++; requestRebuild()
             }.active = (tabPage + 1) * tabCapacity < namespaces.size
         }
@@ -146,7 +146,7 @@ internal class ManagementAddContent(
         val tabWidth = ((width - (tabs.size - 1).coerceAtLeast(0) * PANEL_GAP) / tabs.size.coerceAtLeast(1)).coerceAtLeast(1)
         tabs.forEachIndexed { index, namespace ->
             val label = Component.translatableWithFallback("screen.$namespace.module_tab", namespace)
-            surface.button(left + index * (tabWidth + PANEL_GAP), 0, tabWidth, label, Tooltip.create(label), confirmDraft = false, fixed = true) {
+            surface.button(left + index * (tabWidth + PANEL_GAP), 0, tabWidth, label, Tooltip.create(label), fixed = true) {
                 select(namespace)
             }.active = namespace != selectedNamespace
         }

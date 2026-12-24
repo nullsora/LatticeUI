@@ -54,7 +54,7 @@ class InventoryLayoutTest {
     }
 
     @Test
-    fun `crafting variant rejects sibling conflict in place and succeeds after an explicit move`() {
+    fun `crafting variant can overlap siblings in place and still move independently`() {
         val session = LayoutSession().also { it.resize(800, 600) }
         val crafting = session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }
         assertFalse(session.setVariant(crafting.instanceId, "vertical"))
@@ -63,11 +63,10 @@ class InventoryLayoutTest {
         assertFalse(session.setVariant(crafting.instanceId, "missing"))
         val otherBounds = session.moduleViews.filter { it.instanceId != crafting.instanceId }
             .associate { it.instanceId to it.displayBounds }
-        val before = session.moduleViews
-        val revision = session.layoutRevision
-        assertFalse(session.setVariant(crafting.instanceId, "vertical"))
-        assertEquals(before, session.moduleViews)
-        assertEquals(revision, session.layoutRevision)
+        assertTrue(session.setVariant(crafting.instanceId, "vertical"))
+        val overlapping = requireNotNull(session.visibleModuleView(crafting.instanceId))
+        assertTrue(otherBounds.values.filterNotNull().any { it.intersects(overlapping.displayBounds!!) })
+        assertTrue(session.setVariant(crafting.instanceId, "horizontal"))
         val bounds = crafting.displayBounds!!
         assertTrue(session.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
         assertTrue(session.mouseReleased(bounds.left + 1, bounds.top - 35, 0))
@@ -182,7 +181,7 @@ class InventoryLayoutTest {
     }
 
     @Test
-    fun `slot-only equipment still exposes a visible invalid drag preview in edit mode`() {
+    fun `slot-only equipment can be dragged over another inventory without displacing it`() {
         val session = LayoutSession().also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
         val equipment = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
         val main = session.moduleViews.single { it.type == ModuleType.INVENTORY_MAIN }
@@ -191,12 +190,13 @@ class InventoryLayoutTest {
         assertTrue(session.mouseDragged(main.displayBounds!!.left + 10, origin.top + 1, 0))
         val preview = session.visibleModuleViews.single { it.instanceId == equipment.instanceId }
         assertTrue(preview.isDragging)
-        assertFalse(preview.isDragPreviewValid)
+        assertTrue(preview.isDragPreviewValid)
         assertTrue(preview.displayBounds!!.intersects(main.displayBounds))
         assertTrue(session.mouseReleased(main.displayBounds.left + 10, origin.top + 1, 0))
-        val restored = session.moduleViews.single { it.instanceId == equipment.instanceId }
-        assertEquals(origin, restored.displayBounds)
-        assertEquals(equipment.gridOffset, restored.gridOffset)
+        val moved = session.moduleViews.single { it.instanceId == equipment.instanceId }
+        assertEquals(preview.displayBounds, moved.displayBounds)
+        assertEquals(preview.dragPreviewOffset, moved.gridOffset)
+        assertEquals(main.displayBounds, session.visibleModuleView(main.instanceId)?.displayBounds)
     }
 
     @Test
@@ -274,7 +274,7 @@ class InventoryLayoutTest {
     }
 
     @Test
-    fun `equipment variant conflict preserves every module and legal switch keeps the explicitly moved position`() {
+    fun `equipment variant overlap preserves every module and keeps the explicitly moved position`() {
         val session = LayoutSession().also { it.resize(800, 600) }
         session.setMode(LayoutMode.EDIT)
         val equipment = session.moduleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
@@ -284,11 +284,10 @@ class InventoryLayoutTest {
         val shifted = session.moduleViews.single { it.instanceId == equipment.instanceId }
         val others = session.moduleViews.filter { it.instanceId != equipment.instanceId }
             .associate { it.instanceId to it.displayBounds }
-        val before = session.moduleViews
-        val revision = session.layoutRevision
-        assertFalse(session.setVariant(equipment.instanceId, "horizontal"))
-        assertEquals(before, session.moduleViews)
-        assertEquals(revision, session.layoutRevision)
+        assertTrue(session.setVariant(equipment.instanceId, "horizontal"))
+        val overlapping = requireNotNull(session.visibleModuleView(equipment.instanceId))
+        assertTrue(others.values.filterNotNull().any { it.intersects(overlapping.displayBounds!!) })
+        assertTrue(session.setVariant(equipment.instanceId, "vertical"))
         val bounds = shifted.displayBounds!!
         assertTrue(session.mouseClicked(bounds.left + 1, bounds.top + 1, 0))
         assertTrue(session.mouseReleased(bounds.left - 71, bounds.top + 1, 0))

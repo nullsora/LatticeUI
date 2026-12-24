@@ -16,6 +16,8 @@ internal class ModuleInstance(
     var settings: ModuleSettings = type.definition.settings.defaults,
     var settingsRevision: Long = 0,
     var titleDisplay: ModuleTitleDisplay = type.defaultTitleDisplay,
+    val initialStack: Int? = null,
+    val initiallyPinned: Boolean = false,
 ) {
     val isMinimized: Boolean get() = minimizedOrder > 0
 
@@ -27,8 +29,8 @@ internal class ModuleInstance(
     var visibilityToken = VisibilityToken()
         private set
 
-    fun retireVisibility() {
-        visibilityToken.retiredByMinimize = isMinimized
+    fun retireVisibility(temporarilyHidden: Boolean = false) {
+        visibilityToken.retiredByMinimize = isMinimized || temporarilyHidden
         visibilityToken = VisibilityToken()
     }
 }
@@ -38,7 +40,9 @@ internal fun createModuleInstance(
     instanceId: String,
     instanceNumber: Int,
     gridOffset: GridOffset,
-): ModuleInstance = ModuleInstance(instanceId, instanceNumber, type, gridOffset)
+    record: SavedModule? = null,
+): ModuleInstance = ModuleInstance(instanceId, instanceNumber, type, gridOffset,
+    initialStack = record?.initialStack, initiallyPinned = record?.alwaysOnTop == true)
 
 internal fun createModulePreview(type: ModuleType): ModuleInstance =
     createModuleInstance(type, instanceId = "preview", instanceNumber = 0, gridOffset = GridOffset(0, 0))

@@ -65,7 +65,7 @@ class ExtensionLayoutTest {
             val next = LayoutStore(directory, registry = registry)
             val layout = next.open(scope, kind, listOf(type)).also { it.resize(900, 600) }
             layout.setProtectedBounds(UiRect(0.0, 81.0, 900.0, 519.0))
-            assertEquals(type.defaultSize, layout.planCarriedContainerOpen(type = type)!!.size)
+            assertEquals(expected.size, layout.planCarriedContainerOpen(type = type)!!.size)
             layout.setProtectedBounds(null)
             val fallback = layout.planCarriedContainerOpen(type = type, preferred = null,
                 supportsDisplay = { variant, _ -> variant == "basic" })!!

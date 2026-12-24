@@ -124,7 +124,33 @@ class HostAreaPublicationTest {
             }
         } }
 
-    @TestFactory fun `surface visibility variant and protection changes refresh independently of drag previews`() =
+    @TestFactory fun `overlapping footprints form a stable union with half pixel gaps even across layer changes`() =
+        LayoutKind.entries.map { kind -> DynamicTest.dynamicTest(kind.name) {
+            Fixture(kind).use { fixture ->
+                val module = fixture.module
+                fun at(id: String, rect: UiRect) = module.copy(instanceId = id, displayBounds = rect, committedBounds = rect)
+                val a = at("a", UiRect(10.5, 10.5, 72.0, 81.0))
+                val b = at("b", UiRect(46.5, 46.5, 72.0, 81.0))
+                val c = at("c", UiRect(119.0, 10.5, 72.0, 81.0))
+                val covered = at("d", UiRect(11.0, 11.0, 18.0, 18.0))
+                fun publish(modules: List<ModuleView>) =
+                    fixture.publication.publish(200, 140, modules, listOf(UiRect(-5.0, 131.0, 20.0, 18.0)), null)
+                publish(listOf(a, b, c, covered))
+                val snapshot = fixture.areas()
+                assertEquals(listOf(
+                    HostGuiRect(10.5, 10.5, 72.0, 36.0),
+                    HostGuiRect(119.0, 10.5, 72.0, 81.0),
+                    HostGuiRect(10.5, 46.5, 108.0, 45.0),
+                    HostGuiRect(46.5, 91.5, 72.0, 36.0),
+                    HostGuiRect(0.0, 131.0, 15.0, 9.0),
+                ), snapshot)
+                assertFalse(covers(snapshot, 118.75, 60.0))
+                publish(listOf(c, b, a.copy(alwaysOnTop = true)))
+                assertSame(snapshot, fixture.areas(), "Order, pinning and fully covered interiors cannot move a sidebar")
+            }
+        } }
+
+    @TestFactory fun `surface visibility and variant refresh independently of drag previews and native advice`() =
         LayoutKind.entries.map { kind -> DynamicTest.dynamicTest(kind.name) {
             Fixture(kind).use { fixture ->
                 fixture.publish()
@@ -157,9 +183,10 @@ class HostAreaPublicationTest {
                 fixture.publish()
                 val restored = fixture.bounds()
                 assertTrue(covers(fixture.areas(), restored.left + 2, restored.top + 2))
+                val baseline = fixture.areas()
                 fixture.session.setProtectedBounds(restored)
                 fixture.publish()
-                assertFalse(covers(fixture.areas(), restored.left + 2, restored.top + 2), "Native protection changes must remove newly collapsed modules")
+                assertSame(baseline, fixture.areas())
                 fixture.session.setProtectedBounds(null)
                 fixture.publish()
                 assertTrue(covers(fixture.areas(), restored.left + 2, restored.top + 2))

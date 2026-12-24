@@ -4,15 +4,21 @@ import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.datafixers.util.Either
 import com.nullsora.latticeui.api.ModuleTitleDisplay
 import com.nullsora.latticeui.client.interaction.CarriedTabControls
+import com.nullsora.latticeui.client.rendering.extensions.ModuleGraphicsAccess
+import com.nullsora.latticeui.client.theme.BaseColor
+import com.nullsora.latticeui.client.theme.UiColors
 import com.nullsora.latticeui.client.session.CarriedPageId
 import com.nullsora.latticeui.client.support.nativeTestFont
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
+import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.UiRect
+import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import net.minecraft.ChatFormatting
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
+import net.minecraft.client.gui.navigation.ScreenRectangle
 import net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent
 import net.minecraft.client.renderer.MultiBufferSource
 import net.minecraft.client.renderer.RenderType
@@ -32,6 +38,65 @@ import java.util.function.Function
 
 /** Capture draw calls and real pose geometry, without a window or GPU. */
 class CarriedTabRendererTest {
+    @Test fun `theme glyphs skip legacy RGB alpha range without suppressing icons raw RGB or warnings`() = withNativeWidgetAudio {
+        val font = nativeTestFont()
+        val label = Component.literal("A")
+        val stack = ItemStack(Items.SHULKER_BOX)
+        val draft = UiColors.library.begin()
+        try {
+            for (alpha in listOf(0x00, 0x01, 0x03, 0x04, 0x80, 0xFF)) {
+                val argb = (alpha shl 24) or 0xFFFFFF
+                draft.set(BaseColor.TEXT, argb)
+                assertEquals(argb, UiColors.text)
+                assertEquals(alpha, UiColors.muted ushr 24)
+                val gui = draw(font, 2, pointerX = 25.0, icons = listOf(stack))
+                assertSame(stack, gui.items.single().stack)
+                val visible = alpha >= 4
+                assertEquals(if (visible) listOf(argb, argb, UiColors.muted) else emptyList<Int>(), gui.tabColors)
+
+                ClientText.draw(gui, font, label, 0, 0, 80, UiColors.fontText)
+                ClientText.centered(gui, font, label, 0, 0, 80, UiColors.fontText)
+                ClientText.wrapped(gui, font, label, 0, 0, 80, UiColors.fontMuted)
+                ClientText.draw(gui, font, label, 0, 0, 80, 0xFFFFFF)
+                ClientText.wrapped(gui, font, label, 0, 0, 80, 0xFFFFAE44.toInt())
+                val theme = if (visible) listOf(argb, argb, UiColors.muted) else emptyList()
+                assertEquals(theme + listOf(0xFFFFFF, 0xFFFFAE44.toInt()), gui.labelColors)
+            }
+        } finally {
+            UiColors.library.cancel(draft)
+        }
+    }
+
+    @Test fun `per-window title passes defer only the crossing title and never duplicate the stock callback or tabs`() = withNativeWidgetAudio {
+        val viewport = UiRect(0.0, 0.0, 300.0, 180.0)
+        val seed = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews.first()
+        val source = seed.copy(instanceId = "source", type = ModuleType.CARRIED_SHULKER,
+            titleDisplay = ModuleTitleDisplay.ALWAYS, displayBounds = UiRect(5.5, 20.5, 90.0, 63.0))
+        val neighbour = source.copy(instanceId = "neighbour", displayBounds = UiRect(95.5, 20.5, 162.0, 63.0))
+        val modules = listOf(source, neighbour)
+        val titles = ModuleTitlePresentation()
+        titles.update(modules, viewport, emptyList(), 15.0, 45.0, true, source.instanceId, source.contentBounds, null)
+        val groups = modules.mapIndexed { i, view ->
+            val page = CarriedTabControls.Page(CarriedPageId(1, i + 1L), Component.literal(if (i == 0) "A" else "B"), Component.empty())
+            CarriedTabControls.Group(view.instanceId, requireNotNull(view.displayBounds), "default", view.titleDisplay,
+                listOf(page), page.id, titles.title(view.instanceId))
+        }
+        val rows = CarriedTabControls({ CarriedTabControls.Snapshot(groups, viewport, false, false) },
+            { _, _ -> UiSurface.MODULE }, {}, {}, { null }, {}).rowsAt(15.0, 45.0)
+        val gui = RecordingGui()
+        val font = nativeTestFont()
+        val stock = mutableListOf<String>()
+        for (module in modules) {
+            titles.render(gui, font, 15.0, 45.0, source.instanceId, UiSurface.MODULE, rows, { emptyMap() },
+                { stock += module.instanceId }, onlyWindow = module.instanceId)
+        }
+        assertEquals(listOf(source.instanceId), stock)
+        assertEquals(listOf("B"), gui.names.map { it.text })
+        titles.renderFloating(gui, font, 15.0, 45.0, UiSurface.MODULE, rows)
+        assertEquals(listOf("B", "A"), gui.names.map { it.text })
+        assertEquals(UiColors.control, gui.buffer.vertices.first().color)
+    }
+
     @Test fun `hover only shortens the hovered label and each title name is eight GUI pixels high`() = withNativeWidgetAudio {
         val font = nativeTestFont()
         val four = draw(font, 4, pointerX = 400.0)
@@ -48,6 +113,78 @@ class CarriedTabRendererTest {
         assertEquals(8f / 9f, four.names.first().scale, 0.0001f)
         assertEquals(8f / 9f, normalLabel.scale, 0.0001f)
         assertEquals(5f, normalLabel.origin.y, 0.0001f)
+    }
+
+    @Test fun `projected gap masks the tab its item and its pointer target without moving the other pages`() = withNativeWidgetAudio {
+        val (controls, icons) = projectedTabs(69.5, 44.0)
+        assertNull(controls.tooltipAt(80.0, 50.0))
+        assertNotNull(controls.tooltipAt(120.0, 50.0))
+        val gui = RecordingGui()
+        CarriedTabRenderer.render(gui, nativeTestFont(), controls.rowsAt(80.0, 50.0), gui.scissor())
+        assertEquals(listOf(icons.first(), icons.last()), gui.items.map { it.stack })
+        assertEquals(listOf("0", "2"), gui.names.map { it.text })
+        assertTrue(gui.closeLabels.isEmpty())
+    }
+
+    @Test fun `scale two clips inside the middle tab at the same physical columns as hits`() = withNativeWidgetAudio {
+        val (controls, icons) = projectedTabs(72.5, 36.0, UiRect(0.0, 0.0, 301.0, 181.0))
+        val rows = controls.rowsAt(80.0, 50.0)
+        val middle = rows.single().tabs[1].cell.bounds
+        assertTrue(middle.left < 72.5 && middle.right > 108.5)
+        val gui = RecordingGui()
+        CarriedTabRenderer.render(gui, nativeTestFont(), rows, gui.scissor(2.0))
+        val clips = gui.submittedClips.distinct()
+        assertEquals(listOf(UiRect(18.5, 45.5, 54.0, 9.0), UiRect(108.5, 45.5, 72.0, 9.0)), clips)
+        for (column in 144..217) {
+            val x = (column + 0.5) / 2.0
+            val exposed = column !in 145 until 217
+            assertEquals(exposed, controls.tooltipAt(x, 50.0) != null, "pointer column $column")
+            assertEquals(exposed, clips.any { it?.contains(x, 50.0) == true }, "paint column $column")
+        }
+        assertEquals(72.5, gui.items.single { it.stack === icons[1] }.clip.right)
+        assertEquals(108.5, gui.names.single { it.text == "1" }.clip.left)
+        assertNull(gui.clip)
+    }
+
+    @Test fun `nested pixel scissors restore the title and native host even on failed submission`() = withNativeWidgetAudio {
+        val gui = RecordingGui()
+        gui.enableScissor(40, 46, 120, 54)
+        val clips = gui.scissor(2.0)
+        val outer = UiRect(40.0, 46.0, 68.5, 8.0)
+        assertThrows(IllegalStateException::class.java) {
+            clips.clip(UiRect(18.5, 45.5, 90.0, 9.0)) {
+                assertEquals(outer, gui.clip)
+                clips.clip(UiRect(108.5, 46.0, 4.0, 8.0)) { fail<Unit>("disjoint child") }
+                try {
+                    clips.clip(UiRect(72.5, 45.0, 48.0, 8.0)) {
+                        assertEquals(UiRect(72.5, 46.0, 36.0, 7.0), gui.clip)
+                        gui.failNextFlush = true
+                    }
+                } finally {
+                    assertEquals(outer, gui.clip)
+                }
+            }
+        }
+        assertEquals(UiRect(40.0, 46.0, 80.0, 8.0), gui.clip)
+        gui.disableScissor()
+        assertNull(gui.clip)
+    }
+
+    private fun projectedTabs(left: Double, width: Double, viewport: UiRect = UiRect(0.0, 0.0, 300.0, 180.0)):
+        Pair<CarriedTabControls, List<ItemStack>> {
+        val body = UiRect(18.5, 54.5, 162.0, 54.0)
+        val source = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews.first().copy(
+            instanceId = "source", type = ModuleType.CARRIED_SHULKER, titleDisplay = ModuleTitleDisplay.ON_HOVER, displayBounds = body)
+        val cover = source.copy(instanceId = "front", displayBounds = UiRect(left, body.top - 0.5, width, 9.0))
+        val title = requireNotNull(ModuleTitleBars.project(listOf(source, cover), viewport, emptyList(), 22.0, 80.0, true).hover)
+        val icons = listOf(Items.RED_SHULKER_BOX, Items.BLUE_SHULKER_BOX, Items.SHULKER_BOX).map { ItemStack(it) }
+        val pages = icons.mapIndexed { i, icon ->
+            CarriedTabControls.Page(CarriedPageId(1L, i + 1L), Component.literal("$i"), Component.empty(), icon)
+        }
+        val group = CarriedTabControls.Group(source.instanceId, body, "default", source.titleDisplay, pages, pages.first().id, title)
+        val controls = CarriedTabControls({ CarriedTabControls.Snapshot(listOf(group), viewport, false, false) },
+            { _, _ -> UiSurface.HOVER_TITLE }, {}, {}, { null }, {})
+        return controls to icons
     }
 
     @Test fun `single and grouped tabs draw their own item on the title stage without moving it on hover`() = withNativeWidgetAudio {
@@ -109,7 +246,7 @@ class CarriedTabRendererTest {
 
     @Test fun `when no name can fit beside the visible close it still draws the icon and close`() = withNativeWidgetAudio {
         val box = ItemStack(Items.SHULKER_BOX)
-        val tiny = draw(nativeTestFont(), 5, pointerX = 25.0, icons = listOf(box), width = 110.0)
+        val tiny = draw(nativeTestFont(), 5, pointerX = 25.0, icons = listOf(box), width = TitleStrip.minimumWidth(true))
         assertEquals(listOf(box), tiny.items.map { it.stack })
         assertEquals(listOf("×"), tiny.closeLabels)
         assertTrue(tiny.names.none { it.origin.x < 31.5f }, "an ellipsis by itself is not useful beside the icon")
@@ -145,8 +282,19 @@ class CarriedTabRendererTest {
         assertEquals(hint.string, draw.text)
         assertEquals(Vector3f(21f, 32f, 400f), draw.origin)
         assertEquals(5f, draw.lineHeight, 0.0001f)
-        assertEquals(0xFFAAAAAA.toInt(), draw.color)
+        assertEquals(UiColors.muted, draw.color)
         assertEquals(Matrix4f().translation(2f, 3f, 400f), pose, "must not scale vanilla's tooltip pose")
+        val draft = UiColors.library.begin()
+        try {
+            draft.set(BaseColor.TEXT, 0x03FFFFFF)
+            font.draw = null
+            compact.renderText(font, 19, 29, pose, gui.bufferSource())
+            assertNull(font.draw, "the themed hint must not turn opaque")
+            CarriedTabRenderer.renderTooltip(gui, font, listOf(name, hint), 309, 233)
+            assertSame(name, requireNotNull(gui.tooltip).elements.first().left().orElseThrow())
+        } finally {
+            UiColors.library.cancel(draft)
+        }
     }
 
     private fun draw(font: Font, count: Int, pointerX: Double, icons: List<ItemStack> = emptyList(),
@@ -157,8 +305,7 @@ class CarriedTabRendererTest {
         }
         val bounds = UiRect(9.5, 4.5, width, 63.0)
         val row = bounds.copy(height = 9.0)
-        val title = ModuleTitle("box", row, surface, row.copy(width = 8.0),
-            row.copy(left = row.right - 8.0, width = 8.0), bounds, row, listOf(row), "")
+        val title = ModuleTitle("box", row, surface, true, bounds, row, listOf(row), "")
         val group = CarriedTabControls.Group("box", bounds, "default", ModuleTitleDisplay.ALWAYS, pages, pages.first().id, title)
         val controls = CarriedTabControls(
             { CarriedTabControls.Snapshot(listOf(group), UiRect(0.0, 0.0, 500.0, 400.0), false, false) },
@@ -186,9 +333,29 @@ class CarriedTabRendererTest {
         }
     }
 
-    private class RecordingGui(val buffer: NoUpload = NoUpload()) : GuiGraphics(Minecraft.getInstance(), buffer) {
-        private var clip: UiRect? = null
+    private class RecordingGui(val buffer: NoUpload = NoUpload()) : GuiGraphics(Minecraft.getInstance(), buffer), ModuleGraphicsAccess {
+        private val clips = mutableListOf<UiRect>()
+        private var pixels: UiRect? = null
+        val clip get() = pixels ?: clips.lastOrNull()
+        val submittedClips = mutableListOf<UiRect?>()
+        var failNextFlush = false
+
+        fun scissor(scale: Double = 1.0): TitleScissor {
+            val height = 361
+            return TitleScissor(this, scale, height) { x, y, w, h ->
+                pixels = UiRect(x / scale, (height - y - h) / scale, w / scale, h / scale)
+            }
+        }
+
+        override fun `latticeui$currentScissor`() = clips.lastOrNull()?.let {
+            ScreenRectangle(it.left.toInt(), it.top.toInt(), it.width.toInt(), it.height.toInt())
+        }
+        override fun `latticeui$restoreScissor`() { pixels = null }
+        override fun `latticeui$moduleClip`(clip: ScreenRectangle) = error("Unexpected module scope")
+
         val names = mutableListOf<Name>()
+        val tabColors = mutableListOf<Int>()
+        val labelColors = mutableListOf<Int>()
         val closeLabels = mutableListOf<String>()
         val items = mutableListOf<Icon>()
         var tooltip: Tooltip? = null
@@ -199,15 +366,24 @@ class CarriedTabRendererTest {
             assertSame(ItemStack.EMPTY, stack)
         }
 
-        override fun flush() = Unit
+        override fun flush() {
+            if (failNextFlush) {
+                failNextFlush = false
+                error("Failed to submit")
+            }
+            while (submittedClips.size < buffer.vertices.size) submittedClips += clip
+        }
         override fun enableScissor(minX: Int, minY: Int, maxX: Int, maxY: Int) {
-            assertNull(clip)
-            clip = UiRect(minX.toDouble(), minY.toDouble(), (maxX - minX).toDouble(), (maxY - minY).toDouble())
+            check(pixels == null) { "Native scissor would replace the title clip" }
+            val parent = clip
+            val left = maxOf(minX.toDouble(), parent?.left ?: Double.NEGATIVE_INFINITY)
+            val top = maxOf(minY.toDouble(), parent?.top ?: Double.NEGATIVE_INFINITY)
+            clips += UiRect(left, top, minOf(maxX.toDouble(), parent?.right ?: Double.POSITIVE_INFINITY) - left,
+                minOf(maxY.toDouble(), parent?.bottom ?: Double.POSITIVE_INFINITY) - top)
         }
 
         override fun disableScissor() {
-            assertNotNull(clip)
-            clip = null
+            clips.removeLast()
         }
 
         override fun renderItem(stack: ItemStack, x: Int, y: Int) {
@@ -218,7 +394,13 @@ class CarriedTabRendererTest {
             items += Icon(stack, center, transform.m00() * 16f, transform.m22(), requireNotNull(clip))
         }
 
+        override fun drawString(font: Font, text: FormattedCharSequence, x: Int, y: Int, color: Int): Int {
+            labelColors += color
+            return 0
+        }
+
         override fun drawString(font: Font, text: FormattedCharSequence, x: Float, y: Float, color: Int, dropShadow: Boolean): Int {
+            tabColors += color
             val value = StringBuilder()
             text.accept { _, _, codePoint -> value.appendCodePoint(codePoint); true }
             val transform = pose().last().pose()
@@ -227,6 +409,7 @@ class CarriedTabRendererTest {
         }
 
         override fun drawString(font: Font, text: String?, x: Float, y: Float, color: Int, dropShadow: Boolean): Int {
+            tabColors += color
             if (text != null) closeLabels += text
             return 0
         }

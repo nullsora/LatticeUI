@@ -1,6 +1,7 @@
 package com.nullsora.latticeui.client.rendering
 
 import com.nullsora.latticeui.api.client.ModuleFrameTint
+import com.nullsora.latticeui.client.rendering.ModuleTitleBars.subtract
 import com.nullsora.latticeui.shared.catalog.ModuleType
 import com.nullsora.latticeui.layout.ModuleView
 import com.nullsora.latticeui.layout.UiRect
@@ -25,6 +26,7 @@ internal data class TextureQuad(
 }
 internal enum class EdgeSide(val horizontal: Boolean) { TOP(true), BOTTOM(true), LEFT(false), RIGHT(false) }
 internal data class DecorativeEdge(val moduleId: String, val side: EdgeSide, val rect: UiRect)
+internal data class TitleSideJoint(val neighbour: String, val bounds: UiRect, val trimCuts: List<UiRect>)
 
 /** A raised pane at the supplied body bounds, plus the remaining painted surface after clipping. */
 internal class ModuleHoverFrame(
@@ -57,14 +59,21 @@ internal class ModuleDrawingPlanCache(
     private var appearanceRevision = -1L
     private var protected: List<UiRect> = emptyList()
     private var plan: ModuleDrawingPlan? = null
+    private var stack: List<ModuleView> = emptyList()
     private var raised: Pair<String, ModuleDrawingPlan>? = null
-    private data class TrimKey(val raisedInstance: String?, val titleInstance: String)
+    private data class TrimKey(val raisedInstance: String?, val titleInstance: String, val joints: List<TitleSideJoint>)
     private var trimmed: Pair<TrimKey, ModuleDrawingPlan>? = null
 
     fun forLayout(calculationCount: Long, modules: List<ModuleView>, protectedRegions: List<UiRect> = emptyList(),
-        raisedInstance: String? = null, titleInstance: String? = null): ModuleDrawingPlan {
+        raisedInstance: String? = null, titleInstance: String? = null, titleJoints: List<TitleSideJoint> = emptyList()): ModuleDrawingPlan {
         val appearance = appearances()
-        if (revision != calculationCount || appearanceRevision != appearance.revision || protected != protectedRegions || plan == null) {
+        val changed = revision != calculationCount || appearanceRevision != appearance.revision ||
+            protected != protectedRegions || plan == null
+        // Activation, pinning and temporary hide/show don't recalculate committed geometry.
+        val reordered = changed || stack.size != modules.size || stack.indices.any {
+            stack[it].instanceId != modules[it].instanceId || stack[it].alwaysOnTop != modules[it].alwaysOnTop
+        }
+        if (changed || (reordered && plan?.sameJoints(modules) != true)) {
             plan = create(modules, appearance, protectedRegions)
             raised = null
             trimmed = null
@@ -72,15 +81,16 @@ internal class ModuleDrawingPlanCache(
             appearanceRevision = appearance.revision
             protected = protectedRegions.toList()
         }
+        if (reordered) stack = modules.toList()
         val ordinary = requireNotNull(plan)
         val base = if (raisedInstance == null) ordinary else
             raised?.takeIf { it.first == raisedInstance }?.second
                 ?: ordinary.without(raisedInstance).also { raised = raisedInstance to it }
         if (titleInstance == null || titleInstance == raisedInstance) return base
-        val key = TrimKey(raisedInstance, titleInstance)
+        val key = TrimKey(raisedInstance, titleInstance, titleJoints)
         trimmed?.takeIf { it.first == key }?.let { return it.second }
         val bounds = modules.firstOrNull { it.instanceId == titleInstance }?.displayBounds ?: return base
-        return base.withoutTrim(titleInstance, bounds).also { trimmed = key to it }
+        return base.withoutTrim(titleInstance, bounds, titleJoints).also { trimmed = key to it }
     }
 }
 
@@ -102,7 +112,10 @@ internal fun textureRuns(quads: List<TextureQuad>): List<List<TextureQuad>> {
 }
 
 /** The only drawing-plan seam: immutable geometry, separated at the native-item/preview boundaries. */
-internal class ModuleDrawingPlan private constructor(private val modules: List<ModulePaint>) {
+internal class ModuleDrawingPlan private constructor(
+    private val modules: List<ModulePaint>,
+    private val detached: Map<String, Set<String>> = emptyMap(),
+) {
     private data class ModulePaint(
         val id: String,
         val footprint: UiRect?,
@@ -125,15 +138,22 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
     val committedRuns = textureRuns(committedQuads)
     val previewRuns = textureRuns(preview)
 
+    // A pure reorder can reuse every tile unless it changes which touching pairs remain independent.
+    internal fun sameJoints(stack: List<ModuleView>): Boolean =
+        modules.map { it.id } == stack.filter { it.displayBounds != null }.map { it.instanceId }.sorted() &&
+            detached == detachedContacts(stack)
+
+    // Slice only after resolving all joints. A raised window has no base paint but still needs its
+    // own composition turn.
+    private val windows by lazy(LazyThreadSafetyMode.NONE) {
+        modules.associate { it.id to ModuleDrawingPlan(listOf(it)) }
+    }
+    fun forWindow(instanceId: String): ModuleDrawingPlan = windows[instanceId] ?: EMPTY
+
     /** Inside-GUI surface only, not layout occupancy, pointer ownership or a real Slot hit.
      * Do not approximate clipped sides/corners with an outset. */
     fun containsSurface(x: Double, y: Double, includeDecoration: Boolean = true): Boolean =
         footprints.any { it.contains(x, y) } || includeDecoration && committedQuads.any { it.rect.contains(x, y) }
-
-    /** Pointer ownership is narrower than the painted inside surface when native UI is present. */
-    fun ownsPointer(x: Double, y: Double, nativeRegions: Collection<UiRect>, nativeTarget: () -> Boolean): Boolean =
-        containsSurface(x, y, includeDecoration = false) || containsSurface(x, y) &&
-            nativeRegions.none { it.contains(x, y) } && !nativeTarget()
 
     // Filter already-resolved paint, not layout inputs: neighbours keep their committed joints.
     internal fun without(instanceId: String): ModuleDrawingPlan =
@@ -146,32 +166,99 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
         edges = emptyList(),
     )
 
-    internal fun withoutTrim(instanceId: String, bounds: UiRect): ModuleDrawingPlan =
-        ModuleDrawingPlan(modules.map { if (it.id == instanceId) it.withoutTrim(bounds) else it })
+    internal fun withoutTrim(instanceId: String, bounds: UiRect, joints: List<TitleSideJoint>): ModuleDrawingPlan =
+        ModuleDrawingPlan(modules.map { paint ->
+            if (paint.id == instanceId) return@map paint.withoutTrim(bounds)
+            val cuts = joints.firstOrNull { it.neighbour == paint.id }?.trimCuts ?: return@map paint
+            paint.copy(background = clipOutside(paint.background, cuts),
+                edges = cuts.fold(paint.edges) { edges, cut ->
+                    edges.flatMap { edge -> edge.rect.subtract(cut).map { edge.copy(rect = it) } }
+                })
+        })
 
     companion object {
+        private val EMPTY = ModuleDrawingPlan(emptyList())
+
+        // A dragged window still occupies its saved footprint for its neighbours until drop.
+        private fun ModuleView.normalBounds(): UiRect? =
+            if (displayBounds != null && isDragging) committedBounds else displayBounds
+
+        /** Input is back to front, not the stable ID order used to emit quads. For two touching
+         * rectangles, an intervening footprint intersects both iff it crosses their shared segment
+         * with positive length. That breaks the whole contact, not just the covered pixels. */
+        private fun detachedContacts(stack: List<ModuleView>): Map<String, Set<String>> {
+            val detached = mutableMapOf<String, MutableSet<String>>()
+            for ((index, back) in stack.withIndex()) {
+                val bounds = back.normalBounds() ?: continue
+                val intervening = mutableListOf<UiRect>()
+                for (next in index + 1 until stack.size) {
+                    val front = stack[next]
+                    val other = front.normalBounds() ?: continue
+                    val sameLayer = back.alwaysOnTop == front.alwaysOnTop
+                    if (bounds.intersects(other)) {
+                        if (sameLayer) intervening += other
+                    } else if (attached(bounds, other) && (!sameLayer || intervening.any { it.intersects(other) })) {
+                        detached.getOrPut(back.instanceId) { mutableSetOf() }.add(front.instanceId)
+                        detached.getOrPut(front.instanceId) { mutableSetOf() }.add(back.instanceId)
+                    }
+                }
+            }
+            return detached
+        }
+
+        // Only an existing vertical joint can continue into the title. Never use a decoration
+        // or the expanded row itself to decide whether two windows overlap or a joint is broken.
+        fun titleSideJoints(stack: List<ModuleView>, owner: ModuleView, title: ModuleTitle): List<TitleSideJoint> {
+            val body = requireNotNull(owner.displayBounds)
+            val detached = detachedContacts(stack)[owner.instanceId].orEmpty()
+            return stack.mapNotNull { other ->
+                val bounds = other.normalBounds() ?: return@mapNotNull null
+                if (!body.beside(bounds) || !attached(body, bounds) || other.instanceId in detached) return@mapNotNull null
+                // A widened title may cover the neighbour. Keep its entire body underneath,
+                // including image backgrounds visible through a translucent title.
+                val cuts = title.paintBounds.flatMap { it.withSideCaps(bounds).subtract(bounds) }
+                TitleSideJoint(other.instanceId, bounds, cuts)
+            }
+        }
+
+        private fun UiRect.beside(other: UiRect) = left == other.right || right == other.left
+
+        // At flush ends the horizontal strips continue across the joint instead of two inner corners.
+        private fun UiRect.withSideCaps(other: UiRect): UiRect {
+            if (!beside(other)) return this
+            val above = if (top == other.top) 9.0 else 0.0
+            val below = if (bottom == other.bottom) 9.0 else 0.0
+            return copy(top = top - above, height = height + above + below)
+        }
+
         fun create(modules: List<ModuleView>, appearances: ModuleAppearanceSnapshot = ModuleAppearances.snapshot,
             protectedRegions: List<UiRect> = emptyList()): ModuleDrawingPlan {
+            val detached = detachedContacts(modules)
             // At a T junction a retained side and the neighbour's top slice overlap outside
             // both footprints. The supplied opaque pixels differ there: a persisted ID fixes
             // which edge finishes the joint, independent of layout/session iteration order.
             // Dragged geometry still goes into the separate preview pass after committed tiles.
             val visible = modules.filter { it.displayBounds != null }.sortedBy { it.instanceId }
             val skins = visible.associate { it.instanceId to appearances.resolve(it) }
-            val committed = visible.mapNotNull { module ->
-                (if (module.isDragging) module.committedBounds else module.displayBounds)?.let { module to it }
+            val committed = visible.mapNotNull { module -> module.normalBounds()?.let { module to it } }
+            // Use the same neighbours for edge removal, image clipping and corner caps. A detached
+            // contact must not crop the rim again later. Keep ordinary diagonal pixel clipping.
+            fun clippingNeighbours(module: ModuleView, bounds: UiRect): List<Pair<ModuleView, UiRect>> {
+                val independent = detached[module.instanceId].orEmpty()
+                return committed.filter { (other, footprint) ->
+                    other !== module && !bounds.intersects(footprint) && other.instanceId !in independent
+                }
             }
-            // A dragged module still occupies its saved footprint for its neighbours until drop.
             val retainedEdges = committed.associate { (module, bounds) ->
                 module.instanceId to if (skins[module.instanceId] is ModuleSkin.Image) emptyList() else
-                    edgeSegments(module.instanceId, bounds, committed.filter { it.first !== module }.map { it.second })
+                    edgeSegments(module.instanceId, bounds, clippingNeighbours(module, bounds).map { it.second })
             }
             return ModuleDrawingPlan(visible.map { module ->
                 val skin = skins.getValue(module.instanceId)
                 val bounds = module.displayBounds!!
                 val content = requireNotNull(module.contentBounds)
                 val cells = if (skin.slots) cells(module).map { it.translated(content.left, content.top) } else emptyList()
-                val neighbours = if (module.isDragging) emptyList() else committed.filter { it.first !== module }
+                val neighbours = if (module.isDragging) emptyList() else clippingNeighbours(module, bounds)
                 val edges = when {
                     skin is ModuleSkin.Image -> emptyList()
                     module.isDragging -> edgeSegments(module.instanceId, bounds, emptyList())
@@ -214,7 +301,7 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
                     arrows = if (!module.isDragging) paint(arrows) else emptyList(),
                     preview = if (module.isDragging) base + paint(slots + arrows, tintInstance) else emptyList(),
                     edges = if (module.isDragging) emptyList() else edges)
-            })
+            }, detached)
         }
 
         /** The caller supplies the combined body. An image skin is never stretched to the
@@ -231,9 +318,9 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
         }
 
         fun floatingTrim(module: ModuleView, title: UiRect?, extension: UiRect?, viewport: UiRect, obstacles: List<UiRect>,
-            appearances: ModuleAppearanceSnapshot): List<TextureQuad> {
+            appearances: ModuleAppearanceSnapshot, joints: List<TitleSideJoint> = emptyList()): List<TextureQuad> {
             val pieces = framePieces(requireNotNull(module.contentBounds), title)
-            val trim = frameTrim(module.instanceId, if (extension == null) pieces else pieces + extension)
+            val trim = frameTrim(module.instanceId, if (extension == null) pieces else pieces + extension, joints)
             val tint = appearances.resolve(module).tint
             val tintId = module.instanceId.takeIf { module.type == ModuleType.CARRIED_SHULKER }
             val clipped = clipFrame(trim, viewport, obstacles)
@@ -246,9 +333,12 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
         private fun framePieces(body: UiRect, title: UiRect?): List<UiRect> =
             listOf(body) + title?.let { clipOutside(TextureQuad(it, 9, 9), body).map(TextureQuad::rect) }.orEmpty()
 
-        private fun frameTrim(instanceId: String, pieces: List<UiRect>): List<TextureQuad> {
+        private fun frameTrim(instanceId: String, pieces: List<UiRect>, joints: List<TitleSideJoint> = emptyList()): List<TextureQuad> {
+            // Remove shared sides before computing the diagonal joins. Otherwise the body's
+            // missing vertical strip still cuts a notch out of an overhanging title's underside.
+            val sides = pieces.associateWith { piece -> joints.map { it.bounds }.filter { piece.beside(it) } }
             val edges = pieces.associateWith { piece ->
-                edgeSegments(instanceId, piece, pieces.filterNot { it == piece })
+                edgeSegments(instanceId, piece, pieces.filterNot { it == piece } + sides.getValue(piece))
             }
             return buildList {
                 for (piece in pieces) {
@@ -257,7 +347,7 @@ internal class ModuleDrawingPlan private constructor(private val modules: List<M
                     // strips still form a concave joint even without a shared side.
                     val neighbours = others.flatMap { edges.getValue(it) }
                     val perimeter = edges.getValue(piece)
-                    val caps = others + neighbours.map(DecorativeEdge::rect)
+                    val caps = others + neighbours.map(DecorativeEdge::rect) + sides.getValue(piece).map { it.withSideCaps(piece) }
                     val joins = perimeter.flatMap { edge -> neighbours.flatMap { joinCuts(edge, it) } }
                     val border = clipOutside(tiledTrim(piece, perimeter, caps), others + joins)
                     // Only residual corner caps can still overlap beyond the edge strips.

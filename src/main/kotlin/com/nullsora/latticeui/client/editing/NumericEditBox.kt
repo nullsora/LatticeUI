@@ -1,5 +1,6 @@
 package com.nullsora.latticeui.client.editing
 
+import com.nullsora.latticeui.client.theme.UiColors
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.EditBox
@@ -12,15 +13,14 @@ import kotlin.math.floor
 internal enum class EditFeedback(val color: Int?) { NONE(null), ERROR(0xFFFF6666.toInt()), NORMALIZED(0xFFFFAE44.toInt()) }
 internal enum class EditResult { SAVED, GEOMETRY, SAVE_FAILED, INVALID }
 
-internal data class NumericSpec(val minimum: Double, val maximum: Double, val step: Double, val discrete: Boolean, val largeStep: Double? = null) {
+internal data class NumericSpec(val minimum: Double, val maximum: Double, val step: Double) {
     fun normalize(value: Double): Double {
         val bounded = value.coerceIn(minimum, maximum)
-        if (!discrete) return bounded
         val units = (bounded - minimum) / step
         val lower = floor(units)
         return (minimum + (if (units - lower > 0.5) lower + 1 else lower) * step).coerceIn(minimum, maximum)
     }
-    fun canStep(value: Double, delta: Double) = (value + delta).let { it.isFinite() && it in minimum..maximum && (!discrete || normalize(it) == it) }
+    fun canStep(value: Double, delta: Double) = (value + delta).let { it.isFinite() && it in minimum..maximum && normalize(it) == it }
 }
 
 /** Native text selection, cursor movement, clipboard and character routing; no shadow text model. */
@@ -82,13 +82,13 @@ internal class NumericEditBox(
 
     fun stepButton(delta: Double, label: Component, x: Int, y: Int, width: Int, changed: () -> Unit = {}): Button {
         lateinit var button: Button
-        button = Button.builder(label) {
+        button = PanelButton(Button.builder(label) {
             if (button.visible && button.active && visible && ownerValid() && spec.canStep(current(), delta)) {
                 setFocused(false)
                 step(delta)
                 changed()
             }
-        }.bounds(x, y, width, 20).build()
+        }.bounds(x, y, width, 20))
         button.visible = visible
         button.active = spec.canStep(current(), delta)
         return button
@@ -135,9 +135,15 @@ internal class NumericEditBox(
         internalChange = true
         try { value = text; observedText = text } finally { internalChange = false }
     }
+    // Suppress only the sprite. Keep EditBox's native 4px inset for cursor and mouse selection.
+    override fun isBordered() = false
+    override fun getInnerWidth() = (width - 8).coerceAtLeast(0)
+
     override fun renderWidget(gui: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
+        gui.fill(x, y, x + width, y + height, if (isHovered) UiColors.hover else UiColors.control)
+        gui.renderOutline(x, y, width, height, feedback.color ?: if (isHoveredOrFocused) UiColors.outline else UiColors.border)
+        setTextColor(UiColors.fontText ?: return)
         super.renderWidget(gui, mouseX, mouseY, partialTick)
-        feedback.color?.let { gui.renderOutline(x, y, width, height, it) }
     }
 
     companion object {

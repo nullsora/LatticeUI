@@ -7,19 +7,14 @@ import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.LayoutMode
 import com.nullsora.latticeui.layout.ModuleView
 import com.nullsora.latticeui.protection.ScreenProtectionSession
-import com.nullsora.latticeui.protection.ScreenProtectionRegion
-import com.nullsora.latticeui.protection.ScreenProtectionLimits
 import com.nullsora.latticeui.layout.UiRect
-import kotlin.math.round
 
-internal enum class ManagementPage { MAIN, ADD, TRANSFER, PROTECTION }
-internal enum class UiEditTool { USE, MODULE, PROTECTION }
+internal enum class ManagementPage { MAIN, ADD, TRANSFER }
 internal enum class ModuleAction(val translationKey: String) {
     MINIMIZE("screen.latticeui.manage.minimize"), REMOVE("screen.latticeui.manage.remove"),
     RECOVER("screen.latticeui.manage.recover"),
     ORGANIZE_TABS("screen.latticeui.carried_tabs.manage"),
 }
-internal data class ProtectionOverlay(val id: String, val number: Int, val bounds: UiRect, val selected: Boolean, val preview: Boolean, val valid: Boolean)
 
 /** GUI-lifetime navigation and pointer ownership. Does not own inventory authorization. */
 internal class LayoutUiSession(
@@ -32,7 +27,7 @@ internal class LayoutUiSession(
     private val endCarriedContainer: (String, Boolean) -> Boolean = { _, _ -> false },
     private val organizeCarriedTabs: ((String) -> Boolean)? = null,
     private val closeModule: (String) -> Boolean = { false },
-    private val minimizeAllowed: () -> Boolean = { true },
+    private val minimizeAllowed: () -> Boolean = editAllowed,
     private val minimizeModule: (String) -> Unit = {},
 ) {
     var page = ManagementPage.MAIN
@@ -45,9 +40,12 @@ internal class LayoutUiSession(
     private var moduleTargetRevision = -1L
     var inPlaceExpanded = false
         private set
-    private enum class TitleAction { MOVE, PROPERTIES, MINIMIZE, CLOSE }
-    private fun allowed(action: TitleAction) =
-        if (action == TitleAction.MINIMIZE) minimizeAllowed() else editAllowed()
+    private enum class TitleAction { MOVE, PROPERTIES, PIN, MINIMIZE, CLOSE }
+    private fun allowed(action: TitleAction) = when (action) {
+        // The window gesture gate allows a held stack, but excludes drag-split and pending actions.
+        TitleAction.MOVE, TitleAction.PIN, TitleAction.MINIMIZE -> minimizeAllowed()
+        TitleAction.PROPERTIES, TitleAction.CLOSE -> editAllowed()
+    }
     private data class TitlePress(
         val title: ModuleTitle,
         val identity: Any,
@@ -65,56 +63,22 @@ internal class LayoutUiSession(
     val draggingModule get() = titlePress?.let { it.action == TitleAction.MOVE && it.dragged } == true
     var organizingTabs = false
         private set
-    val inPlaceVisible get() = inPlaceExpanded &&
-        (modulesEditable && selectedModule != null ||
-            protectionEditable && selectedRegion != null && !selectedRegionOffscreen && protectionDrag?.dragged != true)
+    val inPlaceVisible get() = inPlaceExpanded && modulesEditable && selectedModule != null
     val selectedModule get() = moduleTarget?.let(layout::visibleModuleView)
-    val targetBounds get() = if (protectionEditable) selectedRegion?.bounds else selectedModule?.committedBounds
-    val editTargetIdentity: Any? get() = if (protectionEditable) regionTarget?.let { "region:$it" } else moduleTargetIdentity
-    fun ownsEditTarget(identity: Any): Boolean = if (protectionEditable) identity == editTargetIdentity else identity === moduleTargetIdentity
+    val targetBounds get() = selectedModule?.committedBounds
+    val editTargetIdentity get() = moduleTargetIdentity
+    fun ownsEditTarget(identity: Any): Boolean = identity === moduleTargetIdentity
     var editFailure: Boolean = false
         private set
     var inputRevision = 0L
         private set
     private var observedLayoutRevision = layout.layoutRevision
-    var regionTarget: String? = null
-        private set
     var capturedButton: Int? = null
         private set
     private val cancelledReleases = mutableSetOf<Int>()
-    private enum class CaptureOwner { PANEL, TITLE, PROTECTION, DISMISS }
-    private var captureOwner: CaptureOwner? = null
-    private var capturedLayoutRevision = 0L
     private var viewportWidth = -1
     private var viewportHeight = -1
-    private var protectionGeometryRevision = protection?.geometryRevision
-    private data class ProtectionDrag(val id: String, val start: UiRect, val x: Double, val y: Double,
-        val geometryRevision: Long, var preview: UiRect, val same: Boolean, val expanded: Boolean, var dragged: Boolean = false)
-    private var protectionDrag: ProtectionDrag? = null
-    val tool: UiEditTool get() = when {
-        layout.mode == LayoutMode.USE -> UiEditTool.USE
-        page == ManagementPage.PROTECTION -> UiEditTool.PROTECTION
-        else -> UiEditTool.MODULE
-    }
-    val modulesEditable get() = tool == UiEditTool.MODULE && protection?.enabled != false
-    val protectionEditable get() = tool == UiEditTool.PROTECTION && protection?.enabled == true && protection.writable
-    val selectedRegion: ScreenProtectionRegion? get() = protection?.regions?.firstOrNull {
-        it.id == regionTarget && it.active && !it.deleted && it.relativeBounds != null
-    }
-    val regionPreview: UiRect? get() = protectionDrag?.preview
-    val selectedRegionOffscreen: Boolean get() = selectedRegion?.bounds?.let {
-        viewportWidth > 0 && viewportHeight > 0 && (it.right <= 0 || it.bottom <= 0 || it.left >= viewportWidth || it.top >= viewportHeight)
-    } == true
-    val protectionOverlays: List<ProtectionOverlay> get() {
-        if (!protectionEditable) return emptyList()
-        val body = protection?.bodyBounds ?: return emptyList()
-        val regions = protection.regions.withIndex().filter { it.value.active && !it.value.deleted && it.value.bounds != null }
-        return (regions.filter { it.value.id != regionTarget } + regions.filter { it.value.id == regionTarget }).map { (index, region) ->
-            val preview = protectionDrag?.takeIf { it.id == region.id }?.preview
-            ProtectionOverlay(region.id, index + 1, preview?.translated(body.left, body.top) ?: requireNotNull(region.bounds),
-                region.id == regionTarget, preview != null, preview?.let(ScreenProtectionLimits::validRect) ?: true)
-        }
-    }
+    val modulesEditable get() = layout.mode == LayoutMode.EDIT && protection?.enabled != false
 
     fun toggleVisible() {
         cancelInput()
@@ -137,7 +101,7 @@ internal class LayoutUiSession(
 
     fun collapseInPlace() {
         inPlaceExpanded = false
-        if (tool == UiEditTool.PROTECTION || organizingTabs || draggingModule) return
+        if (organizingTabs || draggingModule) return
         selectedTitle = null
         selectModule(null)
         if (layout.mode != LayoutMode.USE) layout.setMode(LayoutMode.USE)
@@ -148,7 +112,6 @@ internal class LayoutUiSession(
         // The press and release remain owned after mode returns to USE.
         collapseInPlace()
         capture(button)
-        captureOwner = CaptureOwner.DISMISS
         return true
     }
 
@@ -180,7 +143,7 @@ internal class LayoutUiSession(
     }
 
     fun canRecoverModule(id: String): Boolean =
-        tool == UiEditTool.USE && protection?.enabled != false &&
+        layout.mode == LayoutMode.USE && protection?.enabled != false &&
             ModuleAction.RECOVER in moduleActions(id)
 
     fun performModuleAction(id: String, action: ModuleAction): EditResult {
@@ -223,88 +186,8 @@ internal class LayoutUiSession(
         return if (saved) EditResult.SAVED else if (accepted) EditResult.SAVE_FAILED else EditResult.GEOMETRY
     }
 
-    fun editRegion(rect: UiRect): Boolean {
-        validate()
-        val id = selectedRegion?.id ?: return false
-        return saveRegion(id, rect).also { editFailure = !it }
-    }
-
-    fun openProtection(): Boolean {
-        val settings = protection ?: return false
-        if (!settings.enabled || !settings.writable || !editAllowed() || tool == UiEditTool.MODULE) return false
-        cancelInput()
-        layout.setMode(LayoutMode.EDIT)
-        page = ManagementPage.PROTECTION
-        selectModule(null)
-        inPlaceExpanded = false
-        visible = true
-        return true
-    }
-
     fun back() {
-        cancelInput()
-        layout.setMode(LayoutMode.USE)
-        selectedTitle = null
-        organizingTabs = false
-        page = ManagementPage.MAIN
-        selectModule(null)
-        regionTarget = null
-        inPlaceExpanded = false
-    }
-
-    fun selectRegion(id: String): Boolean {
-        if (!protectionEditable || protection?.regions?.none { it.id == id && it.active && !it.deleted } != false) return false
-        regionTarget = id
-        selectModule(null)
-        inPlaceExpanded = true
-        return true
-    }
-
-    fun resizeRegion(widthDelta: Int, heightDelta: Int): Boolean {
-        val region = selectedRegion ?: return false
-        val rect = region.relativeBounds ?: return false
-        return saveRegion(region.id, rect.copy(width = rect.width + widthDelta, height = rect.height + heightDelta))
-    }
-
-    fun canResizeRegion(widthDelta: Int, heightDelta: Int): Boolean = protectionEditable && selectedRegion?.relativeBounds?.let {
-        ScreenProtectionLimits.validRect(it.copy(width = it.width + widthDelta, height = it.height + heightDelta))
-    } == true
-
-    private fun saveRegion(id: String, rect: UiRect): Boolean {
-        if (!protectionEditable || !ScreenProtectionLimits.validRect(rect)) return false
-        return protection!!.update(id, rect).also { editFailure = !it; if (it) protectionChanged() }
-    }
-
-    fun addRegion(): Boolean {
-        if (!protectionEditable) return false
-        val id = protection!!.add(UiRect(0.0, 0.0, 18.0, 18.0)) ?: return false
-        regionTarget = id
-        selectModule(null)
-        inPlaceExpanded = true
-        protectionChanged()
-        return true
-    }
-
-    fun deleteRegion(): Boolean {
-        if (!protectionEditable) return false
-        val id = selectedRegion?.id ?: return false
-        return protection!!.remove(id).also { if (it) { regionTarget = null; inPlaceExpanded = false; protectionChanged() } }
-    }
-
-    fun restoreProtectionDefaults(): Boolean {
-        if (!protectionEditable) return false
-        return protection!!.restoreDefaults().also { if (it) { regionTarget = null; inPlaceExpanded = false; protectionChanged() } }
-    }
-
-    fun recoverRegion(): Boolean {
-        if (!protectionEditable || !selectedRegionOffscreen) return false
-        val region = selectedRegion ?: return false
-        val origin = protection?.bodyBounds ?: return false
-        val rect = region.relativeBounds ?: return false
-        return saveRegion(region.id, rect.copy(
-            left = origin.left.coerceIn(0.0, (viewportWidth - 1).toDouble()) - origin.left,
-            top = origin.top.coerceIn(0.0, (viewportHeight - 1).toDouble()) - origin.top,
-        ))
+        endEditing()
     }
 
     fun setProtectionEnabled(enabled: Boolean): Boolean {
@@ -322,14 +205,6 @@ internal class LayoutUiSession(
             cancelInput()
             observedLayoutRevision = layout.layoutRevision
         }
-        if (protectionGeometryRevision != protection?.geometryRevision) {
-            cancelInput()
-            protectionGeometryRevision = protection?.geometryRevision
-        }
-        protectionDrag?.let { drag ->
-            if (protection?.geometryRevision != drag.geometryRevision || selectedRegion?.id != drag.id || selectedRegion?.relativeBounds != drag.start ||
-                layout.layoutRevision != capturedLayoutRevision) cancelInput()
-        }
         if (titlePress?.let { press ->
                 liveModuleIdentity(press.title.instanceId) !== press.identity ||
                     !layout.isModuleExpanded(press.title.instanceId) ||
@@ -338,9 +213,7 @@ internal class LayoutUiSession(
             cancelInput()
             invalidated = true
         }
-        val invalidProtection = page == ManagementPage.PROTECTION &&
-            (protection?.enabled != true || !protection.writable || layout.mode != LayoutMode.EDIT)
-        if (invalidProtection || protection?.enabled == false && layout.mode != LayoutMode.USE) {
+        if (protection?.enabled == false && layout.mode != LayoutMode.USE) {
             endEditing()
             return true
         }
@@ -358,12 +231,6 @@ internal class LayoutUiSession(
             collapseInPlace()
             invalidated = true
         }
-        if (regionTarget != null && selectedRegion == null) {
-            cancelInput()
-            regionTarget = null
-            inPlaceExpanded = false
-            invalidated = true
-        }
         return invalidated
     }
 
@@ -374,7 +241,6 @@ internal class LayoutUiSession(
         organizingTabs = false
         page = ManagementPage.MAIN
         selectModule(null)
-        regionTarget = null
         inPlaceExpanded = false
     }
 
@@ -401,17 +267,16 @@ internal class LayoutUiSession(
 
     fun capture(button: Int) {
         capturedButton = button
-        captureOwner = CaptureOwner.PANEL
-        capturedLayoutRevision = layout.layoutRevision
     }
 
     fun pressTitle(title: ModuleTitle, x: Double, y: Double, button: Int, pageCount: Int = 0): Boolean {
         validate()
-        if (!title.contains(x, y) || tool == UiEditTool.PROTECTION) return false
+        if (!title.contains(x, y) || protection?.enabled == false) return false
         val module = layout.visibleModuleView(title.instanceId) ?: return false
         val action = when {
             button == 1 -> TitleAction.PROPERTIES
             button != 0 -> return false
+            title.pin?.contains(x, y) == true -> TitleAction.PIN
             title.minimize?.contains(x, y) == true -> TitleAction.MINIMIZE
             title.close?.contains(x, y) == true -> TitleAction.CLOSE
             module.type.isCarried && title.grab?.contains(x, y) != true &&
@@ -427,7 +292,6 @@ internal class LayoutUiSession(
         capture(button)
         titlePress = TitlePress(title, liveModuleIdentity(module.instanceId) ?: return true,
             module.displayBounds ?: return true, x, y, action)
-        captureOwner = CaptureOwner.TITLE
         return true
     }
 
@@ -444,20 +308,6 @@ internal class LayoutUiSession(
         if (capturedButton != null || button in cancelledReleases) {
             if (capturedButton != button) cancelledReleases += button
             return true
-        }
-        if (protectionEditable) {
-            capture(button)
-            captureOwner = CaptureOwner.PROTECTION
-            val target = protectionOverlays.asReversed().firstOrNull { it.bounds.contains(x, y) }
-            if (target != null) {
-                val same = regionTarget == target.id
-                regionTarget = target.id
-                if (button == 0) {
-                    val rect = requireNotNull(selectedRegion?.relativeBounds)
-                    protectionDrag = ProtectionDrag(target.id, rect, x, y, protection!!.geometryRevision, rect, same, inPlaceExpanded)
-                }
-            }
-            return true // Native GUI is isolated even in blank space or a non-primary press.
         }
         if (!modulesEditable) return false
         capture(button)
@@ -487,7 +337,6 @@ internal class LayoutUiSession(
                 layout.moveEditPreview(press.occupied.left + x - press.x, press.occupied.top + y - press.y)
             }
         }
-        if (captureOwner == CaptureOwner.PROTECTION) updatePreview(x, y)
         return true
     }
 
@@ -499,24 +348,10 @@ internal class LayoutUiSession(
         if (capturedButton != button) return true
         val press = titlePress
         titlePress = null
-        val owner = captureOwner
         // Saving can synchronously rebuild native geometry. This release already arrived;
         // reentrant cancellation must not leave it fenced as a future release.
         capturedButton = null
-        captureOwner = null
-        when (owner) {
-            CaptureOwner.TITLE -> if (press != null) completeTitlePress(press, x, y, hitTitle)
-            CaptureOwner.PROTECTION -> {
-                updatePreview(x, y)
-                val drag = protectionDrag
-                protectionDrag = null
-                if (drag != null) {
-                    if (!drag.dragged) inPlaceExpanded = !drag.same || !drag.expanded
-                    else if (drag.preview != drag.start) saveRegion(drag.id, drag.preview)
-                }
-            }
-            else -> Unit
-        }
+        if (press != null) completeTitlePress(press, x, y, hitTitle)
         return true
     }
 
@@ -537,19 +372,12 @@ internal class LayoutUiSession(
         if (hit?.instanceId != id || !hit.contains(x, y) || !allowed(press.action)) return
         when (press.action) {
             TitleAction.PROPERTIES -> if (!press.dragged && !press.crosses(x, y)) openProperties(id, press.title)
+            TitleAction.PIN -> if (hit.pin?.contains(x, y) == true && hit.alwaysOnTop == press.title.alwaysOnTop) {
+                editFailure = !layout.commitEdit({ saveLayoutEdit(id) }) { layout.toggleWindowPin(id) }
+            }
             TitleAction.MINIMIZE -> if (hit.minimize?.contains(x, y) == true) minimizeModule(id)
             TitleAction.CLOSE -> if (hit.close?.contains(x, y) == true) editFailure = !closeModule(id)
             TitleAction.MOVE -> Unit
-        }
-    }
-
-    private fun updatePreview(x: Double, y: Double) {
-        if (!x.isFinite() || !y.isFinite()) return
-        protectionDrag?.let {
-            val dx = x - it.x
-            val dy = y - it.y
-            if (dx * dx + dy * dy > 9.0) it.dragged = true
-            if (it.dragged) it.preview = it.start.translated(round(dx), round(dy))
         }
     }
 
@@ -557,8 +385,6 @@ internal class LayoutUiSession(
         inputRevision++
         capturedButton?.let(cancelledReleases::add)
         capturedButton = null
-        captureOwner = null
-        protectionDrag = null
         if (draggingModule) {
             layout.setMode(LayoutMode.USE)
             selectModule(null)
@@ -571,9 +397,8 @@ internal class LayoutUiSession(
         if (cancelledReleases.remove(button)) return true
         val captured = capturedButton ?: return false
         if (captured == button) {
-            if (captureOwner == CaptureOwner.TITLE) cancelInput()
+            if (titlePress != null) cancelInput()
             capturedButton = null
-            captureOwner = null
             cancelledReleases.remove(button)
         }
         return true

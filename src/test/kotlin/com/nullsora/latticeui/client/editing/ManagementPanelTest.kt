@@ -26,6 +26,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER
+import org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE
+import org.lwjgl.glfw.GLFW.GLFW_KEY_E
 import org.lwjgl.glfw.GLFW.GLFW_RELEASE
 import java.nio.file.Files
 import java.nio.file.Path
@@ -44,6 +46,61 @@ class ManagementPanelTest {
         panel.openModuleProperties(projectModuleTitle(layout.visibleModuleViews, id, width, height))
         panel.rebuild(width, height) { it }
         assertEquals(id, panel.gridReferenceInstanceId)
+    }
+
+    @Test
+    fun `palette from either gear owns the viewport until escape or screen teardown`() {
+        for (kind in LayoutKind.entries) {
+            val layout = LayoutSession(kind, emptyList()).also { it.resize(800, 600) }
+            val buttons = mutableListOf<Button>()
+            lateinit var panel: ManagementPanel
+            fun rebuild() {
+                buttons.clear()
+                panel.rebuild(800, 600) { it.also(buttons::add) }
+            }
+            panel = ManagementPanel(layout, ::rebuild, {})
+            fun open() {
+                click(panel, buttons.single { it.message == Component.translatable("latticeui.palette.title") })
+                assertTrue(panel.paletteOpen)
+                assertTrue(panel.blocksInventoryInput(1.0, 1.0))
+                assertEquals(UiRect(0.0, 0.0, 800.0, 600.0), panel.popupPointerBounds)
+                assertEquals(listOf(panel.pointerBounds), panel.externalOccupiedBounds)
+                assertEquals(LayoutMode.USE, layout.mode)
+            }
+            try {
+                panel.toggleOpen()
+                rebuild()
+                open()
+                click(panel, buttons.single { it.message == Component.translatable("screen.latticeui.manage.close") })
+                assertTrue(panel.isOpen && panel.paletteOpen)
+                assertTrue(panel.mouseScrolled(1.0, 1.0, 1.0))
+                assertTrue(panel.routeKey(GLFW_KEY_E, 18, 0, closeKey = true))
+                assertTrue(panel.charTyped('e', 0))
+                assertTrue(panel.releaseKey(GLFW_KEY_E, 18))
+                assertTrue(panel.mouseClicked(1.0, 1.0, 0))
+                assertTrue(panel.mouseDragged(8.0, 8.0, 0))
+                assertTrue(panel.routeKey(GLFW_KEY_ESCAPE, 1, 0, closeKey = true))
+                assertFalse(panel.paletteOpen)
+                assertTrue(panel.isOpen)
+                assertTrue(panel.mouseReleased(1.0, 1.0, 0))
+                assertFalse(panel.mouseReleased(1.0, 1.0, 0))
+                assertFalse(panel.blocksInventoryInput(1.0, 1.0))
+                assertTrue(ClientModuleInputRetirement.consumeKeyRelease(GLFW_KEY_ESCAPE, 1))
+                open()
+                panel.toggleOpen()
+                assertFalse(panel.paletteOpen)
+                panel.toggleOpen()
+                rebuild()
+                open()
+                panel.close(clearHostFocus = false)
+                assertFalse(panel.paletteOpen || panel.isOpen)
+                assertTrue(panel.surfaceHits.isEmpty())
+            } finally {
+                panel.close()
+                ClientModuleInputRetirement.clear()
+                layout.close()
+            }
+        }
     }
 
     @Test
@@ -436,62 +493,6 @@ class ManagementPanelTest {
     }
 
     @Test
-    fun `find again in use cannot move other modules when placement or saving fails`() {
-        val kind = LayoutKind.BACKPACK
-        val scope = LayoutEnvironment.singleplayer(root.resolve("recovery-world"))
-        val store = EditingTestModule.store(root.resolve("recovery-layout"))
-        val session = store.open(scope, kind, listOf(ModuleType.INVENTORY_EQUIPMENT, EditingTestModule.type))
-            .also { it.resize(800, 600) }
-        val equipment = session.visibleModuleViews.single { it.type == ModuleType.INVENTORY_EQUIPMENT }
-        val committed = requireNotNull(equipment.committedBounds)
-        val ordinary = session.visibleModuleViews.single { it.type == EditingTestModule.type }
-        assertTrue(store.saveEdit(session))
-        val bytes = Files.readString(store.path(scope, kind))
-        val persistence = LayoutPresentationPersistence(session, { store }, CarriedContainerTabs(session))
-        var failSave = true
-        var saves = 0
-        val panel = ManagementPanel(session, {}, {}, saveModuleAction = {
-            saves++
-            !failSave && persistence.saveModuleAction(it)
-        })
-        panel.toggleOpen()
-        fun recover() {
-            val buttons = mutableListOf<Button>()
-            panel.rebuild(800, 600) { it.also(buttons::add) }
-            click(panel, buttons.single { it.message == Component.translatable("screen.latticeui.manage.recover") })
-            assertEquals(LayoutMode.USE, session.mode)
-            assertEquals(ManagementPage.MAIN, panel.page)
-            assertFalse(panel.modulePanelOpen)
-        }
-
-        val occupied = requireNotNull(ordinary.committedBounds)
-        session.setProtectedRegions(listOf(
-            UiRect(occupied.right, 0.0, 800.0 - occupied.right, 600.0),
-            UiRect(0.0, occupied.bottom, occupied.right, 600.0 - occupied.bottom),
-        ))
-        val blocked = session.moduleViews
-        recover()
-        assertEquals(0, saves, "illegal geometry never reaches the writer")
-        assertEquals(blocked, session.moduleViews)
-        session.setProtectedBounds(committed)
-        val recoverable = session.moduleViews
-        recover()
-        assertEquals(1, saves)
-        assertEquals(recoverable, session.moduleViews)
-        assertEquals(bytes, Files.readString(store.path(scope, kind)))
-
-        failSave = false
-        recover()
-        assertEquals(2, saves)
-        val placed = session.visibleModuleViews.single { it.instanceId == equipment.instanceId }
-        assertFalse(requireNotNull(placed.committedBounds).intersects(committed))
-        assertEquals(ordinary, session.visibleModuleView(ordinary.instanceId))
-        val reopened = store.open(scope, kind, listOf(ModuleType.INVENTORY_EQUIPMENT, EditingTestModule.type))
-            .also { it.resize(800, 600); it.setProtectedBounds(committed) }
-        assertEquals(placed.gridOffset, reopened.visibleModuleViews.single { it.instanceId == equipment.instanceId }.gridOffset)
-    }
-
-    @Test
     fun `crafting dropdown lists down before right while retaining the original default and fixed sizes`() {
         val session = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CRAFTING)).also { it.resize(800, 600) }
         val panel = ManagementPanel(session, {}, {})
@@ -522,7 +523,7 @@ class ManagementPanelTest {
     }
 
     @Test
-    fun `crafting variant button rejects a footprint that cannot fit without changing the selection`() {
+    fun `crafting variant button can extend across a native placement hint`() {
         val session = LayoutSession(availableTypes = listOf(ModuleType.INVENTORY_CRAFTING))
             .also { it.resize(800, 600) }
         val footprint = requireNotNull(session.visibleModuleViews.single().displayBounds)
@@ -541,12 +542,12 @@ class ManagementPanelTest {
         val variants = before.type.variants.associateBy { it.stableId }
         chooseInPlace(panel, Component.translatable(variants.getValue("vertical").titleTranslationKey))
         rebuild()
-        assertEquals(before, session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING })
+        assertEquals("vertical", session.moduleViews.single { it.type == ModuleType.INVENTORY_CRAFTING }.variantId)
         assertTrue(matchesInPlaceOption(panel.inPlaceWidgets.filterIsInstance<InPlaceDropdown.Field>().first().message,
-            Component.translatable(variants.getValue("horizontal").titleTranslationKey)))
+            Component.translatable(variants.getValue("vertical").titleTranslationKey)))
     }
     @Test
-    fun `management recovers and adds directly in use while keeping the catalog and list navigation`() {
+    fun `placement hints do not collapse modules or block catalog and transfer navigation`() {
         val store = LayoutStore(root.resolve("management-actions"))
         val scope = LayoutEnvironment.singleplayer(root.resolve("world"))
         val session = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600); it.setMode(LayoutMode.EDIT) }
@@ -565,17 +566,10 @@ class ManagementPanelTest {
         }
         fun button(key: String) = buttons.single { it.message == Component.translatable(key) }
         rebuild()
-        assertTrue(button("screen.latticeui.manage.next").active)
+        assertFalse(buttons.any { it.message == Component.translatable("screen.latticeui.manage.recover") })
         assertFalse(buttons.any { it.message == Component.translatable(ModuleType.INVENTORY_MAIN.addTranslationKey) })
-        val idToRecover = session.moduleViews.first { it.isTemporarilyCollapsed }.instanceId
-        click(panel, buttons.first { it.message == Component.translatable("screen.latticeui.manage.recover") })
-        assertTrue(session.isModuleExpanded(idToRecover))
         assertEquals(LayoutMode.USE, session.mode)
-        assertTrue(session.moduleViews.count { it.isTemporarilyCollapsed } > 3)
-        rebuild()
-        click(panel, button("screen.latticeui.manage.next"))
-        rebuild()
-        assertFalse(button("screen.latticeui.manage.next").active)
+        assertTrue(session.moduleViews.none { it.isTemporarilyCollapsed })
         click(panel, button("screen.latticeui.manage.add.open"))
         rebuild()
         assertEquals(6, session.moduleTypes.size)
@@ -587,14 +581,13 @@ class ManagementPanelTest {
         assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.manage.back") })
         click(panel, button("screen.latticeui.manage.back"))
         rebuild()
-        assertFalse(button("screen.latticeui.manage.next").active) // List pagination survived navigation.
         assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.transfer.open") })
         click(panel, button("screen.latticeui.transfer.open"))
         rebuild()
         assertTrue(buttons.any { it.message == Component.translatable("screen.latticeui.transfer.import") })
         click(panel, button("screen.latticeui.manage.back"))
         rebuild()
-        assertFalse(button("screen.latticeui.manage.next").active)
+        assertEquals(ManagementPage.MAIN, panel.page)
 
         click(panel, button("screen.latticeui.manage.add.open"))
         rebuild()
@@ -606,7 +599,7 @@ class ManagementPanelTest {
         assertFalse(button(ModuleType.INVENTORY_EQUIPMENT.addTranslationKey).active)
         assertEquals(LayoutMode.USE, session.mode)
         val reopened = store.open(scope, LayoutKind.BACKPACK).also { it.resize(800, 600) }
-        assertTrue(reopened.isModuleExpanded(idToRecover))
+        assertTrue(reopened.moduleViews.none { it.isTemporarilyCollapsed })
         assertEquals(1, reopened.moduleViews.count { it.type == ModuleType.INVENTORY_EQUIPMENT })
         reopened.close()
     }

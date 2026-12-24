@@ -139,11 +139,22 @@ class CarriedPresentationTransactionTest {
             UiRect(0.0, bounds.top, bounds.left, bounds.height),
             UiRect(bounds.right, bounds.top, 1400.0 - bounds.right, bounds.height),
         ))
-        assertFalse(constrained.updateViewport(group.current, CarriedDescriptor(family, fallback), 4, 100, 2) {
-            constrained.remove(group.current, rememberPosition = false)
+        narrow.toggleWindowsHidden()
+        assertTrue(constrained.updateViewport(group.current, CarriedDescriptor(family, fallback), 4, 100, 2) {
+            fail<Unit>("native advice cannot prevent a compatible page from detaching")
         })
-        assertEquals(listOf(surviving), constrained.accesses.values.toList())
+        assertEquals(grants, constrained.accesses.values.toList())
+        assertEquals(2, narrow.taskbarModuleViews.size)
+        assertTrue(constrained.eligibleTokens(true).isEmpty())
+        narrow.toggleWindowsHidden()
         assertEquals(bounds, narrow.visibleModuleViews.single { it.instanceId == group.instanceId }.displayBounds)
+        assertTrue(fresh.minimizeModule(freshGroup.instanceId))
+        fresh.resize(40, 40)
+        assertTrue(restored.updateViewport(freshGroup.current, CarriedDescriptor(family, fallback), 5, 100, 2))
+        assertTrue(fresh.taskbarModuleViews.single().isMinimized)
+        assertEquals("fallback", fresh.taskbarModuleViews.single().variantId)
+        assertEquals(listOf(surviving), restored.accesses.values.toList())
+        assertTrue(restored.eligibleTokens(true).isEmpty())
     }
 
     /** All rollback probes cross the same matching seam used by the production adapters. */
@@ -577,7 +588,7 @@ class CarriedPresentationTransactionTest {
         }
     }
 
-    @Test fun `moves reject stale hidden and conflicting destinations and keep the source neighbor on a cross group insertion`() {
+    @Test fun `moves reject stale and hidden destinations but allow overlap and preserve window preferences`() {
         val types = listOf(ModuleType.CARRIED_SHULKER, ModuleType.CARRIED_ENDER)
         val layout = LayoutSession(LayoutKind.SHARED_OVERLAY, types).also { it.resize(900, 720) }
         val tabs = CarriedContainerTabs(layout)
@@ -605,12 +616,12 @@ class CarriedPresentationTransactionTest {
         val source = group(a)
         assertNull(insert(c, source), "organization is editing-only")
         layout.setMode(LayoutMode.EDIT)
-        assertNull(insert(c, source), "adding a title may not displace another expanded module")
+        assertNotNull(insert(c, source), "adding a title may overlap another expanded module")
         assertNull(insert(c, group(ender)), "same dimensions do not make ender storage compatible")
         assertNull(tabs.previewMove(MoveSource.Module(group(c)), MoveDestination.Insert(group(d), 0)),
             "whole titled modules never merge")
         assertNull(tabs.previewMove(MoveSource.Page(c), MoveDestination.Place(-180.0, 0.0)))
-        assertNull(tabs.previewMove(MoveSource.Page(c), MoveDestination.Place(324.0, 0.0)))
+        assertNotNull(tabs.previewMove(MoveSource.Page(c), MoveDestination.Place(324.0, 0.0)))
 
         assertNull(tabs.previewMove(MoveSource.Module(source), MoveDestination.Insert(group(c), 1)),
             "an entire group never merges, even when its single title is hover-only")
@@ -635,13 +646,19 @@ class CarriedPresentationTransactionTest {
 
         assertTrue(tabs.select(c) { true })
         val target = group(d)
+        assertTrue(layout.setWindowPinned(target, true))
+        val position = layout.taskbarModuleViews.indexOfFirst { it.instanceId == target }
         commit(insert(c, target, 0))
+        assertEquals(target, layout.taskbarModuleViews[position].instanceId)
+        assertTrue(layout.taskbarModuleViews[position].alwaysOnTop)
         assertEquals(b, tabs.group(joined)?.current, "removing the middle current page picks its right-hand neighbor")
         assertEquals(listOf(c, d), tabs.group(target)?.pages)
         assertEquals(c, tabs.group(target)?.current)
         val beforeDetach = tabs.accesses
         commit(tabs.previewMove(MoveSource.Page(c), MoveDestination.DetachNearby))
         assertNotEquals(target, group(c))
+        assertEquals(group(c), layout.activeWindowId)
+        assertTrue(requireNotNull(layout.visibleModuleView(group(c))).alwaysOnTop)
         assertEquals(d, tabs.group(target)?.current)
         assertEquals(ModuleTitleDisplay.ALWAYS, layout.captureCarriedContainerPresentation(group(c))?.titleDisplay)
         assertEquals(ModuleTitleDisplay.ALWAYS, layout.captureCarriedContainerPresentation(target)?.titleDisplay)
@@ -732,6 +749,8 @@ class CarriedPresentationTransactionTest {
         FileChannel.open(path.resolveSibling("${path.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->
             channel.lock().use {
                 layout.setProtectedBounds(protection)
+                assertFalse(transaction.collapse { _, _ -> fail<Boolean>("native advice never ends access") })
+                layout.resize(161, 540)
                 assertTrue(transaction.collapse { grant, retain ->
                     assertTrue(retain)
                     retired += grant.token
@@ -756,11 +775,13 @@ class CarriedPresentationTransactionTest {
         val nextTransaction = CarriedPresentationTransaction(next, nextPersistence, nextTabs)
         val grants = listOf(a.copy(requestId = 7, token = 12, epoch = 8), b.copy(requestId = 7, token = 13, epoch = 8))
         next.setProtectedBounds(protection)
+        next.resize(161, 540)
         val attempt = nextTransaction.prepareRestore(grants, { ItemStack(Items.SHULKER_BOX) }, { true })
         val blocked = attempt.commit()
         assertTrue(blocked.noRoom)
         assertTrue(blocked.grants.isEmpty())
         next.setProtectedRegions(emptyList())
+        next.resize(720, 540)
         assertTrue(attempt.commit().grants.isEmpty(), "the same restore cannot be retried after geometry grows")
         assertTrue(nextTabs.groups.isEmpty())
     }
@@ -800,7 +821,7 @@ class CarriedPresentationTransactionTest {
             val group = tabs.group(id)!!
             assertEquals(listOf(33L, 30L), group.pages.map { it.token })
             assertEquals(30L, group.current.token, "lost selection falls back to the right survivor")
-            assertEquals(display, next.captureCarriedContainerPresentation(id))
+            assertEquals(display, next.captureCarriedContainerPresentation(id)?.copy(window = null))
             assertFalse(tx.collapse { _, _ -> fail<Boolean>("minimization is not space collapse") })
             assertTrue(tabs.currentAccesses.isEmpty())
             assertTrue(tabs.eligibleTokens(false).isEmpty())
@@ -815,6 +836,18 @@ class CarriedPresentationTransactionTest {
             assertTrue(next.restoreModule(id))
             assertEquals(listOf(30L, 31L), tabs.eligibleTokens(false))
             assertEquals(listOf(30L, 31L, 33L), tabs.eligibleTokens(true))
+            assertTrue(next.activateWindow(other))
+            assertEquals(other, next.windowAt(1.0, 1.0)?.instanceId)
+            assertEquals(listOf(30L, 31L), tabs.eligibleTokens(false))
+            assertEquals(listOf(30L, 31L, 33L), tabs.eligibleTokens(true))
+            next.toggleWindowsHidden()
+            assertTrue(tabs.currentAccesses.isEmpty())
+            assertTrue(tabs.eligibleTokens(false).isEmpty())
+            assertTrue(tabs.eligibleTokens(true).isEmpty())
+            assertEquals(survivors, tabs.accesses.values.toList())
+            assertFalse(tx.collapse { _, _ -> fail<Boolean>("temporary hiding must preserve the full ready set") })
+            next.toggleWindowsHidden()
+            assertEquals(listOf(30L, 31L, 33L), tabs.eligibleTokens(true))
             assertTrue(next.minimizeModule(id))
             assertTrue(tx.retire(listOf(group.current), true) { grant, _ ->
                 assertSame(survivors.first(), grant)
@@ -827,7 +860,8 @@ class CarriedPresentationTransactionTest {
             assertTrue(next.minimizedModuleViews.isEmpty())
             assertNull(tabs.group(id))
             assertEquals(setOf(playerMain(13)), tabs.sources)
-            assertEquals(listOf(solo), persistence.presentations)
+            val survivor = persistence.presentations.single()
+            assertEquals(solo, survivor.copy(presentation = survivor.presentation.copy(window = null)))
         }
     }
 
@@ -871,7 +905,8 @@ class CarriedPresentationTransactionTest {
                 requireNotNull(survivors)
                 assertEquals(grouped.sources.filter { it in goodSources }, survivors.pages.map { tabs.page(it)!!.source })
                 assertEquals(playerMain(if (case == "right") 15 else 11), tabs.page(survivors.current)!!.source)
-                assertEquals(display, layout.captureCarriedContainerPresentation(survivors.instanceId), "even one page keeps the titled group geometry")
+                assertEquals(display, layout.captureCarriedContainerPresentation(survivors.instanceId)?.copy(window = null),
+                    "even one page keeps the titled group geometry")
             }
             assertTrue(persistence.finishRestore(accepted.map { it.source }.toSet()))
             assertEquals(listOfNotNull(grouped.retaining(goodSources::contains), solo), persistence.presentations)

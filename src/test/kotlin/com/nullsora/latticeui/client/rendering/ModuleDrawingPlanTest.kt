@@ -460,6 +460,85 @@ class ModuleDrawingPlanTest {
     private data class Quad(val variant: String, val x: Double, val y: Double, val down: Boolean)
 
     @Test
+    fun `middle window crossing both upper contacts restores the entire pink rim but leaves the lower joint intact`() {
+        val session = LayoutSession(availableTypes = listOf(ModuleType.CARRIED_SHULKER)).also { it.resize(1201, 901) }
+        repeat(5) { requireNotNull(session.activateCarriedContainer(session.planCarriedContainerOpen(true)!!)) }
+        // Open pink first so neither ID order nor management order describes the eventual stack.
+        val (pink, grey, green, lower, middle) = session.visibleModuleViews
+        session.setMode(LayoutMode.EDIT)
+        fun place(window: ModuleView, x: Int, y: Int) {
+            assertTrue(session.beginEditPreview(window.instanceId))
+            assertTrue(session.commitEditPreview(300.0 + x, 300.0 + y))
+        }
+        place(pink, 0, 0)
+        place(grey, -90, -63)
+        place(green, 90, -63)
+        place(lower, 0, 63)
+        place(middle, 0, -27)
+        session.setMode(LayoutMode.USE)
+        val revision = session.layoutMetrics.calculationCount
+        val cache = ModuleDrawingPlanCache()
+        fun frame() = cache.forLayout(session.layoutMetrics.calculationCount, session.visibleModuleViews)
+        val bounds = session.visibleModuleView(pink.instanceId)!!.displayBounds!!
+        val joined = frame()
+        assertEquals(listOf(UiRect(bounds.left + 72, bounds.top - 9, 18.0, 9.0)),
+            joined.forWindow(pink.instanceId).edges.filter { it.side == EdgeSide.TOP }.map { it.rect })
+
+        assertTrue(session.activateWindow(pink.instanceId))
+        val split = frame()
+        assertSame(split, frame())
+        val stack = session.visibleModuleViews
+        val independent = ModuleDrawingPlan.create(stack.filter { it.instanceId in setOf(pink.instanceId, lower.instanceId) })
+        val front = split.forWindow(pink.instanceId)
+        assertEquals(independent.forWindow(pink.instanceId).committedQuads, front.committedQuads,
+            "both top corners, all tinted top tiles and the unrelated bottom joint must match")
+        assertEquals(UiRect(bounds.left, bounds.top - 9, bounds.width, 9.0), front.edges.single { it.side == EdgeSide.TOP }.rect)
+        assertFalse(front.edges.any { it.side == EdgeSide.BOTTOM })
+        for (window in listOf(grey, green, middle)) {
+            val alone = ModuleDrawingPlan.create(listOf(session.visibleModuleView(window.instanceId)!!))
+            assertEquals(alone.committedQuads, split.forWindow(window.instanceId).committedQuads)
+        }
+        assertEquals(split.committedQuads, ModuleDrawingPlan.create(stack.reversed()).committedQuads)
+        assertTrue(session.activateWindow(middle.instanceId))
+        assertEquals(joined.committedQuads, frame().committedQuads, "a window above both cannot break either contact")
+        assertEquals(revision, session.layoutMetrics.calculationCount)
+    }
+
+    @Test
+    fun `vertical contact requires matching pin tiers and an intervening body strictly across the seam`() {
+        val (left, right, source) = alwaysTitleCornerScene(listOf(0, 1, 2)).modules
+        val bounds = left.displayBounds!!
+        val crossing = bounds.copy(left = bounds.right - 9, top = bounds.bottom - 9)
+        val middle = source.copy(displayBounds = crossing, committedBounds = crossing)
+        val cache = ModuleDrawingPlanCache()
+        fun frame(stack: List<ModuleView>, raised: String? = null, title: String? = null) =
+            cache.forLayout(1, stack, raisedInstance = raised, titleInstance = title)
+        val alone = ModuleDrawingPlan.create(listOf(left))
+        val joined = frame(listOf(left, right))
+        assertFalse(joined.forWindow(left.instanceId).edges.any { it.side == EdgeSide.RIGHT })
+        val pinned = right.copy(alwaysOnTop = true)
+        assertEquals(alone.committedQuads, frame(listOf(left, pinned)).forWindow(left.instanceId).committedQuads)
+        assertEquals(joined.committedQuads, frame(listOf(left.copy(alwaysOnTop = true), pinned)).committedQuads)
+
+        val behind = listOf(middle, left, right)
+        val between = listOf(left, middle, right)
+        val baseline = frame(behind)
+        assertEquals(joined.forWindow(left.instanceId).committedQuads, baseline.forWindow(left.instanceId).committedQuads)
+        assertSame(baseline, frame(listOf(left, right, middle)))
+        for (owner in listOf(null, middle.instanceId)) {
+            frame(behind, raised = owner, title = right.instanceId)
+            assertEquals(alone.committedQuads, frame(between, raised = owner, title = right.instanceId)
+                .forWindow(left.instanceId).committedQuads, "derived plans must not keep stale joints")
+        }
+        val touching = middle.copy(displayBounds = crossing.copy(left = bounds.right))
+        assertFalse(ModuleDrawingPlan.create(listOf(left, touching, right)).forWindow(left.instanceId)
+            .edges.any { it.side == EdgeSide.RIGHT }, "touching only one side cannot break the seam")
+        val dragging = middle.copy(isDragging = true, displayBounds = source.displayBounds)
+        assertEquals(alone.committedQuads, ModuleDrawingPlan.create(listOf(left, dragging, right))
+            .forWindow(left.instanceId).committedQuads, "dragging keeps its committed crossing until release")
+    }
+
+    @Test
     fun `adjacent modules lose only the shared section of both decorative edges`() {
         val modules = LayoutSession().also { it.resize(801, 601) }.visibleModuleViews
         val a = modules.first { it.type == ModuleType.INVENTORY_MAIN }.copy(displayBounds = UiRect(100.5, 100.5, 162.0, 54.0))

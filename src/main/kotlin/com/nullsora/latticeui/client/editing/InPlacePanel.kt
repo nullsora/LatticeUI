@@ -5,6 +5,7 @@ import com.nullsora.latticeui.client.rendering.ModuleTitleSwitch
 import com.nullsora.latticeui.client.rendering.ModuleVariantPresentation
 import com.nullsora.latticeui.client.rendering.NativeUiPath
 import com.nullsora.latticeui.client.rendering.UiLayers
+import com.nullsora.latticeui.client.theme.UiColors
 import com.nullsora.latticeui.shared.geometry.UiSurface
 import com.nullsora.latticeui.layout.LayoutAnchor
 import com.nullsora.latticeui.layout.GRID_SIZE
@@ -111,7 +112,7 @@ internal class InPlacePanel(
         }
         val token = ui.editTargetIdentity
         if (token == null || identity != null && !ui.ownsEditTarget(requireNotNull(identity))) clear()
-        val policy = if (ui.protectionEditable) null else ui.selectedModule?.let { module ->
+        val policy = ui.selectedModule?.let { module ->
             ModuleRows(module.variantId, module.type.variants.single { it.stableId == module.variantId }.footprint,
                 ui.layout.titleDisplays(module.instanceId).size > 1)
         }
@@ -126,7 +127,7 @@ internal class InPlacePanel(
             if (numbers.isEmpty()) CHOICE_WIDTH else NUMBER_WIDTH, (naturalHeight + footerHeight).toDouble(),
             if (numbers.isEmpty()) MIN_CHOICE_WIDTH else MIN_NUMBER_WIDTH,
             (HEADER_HEIGHT + ROW_HEIGHT + PADDING + footerHeight).toDouble(), width, height, management,
-            gap = if (ui.protectionEditable) 3.0 else 0.0)
+            gap = 0.0)
         if (placement?.bounds != next.bounds) { cancelFieldPointer(); blur(false); closePopup() }
         placement = next
         readable = next.readable
@@ -153,54 +154,39 @@ internal class InPlacePanel(
                 submit(value).also { failure = it.takeUnless { result -> result == EditResult.SAVED }; changed() }
             })
         }
-        if (ui.protectionEditable) {
-            listOf("x", "y", "width", "height").forEach { key ->
-                fun value(): Double = requireNotNull(ui.selectedRegion?.relativeBounds).let {
-                    when (key) { "x" -> it.left; "y" -> it.top; "width" -> it.width; else -> it.height }
-                }
-                number(key, NumericSpec(if (key == "x" || key == "y") -1_000_000.0 else 1.0,
-                    if (key == "x" || key == "y") 1_000_000.0 else 4096.0, 1.0, false, 9.0), ::value) { value ->
-                    val current = ui.selectedRegion?.relativeBounds ?: return@number EditResult.INVALID
-                    val rect = when (key) { "x" -> current.copy(left = value); "y" -> current.copy(top = value)
-                        "width" -> current.copy(width = value); else -> current.copy(height = value) }
-                    if (ui.editRegion(rect)) EditResult.SAVED else EditResult.SAVE_FAILED
-                }
-            }
-        } else {
-            val module = ui.selectedModule ?: return
-            val type = module.type
-            if (type.variantsFor(ui.layout.kind).size > 1) {
-                choice("variant", { type.variantsFor(ui.layout.kind).map { it.stableId to ModuleVariantPresentation.label(it, requireNotNull(ui.selectedModule).size) } },
-                    { ui.selectedModule?.variantId.orEmpty() }) { value -> moduleEdit { id -> ui.layout.setVariant(id, value) } }
-            }
-            if (moduleRows?.hoverTitle == true) {
-                val toggle = ModuleTitleSwitch(text("title_display"), 28,
-                    { ui.selectedModule?.titleDisplay ?: ModuleTitleDisplay.ALWAYS }) { next ->
-                    if (valid(token)) {
-                        val result = moduleEdit { id -> ui.layout.setTitleDisplay(id, next) }
-                        titleFailure = result.takeUnless { it == EditResult.SAVED }
-                        failure = titleFailure
-                        changed()
-                    }
-                }
-                choices += ChoiceRow.TitleSwitch(toggle)
-            }
-            val variant = type.variants.single { it.stableId == module.variantId }
-            if (variant.footprint is FootprintSpec.Resizable) {
-                if (variant.minSize.width != variant.maxSize.width) number("width",
-                    NumericSpec(variant.minGridSize.widthUnits.toDouble(), variant.maxGridSize.widthUnits.toDouble(), variant.stepGridSize.widthUnits.toDouble(), true),
-                    { requireNotNull(ui.selectedModule).size.width / GRID_SIZE }) { value -> moduleEdit { id ->
-                        ui.layout.resizeModule(id, (value * GRID_SIZE).toInt(), requireNotNull(ui.selectedModule).size.height) } }
-                if (variant.minSize.height != variant.maxSize.height) number("height",
-                    NumericSpec(variant.minGridSize.heightUnits.toDouble(), variant.maxGridSize.heightUnits.toDouble(), variant.stepGridSize.heightUnits.toDouble(), true),
-                    { requireNotNull(ui.selectedModule).size.height / GRID_SIZE }) { value -> moduleEdit { id ->
-                        ui.layout.resizeModule(id, requireNotNull(ui.selectedModule).size.width, (value * GRID_SIZE).toInt()) } }
-            }
-            choice("anchor", { LayoutAnchor.entries.map { it.name to Component.translatable(it.translationKey) } },
-                { requireNotNull(ui.selectedModule).anchor.name }) { value -> moduleEdit { id -> ui.layout.setAnchor(id, LayoutAnchor.valueOf(value)) } }
-            // Give the tab organizer a full row; the two window actions always share a row.
-            actionRows += ui.moduleActions(module.instanceId).groupBy { it == ModuleAction.ORGANIZE_TABS }.values
+        val module = ui.selectedModule ?: return
+        val type = module.type
+        if (type.variantsFor(ui.layout.kind).size > 1) {
+            choice("variant", { type.variantsFor(ui.layout.kind).map { it.stableId to ModuleVariantPresentation.label(it, requireNotNull(ui.selectedModule).size) } },
+                { ui.selectedModule?.variantId.orEmpty() }) { value -> moduleEdit { id -> ui.layout.setVariant(id, value) } }
         }
+        if (moduleRows?.hoverTitle == true) {
+            val toggle = ModuleTitleSwitch(text("title_display"), 28,
+                { ui.selectedModule?.titleDisplay ?: ModuleTitleDisplay.ALWAYS }) { next ->
+                if (valid(token)) {
+                    val result = moduleEdit { id -> ui.layout.setTitleDisplay(id, next) }
+                    titleFailure = result.takeUnless { it == EditResult.SAVED }
+                    failure = titleFailure
+                    changed()
+                }
+            }
+            choices += ChoiceRow.TitleSwitch(toggle)
+        }
+        val variant = type.variants.single { it.stableId == module.variantId }
+        if (variant.footprint is FootprintSpec.Resizable) {
+            if (variant.minSize.width != variant.maxSize.width) number("width",
+                NumericSpec(variant.minGridSize.widthUnits.toDouble(), variant.maxGridSize.widthUnits.toDouble(), variant.stepGridSize.widthUnits.toDouble()),
+                { requireNotNull(ui.selectedModule).size.width / GRID_SIZE }) { value -> moduleEdit { id ->
+                    ui.layout.resizeModule(id, (value * GRID_SIZE).toInt(), requireNotNull(ui.selectedModule).size.height) } }
+            if (variant.minSize.height != variant.maxSize.height) number("height",
+                NumericSpec(variant.minGridSize.heightUnits.toDouble(), variant.maxGridSize.heightUnits.toDouble(), variant.stepGridSize.heightUnits.toDouble()),
+                { requireNotNull(ui.selectedModule).size.height / GRID_SIZE }) { value -> moduleEdit { id ->
+                    ui.layout.resizeModule(id, requireNotNull(ui.selectedModule).size.width, (value * GRID_SIZE).toInt()) } }
+        }
+        choice("anchor", { LayoutAnchor.entries.map { it.name to Component.translatable(it.translationKey) } },
+            { requireNotNull(ui.selectedModule).anchor.name }) { value -> moduleEdit { id -> ui.layout.setAnchor(id, LayoutAnchor.valueOf(value)) } }
+        // Give the tab organizer a full row; the two window actions always share a row.
+        actionRows += ui.moduleActions(module.instanceId).groupBy { it == ModuleAction.ORGANIZE_TABS }.values
     }
 
     private fun moduleEdit(edit: (String) -> Boolean): EditResult {
@@ -237,8 +223,7 @@ internal class InPlacePanel(
         numbers.forEachIndexed { index, row ->
             val geometry = rowGeometry(row.key, index, NUMBER_LABEL_WIDTH)
             val top = geometry.top
-            val deltas = row.box.spec.largeStep?.let { listOf(-it, -row.box.spec.step, row.box.spec.step, it) }
-                ?: listOf(-row.box.spec.step, row.box.spec.step)
+            val deltas = listOf(-row.box.spec.step, row.box.spec.step)
             val buttonWidth = STEP_WIDTH
             val fieldLeft = left + geometry.labelWidth + LABEL_GAP
             val fieldRight = right - deltas.size * (buttonWidth + STEP_GAP)
@@ -248,19 +233,18 @@ internal class InPlacePanel(
             if (!visible && fieldPointer?.box === row.box) cancelFieldPointer()
             if (!visible) row.box.setFocused(false)
             controls += row.box
-            if (!ui.protectionEditable) tips[row.box] = ModuleVariantPresentation.footprintHint(
+            tips[row.box] = ModuleVariantPresentation.footprintHint(
                 requireNotNull(ui.selectedModule).type.variants.single { it.stableId == ui.selectedModule?.variantId })
             deltas.forEachIndexed { column, delta ->
                 val canStep = row.box.spec.canStep(currentValue(row.key), delta)
-                val button = row.box.stepButton(delta, Component.literal(if (delta < 0) { if (column == 0 && deltas.size == 4) "--" else "−" }
-                    else if (column == 3) "++" else "+"), fieldRight + STEP_GAP + column * (buttonWidth + STEP_GAP), top, buttonWidth) {
+                val button = row.box.stepButton(delta, Component.literal(if (delta < 0) "−" else "+"),
+                    fieldRight + STEP_GAP + column * (buttonWidth + STEP_GAP), top, buttonWidth) {
                     blur(false); sync(); changed()
                 }
                 button.visible = visible; button.active = canStep
                 controls += button
                 steps[button] = StepControl(row.box, delta)
-                val unit = if (ui.protectionEditable) { if (canStep) "unit" else "boundary" }
-                    else if (canStep) "grid_unit" else "grid_boundary"
+                val unit = if (canStep) "grid_unit" else "grid_boundary"
                 tips[button] = Component.translatable("screen.latticeui.inplace.step", text(row.key),
                     (if (delta > 0) "+" else "") + NumericEditBox.format(delta), text(unit))
             }
@@ -294,7 +278,7 @@ internal class InPlacePanel(
             val buttonWidth = if (index == actions.lastIndex) right - actionLeft else actionWidth
             val token = identity
             val button = actionWidgets.getOrPut(action) {
-                Button.builder(Component.translatable(action.translationKey)) {
+                PanelButton(Button.builder(Component.translatable(action.translationKey)) {
                     if (token != null && valid(token)) {
                         val id = ui.selectedModule?.instanceId ?: return@builder
                         val result = ui.performModuleAction(id, action)
@@ -303,7 +287,7 @@ internal class InPlacePanel(
                         if (result == EditResult.SAVE_FAILED && !ui.inPlaceVisible) detachedSaveFailure()
                         changed()
                     }
-                }.size(1, CONTROL_HEIGHT).build()
+                }.size(1, CONTROL_HEIGHT))
             }
             button.x = actionLeft
             button.y = geometry.top
@@ -314,9 +298,8 @@ internal class InPlacePanel(
         }
     }
 
-    private fun currentValue(key: String): Double = ui.selectedRegion?.relativeBounds?.let {
-        when (key) { "x" -> it.left; "y" -> it.top; "width" -> it.width; else -> it.height }
-    } ?: requireNotNull(ui.selectedModule).size.let { (if (key == "width") it.width else it.height) / GRID_SIZE }
+    private fun currentValue(key: String): Double =
+        requireNotNull(ui.selectedModule).size.let { (if (key == "width") it.width else it.height) / GRID_SIZE }
 
     fun blur(commit: Boolean) {
         numbers.filter { it.box.isFocused }.forEach { if (commit && it.box.dirty) it.box.confirm(); it.box.setFocused(false) }
@@ -439,7 +422,7 @@ internal class InPlacePanel(
         return true
     }
 
-    fun closePopup() { dropdowns.forEach(InPlaceDropdown::close) }
+    private fun closePopup() { dropdowns.forEach(InPlaceDropdown::close) }
 
     fun tooltip(x: Double, y: Double): Component? {
         popup?.let { return it.tooltip(x, y) }
@@ -458,17 +441,14 @@ internal class InPlacePanel(
     fun render(gui: GuiGraphics, font: Font, mouseX: Int, mouseY: Int, partialTick: Float) {
         val panel = bounds ?: return
         UiLayers.render(gui, UiSurface.IN_PLACE, NativeUiPath.NONE) {
-            gui.fill(panel.left.toInt(), panel.top.toInt(), panel.right.toInt(), panel.bottom.toInt(), 0xFF141B2A.toInt())
-            gui.renderOutline(panel.left.toInt(), panel.top.toInt(), panel.width.toInt(), panel.height.toInt(), 0xFFB4C7E8.toInt())
-            ClientText.draw(gui, font, text(if (ui.protectionEditable) "protection" else "module"), panel.left.toInt() + 5, panel.top.toInt() + 5, panel.width.toInt() - 10, -1)
+            gui.fill(panel.left.toInt(), panel.top.toInt(), panel.right.toInt(), panel.bottom.toInt(), UiColors.panel)
+            gui.renderOutline(panel.left.toInt(), panel.top.toInt(), panel.width.toInt(), panel.height.toInt(), UiColors.border)
+            ClientText.draw(gui, font, text("module"), panel.left.toInt() + 5, panel.top.toInt() + 5, panel.width.toInt() - 10, UiColors.fontText)
             if (!readable) {
                 ClientText.wrapped(gui, font, status, panel.left.toInt() + PADDING, panel.top.toInt() + HEADER_HEIGHT, (panel.width.toInt() - 2 * PADDING).coerceAtLeast(1), 0xFFFFAE44.toInt())
             } else {
                 rowLayouts.filter { it.visible && it.key.isNotEmpty() }.forEach { row ->
-                    // Axes use their conventional short labels; the native field's narration and
-                    // step tooltip retain the full relative-to-container description.
-                    val label = if (row.key == "x" || row.key == "y") Component.literal(row.key.uppercase()) else text(row.key)
-                    ClientText.draw(gui, font, label, row.labelLeft, row.top + (CONTROL_HEIGHT - 8) / 2, row.labelWidth, -1)
+                    ClientText.draw(gui, font, text(row.key), row.labelLeft, row.top + (CONTROL_HEIGHT - 8) / 2, row.labelWidth, UiColors.fontText)
                 }
                 val menus = dropdowns
                 val covered = managementBounds?.contains(mouseX.toDouble(), mouseY.toDouble()) == true || popup != null
@@ -483,7 +463,7 @@ internal class InPlacePanel(
                 if (status != null) ClientText.draw(gui, font, requireNotNull(status), panel.left.toInt() + PADDING,
                     panel.bottom.toInt() - PADDING - footerHeight + 2, panel.width.toInt() - 2 * PADDING, 0xFFFF6666.toInt())
                 else if (maxScroll > 0) ClientText.draw(gui, font, Component.translatable("screen.latticeui.manage.scroll_hint"), panel.left.toInt() + PADDING,
-                    panel.bottom.toInt() - PADDING - footerHeight + 2, panel.width.toInt() - 2 * PADDING, -1)
+                    panel.bottom.toInt() - PADDING - footerHeight + 2, panel.width.toInt() - 2 * PADDING, UiColors.fontMuted)
             }
         }
     }
@@ -503,10 +483,10 @@ internal class InPlacePanel(
         const val STEP_GAP = 2
         const val STEP_WIDTH = 16
         const val CHOICE_LABEL_WIDTH = 64 // Fits English Arrangement/Anchor and Chinese labels without wrapping.
-        const val NUMBER_LABEL_WIDTH = 32 // Short X/Y axes, Width/Height; never steals the numeric group's space.
+        const val NUMBER_LABEL_WIDTH = 32
         const val CHOICE_WIDTH = 160.0
         const val NUMBER_WIDTH = 178.0
         const val MIN_CHOICE_WIDTH = 150.0
-        const val MIN_NUMBER_WIDTH = 170.0 // At least 52px native input plus all four step buttons.
+        const val MIN_NUMBER_WIDTH = 170.0
     }
 }

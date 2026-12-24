@@ -22,6 +22,7 @@ internal class ModuleInventoryProjection(
     private val typeId: String,
     private val view: () -> ModuleView?,
     private val group: () -> ClientDynamicSlots.Group?,
+    private val exposed: (Double, Double) -> Boolean,
     private val hoverHost: () -> ModuleInventoryHoverHost?,
 ) {
     private sealed interface State {
@@ -119,13 +120,10 @@ internal class ModuleInventoryProjection(
             }
         }
 
-        fun collection(covered: UiRect?): DynamicSlotGroupRef? {
+        fun collection(): DynamicSlotGroupRef? {
             val group = liveStock?.group ?: return null
             val keys = cells.mapNotNull { (key, cell) ->
-                key.takeIf {
-                    visible(cell) && group.slots[key]?.isActive == true &&
-                        (cell.overflow || covered?.encloses(screenRect(cell.bounds)) != true)
-                }
+                key.takeIf { visible(cell) && group.slots[key]?.isActive == true }
             }
             return if (keys.isEmpty()) null else DynamicSlotGroupRef(typeId, group.generation, keys)
         }
@@ -220,6 +218,9 @@ internal class ModuleInventoryProjection(
             // extension is presentation geometry and must not refit or move native slots.
             return previous?.takeIf { host.titleBounds(instanceId)?.contains(host.mouseX, host.mouseY) == true }
         }
+        // MODULE alone does not identify the owner: another window may cover the
+        // strip or an already open overflow. Only titles have a layering exception.
+        if (!exposed(host.mouseX, host.mouseY)) return null
         val overStrip = surface == UiSurface.MODULE && anchor.contains(host.mouseX, host.mouseY)
         val overPrevious = previous?.body?.contains(host.mouseX, host.mouseY) == true &&
             (surface == null || surface.z <= UiSurface.MODULE_HOVER.z)

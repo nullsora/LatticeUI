@@ -5,6 +5,7 @@ import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
 import com.nullsora.latticeui.client.rendering.CarriedTabRow
 import com.nullsora.latticeui.client.rendering.ModuleTitle
 import com.nullsora.latticeui.client.session.CarriedPageId
+import com.nullsora.latticeui.layout.GRID_SIZE
 import com.nullsora.latticeui.layout.UiRect
 import com.nullsora.latticeui.shared.carried.SourceAddress
 import com.nullsora.latticeui.shared.geometry.UiSurface
@@ -35,6 +36,9 @@ internal class CarriedTabControls(
     private val canOrganize: () -> Boolean = { true },
     private val organizingChanged: (Boolean) -> Unit = {},
     private val retirePagePress: () -> Int? = { null },
+    private val windowAt: (Double, Double) -> String? = { _, _ -> null },
+    private val activateWindow: (String) -> Boolean = { false },
+    private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     data class Page(val id: CarriedPageId, val name: Component, val source: Component, val icon: ItemStack? = null)
     data class Group(
@@ -46,7 +50,6 @@ internal class CarriedTabControls(
         val selected: CarriedPageId,
         val title: ModuleTitle? = null,
         val content: UiRect = bounds,
-        val projectedTitle: UiRect? = null,
     ) {
         val row = title?.let { CarriedTabRow.at(it, pages.size) }
     }
@@ -70,20 +73,17 @@ internal class CarriedTabControls(
 
     data class DropRequest(val sourceGroupId: String, val pageId: CarriedPageId, val destination: Destination)
     data class Preview(val bounds: UiRect, val addsTitle: Boolean = false)
-    data class TitlePreview(val row: CarriedTabRow, val selectedIndex: Int)
-    data class DropPreview(val bounds: UiRect, val marker: UiRect?, val titlePreview: TitlePreview?) {
-        val addsTitle get() = titlePreview != null
-        val insertRow get() = titlePreview?.row?.bounds
-    }
+    data class DropPreview(val bounds: UiRect, val marker: UiRect?, val addsTitle: Boolean = false)
 
     private data class GroupStamp(val id: String, val bounds: UiRect, val variant: String,
         val titleDisplay: ModuleTitleDisplay, val pages: List<CarriedPageId>, val selected: CarriedPageId)
-    private data class Stamp(val viewport: UiRect, val editing: Boolean, val revision: Long, val groups: List<GroupStamp>) {
+    private data class Stamp(val viewport: UiRect, val editing: Boolean, val revision: Long, val groups: Map<String, GroupStamp>) {
         fun matches(current: Stamp, startingOrganization: Boolean) =
             this == if (startingOrganization) current.copy(editing = editing, revision = revision) else current
     }
-    private fun Snapshot.stamp() = Stamp(viewport, editing, inputRevision, groups.map {
-        GroupStamp(it.id, it.bounds, it.variantId, it.titleDisplay, it.pages.map(Page::id), it.selected)
+    // Dwell activation can change stack order, never the membership or geometry of the gesture.
+    private fun Snapshot.stamp() = Stamp(viewport, editing, inputRevision, groups.associate {
+        it.id to GroupStamp(it.id, it.bounds, it.variantId, it.titleDisplay, it.pages.map(Page::id), it.selected)
     })
 
     private data class Tab(val group: Group, val page: Page, val cell: CarriedTabRow.Cell)
@@ -91,6 +91,9 @@ internal class CarriedTabControls(
     private data class Capture(val button: Int, val group: Group, val page: CarriedPageId, val action: Action,
         val startX: Double, val startY: Double, var stamp: Stamp) {
         var dragging = false
+        var hoverTarget: String? = null
+        var hoverSince = 0L
+        var activated = false
         fun crossed(x: Double, y: Double): Boolean {
             val dx = x - startX
             val dy = y - startY
@@ -106,7 +109,8 @@ internal class CarriedTabControls(
     private var deliveringRelease: Int? = null
     val organizing: Boolean get() = organizingGroupId != null
     val capturedGroupId: String? get() = organizingGroupId ?: capture?.group?.id ?: auxiliary?.groupId
-    val pinnedTitle: ModuleTitle? get() = organizationTitle ?: capture?.group?.title
+    val draggingTab: Boolean get() = capture?.dragging == true
+    val pinnedTitle: ModuleTitle? get() = if (draggingTab) null else organizationTitle ?: capture?.group?.title
     private val retiredButtons = mutableSetOf<Int>()
     private val heldKeys = mutableSetOf<Pair<Int, Int>>()
     private var hovered: Tab? = null
@@ -208,13 +212,17 @@ internal class CarriedTabControls(
         val (x, y) = pointer ?: return null
         val request = proposal(state, original, x, y) ?: return null
         val plan = preview(request) ?: return null
-        val insert = request.destination as? Destination.Insert ?: return DropPreview(plan.bounds, null, null)
+        val insert = request.destination as? Destination.Insert ?: return DropPreview(plan.bounds, null)
         val target = state.groups.first { it.id == insert.groupId }
-        val title = if (plan.addsTitle) TitlePreview(
-            CarriedTabRow.projected(plan.bounds.copy(height = CarriedTabRow.HEIGHT), target.pages.size + 1),
-            insert.index,
-        ) else null
-        return DropPreview(plan.bounds, (title?.row ?: target.row)?.insertionMarker(insert.index), title)
+        // Mark the live row, not the hypothetical new permanent row of a hover-only target.
+        val row = target.row ?: return null
+        val piece = target.title?.visibleBounds?.firstOrNull { it.contains(x, y) } ?: return null
+        val left = maxOf(piece.left, row.bounds.left)
+        val right = minOf(piece.right, row.bounds.right)
+        val width = minOf(1.0, right - left)
+        val marker = row.insertionMarker(insert.index)
+        return DropPreview(plan.bounds, UiRect(marker.left.coerceIn(left, maxOf(left, right - width)), piece.top,
+            width, piece.height), plan.addsTitle)
     }
     val hasPointerCapture: Boolean get() {
         if (capture == null && auxiliaryPress == null) return false
@@ -373,8 +381,8 @@ internal class CarriedTabControls(
         if (original.button != button) return false
         if (!x.isFinite() || !y.isFinite()) cancelCapture()
         else if (original.action == Action.SELECT && (original.dragging || original.crossed(x, y))) {
-            pointer = x to y
             if (!original.dragging) startDrag(original)
+            updateDragHover(x, y)
         }
         return true
     }
@@ -448,37 +456,53 @@ internal class CarriedTabControls(
         live(acceptOrganizationTransition = true).also { original.stamp = it.stamp() }
     }
 
+    /** Also called once per frame: a stationary pointer receives no native drag events. */
+    fun updateDragHover(x: Double, y: Double): Boolean {
+        if (!draggingTab) return false
+        val state = live()
+        val source = capture?.takeIf { it.dragging } ?: return false
+        pointer = x to y
+        val owner = pointerOwner(x, y)
+        val id = if (state.busy || !state.viewport.contains(x, y)) null else when (owner) {
+            UiSurface.MODULE -> windowAt(x, y)
+            else -> titleGroupAt(state, x, y, owner)?.id
+        }
+        val target = id?.takeIf { it != source.group.id && state.groups.any { group -> group.id == it } }
+        if (target != source.hoverTarget) {
+            source.hoverTarget = target
+            source.hoverSince = nowMillis()
+            source.activated = false
+        }
+        if (target == null || source.activated || nowMillis() - source.hoverSince < DRAG_HOVER_MS) return false
+        source.activated = true
+        return activateWindow(target)
+    }
+
     private fun proposal(state: Snapshot, source: Capture, x: Double, y: Double): DropRequest? {
         if (!state.viewport.contains(x, y)) return null
         val owner = pointerOwner(x, y)
         val titleTarget = titleGroupAt(state, x, y, owner)
-        val contentTarget = if (owner == UiSurface.MODULE) state.groups.lastOrNull { it.content.contains(x, y) } else null
         val destination = when {
             titleTarget != null -> {
                 val index = titleTarget.row?.insertionAt(x, y) ?: return null
                 Destination.Insert(titleTarget.id, index)
             }
-            // The placement preview knows whether the source footprint will be vacated.
-            owner == null || contentTarget?.id == source.group.id ->
-                projectedInsertion(state, source, x, y) ?: Destination.Place(
-                    source.group.bounds.left + x - source.startX, source.group.bounds.top + y - source.startY)
-            contentTarget?.titleDisplay == ModuleTitleDisplay.ON_HOVER &&
-                y < contentTarget.content.top + CarriedTabRow.HEIGHT ->
-                Destination.Insert(contentTarget.id, contentTarget.pages.size)
-            else -> return null // Includes higher bands, other modules, and native protected regions.
+            // Occupied content is a valid place to split, never a proxy for a hidden title.
+            owner == null || owner == UiSurface.MODULE -> {
+                val bounds = source.group.bounds
+                fun clamp(value: Double, origin: Double, start: Double, end: Double): Double {
+                    val min = origin + ceil((start - origin) / GRID_SIZE) * GRID_SIZE
+                    val max = origin + floor((end - origin) / GRID_SIZE) * GRID_SIZE
+                    return value.coerceIn(min, maxOf(min, max))
+                }
+                Destination.Place(
+                    clamp(bounds.left + x - source.startX, bounds.left, state.viewport.left, state.viewport.right - bounds.width),
+                    clamp(bounds.top + y - source.startY, bounds.top, state.viewport.top, state.viewport.bottom - bounds.height))
+            }
+            else -> return null
         }
         return DropRequest(source.group.id, source.page, destination)
     }
-
-    /** Growing an anchored module can put the new row above its previous hit area. */
-    private fun projectedInsertion(state: Snapshot, source: Capture, x: Double, y: Double): Destination.Insert? =
-        state.groups.lastOrNull {
-            it.id != source.group.id && it.projectedTitle?.let { bounds ->
-                CarriedTabRow.projected(bounds, it.pages.size + 1).bounds.contains(x, y)
-            } == true
-        }
-            ?.let { Destination.Insert(it.id, it.pages.size) }
-            ?.takeIf { preview(DropRequest(source.group.id, source.page, it))?.addsTitle == true }
 
     fun keyPressed(key: Int, scan: Int, mods: Int): Boolean {
         if (hostClosed) return false
@@ -806,6 +830,7 @@ internal class CarriedTabControls(
     }
 
     companion object {
+        private const val DRAG_HOVER_MS = 350L
         private const val AUX_HEADER = 13.0
         private const val AUX_ROW = 13.0
         internal fun text(key: String, vararg args: Any) = Component.translatable("screen.latticeui.carried_tabs.$key", *args)

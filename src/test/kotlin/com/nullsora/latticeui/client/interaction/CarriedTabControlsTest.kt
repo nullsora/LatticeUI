@@ -163,7 +163,7 @@ class CarriedTabControlsTest {
         assertFalse(f.controls.press(205.0, 31.0, 0))
         assertFalse(f.controls.press(205.0, 18.0, 0))
 
-        val title = f.title(f.target.id, f.target.projectedTitle!!, UiSurface.HOVER_TITLE)
+        val title = f.hoverTitle
         f.groups = listOf(f.target.copy(title = title.copy(visibleBounds = listOf(title.bounds.copy(width = 80.0),
             title.bounds.copy(left = title.bounds.right - 16.0, width = 16.0)))))
         assertFalse(f.controls.press(193.0, 18.0, 0), "whole-group grip")
@@ -228,45 +228,57 @@ class CarriedTabControlsTest {
     }
 
     @Test
-    fun `the projected title row above a bottom-anchored target is itself an insert target`() {
+    fun `neither content nor a hypothetical row can receive a tab before its actual title appears`() {
         val f = Fixture()
         f.editing = true
         f.groups = listOf(f.group, f.target)
-        val insert = DropRequest("source", f.b.id, Destination.Insert("target", 1))
-        f.validate = {
-            if (it == insert) Preview(UiRect(190.5, 14.5, 162.0, 63.0), addsTitle = true)
-            else Preview(UiRect(190.5, 14.5, 162.0, 63.0))
-        }
+        f.validate = { Preview(f.target.bounds) }
         assertTrue(f.controls.press(70.0, 6.0, GLFW_MOUSE_BUTTON_LEFT))
         assertTrue(f.controls.drag(205.0, 25.0, GLFW_MOUSE_BUTTON_LEFT))
-        val marker = requireNotNull(f.controls.dropPreview?.marker)
-        val x = marker.left + marker.width / 2
-        val y = marker.top + 3
-        assertFalse(f.target.bounds.contains(x, y))
-        assertTrue(f.controls.drag(x, y, GLFW_MOUSE_BUTTON_LEFT))
-        assertEquals(marker, f.controls.dropPreview?.marker)
-        assertTrue(f.controls.release(x, y, GLFW_MOUSE_BUTTON_LEFT))
+        assertNull(f.controls.dropPreview?.marker)
+        assertTrue(f.controls.drag(205.0, 18.0, GLFW_MOUSE_BUTTON_LEFT))
+        assertNull(f.controls.dropPreview?.marker)
+        assertTrue(f.controls.release(205.0, 18.0, GLFW_MOUSE_BUTTON_LEFT))
+        assertTrue(f.committed.single().destination is Destination.Place)
+    }
+
+    @Test
+    fun `a stationary drag activates only the exposed target once and keeps the capture through reordering`() {
+        val f = Fixture()
+        f.groups = listOf(f.target, f.group)
+        val insert = DropRequest("source", f.a.id, Destination.Insert("target", 0))
+        f.validate = { if (it == insert) Preview(f.target.bounds, addsTitle = true) else null }
+        assertTrue(f.controls.press(20.0, 6.0, 0))
+        assertTrue(f.controls.drag(205.0, 25.0, 0))
+        assertNull(f.controls.pinnedTitle)
+        f.clock = 300
+        assertFalse(f.controls.updateDragHover(205.0, 25.0))
+        f.upper = f.target.bounds
+        f.clock = 400
+        assertFalse(f.controls.updateDragHover(205.0, 25.0))
+        f.upper = null
+        f.clock = 600
+        assertFalse(f.controls.updateDragHover(205.0, 25.0))
+        f.clock = 1000
+        assertTrue(f.controls.updateDragHover(205.0, 25.0))
+        f.groups = listOf(f.group, f.target.copy(title = f.hoverTitle))
+        f.clock = 1600
+        assertFalse(f.controls.updateDragHover(205.0, 25.0))
+        assertEquals(listOf("target"), f.activations)
+        assertTrue(f.controls.drag(205.0, 18.0, 0))
+        assertNotNull(f.controls.dropPreview?.marker)
+        assertTrue(f.controls.release(205.0, 18.0, 0))
         assertEquals(listOf(insert), f.committed)
     }
 
     @Test
-    fun `a projected title row accepts a drop from the footprint that the move vacates`() {
+    fun `a split near the bottom right edge clamps the origin to the last complete grid cell`() {
         val f = Fixture()
-        f.editing = true
-        val bounds = UiRect(190.5, 0.5, 162.0, 23.0)
-        val source = f.group.copy(bounds = bounds, pages = listOf(f.a), title = f.title("source", bounds),
-            content = bounds.copy(top = 9.5, height = 14.0))
-        f.groups = listOf(source, f.target)
-        val insert = DropRequest("source", f.a.id, Destination.Insert("target", 1))
-        f.validate = { if (it == insert) Preview(UiRect(190.5, 14.5, 162.0, 63.0), addsTitle = true) else null }
-        assertTrue(f.controls.press(200.0, 4.0, GLFW_MOUSE_BUTTON_LEFT))
-        assertTrue(f.controls.drag(205.0, 25.0, GLFW_MOUSE_BUTTON_LEFT))
-        val marker = requireNotNull(f.controls.dropPreview?.marker)
-        val x = marker.left + marker.width / 2
-        val y = marker.top + 3
-        assertTrue(source.bounds.contains(x, y))
-        assertTrue(f.controls.release(x, y, GLFW_MOUSE_BUTTON_LEFT))
-        assertEquals(listOf(insert), f.committed)
+        f.validate = { Preview(f.sourceBounds) }
+        assertTrue(f.controls.press(70.0, 6.0, 0))
+        assertTrue(f.controls.drag(449.5, 249.5, 0))
+        assertTrue(f.controls.release(449.5, 249.5, 0))
+        assertEquals(Destination.Place(279.5, 184.5), f.committed.single().destination)
     }
 
     @Test
@@ -288,27 +300,27 @@ class CarriedTabControlsTest {
     fun `page edits preview and commit the exact insert boundary, except covered or retired releases`() {
         val f = Fixture()
         f.editing = true
-        f.groups = listOf(f.group, f.target)
+        f.groups = listOf(f.group, f.target.copy(title = f.hoverTitle))
         val request = DropRequest("source", f.b.id, Destination.Insert("target", 1))
         f.validate = { if (it == request) Preview(UiRect(190.5, 14.5, 162.0, 63.0), addsTitle = true) else null }
         assertFalse(f.controls.press(70.0, 6.0, 1)) // Right-click continues to group properties.
         assertTrue(f.controls.press(70.0, 6.0, 0))
-        assertTrue(f.controls.drag(200.0, 25.0, 0))
+        assertTrue(f.controls.drag(242.0, 18.0, 0))
         assertTrue(f.controls.dropPreview?.addsTitle == true)
-        assertEquals(UiRect(198.5, 14.5, 138.0, 9.0), f.controls.dropPreview?.insertRow)
-        f.upper = f.target.bounds
-        assertTrue(f.controls.release(200.0, 25.0, 0))
+        assertEquals(f.groups.last().row?.insertionMarker(1), f.controls.dropPreview?.marker)
+        f.upper = f.hoverTitle.bounds
+        assertTrue(f.controls.release(242.0, 18.0, 0))
         assertTrue(f.committed.isEmpty())
         f.upper = null
         assertTrue(f.controls.press(70.0, 6.0, 0))
-        assertTrue(f.controls.drag(200.0, 25.0, 0))
+        assertTrue(f.controls.drag(242.0, 18.0, 0))
         assertTrue(f.controls.keyPressed(GLFW_KEY_ESCAPE, 1, 0))
         assertTrue(f.controls.awaitingRelease(0))
-        assertTrue(f.controls.release(200.0, 25.0, 0))
+        assertTrue(f.controls.release(242.0, 18.0, 0))
         assertTrue(f.committed.isEmpty())
         assertTrue(f.controls.press(70.0, 6.0, 0))
-        assertTrue(f.controls.drag(200.0, 25.0, 0))
-        assertTrue(f.controls.release(200.0, 25.0, 0))
+        assertTrue(f.controls.drag(242.0, 18.0, 0))
+        assertTrue(f.controls.release(242.0, 18.0, 0))
         assertEquals(listOf(request), f.committed)
         assertTrue(f.selected.isEmpty())
     }
@@ -316,7 +328,7 @@ class CarriedTabControlsTest {
     @Test
     fun `a hover title page must use the target tab lane rather than its inventory to merge`() {
         val f = Fixture()
-        f.groups = listOf(f.group, f.target.copy(title = f.title(f.target.id, f.target.projectedTitle!!, UiSurface.HOVER_TITLE)))
+        f.groups = listOf(f.group, f.target.copy(title = f.hoverTitle))
         val request = DropRequest("target", f.c.id, Destination.Insert("source", 2))
         f.validate = { if (it == request) Preview(f.group.bounds) else null }
         assertFalse(f.controls.press(75.0, 45.0, 0))
@@ -328,28 +340,34 @@ class CarriedTabControlsTest {
         assertTrue(f.controls.release(70.0, 45.0, 0))
         assertTrue(f.committed.isEmpty())
         assertTrue(f.controls.press(205.0, 18.0, 0))
-        assertTrue(f.controls.drag(150.0, 6.0, 0))
+        assertTrue(f.controls.drag(140.0, 6.0, 0))
         assertEquals(f.group.row?.insertionMarker(2), f.controls.dropPreview?.marker)
-        assertTrue(f.controls.release(150.0, 6.0, 0))
+        assertTrue(f.controls.release(140.0, 6.0, 0))
         assertEquals(listOf(request), f.committed)
     }
 
     @Test
-    fun `any source can reveal a hover target at its top but not deeper in its inventory`() {
+    fun `only the exposed part of a hover target accepts any source and its marker stays exposed`() {
         for (display in ModuleTitleDisplay.entries) {
             val f = Fixture()
             val source = f.group.copy(titleDisplay = display, pages = listOf(f.a),
                 title = f.title("source", f.sourceBounds, if (display == ModuleTitleDisplay.ON_HOVER)
                     UiSurface.HOVER_TITLE else UiSurface.MODULE_TITLE))
-            f.groups = listOf(source, f.target)
+            val piece = UiRect(225.0, 14.5, 8.0, 9.0)
+            f.groups = listOf(source, f.target.copy(title = f.hoverTitle.copy(visibleBounds = listOf(piece))))
             val insert = DropRequest("source", f.a.id, Destination.Insert("target", 1))
             f.validate = { if (it == insert) Preview(f.target.bounds, addsTitle = true) else null }
             assertTrue(f.controls.press(23.0, 6.0, 0))
             assertTrue(f.controls.drag(205.0, f.target.content.top + 9, 0))
             assertNull(f.controls.dropPreview)
             assertTrue(f.controls.drag(205.0, f.target.content.top + 8, 0))
+            assertNull(f.controls.dropPreview)
+            assertTrue(f.controls.drag(242.0, 18.0, 0))
+            assertNull(f.controls.dropPreview)
+            assertTrue(f.controls.drag(228.0, 18.0, 0))
             assertTrue(f.controls.dropPreview?.addsTitle == true)
-            assertTrue(f.controls.release(205.0, f.target.content.top + 8, 0))
+            assertEquals(piece.right, f.controls.dropPreview?.marker?.right)
+            assertTrue(f.controls.release(228.0, 18.0, 0))
             assertEquals(listOf(insert), f.committed)
         }
     }
@@ -638,8 +656,10 @@ class CarriedTabControlsTest {
         val sourceBounds = UiRect(9.5, 4.5, 162.0, 63.0)
         val group = Group("source", sourceBounds, "default", ModuleTitleDisplay.ALWAYS, listOf(a, b), a.id,
             title = title("source", sourceBounds), content = sourceBounds.copy(top = 13.5, height = 54.0))
-        val target = Group("target", UiRect(190.5, 23.5, 162.0, 54.0), "default", ModuleTitleDisplay.ON_HOVER, listOf(c), c.id,
-            projectedTitle = UiRect(190.5, 14.5, 162.0, 9.0))
+        val target = Group("target", UiRect(190.5, 23.5, 162.0, 54.0), "default", ModuleTitleDisplay.ON_HOVER, listOf(c), c.id)
+        val hoverTitle = title(target.id, UiRect(190.5, 14.5, 162.0, 9.0), UiSurface.HOVER_TITLE)
+        var clock = 0L
+        val activations = mutableListOf<String>()
         var groups = listOf(group)
         var busy = false
         var editing = false
@@ -661,6 +681,9 @@ class CarriedTabControlsTest {
             keyboardAvailable = { keyboardAvailable },
             canOrganize = { canOrganize },
             organizingChanged = { organizationChanges += it; onOrganization(it) },
+            windowAt = { x, y -> groups.lastOrNull { it.bounds.contains(x, y) }?.id },
+            activateWindow = { activations.add(it) },
+            nowMillis = { clock },
         )
 
         private fun pointerOwner(x: Double, y: Double): UiSurface? = when {
@@ -672,8 +695,7 @@ class CarriedTabControlsTest {
 
         fun title(id: String, bounds: UiRect, surface: UiSurface = UiSurface.MODULE_TITLE): ModuleTitle {
             val row = bounds.copy(height = 9.0)
-            return ModuleTitle(id, row, surface, row.copy(width = 8.0),
-                row.copy(left = row.right - 8.0, width = 8.0), bounds, row, listOf(row), "")
+            return ModuleTitle(id, row, surface, true, bounds, row, listOf(row), "")
         }
 
         private fun page(token: Long, name: String, source: String) =

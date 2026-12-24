@@ -3,7 +3,7 @@
   "package": "com.nullsora.latticeui.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": ["InventoryCarriedContainerMixin", "GenericMenuAccessMixin", "MenuSlotAccess", "MenuClickGuardMixin", "InventorySourceGuardMixin", "NonNullListMutationMixin", "ItemStackSourceCountMixin", "PlayerRestoreArchiveMixin", "GenericMenuClickMixin", "ServerPlayerMenuCloseMixin", "ManagedMenuPacketGuardMixin"],
-  "client": ["ClientScreenLifecycleMixin", "ClientKeyboardRetirementMixin", "ModuleScreenGeometryMixin", "ModuleGraphicsMixin", "ModuleRenderSystemAccess", "ConnectScreenTransferLayoutMixin", "InventorySlotDisplayMixin", "CarriedScreenIntegrationMixin", "SharedOverlayFurnaceScreenMixin", "SharedOverlayCraftingScreenMixin", "SharedOverlayTooltipMixin", "RecipeBookProtectionAccess", "RecipeBookPageTooltipMixin", "RecipeBookGhostTooltipMixin", "ClientPacketListenerRespawnMixin", "CreativeInventoryLifecycleMixin", "CreativeInventoryListenerMixin"],
+  "client": ["ClientScreenLifecycleMixin", "ClientKeyboardRetirementMixin", "ModuleScreenGeometryMixin", "ModuleGraphicsMixin", "ModuleRenderSystemAccess", "ConnectScreenTransferLayoutMixin", "InventorySlotDisplayMixin", "CarriedScreenIntegrationMixin", "SharedOverlayFurnaceScreenMixin", "SharedOverlayCraftingScreenMixin", "SharedOverlayEnchantmentScreenMixin", "SharedOverlayStonecutterScreenMixin", "SharedOverlayLoomScreenMixin", "SharedOverlayMerchantScreenMixin", "SharedOverlayTooltipMixin", "RecipeBookProtectionAccess", "RecipeBookPageTooltipMixin", "RecipeBookGhostTooltipMixin", "ClientPacketListenerRespawnMixin", "CreativeInventoryLifecycleMixin", "CreativeInventoryListenerMixin"],
   "injectors": {
     "defaultRequire": 1
   },

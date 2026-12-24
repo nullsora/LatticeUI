@@ -161,7 +161,7 @@ class ManagementNamespaceTabsTest {
 
                 session.setProtectedRegions(listOf(UiRect(0.0, 0.0, 500.0, 350.0)))
                 panel.refreshAddPage()
-                checkDisabled(Component.translatable("screen.latticeui.manage.add_no_space", 4, 4))
+                assertTrue(row().active, "a native placement hint cannot block catalog additions")
 
                 session.setProtectedRegions(emptyList())
                 panel.refreshAddPage()

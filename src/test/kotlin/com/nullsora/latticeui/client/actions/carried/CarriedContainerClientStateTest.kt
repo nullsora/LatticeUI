@@ -9,7 +9,13 @@ import com.nullsora.latticeui.client.session.CarriedContainerTabs
 import com.nullsora.latticeui.client.session.CarriedPresentationTransaction
 import com.nullsora.latticeui.client.session.LayoutPresentationPersistence
 import com.nullsora.latticeui.client.session.NativeScreenLifecycle
+import com.nullsora.latticeui.client.editing.ManagementPanel
+import com.nullsora.latticeui.client.extensions.ClientModuleInputRetirement
+import com.nullsora.latticeui.client.host.CarriedScreenAccess
+import com.nullsora.latticeui.client.host.HostTaskbar
 import com.nullsora.latticeui.client.host.LatticeInventoryScreen
+import com.nullsora.latticeui.client.rendering.ModuleTitleBars
+import com.nullsora.latticeui.client.storage.layout.CarriedGroupPresentation
 import com.nullsora.latticeui.client.storage.layout.LayoutStore
 import com.nullsora.latticeui.client.support.withNativeWidgetAudio
 import com.nullsora.latticeui.client.support.withReadOnlyFile
@@ -17,15 +23,21 @@ import com.nullsora.latticeui.client.support.withReadOnlyFile
 import com.nullsora.latticeui.client.LatticeUIClientEvents
 import com.nullsora.latticeui.api.ModuleTitleDisplay
 import com.nullsora.latticeui.layout.CarriedContainerPosition
+import com.nullsora.latticeui.layout.CarriedContainerPresentation
 import com.nullsora.latticeui.layout.CarriedContainerPlacement
 import com.nullsora.latticeui.layout.GridOffset
 import com.nullsora.latticeui.layout.LayoutAnchor
+import com.nullsora.latticeui.layout.LayoutMode
+import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.layout.ModulePresentation
+import com.nullsora.latticeui.layout.UiRect
+import com.nullsora.latticeui.layout.WindowOrder
 import com.nullsora.latticeui.mixin.MenuSlotAccess
 import com.nullsora.latticeui.shared.actions.ActionRequest
 import com.nullsora.latticeui.shared.actions.CarriedBankSnapshot
 import com.nullsora.latticeui.shared.actions.CarriedStockSnapshot
 import com.nullsora.latticeui.shared.actions.HostStockReceipt
+import com.nullsora.latticeui.shared.actions.HostCommandModel
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel
 import com.nullsora.latticeui.shared.carried.CarriedKind
 import com.nullsora.latticeui.shared.carried.CarriedLocations.playerMain
@@ -48,6 +60,7 @@ import org.junit.jupiter.api.Assertions.assertNotSame
 import net.minecraft.client.ClientRecipeBook
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphics
+import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen
 import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen
 import net.minecraft.client.gui.screens.inventory.InventoryScreen
@@ -78,6 +91,7 @@ import net.minecraft.network.protocol.PacketFlow
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import sun.misc.Unsafe
+import java.lang.reflect.Proxy
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
@@ -86,6 +100,245 @@ import java.util.UUID
 
 class CarriedContainerClientStateTest {
     @TempDir lateinit var root: Path
+
+    /** Real backpack, menu, request binding and pointer routes. JUnit has no native Screen mixin. */
+    private class Backpack(host: ReadyHost, layout: LayoutSession) {
+        private val client = Minecraft.getInstance()
+        val player = requireNotNull(client.player)
+        val menu: InventoryMenu = object : InventoryMenu(player.inventory, false, player), CarriedContainerSlots, MenuSlotAccess by host.menu {
+            val state = MenuState()
+            override fun `latticeui$carriedAccess`() = state
+        }
+        val screen: LatticeInventoryScreen
+        var dragging = false
+        fun set(field: String, value: Any) =
+            LatticeInventoryScreen::class.java.getDeclaredField(field).apply { isAccessible = true }.set(screen, value)
+        fun call(name: String): Any? =
+            LatticeInventoryScreen::class.java.getDeclaredMethod(name).apply { isAccessible = true }.invoke(screen)
+        val bar get() = call("getTaskbar") as HostTaskbar
+
+        init {
+            Player::class.java.getDeclaredField("inventoryMenu").apply { isAccessible = true }.set(player, menu)
+            player.containerMenu = menu
+            screen = LatticeInventoryScreen(player)
+            client.screen = screen
+            Screen::class.java.getDeclaredField("minecraft").apply { isAccessible = true }.set(screen, client)
+            screen.width = 900
+            screen.height = 600
+            set("session", layout)
+            set("store", host.store)
+            set("layoutScope", host.scope)
+            set("openedConnection", host.connection)
+            set("openedPlayerId", player.uuid)
+            set("stockSurfaceVisible", true)
+            val bridge = CarriedScreenAccess::class.java
+            set("nativeBridge\$delegate", lazyOf(Proxy.newProxyInstance(bridge.classLoader, arrayOf(bridge)) { _, method, _ ->
+                when (method.name) {
+                    "latticeui\$sharedGestureActive" -> dragging
+                    "latticeui\$cancelSharedGesture" -> { dragging = false; null }
+                    else -> error("unexpected native call: ${method.name}")
+                }
+            }))
+            CarriedContainerClientState.enterLayoutScope(host.scope)
+            CarriedContainerClientState.attach(screen.carriedView)
+        }
+    }
+
+    @Test
+    fun `real backpack preserves native quick craft through panel and middle title presses in either release order`() =
+        readyFixture(seed = false) { host ->
+            val layout = host.openBackpackLayout()
+            val id = layout.visibleModuleViews.first { ModuleTitleDisplay.ALWAYS in layout.titleDisplays(it.instanceId) }.instanceId
+            layout.setMode(LayoutMode.EDIT)
+            layout.setTitleDisplay(id, ModuleTitleDisplay.ALWAYS)
+            layout.setMode(LayoutMode.USE)
+            val backpack = Backpack(host, layout)
+            val screen = backpack.screen
+            backpack.set("savedRestoreQueried", true)
+            val panel = backpack.call("getPanel") as ManagementPanel
+            panel.toggleOpen()
+            panel.rebuild(900, 600) { it }
+            val blank = requireNotNull(panel.pointerBounds)
+            val title = ModuleTitleBars.project(layout.visibleModuleViews, UiRect(0.0, 0.0, 900.0, 600.0),
+                panel.surfaceHits.map { it.bounds }, -1.0, -1.0, canHover = false).titles
+                .first { it.instanceId == id }.visibleBounds.first()
+            screen.menu.carried = ItemStack(Items.STONE, 8)
+            for ((target, button) in listOf(blank to 1, title to 2)) {
+                val x = target.left + 0.5
+                val y = target.top + 0.5
+                for (first in listOf(true, false)) {
+                    ClientModuleInputRetirement.newMousePress(0)
+                    assertTrue(screen.nativePress(0) { backpack.dragging = true; true })
+                    ClientModuleInputRetirement.newMousePress(button)
+                    assertTrue(screen.preModulePress(x, y, button))
+                    assertTrue(ClientModuleInputRetirement.isRetiredMouse(button))
+                    assertFalse(panel.hasPointerCapture)
+                    var releases = 0
+                    for (released in if (first) listOf(0, button) else listOf(button, 0)) {
+                        if (released == button) assertTrue(screen.preModuleRelease(x, y, button))
+                        else {
+                            assertFalse(screen.preModuleRelease(x, y, 0))
+                            assertTrue(screen.nativeRelease(0) { backpack.dragging = false; releases++; true })
+                        }
+                    }
+                    assertEquals(1, releases)
+                    assertTrue(screen.carriedView.maySubmitCommand())
+                    assertEquals(8, screen.menu.carried.count)
+                }
+            }
+            assertTrue(screen.preModulePress(blank.left + 1, blank.top + 1, 1))
+            assertTrue(panel.hasPointerCapture)
+            assertTrue(screen.preModuleRelease(blank.left + 1, blank.top + 1, 1))
+            assertFalse(panel.hasPointerCapture)
+        }
+
+    @Test
+    fun `real backpack focuses only an expanded background icon before reversed SavedState and blocks through BatchReady stock`() =
+        readyFixture(seed = false) { host ->
+            val records = (0..1).map { i ->
+                CarriedGroupPresentation(playerMain(9 + i), CarriedContainerPresentation(host.type,
+                    CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(2 + 24 * i, 4)), "default",
+                    window = WindowOrder(40L + i, 50L + i)))
+            }
+            assertTrue(host.store.saveCarriedContainerPresentations(host.openBackpackLayout(), records))
+            val layout = host.openBackpackLayout()
+            val minimized = layout.visibleModuleViews.first().instanceId
+            assertTrue(layout.minimizeModule(minimized))
+            val initial = requireNotNull(layout.activeWindowId)
+            val target = layout.visibleModuleViews.first { it.instanceId != initial }.instanceId
+            val backpack = Backpack(host, layout)
+            val screen = backpack.screen
+            val view = screen.carriedView
+            val bar = backpack.bar
+            val menu = screen.menu
+            val cursor = ItemStack(Items.STONE, 8)
+            menu.carried = cursor
+            fun icons() = layout.taskbarModuleViews.map { it.instanceId }
+            fun press(id: String, button: Int = 0) {
+                bar.resize(900, 618, true)
+                val order = icons()
+                val index = order.indexOf(id)
+                require(index >= 0)
+                val x = 450.0 - 9 * order.size + 18 * index + 9
+                ClientModuleInputRetirement.newMousePress(button)
+                assertTrue(screen.preModulePress(x, 609.0, button))
+                assertFalse(bar.modal)
+                assertTrue(screen.preModuleRelease(x, 609.0, button))
+            }
+            val originalIcons = icons()
+            backpack.call("restoreSavedContainers")
+            val binding = host.wire.filterIsInstance<HostCommandModel.Bind>().single()
+            assertTrue(view.interactions.busy)
+            press(target)
+            assertEquals(initial, layout.activeWindowId)
+            CarriedContainerClientState.acceptCommandBinding(HostCommandModel.Bound(binding.attach, 91, 0), host.connection)
+            val request = host.wire.filterIsInstance<CarriedAccessModel.SavedRestore>().single()
+            assertTrue(CarriedContainerClientState.awaitingSavedCatalog(view, request.requestId))
+            assertFalse(CarriedContainerClientState.awaitingSavedCatalog(view, request.requestId + 1))
+            assertFalse(view.interactions.busy || view.interactions.waitingStock)
+            assertTrue(CarriedContainerClientState.awaitingOpen && CarriedContainerClientState.awaitingRestore)
+            assertFalse(CarriedContainerClientState.maySendVanillaClick || view.maySubmitCommand())
+            assertTrue(screen.nativeInput { error("inventory must remain blocked") })
+            view.interactions.afterIntents {
+                assertTrue(view.interactions.busy)
+                press(target)
+                assertEquals(initial, layout.activeWindowId, "even a draining FIFO blocks focus")
+            }
+            backpack.dragging = true
+            press(target)
+            assertEquals(initial, layout.activeWindowId)
+            backpack.dragging = false
+            assertTrue(CarriedContainerClientState.beginClosing(887))
+            press(target)
+            assertEquals(initial, layout.activeWindowId)
+            CarriedContainerClientState.closed(887)
+            press(target, 1)
+            assertEquals(initial, layout.activeWindowId)
+            press(initial)
+            press(minimized)
+            assertEquals(initial, layout.activeWindowId)
+            assertEquals(listOf(minimized), layout.minimizedModuleViews.map { it.instanceId })
+            press(target)
+            assertEquals(target, layout.activeWindowId)
+            assertEquals(originalIcons, icons())
+            assertTrue(menu.carried === cursor)
+            assertTrue(CarriedContainerClientState.readyTokens.isEmpty())
+            assertFalse(view.maySubmitCommand())
+
+            // The wire has a single atomic catalog, not one delivery per restored group.
+            val results = records.mapIndexed { i, record ->
+                backpack.player.inventory.setItem(record.selectedSource.position, ItemStack(Items.SHULKER_BOX))
+                CarriedAccessModel.SavedRestoreResult(record.selectedSource, 901L + i, 0, CarriedKind.SHULKER, i)
+            }.reversed()
+            val reply = CarriedAccessModel.SavedState(request.requestId, results, 92, menu.containerId)
+            CarriedContainerClientState.acceptSaved(reply, host.connection)
+            val groups = backpack.call("getPageGroups") as CarriedContainerTabs
+            val restored = records.map { record ->
+                requireNotNull(groups.groupForPage(requireNotNull(groups.pageForSource(record.selectedSource)))).instanceId
+            }
+            assertEquals(originalIcons + restored, icons())
+            assertEquals(restored + target, layout.visibleModuleViews.takeLast(3).map { it.instanceId })
+            assertEquals(target, layout.activeWindowId)
+            assertEquals(CarriedAccessModel.BatchReady(request.requestId, results.map { it.token }, menu.containerId, reply.epoch),
+                host.wire.filterIsInstance<CarriedAccessModel.BatchReady>().single())
+            assertFalse(CarriedContainerClientState.awaitingSavedCatalog(view, request.requestId))
+            assertFalse(CarriedContainerClientState.awaitingRestore)
+            assertTrue(view.interactions.waitingStock)
+            press(initial)
+            assertEquals(target, layout.activeWindowId)
+            assertFalse(view.maySubmitCommand())
+            val stock = CarriedStockSnapshot(reply.epoch, 1, cursor, results.map {
+                CarriedBankSnapshot(it.token, it.bankId, List(27) { ItemStack.EMPTY })
+            }, List(41) { backpack.player.inventory.getItem(it).copy() }, backpack.player.uuid)
+            CarriedContainerClientState.acceptSnapshot(HostStockReceipt(menu.containerId, 0, 0, menu.stateId, stock), host.connection)
+            assertFalse(view.interactions.busy || view.interactions.waitingStock)
+            assertTrue(view.maySubmitCommand())
+            assertEquals(target, layout.activeWindowId)
+        }
+
+    @Test
+    fun `native menu replacement retains displayed inventory pages without accepting old receipts`() {
+        for (matchingDestination in listOf(true, false)) readyFixture(seed = false) { host ->
+            val client = Minecraft.getInstance()
+            val backpack = Backpack(host, host.layout)
+            val player = backpack.player
+            val screen = backpack.screen
+            val grants = (0..2).map { i ->
+                val grant = host.grant.copy(containerId = screen.menu.containerId, source = playerMain(9 + i),
+                    requestId = host.grant.requestId + i, token = host.grant.token + i, bankId = i)
+                val source = ItemStack(Items.SHULKER_BOX)
+                player.inventory.setItem(grant.source.position, source)
+                backpack.set("pendingCarriedContainerOpen", CarriedPresentationTransaction.OpenRequest(grant.requestId,
+                    grant.source, source.copy(), grant.kind, requireNotNull(host.layout.planCarriedContainerOpen(type = host.type))))
+                assertTrue(CarriedContainerClientState.openRequested(grant.requestId))
+                assertTrue(CarriedContainerClientState.hostRequestSent(screen.carriedView, grant.requestId))
+                CarriedContainerClientState.accept(grant, host.connection)
+                assertTrue(CarriedContainerClientState.isReadyPage(grant))
+                grant
+            }
+            player.inventory.setItem(11, ItemStack.EMPTY)
+            val next = object : AbstractContainerScreen<FixtureMenu>(host.menu, player.inventory, Component.empty()) {
+                override fun renderBg(gui: GuiGraphics, partialTick: Float, mouseX: Int, mouseY: Int) = Unit
+            }
+            // NeoForge installs the destination Menu before calling setScreen.
+            player.containerMenu = if (matchingDestination) next.menu else FixtureMenu() // same ID, different Menu
+            val window = Minecraft::class.java.getDeclaredField("window").apply { isAccessible = true }
+            val previous = window.get(client)
+            window.set(client, host.unsafe.allocateInstance(window.type))
+            try {
+                NativeScreenLifecycle.removing(screen, next) {
+                    assertFalse(screen.mayAcceptCarriedContainerState())
+                    screen.removed()
+                }
+            } finally { window.set(client, previous) }
+            assertTrue(CarriedContainerClientState.readyTokens.isEmpty())
+            val retained = if (matchingDestination) grants.take(2) else emptyList()
+            assertEquals(grants.map { CarriedAccessModel.Close(it.token, it in retained, it.containerId, it.epoch) },
+                host.wire.filterIsInstance<CarriedAccessModel.Close>())
+            assertEquals(retained.map { it.source }.toSet(),
+                host.store.carriedContainerPresentations(host.openLayout()).flatMap { it.sources }.toSet())
+        }
+    }
 
     @Test
     fun `mode views share the native crafting result without any carried grant or resync`() = readyFixture(seed = false) {
@@ -331,10 +584,13 @@ class CarriedContainerClientStateTest {
     @Test
     fun `collapsing both groups remembers the older group and keeps the uncommitted preferred Open idle history`() {
         for (retireBoth in listOf(true, false)) readyFixture(seed = false) { host ->
-            val older = host.openSibling()
+            val olderDisplay = host.preference.copy(
+                position = CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(72, 12)),
+                titleDisplay = ModuleTitleDisplay.ALWAYS,
+            )
+            val older = host.openSibling(olderDisplay)
             val olderId = host.tabs.groups.single().instanceId
             val olderPosition = requireNotNull(host.layout.captureCarriedContainerPresentation(olderId)).position
-            val olderBounds = requireNotNull(host.layout.visibleModuleViews.single().committedBounds)
             val stale = host.preference.copy(variantId = "unavailable")
             host.savePreference(stale)
             val chosen = host.preference.position
@@ -342,13 +598,19 @@ class CarriedContainerClientStateTest {
             host.layout.loadPositionPools(mapOf(host.type.stableId to listOf(olderPosition, chosen, untouched).map {
                 host.preference.copy(position = it).preference()
             }))
+            // Overlap is legal. Only the narrower viewport makes the first idle position unusable.
+            assertEquals(olderPosition, host.layout.planCarriedContainerOpen(type = host.type, preferred = stale)?.position)
+            host.layout.resize(600, 600)
+            assertEquals(olderDisplay, host.layout.captureModulePresentation(olderId))
             host.open()
-            assertEquals(chosen, host.layout.captureCarriedContainerPresentation(host.tabs.groups.last().instanceId)?.position)
+            val pendingId = host.tabs.groups.last().instanceId
+            assertEquals(chosen, host.layout.captureCarriedContainerPresentation(pendingId)?.position)
             assertEquals(listOf(olderPosition, chosen, untouched), host.layout.shulkerPositions,
-                "fallback may neither prune an occupied entry nor claim the chosen one before Ready")
+                "fallback may neither prune an offscreen entry nor claim the chosen one before Ready")
 
+            // At content height only the older group's always-visible title no longer fits.
             if (retireBoth) host.layout.resize(80, 80)
-            else host.layout.setProtectedBounds(olderBounds)
+            else host.layout.resize(600, host.preference.size.height)
             assertEquals(if (retireBoth) 2 else 1, host.layout.collapsedCarriedContainerIds.size)
             host.retireCollapsed()
             assertFalse(CarriedContainerClientState.ownsPage(older))
@@ -364,6 +626,7 @@ class CarriedContainerClientStateTest {
             } else {
                 host.stock(revision = 2)
                 assertNull(host.persistence.recentlyClosed(host.type))
+                assertEquals(chosen, host.layout.captureCarriedContainerPresentation(pendingId)?.position)
                 assertEquals(listOf(olderPosition, untouched), host.layout.shulkerPositions,
                     "success claims only captured entries, not an equal position since re-remembered by the older group")
                 assertEquals(2, host.resolved)
@@ -449,15 +712,16 @@ class CarriedContainerClientStateTest {
 
     /** Only native construction and transport are substituted; the real owner, FIFO, bank and files run. */
     private inner class ReadyHost(private val minecraft: Minecraft, seed: Boolean, readOnly: Boolean) {
-        private val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").let { it.isAccessible = true; it.get(null) as Unsafe }
+        val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").let { it.isAccessible = true; it.get(null) as Unsafe }
         val type = ModuleType.CARRIED_SHULKER
         private val playerId = UUID(0, 411)
-        private val scope = LayoutEnvironment.multiplayer("ready-preference.example")
-        private val store = LayoutStore(Files.createTempDirectory(root, "ready-"))
+        val scope = LayoutEnvironment.multiplayer("ready-preference.example")
+        val store = LayoutStore(Files.createTempDirectory(root, "ready-"))
         val sidecar = store.presentationPath(scope, playerId)
         val preference = ModulePresentation(type, CarriedContainerPosition(LayoutAnchor.TOP_LEFT, GridOffset(12, 12)),
             type.defaultSize, "default", ModuleTitleDisplay.ON_HOVER)
-        private fun openLayout() = store.open(scope, LayoutKind.BACKPACK, listOf(type), playerId).also { it.resize(900, 600) }
+        fun openLayout() = store.open(scope, LayoutKind.BACKPACK, listOf(type), playerId).also { it.resize(900, 600) }
+        fun openBackpackLayout() = store.open(scope, LayoutKind.BACKPACK, playerId = playerId).also { it.resize(900, 600) }
         val layout = if (seed) {
             assertTrue(store.saveRecentlyClosed(openLayout(), type, preference))
             if (readOnly) withReadOnlyFile(sidecar, ::openLayout) else openLayout()
@@ -545,9 +809,9 @@ class CarriedContainerClientStateTest {
 
         fun savePreference(value: ModulePresentation) { assertTrue(store.saveRecentlyClosed(layout, type, value)) }
 
-        fun openSibling(): CarriedAccessModel.State {
+        fun openSibling(display: ModulePresentation): CarriedAccessModel.State {
             val sibling = grant.copy(requestId = grant.requestId - 1, token = grant.token - 1, source = playerMain(9), bankId = 1)
-            requestOpen(sibling, requireNotNull(layout.planCarriedContainerOpen(type = type)))
+            requestOpen(sibling, requireNotNull(layout.planCarriedContainerOpen(type = type, preferred = display)))
             stock(bankId = sibling.bankId, token = sibling.token)
             assertTrue(sibling.token in CarriedContainerClientState.readyTokens)
             return sibling

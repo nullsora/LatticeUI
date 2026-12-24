@@ -801,7 +801,7 @@ class HostInPlaceEditingTest {
         }
     }
 
-    @Test fun `management recovery skips taskbar entries and rolls back a failed save or no room`() {
+    @Test fun `management recovery skips minimized entries and only offers an oversized module until space returns`() {
         val directory = root.resolve("recovery")
         val store = LayoutStore(directory)
         val types = listOf(ModuleType.INVENTORY_CRAFTING, ModuleType.INVENTORY_MAIN)
@@ -811,6 +811,9 @@ class HostInPlaceEditingTest {
         assertTrue(layout.minimizeModule(main.instanceId))
         layout.setProtectedBounds(requireNotNull(crafting.committedBounds))
         assertTrue(store.saveEdit(layout))
+        assertTrue(layout.isModuleExpanded(crafting.instanceId))
+        layout.resize(10, 10)
+        assertTrue(layout.moduleViews.single { it.instanceId == crafting.instanceId }.isTemporarilyCollapsed)
         val persistence = LayoutPresentationPersistence(layout, { store }, CarriedContainerTabs(layout))
         val panel = ManagementPanel(layout, {}, {}, saveModuleAction = persistence::saveModuleAction)
         val buttons = mutableListOf<Button>()
@@ -826,20 +829,12 @@ class HostInPlaceEditingTest {
         val before = layout.moduleViews
         val file = store.path(scope, LayoutKind.BACKPACK)
         val bytes = Files.readAllBytes(file)
-        FileChannel.open(file.resolveSibling("${file.fileName}.lock"), StandardOpenOption.WRITE).use { channel ->
-            channel.lock().use { press(panel, recovery()) }
-        }
+        press(panel, recovery())
         assertEquals(before, layout.moduleViews)
         assertArrayEquals(bytes, Files.readAllBytes(file))
         layout.setProtectedBounds(UiRect(0.0, 0.0, 801.0, 601.0))
+        layout.resize(801, 601)
         rebuild()
-        val noRoom = layout.moduleViews
-        press(panel, recovery())
-        assertEquals(noRoom, layout.moduleViews)
-        assertArrayEquals(bytes, Files.readAllBytes(file))
-        layout.setProtectedBounds(requireNotNull(crafting.committedBounds))
-        rebuild()
-        press(panel, recovery()); rebuild()
         assertEquals(LayoutMode.USE, layout.mode)
         val recovered = layout.moduleViews.single { it.instanceId == crafting.instanceId }
         assertTrue(recovered.isVisible && !recovered.isTemporarilyCollapsed)

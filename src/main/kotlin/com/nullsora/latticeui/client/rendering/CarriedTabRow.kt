@@ -1,12 +1,13 @@
 package com.nullsora.latticeui.client.rendering
 
+import com.nullsora.latticeui.client.storage.layout.MAX_CARRIED_TAB_PAGES
 import com.nullsora.latticeui.layout.UiRect
 
 /** One set of half-open screen-space edges for drawing, text budgets, clicks and drop markers. */
 internal class CarriedTabRow private constructor(val bounds: UiRect, count: Int) {
     private val divisor = maxOf(MIN_DIVISOR, count)
     private val edges = (0..count).map { bounds.left + bounds.width * it / divisor }
-    private val iconSize = if (count == 5) 7.0 else 8.0
+    private val iconSize = if (count == MAX_CARRIED_TAB_PAGES) SMALL_ICON else ICON
     val cells = edges.zipWithNext().mapIndexed { index, (left, right) ->
         val closeLeft = maxOf(left, right - ACTION_WIDTH)
         Cell(index, UiRect(left, bounds.top, right - left, bounds.height),
@@ -49,24 +50,15 @@ internal class CarriedTabRow private constructor(val bounds: UiRect, count: Int)
         const val HEIGHT = 9.0
         const val ACTION_WIDTH = 8.0
         private const val MIN_DIVISOR = 3
-        // Group grip + group close, plus a full drag target beside the page close.
-        const val MIN_SINGLE_TITLE_WIDTH = 2 * ACTION_WIDTH + MIN_DIVISOR * (8.0 + ACTION_WIDTH)
-        const val FULL_TITLE_WIDTH = MIN_SINGLE_TITLE_WIDTH + ACTION_WIDTH
+        private const val ICON = 8.0
+        private const val SMALL_ICON = 7.0
+        // Even the five-page layout needs an icon, two insets and a page-close button per cell.
+        const val MIN_TAB_WIDTH = MAX_CARRIED_TAB_PAGES * (SMALL_ICON + 2.0 + ACTION_WIDTH)
+        const val COMPACT_TAB_WIDTH = MIN_DIVISOR * (ICON + ACTION_WIDTH)
+        const val GRIP_WIDTH = 8.0
         private const val NAME_HEIGHT = 8.0
 
         fun at(title: ModuleTitle, count: Int): CarriedTabRow? =
             title.tabBounds.takeIf { count > 0 && it.width > 0.0 }?.let { CarriedTabRow(it, count) }
-
-        // A projected multi-page carried group has the same grip and whole-group actions as a
-        // committed one, but has no effective title for hit testing until the move commits.
-        fun projected(title: UiRect, count: Int): CarriedTabRow {
-            val left = title.left + ACTION_WIDTH
-            val right = title.right - when {
-                title.width >= FULL_TITLE_WIDTH -> 2 * ACTION_WIDTH
-                title.width >= MIN_SINGLE_TITLE_WIDTH -> ACTION_WIDTH
-                else -> 0.0
-            }
-            return CarriedTabRow(UiRect(left, title.top, (right - left).coerceAtLeast(0.0), title.height), count)
-        }
     }
 }

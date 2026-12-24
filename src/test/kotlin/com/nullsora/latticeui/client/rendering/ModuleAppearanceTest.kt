@@ -35,6 +35,21 @@ import net.minecraft.server.packs.resources.PreparableReloadListener
 import net.minecraft.util.profiling.InactiveProfiler
 
 class ModuleAppearanceTest {
+    @Test fun `a translucent image overlapping a tiled window retains both full paintings including decoration`() {
+        val tiled = module().copy(instanceId = "a", displayBounds = UiRect(20.5, 20.5, 18.0, 18.0))
+        val image = tiled.copy(instanceId = "b", displayBounds = UiRect(29.5, 29.5, 18.0, 18.0))
+        val translucent = skin(4.0, 4.0, 4.0).copy(logicalWidth = 26.0, logicalHeight = 26.0, tint = 0x70FFFFFF)
+        val appearance = ModuleAppearanceSnapshot(1, mapOf(id to translucent), { if (it.instanceId == "b") id else null })
+        val plan = ModuleDrawingPlan.create(listOf(tiled, image), appearance)
+        for (view in listOf(tiled, image)) {
+            val single = ModuleDrawingPlan.create(listOf(view), appearance)
+            assertEquals(single.committedQuads, plan.forWindow(view.instanceId).committedQuads)
+            assertEquals(single.edges, plan.forWindow(view.instanceId).edges)
+        }
+        assertEquals(0x70FFFFFF, plan.forWindow("b").background.single().tint)
+        assertTrue(plan.without("b").forWindow("b").committedQuads.isEmpty())
+    }
+
     @Test fun `backpack outside click uses the same reload aware painted plan without widening provider input`() {
         val host = readCompiledClass("com/nullsora/latticeui/client/host/LatticeInventoryScreen")
         val calls = host.methods.single { it.name == "hasClickedOutside" }.instructions.filterIsInstance<MethodInsnNode>()
@@ -79,6 +94,28 @@ class ModuleAppearanceTest {
         assertTrue(plan.edges.none { it.moduleId == "b" })
         assertEquals(image.displayBounds, plan.background.single { it.texture == texture }.rect)
         assertEquals(plan.committedQuads, ModuleDrawingPlan.create(listOf(image, tiled), appearance).committedQuads)
+    }
+
+    @Test fun `interrupted and cross tier contacts preserve translucent image overhang and tiled corners`() {
+        val tiled = module().copy(instanceId = "tiled", displayBounds = UiRect(20.5, 20.5, 18.0, 18.0))
+        val image = tiled.copy(instanceId = "image", displayBounds = UiRect(38.5, 20.5, 18.0, 18.0))
+        val bridge = tiled.copy(instanceId = "bridge", displayBounds = UiRect(29.5, 29.5, 18.0, 18.0))
+        val translucent = skin(4.0, 4.0, 4.0).copy(logicalWidth = 26.0, logicalHeight = 26.0, tint = 0x70FFFFFF)
+        val appearance = ModuleAppearanceSnapshot(1, mapOf(id to translucent), { if (it.instanceId == "image") id else null })
+        val ordinary = ModuleDrawingPlan.create(listOf(tiled, image, bridge), appearance)
+        assertTrue(ordinary.forWindow("image").background.none { it.rect.intersects(tiled.displayBounds!!) })
+        assertFalse(ordinary.forWindow("tiled").edges.any { it.side == EdgeSide.RIGHT })
+        for (windows in listOf(listOf(tiled, bridge, image), listOf(tiled, image.copy(alwaysOnTop = true)))) {
+            val split = ModuleDrawingPlan.create(windows, appearance)
+            for (view in windows) {
+                val single = ModuleDrawingPlan.create(listOf(view), appearance)
+                assertEquals(single.committedQuads, split.forWindow(view.instanceId).committedQuads)
+            }
+            val quad = split.forWindow("image").background.single()
+            assertEquals(UiRect(34.5, 16.5, 26.0, 26.0), quad.rect)
+            assertEquals(translucent.source, quad.source)
+            assertEquals(translucent.tint, quad.tint)
+        }
     }
 
     @Test fun `missing skin warns once per resource generation and a later valid override replaces fallback`() {
@@ -251,8 +288,9 @@ class ModuleAppearanceTest {
         assertEquals(base.slots.size, drag.preview.count { it.frameTint == null })
     }
 
-    @Test fun `appearance revision invalidates drawing surface and published exclusions at the same layout count`() {
-        val module = module().copy(displayBounds = UiRect(30.5, 40.5, 18.0, 18.0))
+    @Test fun `appearance revision updates painted decoration but not committed window exclusions`() {
+        val bounds = UiRect(30.5, 40.5, 18.0, 18.0)
+        val module = module().copy(displayBounds = bounds, committedBounds = bounds)
         var current = ModuleAppearanceSnapshot(1, mapOf(id to skin()), { id })
         val cache = ModuleDrawingPlanCache(appearances = { current })
         val publications = mutableListOf<List<HostGuiRect>>()
@@ -270,8 +308,7 @@ class ModuleAppearanceTest {
         assertTrue(next.containsSurface(28.5, 41.5))
         assertFalse(first.containsSurface(28.5, 41.5))
         geometry.publish(801, 601, listOf(module), emptyList(), null)
-        assertEquals(2, publications.size, "JEI receives the same reload's changed decoration")
-        assertTrue(publications.last().any { it.x < module.displayBounds!!.left })
+        assertEquals(listOf(HostGuiRect(bounds.left, bounds.top, bounds.width, bounds.height)), publications.single())
         geometry.close()
     }
 
@@ -297,7 +334,6 @@ class ModuleAppearanceTest {
         assertEquals(UiRect(bounds.left - 4, bounds.top - 3, 16.0, 8.0), plan.background.single().rect)
         assertTrue(plan.containsSurface(bounds.left - 2, bounds.top + 1))
         assertFalse(plan.containsSurface(bounds.left - 2, bounds.top + 1, includeDecoration = false))
-        assertFalse(plan.ownsPointer(bounds.left - 2, bounds.top + 1, listOf(UiRect(bounds.left - 4, bounds.top, 4.0, 4.0))) { false })
         val shifted = ModuleDrawingPlan.create(listOf(module), snapshot(skin(-2.0, -1.0)))
         assertEquals(bounds.left + 2, shifted.background.single().rect.left)
     }

@@ -53,7 +53,7 @@ class VariantPropertyPanelTest {
         editor(LayoutKind.BACKPACK, flexible.take(1)).use { editor ->
             val width = editor.width()
             assertEquals("4", width.value)
-            assertEquals(NumericSpec(4.0, 18.0, 1.0, true), width.spec)
+            assertEquals(NumericSpec(4.0, 18.0, 1.0), width.spec)
             val plus = editor.panel.inPlaceWidgets.filterIsInstance<Button>().single { it.y == width.y && it.message.string == "+" }
             assertEquals(Component.translatable("screen.latticeui.inplace.step", width.message, "+1",
                 Component.translatable("screen.latticeui.inplace.grid_unit")), editor.panel.inPlaceTooltip(plus.x + 1.0, plus.y + 1.0))

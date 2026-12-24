@@ -4,6 +4,7 @@ package com.nullsora.latticeui.client.actions.carried
 import com.nullsora.latticeui.client.actions.ClientHostInteraction
 
 import com.nullsora.latticeui.api.LayoutKind
+import com.nullsora.latticeui.layout.LayoutSession
 import com.nullsora.latticeui.shared.layout.LayoutScope
 import com.nullsora.latticeui.shared.carried.CarriedAccessModel
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen
@@ -14,6 +15,8 @@ internal interface CarriedHostView {
     fun maySubmitCommand(): Boolean = false
     fun recipeMaterialTokens(): List<Long> = emptyList()
     fun recipeTargetVisible(moduleType: String): Boolean = false
+    /** The current host's layout, never a retained parent screen's layout. */
+    val recipeLayout: LayoutSession? get() = null
     val layoutKind: LayoutKind get() = LayoutKind.BACKPACK
     val layoutScope: LayoutScope? get() = null
     val screen: AbstractContainerScreen<*>
