@@ -1,6 +1,8 @@
 # 02 随身容器仅结束访问，普通动作并排
 
 Status: ready-for-human
+Completion: completed
+Completed: 2026-12-18
 Baseline: 7bf0db685d01ef89bc6a485682c0dfdb414cad31
 
 规格：[UI-6 后续修订](../spec.md)。
@@ -22,3 +24,7 @@ Baseline: 7bf0db685d01ef89bc6a485682c0dfdb414cad31
 随身面板仅结束访问，直接随身 REMOVE 被共同入口拒绝；普通隐藏／移除同一行动作，高度／滚动只计一行。两个实际行为 RED／GREEN、77 项定点回归通过；一次并行双轴复审 Standards 0／Spec 0，无修复轮次。最后干净 fullCheck：JUnit 314 pass／4 既有权限 skip／0 fail，127/127 required GameTest，发布无开发类。
 
 主代理接受候选并提交当前分支、不推送；用户尚未实机确认，不填写完成字段。实际日志、快照、产物及验收边界见[验证记录](../../../../docs/verification/compact-module-actions.md)。
+
+### 2026-12-18：用户确认结案
+
+用户接受上述紧凑操作区及回归结果，确认本票完成，未单独记录的实机步骤不补记通过。后续「隐藏」、随身容器操作和控制模块规则以[任务栏与最小化决策](../../../../docs/adr/0012-host-taskbar-and-module-minimization.md)为准，旧操作无需恢复。

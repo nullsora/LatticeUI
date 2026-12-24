@@ -1,6 +1,8 @@
 # 01 修复面板工作流并整理客户端文件结构
 
 Status: ready-for-human
+Completion: completed
+Completed: 2026-12-18
 Baseline: 70b80d18960c5a78691425a4a7e557523a207063
 
 规格：[面板工作流](../spec.md)。
@@ -18,3 +20,7 @@ UI-1～UI-8 已实现：普通切模式保留管理驻留与显隐、USE 安全�
 先完成生产 30／测试 14 文件职责移动、support package 对齐及相关引用／nativecontract 更新，再做最终复审与回归。一次并行双轴广度复审：Standards 0、Spec 阻塞／FOLLOW_UP 0。最终一次干净 fullCheck：JUnit 314 通过／4 个既有权限 skip／0 失败错误，127/127 required GameTest，jar 无开发类或旧迁移类，配置缓存复用。
 
 实际命令、全部 RED/GREEN／中间失败、纯移动等价映射、审查快照、产物哈希及用户走查见[验证记录](../../../../docs/verification/ui-workflow.md)。主代理接受代码／自动化候选并按授权提交，不推送。用户尚未实机确认，不填写 Completion／Completed，不将本任务当作 17／P5 或 G-01 结案。
+
+### 2026-12-18：用户确认结案
+
+用户接受上述面板工作流、客户端结构整理及回归结果，确认本票完成。未单独记录的实机步骤不补记通过；本票不改变 G-01 或 P5 的结论。

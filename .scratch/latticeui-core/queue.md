@@ -1,6 +1,16 @@
-# 跨仓任务队列：JEI、容器标签与来源联动
+# 跨仓任务队列：首版收尾
 
-## 2026-12-15：结案与当前依赖
+## 2026-12-24：模块窗口实机验收中
+
+[模块窗口 01～07](../module-windows/spec.md) 与[实机反馈修复 09](../module-windows/issues/09-window-trim-and-taskbar.md) 已通过两仓完整检查和独立复审。用户确认标题侧边拼接和齐边裁切修复，其他场景见 [08](../module-windows/issues/08-minecraft-acceptance.md)。[本体 22](issues/22-extension-regions-complete-example.md) 仍跟踪首版组合验收。
+
+## 2026-12-18：首版收尾快照
+
+[本体 22：首版四目标共存与交付验收](issues/22-extension-regions-complete-example.md) 的前置已满足。附属 [11](../../../latticeui-compat-1.21.1/.scratch/latticeui-compat/issues/11-protected-regions-and-coexistence.md) 和 [12](../../../latticeui-compat-1.21.1/.scratch/latticeui-compat/issues/12-first-batch-verification-and-guide.md) 已并入本体 22，仅保留合并说明。所有新结果回填主票，实机和双玩家确认前保持开放。
+
+同日用户确认结案：[图集清理](../latticeui-tile-rendering/issues/03-atlas-only-resources.md)、[展示保存](../restore-presentation/issues/01-unify-display-save.md)、[测试精简](../test-suite-cleanup/issues/01-risk-based-cleanup.md)、[面板工作流](../ui-workflow/issues/01-panel-actions-and-structure.md)、[紧凑操作区](../ui-workflow/issues/02-compact-module-actions.md)。下文保留历次排期快照。
+
+## 2026-12-15：结案与依赖快照
 
 - [本体 21](issues/21-extension-inventory-lifecycle.md) 已结案。核对本体 25～28 的 `Completion` 字段，原结案日期分别为 2026-10-15、2026-11-24、2026-11-25、2026-11-28。
 - 下表八张任务及附属 08～10 均已完成。[本体 22](issues/22-extension-regions-complete-example.md) 和[附属 11](../../../latticeui-compat-1.21.1/.scratch/latticeui-compat/issues/11-protected-regions-and-coexistence.md) 的前置均已满足；[附属 12](../../../latticeui-compat-1.21.1/.scratch/latticeui-compat/issues/12-first-batch-verification-and-guide.md) 仍依赖附属 11。

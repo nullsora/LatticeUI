@@ -1,6 +1,8 @@
 # 01 统一恢复展示保存并补齐范围取消
 
 Status: ready-for-human
+Completion: completed
+Completed: 2026-12-18
 Baseline: a0dffa424ac1ca8a46afbda201fa09e3b83de030
 
 规格：[统一恢复展示保存行为](../spec.md)。
@@ -18,3 +20,7 @@ Baseline: a0dffa424ac1ca8a46afbda201fa09e3b83de030
 一次双轴广度复审后，原 Spec 代理定向核验两轮：SP02-01 几何链 I/O、SP02-02 修复引入的新旧 store 基线时序均接受为 BLOCKER 并已解决；Standards 0，未解决阻塞／独立 FOLLOW_UP 0，历史未清空。最终干净完整回归：JUnit 308 通过／4 个既有权限 skip／0 失败错误，124/124 required GameTest；发布无开发类，配置缓存复用。
 
 实际 RED/GREEN、两轮修复、快照／原始日志、产物哈希及实机走查见[验证记录](../../../../docs/verification/restore-presentation.md)。主代理接受代码／自动化候选，按用户授权提交当前分支、不推送；用户尚未逐项实机验收，不填写完成字段，不将通过解释为 G-01 修复或 17／P5 完成。
+
+### 2026-12-18：用户确认结案
+
+用户接受上述恢复展示保存、范围取消及回归结果，确认本票完成。未单独记录的实机步骤不补记通过；本票不改变 G-01 或 P5 的结论。
