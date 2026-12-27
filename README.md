@@ -1,6 +1,6 @@
 # LatticeUI
 
-简体中文 · [English](README.en.md)
+简体中文 · [English](README.en.md) · [官网指南](https://latticeui.nullsora.com/guide/)
 
 把物品栏、装备和合成格拆成独立窗口，按自己的习惯摆放。你可以把装备排在物品栏左侧，把合成格放在右侧，再打开随身的潜影盒，直接在几个窗口之间整理物品。
 
@@ -8,7 +8,7 @@ LatticeUI 为生存背包和容器界面分别保存布局。打开箱子、熔�
 
 ## 安装
 
-当前为开发候选版，适用于 **Minecraft 1.21.1 · NeoForge 21.1.264 或更高版本 · Java 21**。
+公开预发布版 [0.1.0-beta.1](https://github.com/nullsora/LatticeUI/releases/tag/v0.1.0-beta.1) 适用于 **Minecraft 1.21.1 · NeoForge 21.1.264 或更高版本 · Java 21**。
 
 将以下文件放入游戏实例的 `mods/` 目录。多人游戏还需在服务端安装相同版本。
 

@@ -1,6 +1,6 @@
 # LatticeUI
 
-[简体中文](README.md) · English
+[简体中文](README.md) · English · [Official guide](https://latticeui.nullsora.com/en/guide/)
 
 Arrange your Minecraft inventory, equipment, and crafting grid in separate windows. Keep armor on the left, crafting on the right, and open a shulker box alongside them to move items between windows.
 
@@ -8,14 +8,14 @@ LatticeUI saves two layouts: one for your survival inventory and a **shared over
 
 ## Installation
 
-This development build targets **Minecraft 1.21.1 · NeoForge 21.1.264 or later · Java 21**.
+The [0.1.0-beta.1 public prerelease](https://github.com/nullsora/LatticeUI/releases/tag/v0.1.0-beta.1) targets **Minecraft 1.21.1 · NeoForge 21.1.264 or later · Java 21**.
 
 Place both files in your instance's `mods/` directory. For multiplayer, install the same versions on the server.
 
 - Kotlin for Forge: `kotlinforforge-5.12.0-all.jar`
 - LatticeUI: `latticeui-0.1.0-beta.1.jar`
 
-The base mod works on its own. For JEI, Curios, Sophisticated Backpacks, or Beyond Dimensions, install [LatticeUI Compat](https://github.com/nullsora/LatticeUI-Compat/blob/main/README.en.md) and the matching mods and dependencies listed there. Curios `9.6.0` and `9.6.1` require NeoForge `21.1.265` or later.
+The base mod works on its own. For JEI, Curios, Sophisticated Backpacks, or Beyond Dimensions, install [LatticeUI Compat](https://latticeui.nullsora.com/en/guide/compat) and the matching mods and dependencies listed there. Curios `9.6.0` and `9.6.1` require NeoForge `21.1.265` or later.
 
 Back up your worlds and `config/latticeui/` before upgrading. Layout formats and extension APIs may change during development. Use matching builds of LatticeUI and LatticeUI Compat.
 
