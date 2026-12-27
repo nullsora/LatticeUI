@@ -8,14 +8,14 @@ LatticeUI saves two layouts: one for your survival inventory and a **shared over
 
 ## Installation
 
-This development build targets **Minecraft 1.21.1 · NeoForge 21.1.264 · Java 21**.
+This development build targets **Minecraft 1.21.1 · NeoForge 21.1.264 or later · Java 21**.
 
 Place both files in your instance's `mods/` directory. For multiplayer, install the same versions on the server.
 
 - Kotlin for Forge: `kotlinforforge-5.12.0-all.jar`
 - LatticeUI: `latticeui-0.1.0-beta.1.jar`
 
-The base mod works on its own. For JEI, Curios, Sophisticated Backpacks, or Beyond Dimensions support, add **LatticeUI Compat** and the mods you want to use.
+The base mod works on its own. For JEI, Curios, Sophisticated Backpacks, or Beyond Dimensions, install [LatticeUI Compat](https://github.com/nullsora/LatticeUI-Compat/blob/main/README.en.md) and the matching mods and dependencies listed there. Curios `9.6.0` and `9.6.1` require NeoForge `21.1.265` or later.
 
 Back up your worlds and `config/latticeui/` before upgrading. Layout formats and extension APIs may change during development. Use matching builds of LatticeUI and LatticeUI Compat.
 
